@@ -80,7 +80,6 @@ import {
   reachOf,
   readJson,
   requiredRunFile,
-  stringsOf,
   textOf,
   transcriptFiles,
 } from "./run-files";
@@ -108,7 +107,7 @@ import {
   type ScoredRow,
   wholeKeys,
 } from "./scored-runs-contracts";
-import { parsedSession, type SessionEntry, session } from "./transcript";
+import { parsedSession, type SessionEntry, session, stringsOf } from "./transcript";
 
 // The transcripts.
 

@@ -9,13 +9,13 @@ import { z } from "zod";
 import {
   absolutePath,
   commitId,
-  FAMILIES,
+  DispatchCodeRefusal,
+  family,
   httpStatus,
   instant,
   issueKey,
   nonEmpty,
   OWNER_WALK_KINDS,
-  SchemaRefusal,
 } from "./scored-runs-contracts";
 
 /** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
@@ -76,7 +76,7 @@ export const OwnerCasesRun = z.strictObject({
   kind: z.enum(OWNER_WALK_KINDS),
   set: z.enum(OWNER_CASES_SETS),
   arm: z.enum(OWNER_CASES_ARMS),
-  family: z.enum(FAMILIES),
+  family,
   at: instant,
   commit: commitId,
   parser: commitId,
@@ -127,13 +127,13 @@ const writeLine = {
 };
 /** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
  * the block pointers it introduced that Dispatch would refuse where it introduced any, and the
- * refusal Dispatch's parser made of it where the stand-in answered it with one. */
+ * refusal Dispatch's own code made of it where the stand-in answered it with one. */
 const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
   brokenPointers: z.array(nonEmpty).min(1).optional(),
-  schemaRefusal: SchemaRefusal.optional(),
+  dispatchRefusal: DispatchCodeRefusal.optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
 const RefusedReplayWrite = z.strictObject({
@@ -151,9 +151,9 @@ const RefusedReplayWrite = z.strictObject({
  * one it refused. An answered write whose text introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
  * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`, block-pointers.ts
- * brokenPointers). An answered write the stand-in answered with a refusal Dispatch's parser made
- * (dispatch-blocks.ts) names that refusal in `schemaRefusal`: its status, code and words
- * (SchemaRefusal). Any other case's rows carry none of these, each write answered 403. */
+ * brokenPointers). An answered write the stand-in answered with a refusal Dispatch's own code made
+ * (dispatch-blocks.ts) names that refusal in `dispatchRefusal`: its status, code and words
+ * (DispatchCodeRefusal). Any other case's rows carry none of these, each write answered 403. */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,

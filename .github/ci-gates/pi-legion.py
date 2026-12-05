@@ -54,8 +54,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                         "it from @legion/envoy-client/test/pattern-analysis, and its rows hold each "
                                                         "pattern cleanDetail runs to recheck's verdict"),
     ("packages/envoy-client/test/route-answers.ts", "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#answersOf` imports it from @legion/envoy-client/test/route-answers"),
-    ("packages/envoy/internal/dispatch/pmdoc/schema/blocks.json", "`packages/pi-legion/scripts/skill-scenarios/block-schema.ts#repositoryFile` imports it as the schema of a bundle that stages none, and "
-                                                                  "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#repositoryFile` builds a case's own schema from it"),
+    ("packages/envoy/internal/dispatch/pmdoc/schema/blocks.json", "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#repositoryFile` builds a case's own schema from it"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),
@@ -87,6 +86,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     (".omp-pin", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies .omp-pin"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#runDaemonPane` writes the overlay and runs go run"),
     ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts", "`packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts#buildDispatchBlocks` writes the overlay and runs go build"),
+    ("packages/pi-legion/scripts/skill-scenarios/go-overlay.ts", "`packages/pi-legion/scripts/skill-scenarios/go-overlay.ts#withGoOverlay` writes the overlay file runDaemonPane's go run and buildDispatchBlocks' go build read"),
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")

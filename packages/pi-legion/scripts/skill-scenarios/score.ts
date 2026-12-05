@@ -49,11 +49,11 @@
 //     the run cases the counts name at their counts, or with no counts every run case at the runs
 //     owner-cases.ts ARMS gives it; a count above those runs is refused.
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
-//     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh's
-//     owner_walk_cell and controller_p0_cell print: a case form's at <count>, and a control form's
-//     the control's own over every owner, with the verdict cells gives it. Exit 2 for a count that
-//     is no whole number above 0. owner-cases counts by arm, and owner-cases.sh's owner_cases_cell prints
-//     a case's line.
+//     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell or
+//     controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a case
+//     form's at <count>, and a control form's the control's own over every owner, with the verdict
+//     cells gives it. Exit 2 for a count that is no whole number above 0. owner-cases counts by
+//     arm, and owner-cases.sh's owner_cases_cell prints a case's line.
 //   score.ts arms <runs dir> [<counts json>]
 //     The line of each arm of owner-cases (owner-cases-score.ts ownerCasesArmLines), over the run
 //     cases the counts name, as `cells` takes them: each item's passes, fails, splits (an item the
@@ -61,10 +61,12 @@
 //     verdict, and where the splits decide that verdict, what they would make it; then the counted
 //     runs that wrote no plan, by name; the counted runs that met a read the case's records did not
 //     answer, a read of a document the stage withheld, a gh call no route answered or a write the
-//     replay refused, with those paths, calls and routes; the counted runs that read one of the
-//     arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS), by name; and the counted
-//     runs whose answered writes introduced a block pointer Dispatch would refuse, as the replay
-//     stand-in named them on the writes' lines, by name with those pointers.
+//     replay refused, with those paths, calls and routes; the counted runs whose writes the replay
+//     answered with a refusal Dispatch's own code made, with each write's route and that refusal's
+//     status and code; the counted runs that read one of the arm's texts in the case's checkout
+//     (owner-cases.ts OWNER_TEXTS), by name; and the counted runs whose answered writes introduced
+//     a block pointer Dispatch would refuse, as the replay stand-in named them on the writes'
+//     lines, by name with those pointers.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.
@@ -152,6 +154,7 @@ import {
   session,
   sessionCwd,
   sessionId,
+  shellSource,
   subagentSessions,
   toolResults,
   withoutBodies,
@@ -3217,9 +3220,7 @@ function unscored(
     const named: string[] = [];
     if (call.tool === "read") named.push(strings(field(call.args, "path")).join(""));
     if (call.tool === "bash" || call.tool === "eval") {
-      const source = strings(call.tool === "bash" ? field(call.args, "command") : call.args).join(
-        "\n"
-      );
+      const source = shellSource(call);
       for (const hit of withoutBodies(source).code.matchAll(SHELL_COMMAND))
         if (READERS[hit[1] ?? ""] === true)
           named.push(...[...(hit[2] ?? "").matchAll(ABSOLUTE_PATH)].map(([found]) => found));

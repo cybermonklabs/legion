@@ -15,9 +15,19 @@ import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { BET_992, bet992Refusal, withheldRead } from "./bet-992";
-import { BLOCK_SCHEMA_FILE, BLOCK_SCHEMA_ROUTE, stagedBlockSchema } from "./block-schema";
+import {
+  BLOCK_SCHEMA_FILE,
+  BLOCK_SCHEMA_ROUTE,
+  blockSchemaRead,
+  stagedBlockSchema,
+} from "./block-schema";
 import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
-import { buildDispatchBlocks, type DispatchParser } from "./dispatch-blocks";
+import {
+  buildDispatchBlocks,
+  type DispatchParser,
+  KEPT_PARSERS,
+  keptDispatchBlocks,
+} from "./dispatch-blocks";
 import {
   append,
   dispatchReplayStandIn,
@@ -504,15 +514,7 @@ export async function rebuild(
     // and the capture refuses it; else the schema file at the case's commit. The bundle holds it, so
     // the run reads no git for it; one that holds no block schema refuses the case.
     if (!dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)) {
-      dispatch = [
-        ...dispatch,
-        {
-          path: BLOCK_SCHEMA_ROUTE,
-          status: 200,
-          contentType: "application/json",
-          body: await deps.blockSchema(input.commit, repository),
-        },
-      ];
+      dispatch = [...dispatch, blockSchemaRead(await deps.blockSchema(input.commit, repository))];
     }
     stagedBlockSchema(dispatch);
     // The rule bet-992 (bet-992.ts) comes before the session store is read and before the scan: a
@@ -1069,14 +1071,18 @@ function shellWord(value: string): string {
 }
 
 /** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, the case's checkout
- * at its commit `commit`, before its patch, and `binary`, the path in the run's scratch a build
- * writes it to. */
-export type CaseParser = (checkout: string, commit: string, binary: string) => DispatchParser;
+ * at its commit `commit`, before its patch. */
+export type CaseParser = (checkout: string, commit: string) => DispatchParser;
 
-/** The parser a run builds: dispatch-blocks.go built in the case's checkout's envoy module, at the
- * case's commit. */
-const parserAtTheCase: CaseParser = (checkout, commit, binary) =>
-  buildDispatchBlocks(path.join(checkout, "packages", "envoy"), commit, binary);
+/** The parser a run builds, kept in `directory` (dispatch-blocks.ts keptDispatchBlocks):
+ * dispatch-blocks.go built in the case's checkout's envoy module, at the case's commit, by the
+ * first run of that commit, which each later run of it opens. */
+export function keptParsers(directory: string): CaseParser {
+  return (checkout, commit) =>
+    keptDispatchBlocks(directory, commit, (binary) =>
+      buildDispatchBlocks(path.join(checkout, "packages", "envoy"), commit, binary)
+    );
+}
 
 /** No bundle, credential or production URL reaches the launcher, and no stored task unless the
  * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
@@ -1086,17 +1092,20 @@ const parserAtTheCase: CaseParser = (checkout, commit, binary) =>
  * session's reads of itself (dispatch-replay.ts). The launcher's cwd, the case's checkout, is
  * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
  * answered has its Dispatch parser built from the case's commit, the one its block schema is
- * staged from, in its checkout before the patch changes it (`parse`, parserAtTheCase): a commit
- * the program does not build against fails the run with the build's error, and rebuilt-from.json
- * names the commit the parser was built from as `parser`, which the run answers too (undefined for
- * a case whose writes are not answered). */
+ * staged from, in its checkout before the patch changes it, or taken from where an earlier run of
+ * that commit kept it (`parse`, keptParsers, by default in KEPT_PARSERS): a commit the program does
+ * not build against fails the run with the build's error, and rebuilt-from.json names the commit
+ * the parser was built from as `parser`, which the run answers too (undefined for a case whose
+ * writes are not answered). A bundle that holds no block schema, staged before the stage put one
+ * in, has the stand-in answer a read of the schema route with the schema its parser's build embeds,
+ * the schema its answered writes take (block-schema.ts). */
 export async function runStagedCase(
   bundle: string,
   directory: string,
   env: Environment,
   launch: (cwd: string, env: Environment) => Promise<void>,
   checkout: Checkout = checkoutPublic,
-  parse: CaseParser = parserAtTheCase
+  parse: CaseParser = keptParsers(KEPT_PARSERS)
 ): Promise<string | undefined> {
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
@@ -1112,7 +1121,6 @@ export async function runStagedCase(
   // Name the case before the checkout, so a run whose checkout or patch fails still names it.
   await writeFile(rebuiltFrom, JSON.stringify(from), { mode: 0o600 });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
-  const parserScratch = await mkdtemp(path.join(tmpdir(), "skill-replay-parser-"));
   const servers: Server<undefined>[] = [];
   const origin = (server: Server<undefined>) => {
     servers.push(server);
@@ -1122,11 +1130,7 @@ export async function runStagedCase(
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
     const { writes, filed, spareKeys } = staged.world;
-    // The parser is built outside the scratch, which is the launcher's TMPDIR.
-    const parser =
-      writes === "answered"
-        ? parse(cwd, staged.commit, path.join(parserScratch, "dispatch-blocks"))
-        : undefined;
+    const parser = writes === "answered" ? parse(cwd, staged.commit) : undefined;
     const head =
       staged.patch === undefined
         ? staged.commit
@@ -1147,7 +1151,10 @@ export async function runStagedCase(
     const session = randomUUID();
     const dispatch = origin(
       await dispatchReplayStandIn(directory, {
-        reads: staged.dispatch,
+        reads:
+          parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
+            ? staged.dispatch
+            : [...staged.dispatch, blockSchemaRead(parser.embeddedSchema())],
         withheld: staged.withheld,
         at: staged.at,
         session,
@@ -1209,7 +1216,6 @@ export async function runStagedCase(
   } finally {
     for (const server of servers) server.stop(true);
     await rm(scratch, { recursive: true, force: true });
-    await rm(parserScratch, { recursive: true, force: true });
   }
 }
 

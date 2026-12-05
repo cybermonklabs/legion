@@ -3,9 +3,8 @@
 # sources rpc.sh: a run's case and arm, its inputs, the run (run_owner_cases), the owner's session
 # in its case's replay (cmd_owner_cases_session, owner_cases_session), and the line of a case's
 # cell (owner_cases_cell). They run inside rig.sh alone, on its variables (here, work, maps, co, R)
-# and its functions (fail, load_label and the label's daemon, launch and session, scored_count,
-# gateway_429_count), and on rpc.sh's launch_rpc. Each function's name holds `owner_cases`, so a
-# test takes a function from this file or from rig.sh by its name (owner-cases-rig.test.ts).
+# and its functions (fail, load_label and the label's daemon, launch and session, run_rows,
+# scored_count, gateway_429_count), and on rpc.sh's launch_rpc.
 
 # The repository every owner-cases case is a turn on (rebuild.ts's REPOSITORY) and its default
 # branch, which the owner's claim and launch record (owner_cases_session).
@@ -72,9 +71,10 @@ owner_cases_inputs() {
 # which sets the arm's facts, owner_cases_arm), records the sha256 of the guidance file of an arm
 # given it in the run's built-from as `plan-guidance <sha256>`, copies the case's staged bundle into
 # a file of its own outside the run's directory, and hands it to owner-cases-run.ts, which rebuilds
-# the case into $R/case, starts the owner's session in it (`rig.sh owner-cases-session`), and
-# writes case.json and captured-reads.json once that session ends. A failure prints its own reason,
-# which this leaves the last line that names one (owner-cases-run.ts's header).
+# the case into $R/case, its Dispatch parser kept in $work/parsers for every run of the case's
+# commit, starts the owner's session in it (`rig.sh owner-cases-session`), and writes case.json
+# and captured-reads.json once that session ends. A failure prints its own reason, which this
+# leaves the last line that names one (owner-cases-run.ts's header).
 run_owner_cases() {
   local name=$1 run_case=$2 kase arm family entry guidance bundle status=0
   require_label_texts "$co" "$3"
@@ -87,7 +87,7 @@ run_owner_cases() {
   fi
   bundle=$(mktemp "$work/.bundle.XXXXXX")
   cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
-  bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
+  SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
     bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
   rm -f -- "$bundle"
   [ "$status" = 0 ] || exit 1
@@ -126,9 +126,9 @@ cmd_owner_cases_session() {
 # other commits), made in the case checkout's git environment (case-patch.ts gitEnvironment: no
 # system or global configuration, no prompt), running no hook and signing nothing.
 owner_cases_texts() {
-  local texts=() text present=()
-  mapfile -t texts < <(bun "$here/owner-cases.ts" texts) && [ ${#texts[@]} -gt 0 ] ||
-    fail "owner-cases.ts texts failed"
+  local listed texts=() text present=()
+  listed=$(bun "$here/owner-cases.ts" texts) && [ -n "$listed" ] || fail "owner-cases.ts texts failed"
+  mapfile -t texts <<<"$listed"
   for text in "${texts[@]}"; do
     rm -rf -- "${1:?}/$text"
     [ -e "$co/$text" ] || continue
@@ -140,7 +140,7 @@ owner_cases_texts() {
     owner_cases_git "$1" rm -r -q --cached --ignore-unmatch -- "${texts[@]}" &&
       { [ ${#present[@]} = 0 ] || owner_cases_git "$1" add -f -- "${present[@]}"; } &&
       { owner_cases_git "$1" diff --cached --quiet ||
-        owner_cases_git "$1" commit -q --no-verify --no-gpg-sign -m "The owner's texts"; }
+        owner_cases_git "$1" commit -q -m "The owner's texts"; }
   } || fail "could not commit the label's owner texts onto the case's checkout $1"
 }
 
@@ -218,16 +218,14 @@ owner_cases_session() {
 }
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:
-# its launches (its runs that hold a row), how many of them ended on a gateway 429
+# its launches (its runs that hold a row, run_rows), how many of them ended on a gateway 429
 # (gateway_429_count), its scored runs (scored_count) and rig errors, and COUNT, the scored runs it
 # takes; UNKNOWN when it holds fewer, else that its runs are counted in its arm's cells.
 owner_cases_cell() {
-  local dir launches=0 counted limited arm verdict
+  local rows=() launches counted limited arm verdict
   IFS=- read -r _ arm _ <<<"$2"
-  for dir in "$maps/runs/owner-cases-$2-$1-"*; do
-    [[ ${dir##*/} =~ ^owner-cases-$2-$1-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
-    launches=$((launches + 1))
-  done
+  mapfile -t rows < <(run_rows owner-cases "$1" "$2")
+  launches=${#rows[@]}
   counted=$(scored_count owner-cases "$1" "$2")
   limited=$(gateway_429_count owner-cases "$1" "$2")
   verdict="verdict counted, in arm $arm's cells (score.ts arms)"

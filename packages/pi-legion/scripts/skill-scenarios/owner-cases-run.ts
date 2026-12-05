@@ -15,9 +15,12 @@
 //     capturedReads), which the run's agent so never sees.
 //     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
 //     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
-//     pod's own copy. SKILL_SCENARIOS_DISPATCH_BLOCKS, when set, is the replay's Dispatch parser
-//     (dispatch-blocks.ts) already built, in place of the one runStagedCase builds in the case's
-//     checkout: a test's, built from this repository's commit, whose checkout holds no envoy module.
+//     pod's own copy. SKILL_SCENARIOS_PARSERS, when set, is where the replay's Dispatch parser
+//     (dispatch-blocks.ts) is kept, one per commit, for every run of its commit (rebuild.ts
+//     keptParsers): rig.sh's work directory's `parsers` (owner-cases.sh run_owner_cases).
+//     SKILL_SCENARIOS_DISPATCH_BLOCKS, when set, is that parser already built, in place of the one
+//     runStagedCase builds in the case's checkout: a test's, built from this repository's commit,
+//     whose checkout holds no envoy module.
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error the run's transcript ended a turn on, when that error is a 429, and
 //     nothing otherwise (gateway429).
@@ -163,7 +166,7 @@ async function runCase(
   await unlink(bundleFile);
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
-    { checkoutFrom, runStagedCase, StagedCase },
+    { checkoutFrom, keptParsers, runStagedCase, StagedCase },
     { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
     { openDispatchBlocks },
@@ -186,6 +189,7 @@ async function runCase(
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
   const built = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
+  const parsers = process.env.SKILL_SCENARIOS_PARSERS;
   const parser = await runStagedCase(
     text,
     path.join(runDir, "case"),
@@ -194,7 +198,11 @@ async function runCase(
     origin === undefined || origin === ""
       ? undefined
       : checkoutFrom({ origin, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } }),
-    built === undefined || built === "" ? undefined : () => openDispatchBlocks(built)
+    built !== undefined && built !== ""
+      ? () => openDispatchBlocks(built)
+      : parsers !== undefined && parsers !== ""
+        ? keptParsers(parsers)
+        : undefined
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(

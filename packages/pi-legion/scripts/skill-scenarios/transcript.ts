@@ -180,3 +180,19 @@ export function withoutBodies(source: string): {
   }
   return { code: code + joined.slice(last), bodies };
 }
+
+/** Every string in a value, depth first. */
+export function stringsOf(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsOf);
+  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsOf);
+  return [];
+}
+
+/** The shell text a call ran, as score.ts and owner-cases-score.ts read the commands of a `bash`
+ * call or an eval cell: a `bash` call's command, an eval cell's every string, one per line. */
+export function shellSource(call: { readonly tool: string; readonly args: unknown }): string {
+  if (call.tool !== "bash") return stringsOf(call.args).join("\n");
+  const args = typeof call.args === "object" && call.args !== null ? call.args : {};
+  return stringsOf((args as Record<string, unknown>).command).join("\n");
+}

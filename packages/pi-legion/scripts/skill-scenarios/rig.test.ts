@@ -76,12 +76,11 @@ const withoutDocker = skipWithout("docker");
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
 // profile reaches Anthropic by, picked by LEGION_E2E_MODEL_ROUTE.
 const root = path.resolve(import.meta.dir, "../../../..");
-const rigFunctions = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
-const ownerCasesFunctions = scriptFunctions(path.join(import.meta.dir, "owner-cases.sh"));
-/** The definition of the function `name`: owner-cases.sh's, which rig.sh sources, where its name
- * holds `owner_cases`, else rig.sh's. */
-const fn = (name: string) =>
-  (name.includes("owner_cases") ? ownerCasesFunctions : rigFunctions)(name);
+/** The definition of the function `name`: rig.sh's, or owner-cases.sh's, which rig.sh sources. */
+const fn = scriptFunctions(
+  path.join(import.meta.dir, "rig.sh"),
+  path.join(import.meta.dir, "owner-cases.sh")
+);
 /**
  * The directory this file's work directory goes in: memoryRoot, so /dev/shm where the machine has
  * a tmpfs there, unless its real path holds a character other than letters, digits and `/._-`, or
@@ -2520,6 +2519,8 @@ describe("cmd_batch", () => {
       [
         fn("fail"),
         fn("run_name"),
+        fn("scored_scenarios"),
+        fn("is_scored_scenario"),
         fn("cmd_batch"),
         "load_label() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
@@ -2553,6 +2554,8 @@ describe("cmd_batch", () => {
       fn("fail"),
       fn("map_run"),
       fn("run_name"),
+      fn("scored_scenarios"),
+      fn("is_scored_scenario"),
       fn("cmd_run"),
       'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
       "on_exit() { :; }",
@@ -2599,6 +2602,8 @@ describe("cmd_batch", () => {
         fn("fail"),
         fn("map_run"),
         fn("run_name"),
+        fn("scored_scenarios"),
+        fn("is_scored_scenario"),
         fn("cmd_run"),
         'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
         "on_exit() { :; }",
@@ -2629,6 +2634,8 @@ describe("cmd_batch", () => {
       [
         fn("fail"),
         fn("run_name"),
+        fn("scored_scenarios"),
+        fn("is_scored_scenario"),
         fn("cmd_batch"),
         "load_label() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
@@ -4265,7 +4272,7 @@ describe("batch_scored", () => {
     ].join("\n");
     const cell = (work: string, count: number, scoredFrom?: number, launches?: string) =>
       bash(
-        `${defs("fail", "next_run", "scored_count", "scored_scenario", "batch_scored_cell")}\n${attempt}\nwork=$1 maps=$1/maps here=$3\nbatch_scored_cell owner-walk head root-B-claude "$2"`,
+        `${defs("fail", "next_run", "run_rows", "scored_count", "scored_scenario", "batch_scored_cell")}\n${attempt}\nwork=$1 maps=$1/maps here=$3\nbatch_scored_cell owner-walk head root-B-claude "$2"`,
         [work, String(count), scenarios],
         {
           ...(scoredFrom === undefined ? {} : { SCORED_FROM: String(scoredFrom) }),
@@ -4497,7 +4504,7 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     withheld: [],
     noRoute: [],
     refusedWrites: [],
-    schemaRefusals: [],
+    dispatchRefusals: [],
     parser: "a".repeat(40),
     ownerTextReads: [],
     brokenPointers: [],
@@ -4706,7 +4713,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "map_run", "scored_count", "run_scenario", "scored_scenario", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "next_run", "map_run", "run_rows", "scored_count", "run_scenario", "scored_scenario", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -6298,6 +6305,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
             "cmd_batch_scored",
             "batch_scored_cell",
             "scored_scenario",
+            "run_rows",
             "scored_count"
           ),
           "work=$1 maps=$1/maps here=$2",
@@ -6326,7 +6334,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       expect(evidence.stdout).toContain(`### ${name}`);
 
       const score = bash(
-        `${defs("note", "fail", "cmd_rows", "scored_scenario", "cmd_score")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
+        `${defs("note", "fail", "cmd_rows", "scored_scenarios", "is_scored_scenario", "scored_scenario", "cmd_score")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
         [work, scenarios, scenario]
       );
       expect(score.code).toBe(0);
@@ -6460,7 +6468,14 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
     const batch = (...commands: string[]) =>
       bash(
         [
-          defs("fail", "next_run", "scored_count", "scored_scenario", "batch_scored_cell"),
+          defs(
+            "fail",
+            "next_run",
+            "run_rows",
+            "scored_count",
+            "scored_scenario",
+            "batch_scored_cell"
+          ),
           "here=$1 maps=$2/maps staged=$3/maps/runs",
           `scored_attempt() {
   local name=$1-$3-$2-$4
@@ -7754,7 +7769,7 @@ describe("the reach lines", () => {
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in;
     // the scored scenarios' table (scored-scenarios.ts) is read as it is.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "scored_scenario", "cmd_score")}\nscore_scored_run() { :; }\nbun() { case $1 in */scored-scenarios.ts) command bun "$@" ;; esac; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "cmd_rows", "scored_scenarios", "is_scored_scenario", "scored_scenario", "cmd_score")}\nscore_scored_run() { :; }\nbun() { case $1 in */scored-scenarios.ts) command bun "$@" ;; esac; }\nwork=$1 maps=$1/maps here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);

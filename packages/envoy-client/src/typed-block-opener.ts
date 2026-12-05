@@ -8,11 +8,11 @@
 // (readAskBlocks), so an ask block opens only where the server opens one, and it reads a line
 // here to name the block by the id the server reads. The stored-spelling check
 // (dispatch-commands/stored-spelling.ts) reads a line here to find each attribute as written. The
-// skill-scenario rig's stand-in for Dispatch (packages/pi-legion/scripts/skill-scenarios,
-// markdown-blocks.ts, whose block reads the replay's writes and block-pointers.ts's pointer check
-// take) reads each typed block's line here, and the pointer check the value of each of its pointer
-// attributes with unescapedValue. So they read a line alike, and alike with the server: each rule
-// here is the server's, and a line the server refuses opens nothing.
+// skill-scenario rig's pointer check (packages/pi-legion/scripts/skill-scenarios/block-pointers.ts)
+// reads each typed block's line here, and the value of each of its pointer attributes with
+// unescapedValue, for the one text it reads without Dispatch's own parser: a captured text that
+// parser refuses. So they read a line alike, and alike with the server: each rule here is the
+// server's, and a line the server refuses opens nothing.
 
 import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
 

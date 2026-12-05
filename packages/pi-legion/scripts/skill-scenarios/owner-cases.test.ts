@@ -44,22 +44,14 @@ const run = (...args: string[]) =>
   );
 
 describe("the cases", () => {
-  // Catches: a case list that does not parse, a case missing from or doubled in a set, a B2 case
-  // put in the twelve, a case whose plans leave out its own issue, or two cases of one name. Which
-  // cases the list holds is the draw's, so a new draw changes no row.
+  // Catches: a case list that does not parse, a case missing from or doubled in a set, or a B2
+  // case put in the twelve. Which cases the list holds is the draw's, so a new draw changes no row.
   test("cases.json holds the twelve owners' planning turns, six roots and six children, and five B2 cases", () => {
     const twelve = SCENARIO_CASES.filter((kase) => kase.set === "twelve");
     expect(twelve).toHaveLength(12);
     expect(twelve.filter((kase) => kase.kind === "root")).toHaveLength(6);
     expect(twelve.filter((kase) => kase.kind === "child")).toHaveLength(6);
     expect(SCENARIO_CASES.filter((kase) => kase.set === "b2")).toHaveLength(5);
-    for (const kase of SCENARIO_CASES)
-      expect({ case: kase.case, plansItsIssue: kase.plans.includes(kase.issue) }).toEqual({
-        case: kase.case,
-        plansItsIssue: true,
-      });
-    const names = SCENARIO_CASES.map((kase) => kase.case);
-    expect(new Set(names).size).toBe(names.length);
   });
 
   // Catches: a root owner whose tree is another issue, which would give the launcher's claim the

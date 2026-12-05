@@ -18,13 +18,12 @@ interface ScoredFacts {
   /** The tool beside this module whose `cases` command prints each case with the scored runs it
    * takes, `<case> <count>` a line. */
   readonly casesTool: string;
-  /** The rig.sh function (owner-cases.sh's, for a name that holds `owner_cases`) that prints the
-   * case caseVariable names, and fails, naming its cases, when it names none of them or when a run
-   * of it lacks what it takes from outside the rig (`rig.sh run`, `rig.sh batch-scored`). */
+  /** The rig.sh function (owner-cases.sh's among them, which rig.sh sources) that prints the case
+   * caseVariable names, and fails, naming its cases, when it names none of them or when a run of
+   * it lacks what it takes from outside the rig (`rig.sh run`, `rig.sh batch-scored`). */
   readonly caseReader: string;
-  /** The rig.sh function (owner-cases.sh's, for a name that holds `owner_cases`) that runs one run
-   * of it in the run's directory, given the run's name, the case caseReader printed and its label
-   * (`rig.sh run`). */
+  /** The rig.sh function (owner-cases.sh's among them) that runs one run of it in the run's
+   * directory, given the run's name, the case caseReader printed and its label (`rig.sh run`). */
   readonly run: string;
   /** The rig.sh function that prints the line of one case's cell (`rig.sh cell`). */
   readonly cell: string;

@@ -9,13 +9,13 @@
  * builds a phase worker's whole pane environment over it, and `composeRolePrompt` the prompt a
  * launch of any role starts with.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { withGoOverlay } from "./go-overlay";
 import { RIG_WORLD } from "./rig-world";
 
 /** This checkout's daemon module, the one the rig reads unless a run names another checkout's. */
@@ -26,11 +26,8 @@ const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 /** Runs daemon-pane.go in `module` with `args`, `input` on its stdin (the caller's own stdin when
  * there is none), and returns its stdout. */
 export function runDaemonPane(module: string, args: readonly string[], input?: string): string {
-  const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-"));
-  try {
-    const overlay = path.join(scratch, "overlay.json");
-    const main = path.join(module, "cmd", "daemon-pane", "main.go");
-    writeFileSync(overlay, JSON.stringify({ Replace: { [main]: PROGRAM } }));
+  const main = path.join(module, "cmd", "daemon-pane", "main.go");
+  return withGoOverlay({ [main]: PROGRAM }, (overlay) => {
     const result = Bun.spawnSync(["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
       cwd: module,
       stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
@@ -43,9 +40,7 @@ export function runDaemonPane(module: string, args: readonly string[], input?: s
       );
     }
     return result.stdout.toString();
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  });
 }
 
 /** The prompt a launch of `role` starts with, as the daemon in `module` composes it (daemon-pane.go

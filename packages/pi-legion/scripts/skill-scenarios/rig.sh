@@ -3316,12 +3316,36 @@ scored_scenario() {
   esac
 }
 
+# scored_scenarios prints the scored scenarios, one a line (scored-scenarios.ts SCORED), and fails
+# when scored-scenarios.ts cannot list them.
+scored_scenarios() {
+  bun "$here/scored-scenarios.ts" || fail "scored-scenarios.ts could not list the scored scenarios"
+}
+
+# is_scored_scenario SCENARIO is true when SCENARIO is a scored scenario (scored_scenarios).
+is_scored_scenario() {
+  local scored
+  scored=$(scored_scenarios) || exit 1
+  grep -qxF -- "$1" <<<"$scored"
+}
+
 # run_scenario NAME prints the scored scenario of the run NAME (`run-names.ts scenario <name>`),
 # and fails, naming what a scored run's name is, for a name of none.
 run_scenario() {
   local scenario
   scenario=$(bun "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
   printf '%s\n' "$scenario"
+}
+
+# run_rows SCENARIO LABEL CASE prints the directory of each run of SCENARIO's CASE under LABEL
+# that holds a row (row.json), by the map's name of the run, <SCENARIO>-<CASE>-<LABEL>-<n>, one a
+# line.
+run_rows() {
+  local dir
+  for dir in "$maps/runs/$1-$3-$2-"*; do
+    [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
+    printf '%s\n' "$dir"
+  done
 }
 
 # scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota,
@@ -3335,25 +3359,21 @@ scored_count() {
   fi
   # A count of scored outcomes. Owner-walk's control cell applies its own bound rule.
   local dir n=0
-  for dir in "$maps/runs/$1-$3-$2-"*; do
-    [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
+  while IFS= read -r dir; do
     [ "$(jq -r .outcome "$dir/row.json")" = scored ] || continue
     n=$((n + 1))
-  done
+  done < <(run_rows "$1" "$2" "$3")
   printf '%s\n' "$n"
 }
 
 # gateway_429_count SCENARIO LABEL CASE prints how many runs of SCENARIO's CASE under LABEL that
-# hold a row (its launches) ended a turn on a gateway 429: the model error their transcript's first
-# failed turn ended on, Oh My Pi's own record of a request its retries could not get past, is a 429
-# (owner-cases-run.ts gateway-429 --count, which reads it as transcript.ts's modelFailure does),
-# read in one process for all of them.
+# hold a row (its launches, run_rows) ended a turn on a gateway 429: the model error their
+# transcript's first failed turn ended on, Oh My Pi's own record of a request its retries could not
+# get past, is a 429 (owner-cases-run.ts gateway-429 --count, which reads it as transcript.ts's
+# modelFailure does), read in one process for all of them.
 gateway_429_count() {
-  local dir dirs=()
-  for dir in "$maps/runs/$1-$3-$2-"*; do
-    [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
-    dirs+=("$dir")
-  done
+  local dirs=()
+  mapfile -t dirs < <(run_rows "$1" "$2" "$3")
   bun "$here/owner-cases-run.ts" gateway-429 --count "${dirs[@]}"
 }
 
@@ -3428,15 +3448,13 @@ scored_index=0
 # (scored_scenario's gateway_429, owner-cases) also names how many of its launches ended on one
 # (gateway_429_count).
 batch_scored_cell() {
-  local scenario=$1 label=$2 case=$3 count=$4 launches=0 dir scored most=$((3 * $4)) cap="three times its count" limited=''
+  local scenario=$1 label=$2 case=$3 count=$4 launches rows=() scored most=$((3 * $4)) cap="three times its count" limited=''
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
     most=$SKILL_SCENARIOS_LAUNCHES
     cap="SKILL_SCENARIOS_LAUNCHES"
   fi
-  for dir in "$maps/runs/$scenario-$case-$label-"*; do
-    [[ ${dir##*/} =~ ^$scenario-$case-$label-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
-    launches=$((launches + 1))
-  done
+  mapfile -t rows < <(run_rows "$scenario" "$label" "$case")
+  launches=${#rows[@]}
   while :; do
     scored=$(scored_count "$scenario" "$label" "$case") && [[ $scored =~ ^[0-9]+$ ]] ||
       fail "could not count scored runs for $scenario $label $case"
@@ -4115,12 +4133,12 @@ cmd_evidence() {
 # (`score.ts arms`).
 cmd_score() {
   local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429
-  scored=$(bun "$here/scored-scenarios.ts") || return
-  if [ -n "$scenario" ] && grep -qxF -- "$scenario" <<<"$scored"; then
+  if [ -n "$scenario" ] && is_scored_scenario "$scenario"; then
     scenarios=("$scenario")
   else
     bun "$here/score.ts" runs "$maps/runs" "$@" || return
     [ -z "$scenario" ] || return 0
+    scored=$(scored_scenarios) || exit 1
     mapfile -t scenarios <<<"$scored"
   fi
   for scored in "${scenarios[@]}"; do
@@ -4169,24 +4187,30 @@ run_name() {
 
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|owner-cases|controller-p0> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' scored case_var case_reader run_command='' cell_command quota arms gateway_429
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
   [ -f "$services_env" ] || fail "a run needs its batch's services: run \`rig.sh batch $scenario 1 $2\` (\`rig.sh batch-scored $scenario 1 $2\` for a scored scenario)"
   # An askgate run's name carries its case, so the batches of the cases, each numbered from 1,
   # never remove each other's runs, and a scored run's name carries its case too (score.ts runs
-  # --run reads it), the one its scenario's case reader prints (scored_scenario).
-  scored=$(bun "$here/scored-scenarios.ts") || fail "scored-scenarios.ts could not list the scored scenarios"
-  if [ "$scenario" = askgate ]; then
+  # --run reads it), the one its scenario's case reader prints (scored_scenario). The scenarios of
+  # this file are matched first, so their runs list no scored scenario.
+  case $scenario in
+  askgate)
     case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) run_case=$SKILL_SCENARIOS_ASKGATE_CASE ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
-  elif grep -qxF -- "$scenario" <<<"$scored"; then
-    scored_scenario "$scenario"
-    run_case=$("$case_reader") || exit 1
-  fi
+    ;;
+  ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
+  *)
+    if is_scored_scenario "$scenario"; then
+      scored_scenario "$scenario"
+      run_case=$("$case_reader") || exit 1
+    fi
+    ;;
+  esac
   name=$(run_name "$scenario" "$run_case" "$label" "$n") || exit 1
   # The run's directory has a random name and the map's link names the run (the header's map), so
   # no path its agent sees names its scenario, case or label. A run of the name replaces the earlier
@@ -4245,9 +4269,9 @@ cmd_batch() {
   case $batch_scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
   *)
-    scored=$(bun "$here/scored-scenarios.ts") || fail "scored-scenarios.ts could not list the scored scenarios"
-    ! grep -qxF -- "$batch_scenario" <<<"$scored" ||
+    ! is_scored_scenario "$batch_scenario" ||
       fail "$batch_scenario is a scored scenario: it runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
+    scored=$(scored_scenarios) || exit 1
     fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored//$'\n'/, }) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
     ;;
   esac

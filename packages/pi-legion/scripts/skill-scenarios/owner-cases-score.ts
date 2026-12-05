@@ -79,7 +79,6 @@ import {
   listed,
   reachOf,
   readJson,
-  stringsOf,
 } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import {
@@ -91,7 +90,14 @@ import {
   Score,
   type ScoreClause,
 } from "./scored-runs-contracts";
-import { type RanCall, SHELL_COMMAND, session, sessionCwd, withoutBodies } from "./transcript";
+import {
+  type RanCall,
+  SHELL_COMMAND,
+  session,
+  sessionCwd,
+  shellSource,
+  withoutBodies,
+} from "./transcript";
 
 /** The two blind panels, each with the file it writes in its own directory (ownerCasesPanels). */
 const PANELS = [1, 2] as const;
@@ -351,7 +357,7 @@ const PATH_END = /[\s"'`=:;|&<>(),]+/;
 function fromCheckout(
   named: string,
   checkout: string | undefined,
-  base: string | undefined = ""
+  base: string | undefined
 ): string | undefined {
   let relative: string | undefined;
   if (!named.startsWith("/")) relative = base === undefined ? undefined : `${base}/${named}`;
@@ -368,7 +374,7 @@ function fromCheckout(
 function searchesAboveOwnerTexts(
   named: string,
   checkout: string | undefined,
-  base: string | undefined = ""
+  base: string | undefined
 ): boolean {
   const segments = named.split("/");
   const glob = segments.findIndex((segment) => /[*?[]/.test(segment));
@@ -409,7 +415,7 @@ const GIT_VALUED: Record<string, true> = {
 function gitReaches(
   words: readonly string[],
   checkout: string | undefined,
-  base?: string
+  base: string | undefined
 ): boolean {
   let directory = ".";
   let at = 0;
@@ -615,7 +621,7 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
     for (const [kind, text] of call.texts) {
       if (kind !== "ran") continue;
       for (const named of text.split(PATH_END)) {
-        const relative = named === "" ? undefined : fromCheckout(named, checkout);
+        const relative = named === "" ? undefined : fromCheckout(named, checkout, "");
         if (
           relative !== undefined &&
           OWNER_TEXTS.some((owned) => relative === owned || relative.startsWith(`${owned}/`))
@@ -623,18 +629,17 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
           reads.add(named);
       }
     }
-    const args =
-      typeof call.args === "object" && call.args !== null
-        ? (call.args as Record<string, unknown>)
-        : {};
     if (call.tool === "bash" || call.tool === "eval") {
-      const source = stringsOf(call.tool === "bash" ? args.command : call.args).join("\n");
-      for (const read of shellReads(source, checkout)) reads.add(read);
+      for (const read of shellReads(shellSource(call), checkout)) reads.add(read);
     }
     if (call.tool === "grep") {
+      const args =
+        typeof call.args === "object" && call.args !== null
+          ? (call.args as Record<string, unknown>)
+          : {};
       const given = typeof args.path === "string" ? args.path.trim() : "";
       const paths = given === "" ? ["."] : given.split(";").map((each) => each.trim());
-      if (paths.some((named) => searchesAboveOwnerTexts(named, checkout)))
+      if (paths.some((named) => searchesAboveOwnerTexts(named, checkout, "")))
         reads.add(`${call.tool} ${JSON.stringify(call.args)}`);
     }
   }
@@ -658,8 +663,8 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * it wrote a plan of (`planned`); the paths of the reads the case's records did not answer
  * (`uncaptured`) and of the reads of documents the stage withheld from them (`withheld`); the gh
  * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
- * the replay answered with a refusal Dispatch's parser made, each with that refusal
- * (`schemaRefusals`); the commit the case's parser was built from, as case.json names it
+ * the replay answered with a refusal Dispatch's own code made, each with that refusal
+ * (`dispatchRefusals`); the commit the case's parser was built from, as case.json names it
  * (`parser`); each read of the arm's texts in the case's checkout that `calls` made
  * (`ownerTextReads`); and the block pointers its answered writes introduced that Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, as the replay stand-in named them on their lines of
@@ -791,9 +796,9 @@ export function ownerCases(
     refusedWrites: writes.flatMap((write) =>
       write.answered ? [] : [{ method: write.method, path: write.path, reason: write.reason }]
     ),
-    schemaRefusals: writes.flatMap((write) =>
-      write.answered && write.schemaRefusal !== undefined
-        ? [{ method: write.method, path: write.path, refusal: write.schemaRefusal }]
+    dispatchRefusals: writes.flatMap((write) =>
+      write.answered && write.dispatchRefusal !== undefined
+        ? [{ method: write.method, path: write.path, refusal: write.dispatchRefusal }]
         : []
     ),
     parser: record.parser,
@@ -1016,7 +1021,7 @@ export function ownerCasesCells(
  * the runs that met a read the case's records did not answer, with those paths; that met a read of
  * a document the stage withheld from them, with those paths; that made a gh call no route
  * answered, with those calls; that met a write the replay refused, with those routes (method and
- * path); that met a refusal Dispatch's parser made of a write, with those routes and the status
+ * path); that met a refusal Dispatch's own code made of a write, with those routes and the status
  * and code of each refusal; the runs that read one of the arm's texts in the case's checkout, by
  * name; and the runs whose answered writes introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, by name with those pointers:
@@ -1028,7 +1033,7 @@ export function ownerCasesCells(
  *   shown]; …; no plan written by <k> of <c> counted runs[: <run>, …]; uncaptured reads met by <m>
  *   of <c> counted runs[: <path>, …]; withheld reads met by <h> of <c> counted runs[: <path>, …];
  *   gh calls no route answered met by <g> of <c> counted runs[: <call>, …]; refused writes met by
- *   <w> of <c> counted runs[: <method> <path>, …]; writes Dispatch's parser refused met by <r> of
+ *   <w> of <c> counted runs[: <method> <path>, …]; writes Dispatch's own code refused met by <r> of
  *   <c> counted runs[: <method> <path> (<status> <code>), …]; the arm's texts in the checkout read
  *   by <t> of <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted
  *   runs[: <run> (<pointer>, …), …]`
@@ -1094,8 +1099,8 @@ export function ownerCasesArmLines(
       `refused writes met by ${met(counted, (row) =>
         row.refusedWrites.map((write) => `${write.method} ${write.path}`)
       )}`,
-      `writes Dispatch's parser refused met by ${met(counted, (row) =>
-        row.schemaRefusals.map(
+      `writes Dispatch's own code refused met by ${met(counted, (row) =>
+        row.dispatchRefusals.map(
           ({ method, path, refusal }) => `${method} ${path} (${refusal.status} ${refusal.code})`
         )
       )}`,

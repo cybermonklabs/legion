@@ -12,12 +12,19 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import repositoryFile from "../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
+import {
+  DispatchParser,
+  type ListedBlock,
+  type ParsedText,
+  ParserFailed,
+  type ParserRefusal,
+} from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { type CapturedRead, ReplayWriteLine } from "./owner-cases-contracts";
 import { planTaskBlocks } from "./owner-walk";
 import { type AnsweredWorld, ReplayWrites } from "./replay-writes";
-import type { SchemaRefusal } from "./scored-runs-contracts";
+import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 
@@ -104,22 +111,25 @@ const Edited = z.looseObject({
 });
 
 /** What a write's answer was: its status and JSON body, whether the stand-in answered it as
- *  Dispatch does, the Idempotency-Key it named back, the one the write sent, the block pointers
- *  it named that Dispatch would refuse, and the refusal Dispatch's parser made that it named. */
+ *  Dispatch does and why not where not, the Idempotency-Key it named back, the one the write sent,
+ *  the block pointers it named that Dispatch would refuse, and the refusal Dispatch's own code made
+ *  that it named. */
 type Sent = {
   status: number;
   body: unknown;
   answered: boolean;
+  reason: string | undefined;
   key: string | null;
   sentKey: string;
   brokenPointers: readonly string[] | undefined;
-  schemaRefusal: SchemaRefusal | undefined;
+  dispatchRefusal: DispatchCodeRefusal | undefined;
 };
 
 /** The writes sent so far, which give each its own Idempotency-Key. */
 let sentWrites = 0;
 
-/** `writes` sent one write of `method` to `path`: `body` as JSON, or a form as multipart. */
+/** `writes` sent one write of `method` to `path`: `body` as JSON, bytes as they stand, or a form
+ *  as multipart. */
 async function send(
   writes: ReplayWrites,
   method: string,
@@ -134,9 +144,11 @@ async function send(
     "content-type": encoded?.headers.get("content-type") ?? "application/json",
   });
   const bytes =
-    encoded === undefined
-      ? encoder.encode(JSON.stringify(body))
-      : new Uint8Array(await encoded.arrayBuffer());
+    body instanceof Uint8Array
+      ? body
+      : encoded === undefined
+        ? encoder.encode(JSON.stringify(body))
+        : new Uint8Array(await encoded.arrayBuffer());
   const outcome = await writes.write({
     method,
     url: new URL(path, "http://127.0.0.1"),
@@ -147,10 +159,11 @@ async function send(
     status: outcome.response.status,
     body: await outcome.response.json(),
     answered: outcome.answered,
+    reason: outcome.reason,
     key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
     sentKey,
     brokenPointers: outcome.brokenPointers,
-    schemaRefusal: outcome.schemaRefusal,
+    dispatchRefusal: outcome.dispatchRefusal,
   };
 }
 
@@ -194,14 +207,16 @@ function listedBlocks(writes: ReplayWrites, id: string): [string, string, string
   ]);
 }
 
+const uploadRoute = "/api/v1/issues/DEMO-21/artifacts";
+
+/** `content` uploaded through `writes` as DEMO-21's `name`, whatever the stand-in answers. */
+const upload = (writes: ReplayWrites, content: string, name = "plan.md") =>
+  send(writes, "POST", uploadRoute, { name, content, actor });
+
 /** `content` uploaded through `writes` as DEMO-21's `name`, which the stand-in answers 201, and
  *  the answer. */
 async function uploaded(writes: ReplayWrites, content: string, name = "plan.md") {
-  const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
-    name,
-    content,
-    actor,
-  });
+  const sent = await upload(writes, content, name);
   expect(sent.status).toBe(201);
   return { ...sent, id: Uploaded.parse(sent.body).artifact.id };
 }
@@ -556,6 +571,64 @@ test("the pointer check reads a typed block that follows a text line with no bla
   expect([sent.status, sent.brokenPointers]).toEqual([201, [missing]]);
 });
 
+/** The tests' parser, but for its read of a text it is given alone, the pointer check's read of a
+ *  captured document the run does not hold, which fails as a call of the program fails. */
+class FailingCapturedReads extends DispatchParser {
+  override withSchema(): DispatchParser {
+    return this;
+  }
+
+  override blocks(
+    markdown: string,
+    held: { readonly ids?: readonly string[]; readonly listed?: readonly ListedBlock[] } = {}
+  ): ParsedText | ParserRefusal {
+    if (held.ids === undefined && held.listed === undefined)
+      throw new ParserFailed("dispatch-blocks blocks exited 1: the planted failure");
+    return super.blocks(markdown, held);
+  }
+}
+
+// Catches: a write whose pointer check the parser failed held as written while it is answered as
+// not stored: the check run once the write's version is stored, so a call of the parser that fails
+// in it (a rig error, which `write` answers 403 REBUILD_WRITE_RECORDED) leaves an upload's
+// document, a filing's issue and the key it took, or an edit's version in the run's memory, which
+// later reads serve.
+test("a write whose pointer check the parser fails is answered not stored, and holds nothing", async () => {
+  const writes = new ReplayWrites(
+    pointerCapture,
+    { at, filed: ["DEMO-30"] },
+    new FailingCapturedReads(parser.binary, parser.commit)
+  );
+  const pointing = planServing(present);
+  const notStored = [403, false, "dispatch-blocks blocks exited 1: the planted failure"];
+  const uploading = await upload(writes, pointing);
+  expect([uploading.status, uploading.answered, uploading.reason]).toEqual(notStored);
+  expect(holds(writes, "plan-md")).toBe(false);
+
+  const child = { project: "DEMO", title: "A child", parent: "DEMO-21", actor };
+  const filing = await send(writes, "POST", "/api/v1/issues", { ...child, spec: pointing });
+  expect([filing.status, filing.answered, filing.reason]).toEqual(notStored);
+  expect(writes.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
+  const filed = await send(writes, "POST", "/api/v1/issues", child);
+  expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
+
+  const plan = await uploaded(writes, planServing(""));
+  const textPath = `/api/v1/artifacts/${plan.id}/text`;
+  const before = served(writes, textPath).body;
+  const editing = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
+    ops: [
+      {
+        op: "insert",
+        after: "end",
+        markdown: `:::check{#c9 serves="${present}"}\nThe check.\n:::`,
+      },
+    ],
+    actor,
+  });
+  expect([editing.status, editing.answered, editing.reason]).toEqual(notStored);
+  expect(served(writes, textPath).body).toEqual(before);
+});
+
 // Catches: a text read into other blocks than Dispatch reads it: a heading and the text line after
 // it read as one block, a typed block on the line after a paragraph line taken for that
 // paragraph's text, a list whose items stand apart (a loose list) split into a block for each item,
@@ -650,6 +723,265 @@ test("an edit is applied and answered as Dispatch applies and answers it", async
   });
 });
 
+const specEdits = "/api/v1/artifacts/art-21/edits";
+const staleToken = `sha256:${"b".repeat(64)}`;
+/** An edit of DEMO-21's spec that Dispatch applies, which changes it. */
+const reword = { op: "replace", find: "first rule", with: "only rule" };
+
+// Catches: an edit's body read after its document, or refused in the stand-in's own words, so an
+// edit of a document the capture lacks whose body is no JSON reads as unanswered. Dispatch's
+// answer: api/artifacts.go editArtifact reads the body (decodeJSONBody) before it loads the
+// artifact, and api/server.go readJSONBodyAllowingNUL refuses a body that does not decode 400
+// INVALID_JSON, "invalid JSON body: " and the decoder's words.
+test("an edit whose body is no JSON is refused in Dispatch's words before its document is read", async () => {
+  const sent = await send(
+    replay(capture, { at }),
+    "POST",
+    "/api/v1/artifacts/art-uncaptured/edits",
+    encoder.encode('{"ops": [')
+  );
+  expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(
+    refusedWith(400, "INVALID_JSON", "invalid JSON body: unexpected EOF")
+  );
+});
+
+// Catches: an operation that is no object dropped from the batch, so `ops: [1]` reads as an edit
+// of no operation. Dispatch's answer: decodeJSONBody decodes `ops` into model.EditOp values
+// (api/artifacts.go editArtifactInput) and refuses a number there 400 INVALID_JSON.
+test("an edit's operation that is no object is refused as Dispatch refuses it, never dropped", async () => {
+  const sent = await send(replay(capture, { at }), "POST", specEdits, { ops: [1], actor });
+  expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(
+    refusedWith(
+      400,
+      "INVALID_JSON",
+      "invalid JSON body: json: cannot unmarshal number into editArtifactInput.ops.0 of type model.EditOp"
+    )
+  );
+});
+
+// Catches: a write's body that is no JSON object, or holds a member of another type than its route
+// reads, refused in the stand-in's own words, or taken. Dispatch's answer: each route reads its
+// body into its own input type, POST /api/v1/issues and the comment route with decodeJSON, which
+// api/server.go readJSONBodyAllowingNUL refuses 400 INVALID_JSON "invalid JSON body: " and the
+// decoder's words, and an upload's JSON with api/artifacts.go jsonArtifactUpload, which refuses it
+// 400 INVALID_JSON "invalid JSON body".
+test("a write's body its route cannot read is refused in that route's words, as Dispatch refuses it", async () => {
+  const writes = replay(capture, { at, filed: ["DEMO-30"] });
+  const refusals = [];
+  for (const [path, body] of [
+    ["/api/v1/issues", "[1]"],
+    ["/api/v1/issues/DEMO-21/comments", JSON.stringify({ body: 5, actor })],
+    [uploadRoute, '"plan.md"'],
+  ] as const) {
+    const sent = await send(writes, "POST", path, encoder.encode(body));
+    refusals.push([sent.status, sent.body, sent.dispatchRefusal]);
+  }
+  expect(refusals).toEqual([
+    refusedWith(
+      400,
+      "INVALID_JSON",
+      "invalid JSON body: json: cannot unmarshal array into Go value of type api.createIssueInput"
+    ),
+    refusedWith(
+      400,
+      "INVALID_JSON",
+      "invalid JSON body: json: cannot unmarshal number into Go struct field commentInput.body of type string"
+    ),
+    refusedWith(400, "INVALID_JSON", "invalid JSON body"),
+  ]);
+  expect(writes.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
+});
+
+// Catches: an edit of no operation refused, where Dispatch answers it with the document as it
+// stands, or one under a stale precondition taken. Dispatch's answer: docs/mutation.go
+// applyOpsUnconditional answers a batch of no operation with the document's token, ApplyOps
+// checks a precondition first (checkEditPrecondition), and api/artifacts.go applyEdits answers
+// applied 0, changed false and no version.
+test("an edit of no operation is answered as Dispatch answers it, after its precondition", async () => {
+  const writes = replay(capture, { at });
+  for (const body of [
+    { actor },
+    { ops: [], actor },
+    { ops: [], precondition: { document: specToken }, actor },
+  ]) {
+    const sent = await send(writes, "POST", specEdits, body);
+    expect([sent.status, sent.body]).toEqual([
+      200,
+      expect.objectContaining({
+        applied: 0,
+        changed: false,
+        lost_ops: [],
+        token: specToken,
+        unchanged_ops: [],
+        version: null,
+        written: "",
+      }),
+    ]);
+  }
+  const stale = await send(writes, "POST", specEdits, {
+    ops: [],
+    precondition: { document: staleToken },
+    actor,
+  });
+  expect([stale.status, stale.body]).toEqual([
+    409,
+    {
+      code: "PRECONDITION_FAILED",
+      current: { blocks: [], document: specToken },
+      error: "document edit precondition failed: document changed",
+      mismatches: [{ scope: "document", expected: staleToken, current: specToken }],
+    },
+  ]);
+  expect(served(writes, "/api/v1/artifacts/art-21/text").body).toMatchObject({
+    markdown: "# Spec of DEMO-21\n\nThe first rule.\n",
+    version: 1,
+  });
+});
+
+// Catches: an edit's precondition checked before its body is read, so a replace that names no
+// `with` under a stale precondition is answered 409 where Dispatch answers 400. Dispatch's
+// answer: api/artifacts.go applyEdits refuses the replace 400 REPLACE_FIELDS
+// (replaceFieldsRefusal) before ApplyOps checks the precondition.
+test("an edit's body is refused before its precondition is checked, as Dispatch orders them", async () => {
+  const sent = await send(replay(capture, { at }), "POST", specEdits, {
+    ops: [{ op: "replace", find: "first rule" }],
+    precondition: { document: staleToken },
+    actor,
+  });
+  expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(
+    refusedWith(
+      400,
+      "REPLACE_FIELDS",
+      'operation 0: replace names no with, which would delete the text find matches; a replace takes find, with and occurrence alone: write the new text in with, or with "" to delete the match on purpose'
+    )
+  );
+});
+
+// Catches: a malformed precondition checked as a well-formed one, or taken. Dispatch's answer:
+// docs/edits.go validateEditPrecondition, which checkEditPrecondition runs first, refuses 400
+// INVALID_PRECONDITION a precondition naming both or neither of document and blocks, a block with
+// no id or no token, and a block named twice.
+test("a malformed precondition is refused as Dispatch refuses it", async () => {
+  const writes = replay(capture, { at });
+  const block = { id: "b-1", token: specToken };
+  const refusals = [];
+  for (const precondition of [
+    { document: specToken, blocks: [block] },
+    {},
+    { blocks: [{ id: "b-1" }] },
+    { blocks: [block, block] },
+  ]) {
+    const sent = await send(writes, "POST", specEdits, { ops: [reword], precondition, actor });
+    refusals.push([sent.status, sent.body, sent.dispatchRefusal]);
+  }
+  const invalid = (reason: string) =>
+    refusedWith(400, "INVALID_PRECONDITION", `invalid document edit precondition: ${reason}`);
+  expect(refusals).toEqual([
+    invalid("provide exactly one of document or blocks"),
+    invalid("provide exactly one of document or blocks"),
+    invalid("each block needs id and token"),
+    invalid('block "b-1" appears more than once'),
+  ]);
+});
+
+/** A plan of two paragraphs uploaded through `writes`, with the id and the token the stand-in's
+ *  blocks read gives each paragraph by its text, and the document's token. */
+async function twoParagraphs(writes: ReplayWrites) {
+  const plan = await uploaded(writes, "# Plan\n\nFirst.\n\nSecond.\n");
+  const tokens = z
+    .array(z.looseObject({ id: z.string(), token: z.string() }))
+    .parse(served(writes, `/api/v1/artifacts/${plan.id}/blocks`).body);
+  const block = (text: string) => {
+    const id = listedBlocks(writes, plan.id).find(([, , written]) => written === text)?.[1];
+    const token = tokens.find((entry) => entry.id === id)?.token;
+    if (id === undefined || token === undefined) throw new Error(`the plan lists no ${text}`);
+    return { id, token };
+  };
+  return {
+    edits: `/api/v1/artifacts/${plan.id}/edits`,
+    document: Uploaded.parse(plan.body).version.token,
+    first: block("First."),
+    second: block("Second."),
+  };
+}
+
+// Catches: a blocks precondition that guards none of the blocks the batch writes taken, or one
+// that guards them refused with the stand-in's own tokens. Dispatch's answer: docs/edits.go
+// requirePreconditionCoverage refuses 400 INVALID_PRECONDITION a blocks precondition that misses a
+// block the batch's operations resolve.
+test("a blocks precondition that does not guard a block the edit writes is refused as Dispatch refuses it", async () => {
+  const writes = replay(capture, { at });
+  const { edits, first, second } = await twoParagraphs(writes);
+  const ops = [{ op: "replace", find: "Second.", with: "Later." }];
+  const unguarded = await send(writes, "POST", edits, {
+    ops,
+    precondition: { blocks: [first] },
+    actor,
+  });
+  expect([unguarded.status, unguarded.body, unguarded.dispatchRefusal]).toEqual(
+    refusedWith(
+      400,
+      "INVALID_PRECONDITION",
+      `invalid document edit precondition: blocks must include tokens for resolved blocks: ${second.id}`
+    )
+  );
+  const guarded = await send(writes, "POST", edits, {
+    ops,
+    precondition: { blocks: [first, second] },
+    actor,
+  });
+  expect(guarded).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
+});
+
+// Catches: a precondition naming a block the document no longer holds refused without Dispatch's
+// way back to it. Dispatch's answer: docs/edits.go checkEditPrecondition's mismatch of a removed
+// block, to which adviseRemovedPreconditionBlock adds its advice and the id of the block whose
+// text the batch's quote names, rendered 409 PRECONDITION_FAILED by api/handler_errors.go
+// editPreconditionBody.
+test("a precondition on a block the document no longer holds is refused with Dispatch's advice", async () => {
+  const writes = replay(capture, { at });
+  const { edits, document, second } = await twoParagraphs(writes);
+  const sent = await send(writes, "POST", edits, {
+    ops: [{ op: "replace", find: "Second.", with: "Later." }],
+    precondition: { blocks: [{ id: "b-gone", token: staleToken }] },
+    actor,
+  });
+  expect([sent.status, sent.body]).toEqual([
+    409,
+    {
+      code: "PRECONDITION_FAILED",
+      current: { blocks: [], document },
+      error: `document edit precondition failed: block "b-gone" was removed A block the document no longer holds took a fresh id when another session changed it: read the document's blocks again, and name each block by its text. The block whose text is "Second." now has the id "${second.id}".`,
+      mismatches: [{ scope: "block", block_id: "b-gone", expected: staleToken, current: null }],
+    },
+  ]);
+});
+
+// Catches: an edit of a file or an image left unanswered, where Dispatch refuses it. Dispatch's
+// answer: api/artifacts.go applyEdits answers an artifact that is no document 400 NOT_DOCUMENT,
+// "artifact is not a document".
+test("an edit of an image is refused 400 NOT_DOCUMENT as Dispatch refuses it", async () => {
+  const writes = replay(capture, { at });
+  const form = new FormData();
+  form.set("name", "chart.png");
+  form.set("actor", JSON.stringify(actor));
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  form.set("file", new Blob([png], { type: "image/png" }), "chart.png");
+  const image = await send(writes, "POST", uploadRoute, form);
+  expect(image.status).toBe(201);
+  const id = Uploaded.parse(image.body).artifact.id;
+  const sent = await send(writes, "POST", `/api/v1/artifacts/${id}/edits`, {
+    ops: [reword],
+    actor,
+  });
+  expect([sent.status, sent.body, sent.answered, sent.dispatchRefusal]).toEqual([
+    400,
+    { code: "NOT_DOCUMENT", error: "artifact is not a document" },
+    true,
+    undefined,
+  ]);
+});
+
 // Catches: a pointer attribute's value read as written rather than as Dispatch decodes it
 // (html.UnescapeString): pointers written with a character reference left unread, so the one to a
 // block the spec does not hold goes unnamed.
@@ -705,19 +1037,14 @@ test("the stand-in keeps the pointers an answered write named on its line of dis
  *  refusal api/server.go writeError answers (errorBody), which the OpenAPI document declares as
  *  each route's `default` answer. */
 const notAProofDocument = "markdown is not a Proof document: outside Proof schema: ";
-const uploadRoute = "/api/v1/issues/DEMO-21/artifacts";
 
-/** A write's `[status, body, schemaRefusal]` where Dispatch's parser refused it at `status` with
+/** A write's `[status, body, dispatchRefusal]` where Dispatch's own code refused it at `status` with
  *  `code` and `error`: that answer, which the write's outcome names as its refusal. */
 const refusedWith = (status: number, code: string, error: string) => [
   status,
   { code, error },
   { status, code, error },
 ];
-
-/** `content` uploaded through `writes` as DEMO-21's `name`, whatever the stand-in answers. */
-const upload = (writes: ReplayWrites, content: string, name = "plan.md") =>
-  send(writes, "POST", uploadRoute, { name, content, actor });
 
 /** Whether the run's writes hold a document of DEMO-21 of `slug`. */
 const holds = (writes: ReplayWrites, slug: string) =>
@@ -741,7 +1068,7 @@ test("a write that names one block id on two blocks is refused as Dispatch refus
   const twice = await upload(writes, `# Plan\n\n${check("c1")}\n\n${check("c1", "Again.")}\n`);
   const repeated =
     'block id "c1" would name two blocks; give one of them another id, or omit {#c1} to have one minted';
-  expect([twice.status, twice.body, twice.schemaRefusal]).toEqual(
+  expect([twice.status, twice.body, twice.dispatchRefusal]).toEqual(
     refusedWith(400, "INVALID_MARKDOWN", `${notAProofDocument}${repeated}`)
   );
   expect(holds(writes, "plan-md")).toBe(false);
@@ -753,7 +1080,7 @@ test("a write that names one block id on two blocks is refused as Dispatch refus
     ops: [{ op: "insert", after: "end", markdown: check("c1", "Again.") }],
     actor,
   });
-  expect([inserted.status, inserted.body, inserted.schemaRefusal]).toEqual(
+  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_OP",
@@ -787,14 +1114,14 @@ test("a malformed ::: line is refused as Dispatch refuses it, and one in code is
     '# Plan\n\n:::plan_task{id=t1 steps="implementer reviewer"}\nOn Claude.\n:::\n',
   ]) {
     const sent = await upload(writes, content);
-    expect([sent.status, sent.body, sent.schemaRefusal]).toEqual(malformed);
+    expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(malformed);
   }
   expect(holds(writes, "plan-md")).toBe(false);
   const quoted = await uploaded(writes, "# Plan\n\n```md\n::: note\nA Pandoc div.\n:::\n```\n");
-  expect(quoted.schemaRefusal).toBeUndefined();
+  expect(quoted.dispatchRefusal).toBeUndefined();
   const child = { project: "DEMO", title: "A child", actor };
   const spec = await send(writes, "POST", "/api/v1/issues", { ...child, spec: "::: note\n:::\n" });
-  expect([spec.status, spec.body, spec.schemaRefusal]).toEqual(malformed);
+  expect([spec.status, spec.body, spec.dispatchRefusal]).toEqual(malformed);
   const filed = await send(writes, "POST", "/api/v1/issues", child);
   expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
 });
@@ -813,7 +1140,7 @@ test("a typed block left open at the top level is refused as Dispatch refuses it
     writes,
     '# Plan\n\n:::plan_task{#t1 steps="implementer reviewer"}\nOn Claude.\n'
   );
-  expect([open.status, open.body, open.schemaRefusal]).toEqual(
+  expect([open.status, open.body, open.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_MARKDOWN",
@@ -825,7 +1152,7 @@ test("a typed block left open at the top level is refused as Dispatch refuses it
     ops: [{ op: "insert", after: "end", markdown: ":::check{#c1}\nThe check.\n" }],
     actor,
   });
-  expect([inserted.status, inserted.body, inserted.schemaRefusal]).toEqual(
+  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_OP",
@@ -849,7 +1176,7 @@ test("a typed block left open at the top level is refused as Dispatch refuses it
 test("a typed block of a type the schema does not declare is refused as Dispatch refuses it", async () => {
   const writes = replay(capture, { at });
   const note = await upload(writes, "# Notes\n\n:::note{#n1}\nA note.\n:::\n", "notes.md");
-  expect([note.status, note.body, note.schemaRefusal]).toEqual(
+  expect([note.status, note.body, note.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_MARKDOWN",
@@ -861,7 +1188,7 @@ test("a typed block of a type the schema does not declare is refused as Dispatch
     ops: [{ op: "retype", block: "nowhere", type: "note" }],
     actor,
   });
-  expect([retyped.status, retyped.body, retyped.schemaRefusal]).toEqual(
+  expect([retyped.status, retyped.body, retyped.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_OP",
@@ -882,7 +1209,7 @@ test("a typed block naming an attribute its type does not declare is refused as 
   const colored = ':::plan_task{#t1 color="red" steps="implementer reviewer"}\nOn Claude.\n:::';
   const undeclaredAttribute = 'typed block "plan_task" does not declare attribute "color"';
   const sent = await upload(writes, `# Plan\n\n${colored}\n`);
-  expect([sent.status, sent.body, sent.schemaRefusal]).toEqual(
+  expect([sent.status, sent.body, sent.dispatchRefusal]).toEqual(
     refusedWith(400, "INVALID_MARKDOWN", `${notAProofDocument}${undeclaredAttribute}`)
   );
   expect(holds(writes, "plan-md")).toBe(false);
@@ -890,7 +1217,7 @@ test("a typed block naming an attribute its type does not declare is refused as 
     ops: [{ op: "insert", after: "end", markdown: colored }],
     actor,
   });
-  expect([inserted.status, inserted.body, inserted.schemaRefusal]).toEqual(
+  expect([inserted.status, inserted.body, inserted.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_OP",
@@ -938,7 +1265,7 @@ test("a case's writes are judged by the block schema its bundle holds", async ()
   const today = replay(capture, { at });
   expect((await upload(today, callout, "callout.md")).status).toBe(201);
   const untaken = await upload(today, note, "note.md");
-  expect([untaken.status, untaken.body, untaken.schemaRefusal]).toEqual(
+  expect([untaken.status, untaken.body, untaken.dispatchRefusal]).toEqual(
     refusedWith(
       400,
       "INVALID_MARKDOWN",
@@ -947,10 +1274,10 @@ test("a case's writes are judged by the block schema its bundle holds", async ()
   );
 });
 
-// Catches: a write the stand-in answered with a refusal Dispatch's parser made kept on its line of
+// Catches: a write the stand-in answered with a refusal Dispatch's own code made kept on its line of
 // dispatch-writes.jsonl without the refusal, or as a write the stand-in refused, or a line of a
 // write it stored given one.
-test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal Dispatch's parser made", async () => {
+test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal Dispatch's own code made", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
     reads: capture,
@@ -978,7 +1305,7 @@ test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal 
     lines.map((line) => [
       "answered" in line && line.answered,
       "status" in line && line.status,
-      "schemaRefusal" in line ? line.schemaRefusal?.code : "none",
+      "dispatchRefusal" in line ? line.dispatchRefusal?.code : "none",
     ])
   ).toEqual([
     [true, 400, "INVALID_MARKDOWN"],

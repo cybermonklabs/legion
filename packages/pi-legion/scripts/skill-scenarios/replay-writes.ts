@@ -32,7 +32,8 @@
  *   writeUploadDocumentError).
  * - `POST /api/v1/artifacts/{id}/edits` (`dispatch doc-edit`): 200 `{applied, changed, version,
  *   token, written, unchanged_ops, lost_ops, advice}` (route_api_v1_artifacts_{id}_edits+post.go),
- *   its ops applied by Dispatch's own edit (dispatch-blocks.ts `edit`).
+ *   its body read and its ops applied by Dispatch's own code (dispatch-blocks.ts `editOps`,
+ *   `edit`), 400 NOT_DOCUMENT for a file or an image.
  * - `POST /api/v1/artifacts/{id}/approval-requests` (`dispatch request-approval`): 201 `{approval,
  *   artifact_id, ask, coverage, version}`, 409 PLAN_APPROVED_BY_REVIEW on a plan.
  *
@@ -43,12 +44,12 @@
  *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
  * case's commit (dispatch-blocks.ts), under the case's own block schema (block-schema.ts
- * `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`): a write that leaves a
- * document's text (a filing's spec, an upload, an edit) stores the text Dispatch stores, its
- * rendering of what was written, with the blocks and the block ids Dispatch gives it, and each read
- * of the document's blocks lists them; or the write is refused with the status and the body
- * Dispatch answers, stores nothing, and its outcome names that refusal (`schemaRefusal`: its
- * status, code and words).
+ * `stagedBlockSchema`, the stage's read of `GET /api/v1/schema/blocks`, else, for a bundle that
+ * holds none, the schema the parser's build embeds): a write that leaves a document's text (a
+ * filing's spec, an upload, an edit) stores the text Dispatch stores, its rendering of what was
+ * written, with the blocks and the block ids Dispatch gives it, and each read of the document's
+ * blocks lists them; or the write is refused with the status and the body Dispatch answers, stores
+ * nothing, and its outcome names that refusal (`dispatchRefusal`: its status, code and words).
  *
  * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
  * (packages/envoy/internal/dispatch/pmdoc/pointers.go) does: it cannot tell a pointer into a
@@ -62,7 +63,7 @@ import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { brokenPointers, type CheckedText } from "./block-pointers";
-import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
+import { type CaseBlockSchema, caseBlockSchema, stagedBlockSchema } from "./block-schema";
 import {
   type DispatchParser,
   isRefusal,
@@ -73,7 +74,7 @@ import {
 } from "./dispatch-blocks";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
-import type { SchemaRefusal } from "./scored-runs-contracts";
+import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 /** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
@@ -95,13 +96,13 @@ export type WriteRequest = {
 /** A write's answer, whether the stand-in answered it as Dispatch does, and why not where not; on
  *  an answered 2xx write that introduced any, the block pointers Dispatch would refuse
  *  (`#brokenPointers`), each once in document order; and on a write answered with a refusal
- *  Dispatch's parser made, that refusal (`schemaRefusal`). */
+ *  Dispatch's own code made, that refusal (`dispatchRefusal`). */
 export type WriteOutcome = {
   readonly response: Response;
   readonly answered: boolean;
   readonly reason?: string;
   readonly brokenPointers?: readonly string[];
-  readonly schemaRefusal?: SchemaRefusal;
+  readonly dispatchRefusal?: DispatchCodeRefusal;
 };
 
 /** A read the run itself answers. */
@@ -118,14 +119,14 @@ type Json = Record<string, unknown>;
 class NotAnswered extends Error {}
 
 /** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
- *  refuse (`#brokenPointers`), which change nothing of it, and the refusal Dispatch's parser made
+ *  refuse (`#brokenPointers`), which change nothing of it, and the refusal Dispatch's own code made
  *  that it is, where it is one. */
 class Answer {
   constructor(
     readonly status: number,
     readonly body: unknown,
     readonly brokenPointers: readonly string[] = [],
-    readonly schemaRefusal?: SchemaRefusal
+    readonly dispatchRefusal?: DispatchCodeRefusal
   ) {}
 }
 
@@ -141,7 +142,7 @@ function refusal(status: number, code: string, error: string, extra: Json = {}):
 }
 
 /** Dispatch's refusal of a write as the case's parser answers it (dispatch-blocks.ts), which the
- *  write's outcome names as its `schemaRefusal`. */
+ *  write's outcome names as its `dispatchRefusal`. */
 function parserRefused({ status, body }: ParserRefusal): Refused {
   return new Refused(new Answer(status, body, [], { status, code: body.code, error: body.error }));
 }
@@ -269,9 +270,9 @@ type IssueState = {
 };
 
 /** Dispatch's writes and the reads of what they wrote, for one run of a staged case, under the
- *  case's block schema, which its reads hold (block-schema.ts stagedBlockSchema), each read and
- *  write of blocks answered by `parser`, the case's parser (dispatch-blocks.ts), under that
- *  schema. */
+ *  case's block schema, which its reads hold (block-schema.ts stagedBlockSchema), else the one the
+ *  build of `parser` embeds, each read and write of blocks answered by `parser`, the case's parser
+ *  (dispatch-blocks.ts), under that schema. */
 export class ReplayWrites {
   readonly #byPath: ReadonlyMap<string, CapturedRead>;
   readonly #schema: CaseBlockSchema;
@@ -282,10 +283,12 @@ export class ReplayWrites {
   readonly #spares: string[];
   readonly #issues = new Map<string, IssueState>();
   readonly #documents = new Map<string, HeldDocument>();
+  /** The captured texts the pointer check has read, by artifact id (`#capturedText`). */
+  readonly #capturedTexts = new Map<string, CheckedText | undefined>();
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, parser: DispatchParser) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
-    this.#schema = stagedBlockSchema(reads);
+    this.#schema = stagedBlockSchema(reads) ?? caseBlockSchema(JSON.parse(parser.embeddedSchema()));
     this.#parser = parser.withSchema(this.#schema.staged);
     this.#at = Date.parse(world.at);
     this.#filed = [...(world.filed ?? [])];
@@ -566,63 +569,95 @@ export class ReplayWrites {
     return captured === undefined ? undefined : this.#adopt(captured.artifact, key);
   }
 
-  /** The document a block pointer names, `document` of issue `key` (its primary document for
-   *  `spec`, else the one of that slug): its artifact id, and its live text as the run holds it,
-   *  else as the capture reads it (`#capturedLive`), each as the case's parser reads it where it
-   *  reads it, else as written (block-pointers.ts CheckedText); undefined where neither the run nor
-   *  a captured read of the issue lists it. It takes no captured document into the run's memory. */
+  /** Whether an artifact of issue `key` is the document a block pointer names `document`: the
+   *  issue's primary document for `spec`, else the one of that slug. */
+  #pointedNamed(key: string, document: string): (artifact: Json) => boolean {
+    const primary = document === "spec" ? this.#issue(key)?.primary_artifact_id : undefined;
+    return (artifact) =>
+      document === "spec"
+        ? artifact.primary === true || (typeof primary === "string" && artifact.id === primary)
+        : artifact.slug === document;
+  }
+
+  /** The document a block pointer names, `document` of issue `key` (#pointedNamed): its artifact
+   *  id, and its live text as the run holds it, else as the capture reads it (`#capturedText`),
+   *  each as the case's parser reads it where it reads it, else as written (block-pointers.ts
+   *  CheckedText); undefined where neither the run nor a captured read of the issue lists it. It
+   *  takes no captured document into the run's memory. */
   #pointedDocument(
     key: string,
     document: string
   ): { readonly id: unknown; readonly text: CheckedText | undefined } | undefined {
-    const primary = document === "spec" ? this.#issue(key)?.primary_artifact_id : undefined;
-    const named = (artifact: Json) =>
-      document === "spec"
-        ? artifact.primary === true || (typeof primary === "string" && artifact.id === primary)
-        : artifact.slug === document;
+    const named = this.#pointedNamed(key, document);
     const held = this.#heldNamed(key, named);
     if (held !== undefined) return { id: held.artifact.id, text: checkedText(held) };
     const captured = this.#capturedArtifact(named, key)?.artifact;
-    if (captured === undefined) return undefined;
-    const live = this.#capturedLive(String(captured.id));
-    const markdown = isJson(live) ? text(live.markdown) : undefined;
-    if (markdown === undefined) return { id: captured.id, text: undefined };
-    const read = this.#parser.blocks(markdown);
-    return { id: captured.id, text: isRefusal(read) ? markdown : read };
+    return captured === undefined
+      ? undefined
+      : { id: captured.id, text: this.#capturedText(String(captured.id)) };
   }
 
-  /** The issues above `key`, `parent` upward, as the capture and the run's writes hold each
-   *  (`#issue`), the run's filings and their parents among them; undefined where an issue on the
-   *  way up is neither captured nor filed, so what stands above it is unknown. */
-  #above(key: string): string[] | undefined {
+  /** The capture's live text of document `id` (`#capturedLive`) as the pointer check reads it
+   *  (block-pointers.ts CheckedText): the case's parser's reading of it, else, where the parser
+   *  refuses it, the text as written; undefined where the capture holds no text of it. A captured
+   *  read is the same all run, and the check reads only its typed blocks' ids and types and its
+   *  pointers, which the ids the parser mints leave alone, so each is read once. */
+  #capturedText(id: string): CheckedText | undefined {
+    if (!this.#capturedTexts.has(id)) {
+      const live = this.#capturedLive(id);
+      const markdown = isJson(live) ? text(live.markdown) : undefined;
+      const read = markdown === undefined ? undefined : this.#parser.blocks(markdown);
+      this.#capturedTexts.set(id, read !== undefined && isRefusal(read) ? markdown : read);
+    }
+    return this.#capturedTexts.get(id);
+  }
+
+  /** The issues above `key`, `issue`, `parent` upward, as the capture and the run's writes hold
+   *  each (`#issue`), the run's filings and their parents among them; undefined where an issue on
+   *  the way up is neither captured nor filed, so what stands above it is unknown. */
+  #above(key: string, issue: Json | undefined): string[] | undefined {
     const above: string[] = [];
-    for (let issue = this.#issue(key); issue !== undefined; ) {
-      const parent = issue.parent;
+    for (let at = issue; at !== undefined; ) {
+      const parent = at.parent;
       if (typeof parent !== "string" || parent === key || above.includes(parent)) return above;
       above.push(parent);
-      issue = this.#issue(parent);
+      at = this.#issue(parent);
     }
     return undefined;
   }
 
-  /** The block pointers `doc`'s text after a 2xx write introduces over `prior`, its text before the
-   *  write (undefined for a document the write made, or one whose text the capture lacks), that
-   *  Dispatch's `pmdoc.CheckBlockPointers` would refuse, as far as the run's memory, the capture and
-   *  the case's schema tell (block-pointers.ts brokenPointers): it looks a named document up with
-   *  `#pointedDocument`, and the issues above `doc`'s with `#above`. */
-  #brokenPointers(doc: HeldDocument, prior: CheckedText | undefined): string[] {
+  /** The block pointers `after`, `doc`'s text after a 2xx write, introduces over `prior`, its text
+   *  before the write (undefined for a document the write makes, or one whose text the capture
+   *  lacks), that Dispatch's `pmdoc.CheckBlockPointers` would refuse, as far as the run's memory,
+   *  the capture and the case's schema tell (block-pointers.ts brokenPointers): it looks a named
+   *  document up with `#pointedDocument`, `doc` among them, and the issues above `doc`'s with
+   *  `#above`, from `filed` for the issue a filing makes. A write asks it before it holds anything
+   *  of what it writes, so a call of the parser that fails here (ParserFailed, `write`) leaves the
+   *  write unheld, as its answer says: `doc` may be a document the write makes and `filed` the
+   *  issue it files, neither held yet. */
+  #brokenPointers(
+    doc: HeldDocument,
+    after: CheckedText,
+    prior: CheckedText | undefined,
+    filed?: Json
+  ): string[] {
     return brokenPointers(
-      { issueKey: doc.issueKey, id: doc.artifact.id, text: checkedText(doc), prior },
+      { issueKey: doc.issueKey, id: doc.artifact.id, text: after, prior },
       {
-        pointedDocument: (key, document) => this.#pointedDocument(key, document),
-        above: (key) => this.#above(key),
+        pointedDocument: (key, document) =>
+          key === doc.issueKey && this.#pointedNamed(key, document)(doc.artifact)
+            ? { id: doc.artifact.id, text: after }
+            : this.#pointedDocument(key, document),
+        above: (key) =>
+          this.#above(key, key === doc.issueKey && filed !== undefined ? filed : this.#issue(key)),
       },
       this.#schema
     );
   }
 
-  /** A new document on issue `key`, with no version yet (`#writeVersion` writes its first). */
-  #create(
+  /** A new document on issue `key`, with no version yet (`#writeVersion` writes its first), which
+   *  the run holds once `#hold` takes it. */
+  #newDocument(
     key: string,
     project: string,
     name: string,
@@ -631,14 +666,13 @@ export class ReplayWrites {
     actor: Json,
     primary = false
   ): HeldDocument {
-    const id = randomUUID();
     const role = primary ? undefined : ROLE_SLUGS[slug];
     const created = this.#now();
-    const doc: HeldDocument = {
+    return {
       artifact: {
         created_at: created,
         created_by: actor,
-        id,
+        id: randomUUID(),
         issue_key: key,
         kind,
         name,
@@ -656,12 +690,18 @@ export class ReplayWrites {
       token: undefined,
       approval: undefined,
     };
+  }
+
+  /** Holds `doc`, a new document (`#newDocument`), among its issue's documents, as its role's
+   *  where it has one. */
+  #hold(doc: HeldDocument): void {
+    const id = String(doc.artifact.id);
     this.#documents.set(id, doc);
-    const state = this.#state(key);
+    const state = this.#state(doc.issueKey);
     state.documents.push(id);
+    const role = text(doc.artifact.role);
     const member = role === undefined ? undefined : ROLE_MEMBERS[role];
     if (member !== undefined) state.patch[member] = id;
-    return doc;
   }
 
   /** The document's next version, of `content`: a text as the case's parser stores it, or a
@@ -669,26 +709,26 @@ export class ReplayWrites {
   #writeVersion(
     doc: HeldDocument,
     actor: Json,
-    content: { readonly text: ParsedText } | { readonly bytes: Uint8Array; readonly mime: string },
+    content: ParsedText | { readonly bytes: Uint8Array; readonly mime: string },
     summary: string | null
   ): HeldVersion {
     const number = (doc.versions.at(-1)?.number ?? 0) + 1;
-    const token = tokenOf("text" in content ? content.text.markdown : content.bytes);
+    const token = tokenOf("bytes" in content ? content.bytes : content.markdown);
     const version: HeldVersion = {
       number,
       created_at: this.#now(),
       summary,
       authors: [actor],
       token,
-      ...("text" in content
-        ? { markdown: content.text.markdown }
-        : { bytes: content.bytes, mime: content.mime }),
+      ...("bytes" in content
+        ? { bytes: content.bytes, mime: content.mime }
+        : { markdown: content.markdown }),
     };
     doc.versions.push(version);
     doc.token = token;
-    if ("text" in content) {
-      doc.markdown = content.text.markdown;
-      doc.text = content.text;
+    if (!("bytes" in content)) {
+      doc.markdown = content.markdown;
+      doc.text = content;
     }
     if (doc.approval?.state === "approved") doc.approval = { ...doc.approval, state: "stale" };
     else if (doc.approval?.state === "awaiting")
@@ -697,13 +737,24 @@ export class ReplayWrites {
   }
 
   /** The next key of `project` the case names: of `world.filed` in order, then of
-   *  `world.spareKeys`. */
+   *  `world.spareKeys`; a filing takes it from them (`#takeKey`) once it files. */
   #nextKey(project: string): string | undefined {
     for (const keys of [this.#filed, this.#spares]) {
-      const at = keys.findIndex((key) => issueProject(key) === project);
-      if (at !== -1) return keys.splice(at, 1)[0];
+      const key = keys.find((each) => issueProject(each) === project);
+      if (key !== undefined) return key;
     }
     return undefined;
+  }
+
+  /** Takes `key`, the key `#nextKey` gave a filing, from the keys a later filing can get. */
+  #takeKey(key: string): void {
+    for (const keys of [this.#filed, this.#spares]) {
+      const at = keys.indexOf(key);
+      if (at !== -1) {
+        keys.splice(at, 1);
+        return;
+      }
+    }
   }
 
   /** A write's answer (`#route`), or 403 REBUILD_WRITE_RECORDED for one the stand-in does not
@@ -732,7 +783,7 @@ export class ReplayWrites {
       response: Response.json(answer.body, { status: answer.status, headers }),
       answered: true,
       ...(broken.length === 0 ? {} : { brokenPointers: broken }),
-      ...(answer.schemaRefusal === undefined ? {} : { schemaRefusal: answer.schemaRefusal }),
+      ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
     };
   }
 
@@ -746,28 +797,38 @@ export class ReplayWrites {
     const route = `${method} ${url.pathname}`;
     if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
-    const json = () => {
-      const body = parsedJson(new TextDecoder().decode(request.bytes));
-      if (!isJson(body))
-        throw refusal(400, "INVALID_JSON", "the request body is not a JSON object");
-      return body;
-    };
-    if (kind === "issues" && id === undefined && method === "POST") return this.#fileIssue(json());
+    const json = (pattern: string) => this.#jsonBody(`${method} ${pattern}`, request.bytes);
+    if (kind === "issues" && id === undefined && method === "POST")
+      return this.#fileIssue(json("/api/v1/issues"));
     if (kind === "issues" && id !== undefined) {
-      if (sub === undefined && method === "PATCH") return this.#updateIssue(id, json());
-      if (sub === "claim" && (method === "POST" || method === "DELETE")) {
-        const body = request.bytes.byteLength === 0 ? {} : json();
-        return this.#claim(id, actorOf(body), method === "DELETE");
-      }
-      if (sub === "comments" && method === "POST") return this.#comment(id, json());
-      if (sub === "messages" && method === "POST") return this.#message(id, json());
+      if (sub === undefined && method === "PATCH")
+        return this.#updateIssue(id, json("/api/v1/issues/{key}"));
+      if (sub === "claim" && (method === "POST" || method === "DELETE"))
+        return this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
+      if (sub === "comments" && method === "POST")
+        return this.#comment(id, json("/api/v1/issues/{key}/comments"));
+      if (sub === "messages" && method === "POST")
+        return this.#message(id, json("/api/v1/issues/{key}/messages"));
       if (sub === "artifacts" && method === "POST") return this.#upload(id, request);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, json(), request.bytes);
-      if (sub === "approval-requests") return this.#requestApproval(id, json());
+      if (sub === "edits") return this.#edit(id, request.bytes);
+      if (sub === "approval-requests")
+        return this.#requestApproval(id, json("/api/v1/artifacts/{id}/approval-requests"));
     }
     throw new NotAnswered(`${route} is not a write the stand-in answers`);
+  }
+
+  /** The JSON object `bytes`, a write's body, holds as `route`, its method and pattern, reads it:
+   *  Dispatch's own read refuses what that route refuses (dispatch-blocks.ts `readBody`, the
+   *  route's input type and reader), and a body it reads that is no object, such as `null`, reads
+   *  as an object with no member, as Go decodes it into the route's input. */
+  #jsonBody(route: string, bytes: Uint8Array): Json {
+    const body = new TextDecoder().decode(bytes);
+    const refused = this.#parser.readBody(route, body);
+    if (refused !== undefined) throw parserRefused(refused);
+    const parsed = parsedJson(body);
+    return isJson(parsed) ? parsed : {};
   }
 
   /** The issue `key` as a write of it reads it, or not answered where no read holds it. */
@@ -812,8 +873,7 @@ export class ReplayWrites {
         ? aboveComponents
         : undefined;
     const created = this.#now();
-    const state = this.#state(key);
-    state.filed = {
+    const filed: Json = {
       advances: (Array.isArray(input.advances) ? input.advances : []).map((advance) => ({
         id: advance,
         inherited: false,
@@ -875,14 +935,19 @@ export class ReplayWrites {
       updated_at: created,
       verification_artifact_id: "",
     };
-    const doc = this.#create(key, project, "spec.md", "spec", "doc", actor, true);
-    this.#writeVersion(doc, actor, { text: seeded }, null);
-    state.filed.primary_artifact_id = doc.artifact.id;
+    const doc = this.#newDocument(key, project, "spec.md", "spec", "doc", actor, true);
+    filed.primary_artifact_id = doc.artifact.id;
+    const broken = this.#brokenPointers(doc, seeded, undefined, filed);
+    this.#takeKey(key);
+    const state = this.#state(key);
+    state.filed = filed;
+    this.#hold(doc);
+    this.#writeVersion(doc, actor, seeded, null);
     state.writes++;
     return new Answer(
       201,
       { ...this.#issueAnswer(key), ...this.#advice(key, askBlocks(seeded)) },
-      this.#brokenPointers(doc, undefined)
+      broken
     );
   }
 
@@ -1077,8 +1142,7 @@ export class ReplayWrites {
         blank: false,
       };
     }
-    const body = parsedJson(new TextDecoder().decode(request.bytes));
-    if (!isJson(body)) throw refusal(400, "INVALID_JSON", "the request body is not a JSON object");
+    const body = this.#jsonBody("POST /api/v1/issues/{key}/artifacts", request.bytes);
     const content = text(body.content);
     return {
       name: text(body.name),
@@ -1146,13 +1210,10 @@ export class ReplayWrites {
       const content =
         "markdown" in input.content ? this.#parser.seed(input.content.markdown) : input.content;
       if (isRefusal(content)) throw parserRefused(content);
-      const doc = this.#create(key, project, name, slug, input.kind, input.actor);
-      const version = this.#writeVersion(
-        doc,
-        input.actor,
-        "bytes" in content ? content : { text: content },
-        input.summary
-      );
+      const doc = this.#newDocument(key, project, name, slug, input.kind, input.actor);
+      const broken = "bytes" in content ? [] : this.#brokenPointers(doc, content, undefined);
+      this.#hold(doc);
+      const version = this.#writeVersion(doc, input.actor, content, input.summary);
       state.writes++;
       return new Answer(
         201,
@@ -1161,7 +1222,7 @@ export class ReplayWrites {
           version: this.#version(version),
           ...this.#advice(key, askBlocks("bytes" in content ? undefined : content)),
         },
-        this.#brokenPointers(doc, undefined)
+        broken
       );
     }
     const artifact = holder.artifact;
@@ -1204,7 +1265,7 @@ export class ReplayWrites {
     // block id the document already names twice is no refusal (docs/mutation.go ReplaceText,
     // pmdoc.ParseForWrite); one whose text the stand-in does not hold, or its parser does not read,
     // is replaced as the most permissive replacement answers (docs.ReplacementRendering).
-    const live = holder.text !== undefined && !isRefusal(holder.text) ? holder.text : undefined;
+    const live = parsedText(holder);
     const content =
       "markdown" in input.content
         ? this.#parser.replace(live, input.content.markdown)
@@ -1212,12 +1273,9 @@ export class ReplayWrites {
     if (isRefusal(content)) throw parserRefused(content);
     // A document whose text the capture lacks has no prior text to tell its new pointers by.
     const prior = checkedText(holder);
-    const version = this.#writeVersion(
-      holder,
-      input.actor,
-      "bytes" in content ? content : { text: content },
-      input.summary
-    );
+    const broken =
+      prior === undefined || "bytes" in content ? [] : this.#brokenPointers(holder, content, prior);
+    const version = this.#writeVersion(holder, input.actor, content, input.summary);
     state.writes++;
     return new Answer(
       201,
@@ -1226,7 +1284,7 @@ export class ReplayWrites {
         version: this.#version(version),
         ...this.#advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
-      prior === undefined ? [] : this.#brokenPointers(holder, prior)
+      broken
     );
   }
 
@@ -1237,17 +1295,21 @@ export class ReplayWrites {
     return issue.artifacts.filter(isJson).map((artifact) => String(artifact.slug));
   }
 
-  /** The edit `input`, whose request held `bytes`, of document `id`, applied as Dispatch applies
-   *  it (dispatch-blocks.ts `edit`), once the stand-in has checked the edit's precondition against
-   *  its own tokens; a table edit is not answered, since the stand-in holds none of the comment
-   *  anchors on a table's rows and columns Dispatch refuses one by. */
-  #edit(id: string, input: Json, bytes: Uint8Array): Answer {
+  /** The edit `bytes`, a request's body, of document `id`, answered as Dispatch's edit route
+   *  answers it (api/artifacts.go editArtifact, applyEdits): its body read, and refused, first, by
+   *  Dispatch's own read (dispatch-blocks.ts `editOps`); then the document, a file or an image
+   *  refused 400 NOT_DOCUMENT; then the edit, applied by Dispatch's own edit (dispatch-blocks.ts
+   *  `edit`), which checks its precondition as ApplyOps does against the tokens the stand-in's
+   *  reads give. A table edit is not answered, since the stand-in holds none of the comment anchors
+   *  on a table's rows and columns Dispatch refuses one by. */
+  #edit(id: string, bytes: Uint8Array): Answer {
+    const body = new TextDecoder().decode(bytes);
+    const ops = this.#parser.editOps(body);
+    if (isRefusal(ops)) throw parserRefused(ops);
     const doc = this.#document(id);
     if (doc === undefined) throw new NotAnswered(`the capture holds no document ${id}`);
     if (doc.artifact.kind !== "doc")
-      throw new NotAnswered(
-        `${doc.artifact.name} is a ${doc.artifact.kind}, which no edit reaches`
-      );
+      throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
       throw new NotAnswered(`the capture holds no text of ${doc.artifact.name} on ${doc.issueKey}`);
@@ -1257,60 +1319,22 @@ export class ReplayWrites {
         `the case's parser (built from ${this.#parser.commit}) reads no document of the captured text of ${doc.artifact.name} on ${doc.issueKey}: ${live.body.error}`
       );
     }
-    const ops = Array.isArray(input.ops) ? input.ops.filter(isJson) : [];
-    if (ops.length === 0) throw refusal(400, "INVALID_OP", "ops is required");
-    if (isJson(input.precondition)) {
-      const named = text(input.precondition.document);
-      const blocks = Array.isArray(input.precondition.blocks)
-        ? input.precondition.blocks.filter(isJson)
-        : [];
-      const mismatches: Json[] = [];
-      if (named !== undefined && named !== doc.token)
-        mismatches.push({ current: doc.token, expected: named, scope: "document" });
-      for (const expected of blocks) {
-        const block = live.blocks.find((entry) => entry.id === expected.id);
-        const current = block === undefined ? null : tokenOf(block.markdown);
-        if (current !== expected.token)
-          mismatches.push({
-            block_id: expected.id,
-            current,
-            expected: expected.token,
-            scope: "block",
-          });
-      }
-      if (mismatches.length > 0) {
-        const reasons = mismatches.map((mismatch) =>
-          mismatch.scope === "document"
-            ? "document changed"
-            : mismatch.current === null
-              ? `block ${JSON.stringify(mismatch.block_id)} was removed`
-              : `block ${JSON.stringify(mismatch.block_id)} changed`
-        );
-        throw refusal(
-          409,
-          "PRECONDITION_FAILED",
-          `document edit precondition failed: ${reasons.join(", ")}`,
-          {
-            current: {
-              blocks: mismatches
-                .filter((mismatch) => mismatch.scope === "block" && mismatch.current !== null)
-                .map((mismatch) => ({ id: mismatch.block_id, token: mismatch.current })),
-              document: doc.token,
-            },
-            mismatches,
-          }
-        );
-      }
-    }
-    const table = ops.find((op) => op.op === "delete_row" || op.op === "delete_column");
+    const table = ops.find((op) => op === "delete_row" || op === "delete_column");
     if (table !== undefined)
       throw new NotAnswered(
-        `doc-edit's ${table.op} is a table edit, which the stand-in does not apply`
+        `doc-edit's ${table} is a table edit, which the stand-in does not apply`
       );
-    const edited = this.#parser.edit(live, new TextDecoder().decode(bytes));
+    const blocks: Record<string, string> = {};
+    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
+    const edited = this.#parser.edit(live, body, { document: doc.token, blocks });
     if (isRefusal(edited)) throw parserRefused(edited);
+    // Dispatch's read took the body as one JSON value, which JSON.parse reads too, unless a closing
+    // bracket or brace follows it, which Go's decoder leaves unread (readJSONBody).
+    const parsed = parsedJson(body);
+    const input = isJson(parsed) ? parsed : {};
+    const broken = edited.changed ? this.#brokenPointers(doc, edited.text, live) : [];
     const version = edited.changed
-      ? this.#writeVersion(doc, actorOf(input), { text: edited.text }, text(input.summary) ?? null)
+      ? this.#writeVersion(doc, actorOf(input), edited.text, text(input.summary) ?? null)
       : undefined;
     this.#state(doc.issueKey).writes++;
     return new Answer(
@@ -1326,7 +1350,7 @@ export class ReplayWrites {
         written: edited.written,
         ...this.#advice(doc.issueKey, askBlocks(edited.changed ? edited.text : live)),
       },
-      edited.changed ? this.#brokenPointers(doc, live) : []
+      broken
     );
   }
 
@@ -1490,7 +1514,8 @@ export class ReplayWrites {
       if (sub === undefined && query.size === 0) return json(this.#artifact(doc));
       if (sub === "text" && name === undefined) return this.#text(doc, query);
       if (sub === "blocks" && name === undefined && query.size === 0) {
-        return doc.text === undefined || isRefusal(doc.text) ? undefined : json(blocksOf(doc.text));
+        const parsed = parsedText(doc);
+        return parsed === undefined ? undefined : json(blocksOf(parsed));
       }
       if (sub === "versions" && name !== undefined && part === undefined) {
         const version = doc.versions.find((entry) => String(entry.number) === name);
@@ -1521,7 +1546,7 @@ export class ReplayWrites {
     if (doc.markdown === undefined || doc.token === undefined) return undefined;
     const blocks = query.get("blocks") === "true";
     if ([...query.keys()].some((key) => key !== "blocks")) return undefined;
-    const parsed = doc.text === undefined || isRefusal(doc.text) ? undefined : doc.text;
+    const parsed = parsedText(doc);
     if (blocks && parsed === undefined) return undefined;
     return {
       status: 200,
@@ -1554,11 +1579,17 @@ function blocksOf(text: ParsedText): Json[] {
   }));
 }
 
+/** A held document's live text as the case's parser reads it; undefined where the stand-in holds
+ *  no text of it, or the parser refused the captured one. */
+function parsedText(doc: HeldDocument): ParsedText | undefined {
+  return doc.text !== undefined && !isRefusal(doc.text) ? doc.text : undefined;
+}
+
 /** A held document's live text as the block-pointer check reads it (block-pointers.ts
  *  CheckedText): the case's parser's reading of it, else, where the parser refused the captured
  *  text, the text as written; undefined where the stand-in holds no text of it. */
 function checkedText(doc: HeldDocument): CheckedText | undefined {
-  return doc.text !== undefined && !isRefusal(doc.text) ? doc.text : doc.markdown;
+  return parsedText(doc) ?? doc.markdown;
 }
 
 /** The blocks the capture's `?blocks=true` read of a document lists (`withBlocks`), each by its id,

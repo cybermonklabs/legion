@@ -8,14 +8,15 @@
 // serves each checkout's version of those packages: the replay of a case builds it at the case's
 // commit, the commit the case's block schema is staged from.
 //
-// Each command reads one JSON object on stdin and prints one on stdout. Where the request names
-// `schema`, the block schema the case's bundle holds (the answer of GET /api/v1/schema/blocks), it
-// is installed first (pmdoc.Install); else the schema is the one the build embeds. A document the
-// stand-in holds is `{markdown, ids}`: its text as Dispatch stores it and the id of each of its
-// blocks, in document order (heldTree). A command answers `{text}`, the document it leaves
-// (heldText): its markdown, its ids and its blocks, each block as GET
-// /api/v1/artifacts/{id}/blocks lists it, at any depth, with its markdown; or `{refusal}`, the
-// status and the body Dispatch's route answers (dispatch-blocks-api.go SkillScenariosRefusal).
+// Each command but `schema` and `commit` reads one JSON object on stdin and prints one on stdout.
+// Where the request names `schema`, the block schema the case's bundle holds (the answer of GET
+// /api/v1/schema/blocks), it is installed first (pmdoc.Install); else the schema is the one the
+// build embeds. A document the stand-in holds is `{markdown, ids}`: its text as Dispatch stores it
+// and the id of each of its blocks, in document order (heldTree). A command answers `{text}`, the
+// document it leaves (heldText): its markdown, its ids, its blocks, each block as GET
+// /api/v1/artifacts/{id}/blocks lists it, at any depth, with its markdown, and the block pointers
+// pmdoc.CheckBlockPointers checks (pointersOf); or `{refusal}`, the status and the body Dispatch's
+// route answers (dispatch-blocks-api.go SkillScenariosRefusal).
 //
 //	blocks   {schema, markdown, ids, listed}: the blocks of markdown, a stored text, read as
 //	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
@@ -26,9 +27,19 @@
 //	replace  {schema, document, markdown}: an upload over the held document
 //	         (SkillScenariosReplace), or, with no document, over one whose text the stand-in does
 //	         not hold, which the most permissive replacement answers (docs.ReplacementRendering)
-//	edit     {schema, document, body}: POST /api/v1/artifacts/{id}/edits with body over the held
-//	         document, which also answers `applied`, `changed`, `unchanged` and `written` as the
-//	         route does (SkillScenariosEditOps, SkillScenariosEdit)
+//	body     {route, body}: the read of body by route, a write route the stand-in answers that
+//	         takes a JSON body, named by its method and pattern, into its own input type with its
+//	         own reader (SkillScenariosReadBody): `{}`, or `{refusal}`
+//	ops      {body}: POST /api/v1/artifacts/{id}/edits' read of its body, which comes before its
+//	         read of the document (SkillScenariosEditInput): `{ops}`, the name of each operation, in
+//	         order, or `{refusal}`
+//	edit     {schema, document, body, tokens}: POST /api/v1/artifacts/{id}/edits with body over
+//	         the held document, its precondition checked against tokens, the stand-in's own tokens
+//	         of the document and of each block, which also answers `applied`, `changed`,
+//	         `unchanged` and `written` as the route does (SkillScenariosEditInput,
+//	         SkillScenariosEdit)
+//	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
+//	         (pmdoc.SchemaJSON)
 //	commit   prints the commit the program was built from (builtFrom)
 package main
 
@@ -45,7 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | edit < request.json | commit"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit < request.json | schema | commit"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -53,12 +64,14 @@ var builtFrom string
 
 // request is every command's input; each command reads the members its line in the header names.
 type request struct {
-	Schema   json.RawMessage `json:"schema"`
-	Markdown string          `json:"markdown"`
-	IDs      []string        `json:"ids"`
-	Listed   []listedBlock   `json:"listed"`
-	Document *document       `json:"document"`
-	Body     string          `json:"body"`
+	Schema   json.RawMessage           `json:"schema"`
+	Markdown string                    `json:"markdown"`
+	IDs      []string                  `json:"ids"`
+	Listed   []listedBlock             `json:"listed"`
+	Document *document                 `json:"document"`
+	Body     string                    `json:"body"`
+	Route    string                    `json:"route"`
+	Tokens   docs.SkillScenariosTokens `json:"tokens"`
 }
 
 // document is a document the stand-in holds: its stored text and the id of each of its blocks,
@@ -89,9 +102,30 @@ type block struct {
 }
 
 type text struct {
-	Markdown string   `json:"markdown"`
-	IDs      []string `json:"ids"`
-	Blocks   []block  `json:"blocks"`
+	Markdown string    `json:"markdown"`
+	IDs      []string  `json:"ids"`
+	Blocks   []block   `json:"blocks"`
+	Pointers []pointer `json:"pointers"`
+}
+
+// pointer is one block pointer of a text that pmdoc.CheckBlockPointers checks: one
+// pmdoc.BlockPointers lists whose attribute names targets. It carries the id and the type of the
+// typed block holding it, the attribute, the reference as written, the attribute's targets and
+// scope, and the block the reference names: its issue's key or its project's, its document's
+// slug ("spec" for an issue's primary document) and the block's id; or, for a block of an ask, a
+// comment or a message, that item's kind (item) and id (document).
+type pointer struct {
+	Block     string   `json:"block"`
+	Type      string   `json:"type"`
+	Attribute string   `json:"attribute"`
+	Ref       string   `json:"ref"`
+	Targets   []string `json:"targets"`
+	Scope     string   `json:"scope,omitempty"`
+	Issue     string   `json:"issue,omitempty"`
+	Project   string   `json:"project,omitempty"`
+	Item      string   `json:"item,omitempty"`
+	Document  string   `json:"document"`
+	Target    string   `json:"target"`
 }
 
 type refusal struct {
@@ -102,6 +136,7 @@ type refusal struct {
 type answer struct {
 	Text      *text    `json:"text,omitempty"`
 	Refusal   *refusal `json:"refusal,omitempty"`
+	Ops       []string `json:"ops,omitempty"`
 	Applied   *int     `json:"applied,omitempty"`
 	Changed   *bool    `json:"changed,omitempty"`
 	Unchanged []int    `json:"unchanged,omitempty"`
@@ -118,8 +153,12 @@ func main() {
 		fmt.Println(builtFrom)
 		return
 	}
+	if len(args) == 1 && args[0] == "schema" {
+		os.Stdout.Write(pmdoc.SchemaJSON())
+		return
+	}
 	commands := map[string]func(request) (answer, error){
-		"blocks": blocks, "seed": seed, "replace": replace, "edit": edit,
+		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -186,8 +225,8 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 }
 
 // heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
-// document order, and its blocks as its rendering places them (pmdoc.RenderWithBlockOffsets, which
-// GET /api/v1/artifacts/{id}/blocks lists).
+// document order, its blocks as its rendering places them (pmdoc.RenderWithBlockOffsets, which
+// GET /api/v1/artifacts/{id}/blocks lists), and its block pointers (pointersOf).
 func heldText(tree *pmdoc.Node) (*text, error) {
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
@@ -205,7 +244,25 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 			Markdown: markdown[offset.From:offset.To], Attributes: offset.Attributes,
 		}
 	}
-	return &text{Markdown: markdown, IDs: ids, Blocks: listed}, nil
+	return &text{Markdown: markdown, IDs: ids, Blocks: listed, Pointers: pointersOf(tree)}, nil
+}
+
+// pointersOf is each block pointer of tree that pmdoc.CheckBlockPointers checks, in document
+// order: each pmdoc.BlockPointers lists whose attribute names targets.
+func pointersOf(tree *pmdoc.Node) []pointer {
+	pointers := []pointer{}
+	for _, held := range pmdoc.BlockPointers(tree) {
+		if len(held.Targets) == 0 {
+			continue
+		}
+		pointers = append(pointers, pointer{
+			Block: held.Block, Type: held.BlockType, Attribute: held.Attribute, Ref: held.Ref,
+			Targets: held.Targets, Scope: string(held.Scope),
+			Issue: held.Target.IssueKey, Project: held.Target.Project, Item: held.Target.Item,
+			Document: held.Target.ID, Target: held.Target.Block,
+		})
+	}
+	return pointers
 }
 
 // heldTree is the tree of held, a document the stand-in holds: its stored text read as Dispatch
@@ -320,6 +377,26 @@ func replace(req request) (answer, error) {
 	return textAnswer(tree)
 }
 
+func readBody(req request) (answer, error) {
+	status, body, err := api.SkillScenariosReadBody(req.Route, []byte(req.Body))
+	if err != nil || status == 0 {
+		return answer{}, err
+	}
+	return answer{Refusal: &refusal{Status: status, Body: body}}, nil
+}
+
+func ops(req request) (answer, error) {
+	edits, _, err := api.SkillScenariosEditInput([]byte(req.Body))
+	if err != nil {
+		return refused(err), nil
+	}
+	names := make([]string, len(edits))
+	for index, op := range edits {
+		names[index] = op.Op
+	}
+	return answer{Ops: names}, nil
+}
+
 func edit(req request) (answer, error) {
 	if req.Document == nil {
 		return answer{}, errors.New("an edit names the document it edits")
@@ -328,11 +405,11 @@ func edit(req request) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	ops, err := api.SkillScenariosEditOps([]byte(req.Body))
+	edits, precondition, err := api.SkillScenariosEditInput([]byte(req.Body))
 	if err != nil {
 		return refused(err), nil
 	}
-	outcome, tree, err := docs.SkillScenariosEdit(live, ops)
+	outcome, tree, err := docs.SkillScenariosEdit(live, edits, precondition, req.Tokens)
 	if err != nil {
 		return refused(err), nil
 	}
@@ -340,10 +417,6 @@ func edit(req request) (answer, error) {
 	if err != nil {
 		return answer{}, err
 	}
-	unchanged := outcome.Unchanged
-	if unchanged == nil {
-		unchanged = []int{}
-	}
-	result.Applied, result.Changed, result.Unchanged, result.Written = &outcome.Applied, &outcome.Changed, unchanged, &outcome.Written
+	result.Applied, result.Changed, result.Unchanged, result.Written = &outcome.Applied, &outcome.Changed, outcome.Unchanged, &outcome.Written
 	return result, nil
 }

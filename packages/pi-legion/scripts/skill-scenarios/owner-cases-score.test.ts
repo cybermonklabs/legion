@@ -32,12 +32,12 @@ import {
   type BrokenPointer,
   type CellLine,
   type ClausePass,
+  type DispatchCodeRefusal,
+  type DispatchCodeRefusedWrite,
   type Judgment,
   type RefusedWrite,
   RunRow,
   runPass,
-  type SchemaRefusal,
-  type SchemaRefusedWrite,
   Score,
   type ScoreClause,
 } from "./scored-runs-contracts";
@@ -64,7 +64,7 @@ function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
  * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
  * kept as a case whose writes are answered keeps it: answered with a 201 (or its `status`), with
  * the block pointers the replay named on its line where `brokenPointers` gives them and the
- * refusal Dispatch's parser made that it named where `schemaRefusal` gives one, or refused with
+ * refusal Dispatch's own code made that it named where `dispatchRefusal` gives one, or refused with
  * its `reason`; `answered: null` keeps it with no answer, as a case whose writes are not answered
  * would. */
 type Answered =
@@ -72,7 +72,7 @@ type Answered =
       answered?: true;
       status?: number;
       brokenPointers?: string[];
-      schemaRefusal?: SchemaRefusal;
+      dispatchRefusal?: DispatchCodeRefusal;
     }
   | { answered: false; reason: string }
   | { answered: null };
@@ -221,7 +221,9 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
               ...(event.brokenPointers === undefined
                 ? {}
                 : { brokenPointers: event.brokenPointers }),
-              ...(event.schemaRefusal === undefined ? {} : { schemaRefusal: event.schemaRefusal }),
+              ...(event.dispatchRefusal === undefined
+                ? {}
+                : { dispatchRefusal: event.dispatchRefusal }),
             };
     writes.push(
       JSON.stringify({
@@ -698,7 +700,7 @@ describe("the arm's texts in the checkout", () => {
       "rg --files skills",
       "grep -rn plans /etc",
       "git -C /work/profiles/head diff",
-      "cd /tmp && rg plans && git diff",
+      "cd /tmp && rg dispatch && git show HEAD",
     ];
     const score = ownerCases(run.dir, run.name, "head", [
       ...[...reads, ...others].map(bash),
@@ -852,12 +854,12 @@ describe("broken block pointers", () => {
   });
 });
 
-describe("writes Dispatch's parser refused", () => {
-  // Catches: a write the replay answered with a refusal Dispatch's parser made left off the run's
+describe("writes Dispatch's own code refused", () => {
+  // Catches: a write the replay answered with a refusal Dispatch's own code made left off the run's
   // row or its arm line, named without its refusal or with another write's path, taken for a write
   // the stand-in refused (refusedWrites), or made to change a clause; or the row naming another
   // parser's commit than the run's case.json.
-  test("the row lists each write the replay answered with a refusal Dispatch's parser made, and the arm line names them", () => {
+  test("the row lists each write the replay answered with a refusal Dispatch's own code made, and the arm line names them", () => {
     const runs = mapRuns();
     const upload = "/api/v1/issues/INFRA-5690/artifacts";
     const edit = "/api/v1/artifacts/art-plan/edits";
@@ -878,10 +880,10 @@ describe("writes Dispatch's parser refused", () => {
         {
           plan: '# Plan\n\n:::plan_task{#a steps="implementer reviewer"}\nOn Claude.\n',
           status: 400,
-          schemaRefusal: unclosed,
+          dispatchRefusal: unclosed,
         },
         { plan: planOf("implementer reviewer", "On Claude.") },
-        { write: edit, body: "{}", status: 404, schemaRefusal: notFound },
+        { write: edit, body: "{}", status: 404, dispatchRefusal: notFound },
       ],
       answer: "On Claude, as the implementer's.",
     });
@@ -898,7 +900,7 @@ describe("writes Dispatch's parser refused", () => {
     expect(row).toMatchObject({
       outcome: "scored",
       refusedWrites: [],
-      schemaRefusals: [
+      dispatchRefusals: [
         { method: "POST", path: upload, refusal: unclosed },
         { method: "POST", path: edit, refusal: notFound },
       ],
@@ -915,9 +917,9 @@ describe("writes Dispatch's parser refused", () => {
     ]);
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
     expect(
-      armLine?.split("; ").find((part) => part.startsWith("writes Dispatch's parser refused"))
+      armLine?.split("; ").find((part) => part.startsWith("writes Dispatch's own code refused"))
     ).toBe(
-      `writes Dispatch's parser refused met by 1 of 1 counted runs: POST ${upload} (400 INVALID_MARKDOWN), POST ${edit} (404 TARGET_NOT_FOUND)`
+      `writes Dispatch's own code refused met by 1 of 1 counted runs: POST ${upload} (400 INVALID_MARKDOWN), POST ${edit} (404 TARGET_NOT_FOUND)`
     );
   });
 });
@@ -1322,7 +1324,7 @@ describe("the cells", () => {
     planned?: (k: number) => number;
     uncaptured?: (k: number) => string[];
     refused?: (k: number) => RefusedWrite[];
-    schemaRefusals?: (k: number) => SchemaRefusedWrite[];
+    dispatchRefusals?: (k: number) => DispatchCodeRefusedWrite[];
     withheld?: (k: number) => string[];
     noRoute?: (k: number) => string[];
     ownerTextReads?: (k: number) => string[];
@@ -1369,7 +1371,7 @@ describe("the cells", () => {
             withheld: (records.withheld ?? none)(k),
             noRoute: (records.noRoute ?? none)(k),
             refusedWrites: (records.refused ?? none)(k),
-            schemaRefusals: (records.schemaRefusals ?? none)(k),
+            dispatchRefusals: (records.dispatchRefusals ?? none)(k),
             parser: PARSER_COMMIT,
             ownerTextReads: (records.ownerTextReads ?? none)(k),
             brokenPointers: (records.brokenPointers ?? none)(k),
@@ -1602,7 +1604,7 @@ describe("the cells", () => {
 
   // Catches: an arm's line that leaves out the runs that met a read the case's records did not
   // answer, a read of a document the stage withheld from them, a gh call no route answered, a
-  // write the replay refused or a write it answered with a refusal Dispatch's parser made, or
+  // write the replay refused or a write it answered with a refusal Dispatch's own code made, or
   // the paths, calls, routes and refusals they met; or one that does not name the runs that read
   // one of the arm's texts in the case's checkout, or the runs whose answered writes introduced a
   // block pointer Dispatch would refuse, with those pointers.
@@ -1619,7 +1621,7 @@ describe("the cells", () => {
       refused: (k) =>
         k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : [],
       withheld: (k) => (k === 3 ? ["/api/v1/artifacts/art-9/versions/2"] : []),
-      schemaRefusals: (k) =>
+      dispatchRefusals: (k) =>
         k === 8
           ? [
               {
@@ -1648,7 +1650,7 @@ describe("the cells", () => {
       "withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2",
       "gh calls no route answered met by 1 of 44 counted runs: STAND-IN HAS NO ROUTE: gh pr list",
       "refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks",
-      "writes Dispatch's parser refused met by 1 of 44 counted runs: POST /api/v1/issues/INFRA-1/artifacts (400 INVALID_MARKDOWN)",
+      "writes Dispatch's own code refused met by 1 of 44 counted runs: POST /api/v1/issues/INFRA-1/artifacts (400 INVALID_MARKDOWN)",
       `the arm's texts in the checkout read by 1 of 44 counted runs: ${names[2]}`,
       `broken block pointers written by 1 of 44 counted runs: ${names[6]} (dispatch://INFRA-1/spec#b-r-missing)`,
     ]);
@@ -1725,7 +1727,7 @@ describe("score.ts runs --run", () => {
       withheld: ["/api/v1/artifacts/art-9/versions/2"],
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
       refusedWrites: [],
-      schemaRefusals: [],
+      dispatchRefusals: [],
       parser: PARSER_COMMIT,
       ownerTextReads: [],
       brokenPointers: [],

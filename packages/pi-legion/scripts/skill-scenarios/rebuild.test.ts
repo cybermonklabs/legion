@@ -2489,6 +2489,34 @@ test("a run builds its Dispatch parser at the case's commit, fails on one it can
   });
 });
 
+// Catches: a bundle staged before the stage put the case's block schema in it replayed under two
+// schemas, its writes refused by the schema its parser embeds and their pointers read by another,
+// and its run's read of Dispatch's schema route answered 404 where Dispatch serves the schema it
+// holds (api/schema.go getBlockSchema, pmdoc.SchemaJSON). Such a run serves the schema its
+// parser's build embeds, which its parser and its pointer check read (block-schema.ts).
+test("a run of a bundle that holds no block schema serves the one its parser's build embeds", async () => {
+  const { staged } = await stageDocuments(planningKase);
+  if (staged === undefined) throw new Error("the stage staged no case");
+  const bundle = {
+    ...staged,
+    world: { ...staged.world, writes: "answered" },
+    dispatch: staged.dispatch.filter((read) => read.path !== BLOCK_SCHEMA_ROUTE),
+  };
+  let served: { status: number; body: string } | undefined;
+  await runStagedCase(
+    JSON.stringify(bundle),
+    path.join(fresh(), "run"),
+    {},
+    async (_cwd, agent) => {
+      const response = await fetch(`${agent.DISPATCH_URL}${BLOCK_SCHEMA_ROUTE}`);
+      served = { status: response.status, body: await response.text() };
+    },
+    checkout,
+    () => repositoryParser()
+  );
+  expect(served).toEqual({ status: 200, body: repositoryParser().embeddedSchema() });
+});
+
 // Catches: a plan's upload to a filed issue refused or not kept with its text, the plan not read
 // back by doc-read with its token, a --force upload naming the token doc-read printed refused, or
 // one naming an older token taken rather than refused 409 PRECONDITION_FAILED.

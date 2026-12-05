@@ -207,8 +207,8 @@ function servedByTheRun(
  * PRECONDITION_FAILED, 400) among them, which stores nothing; for an answered write that
  * introduced any, `brokenPointers`: each block pointer it introduced that Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in did not refuse (replay-writes.ts
- * `#brokenPointers`); and for a write answered with a refusal Dispatch's parser made
- * (dispatch-blocks.ts), `schemaRefusal`: that refusal's status, code and words. For any other
+ * `#brokenPointers`); and for a write answered with a refusal Dispatch's own code made
+ * (dispatch-blocks.ts), `dispatchRefusal`: that refusal's status, code and words. For any other
  * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`).
  */
 export async function dispatchReplayStandIn(directory: string, replay: DispatchReplay) {
@@ -329,7 +329,9 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         status: outcome.response.status,
         ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
         ...(outcome.brokenPointers === undefined ? {} : { brokenPointers: outcome.brokenPointers }),
-        ...(outcome.schemaRefusal === undefined ? {} : { schemaRefusal: outcome.schemaRefusal }),
+        ...(outcome.dispatchRefusal === undefined
+          ? {}
+          : { dispatchRefusal: outcome.dispatchRefusal }),
       });
       return outcome.response;
     },

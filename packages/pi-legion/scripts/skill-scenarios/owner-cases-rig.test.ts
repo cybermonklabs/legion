@@ -30,14 +30,10 @@ setDefaultTimeout(fileRowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP));
 
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
-const rigFunctions = scriptFunctions(path.join(scenarios, "rig.sh"));
-const ownerCasesFunctions = scriptFunctions(path.join(scenarios, "owner-cases.sh"));
-/** The definitions of NAMES, one after another: owner-cases.sh's, which rig.sh sources, for a name
- * that holds `owner_cases`, else rig.sh's. */
-const defs = (...names: string[]) =>
-  names
-    .map((name) => (name.includes("owner_cases") ? ownerCasesFunctions : rigFunctions)(name))
-    .join("\n");
+/** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
+const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
+/** The definitions of NAMES, one after another. */
+const defs = (...names: string[]) => names.map(fn).join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
@@ -596,6 +592,30 @@ describe("owner_cases_session", () => {
     );
     expect(existsSync(ran)).toBe(false);
   });
+
+  // Catches: a list of the owner's texts taken from an `owner-cases.ts texts` that failed, so the
+  // rig replaces whatever it printed before it failed, commits that, and starts the owner on a
+  // checkout the list never named.
+  test("owner_cases_texts fails, and leaves the case's checkout as it was, when `owner-cases.ts texts` fails", () => {
+    const reference = "skills/legion-architect/references/plan.md";
+    const { dir: checkout, commit } = repository({ [reference]: "# Plan\n" });
+    const bin = fresh("bin");
+    writeFileSync(path.join(bin, "bun"), "#!/bin/sh\necho skills/legion-architect\nexit 3\n", {
+      mode: 0o755,
+    });
+    const result = bash(
+      `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
+      [scenarios, fresh("label"), checkout],
+      { PATH: `${bin}:${process.env.PATH ?? ""}` }
+    );
+    expect(result).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "skill-scenarios: owner-cases.ts texts failed\n",
+    });
+    expect(readFileSync(path.join(checkout, reference), "utf8")).toBe("# Plan\n");
+    expect(git(checkout, "rev-parse", "HEAD").trim()).toBe(commit);
+  });
 });
 
 describe("launch_rpc's directory and session", () => {
@@ -1063,7 +1083,7 @@ describe("the 429s of an owner-cases cell", () => {
     });
 
     const unknown = bash(
-      `${defs("fail", "next_run", "scored_count", "gateway_429_count", "scored_scenario", "batch_scored_cell")}\nwork=$1 maps=$1/maps here=$2\nbatch_scored_cell owner-cases head infra5690-h-claude 2`,
+      `${defs("fail", "next_run", "run_rows", "scored_count", "gateway_429_count", "scored_scenario", "batch_scored_cell")}\nwork=$1 maps=$1/maps here=$2\nbatch_scored_cell owner-cases head infra5690-h-claude 2`,
       [work, scenarios],
       { SKILL_SCENARIOS_LAUNCHES: "4" }
     );

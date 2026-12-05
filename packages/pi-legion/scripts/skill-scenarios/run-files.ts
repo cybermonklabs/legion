@@ -15,7 +15,7 @@ import {
   type ScoreClause,
   type ScoredRow,
 } from "./scored-runs-contracts";
-import { parsedSession, type SessionEntry, sessionId } from "./transcript";
+import { parsedSession, type SessionEntry, sessionId, stringsOf } from "./transcript";
 
 /** The path of the run's file `file`; a file the run does not hold is the rig's fault. */
 export function requiredRunFile(dir: string, file: string): string {
@@ -57,13 +57,6 @@ export function jsonLines<T>(
     if (!parsed.success) throw new Error(`${source}: ${parsed.error.message}`);
     return [parsed.data];
   });
-}
-/** Every string in a value, depth first. */
-export function stringsOf(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (Array.isArray(value)) return value.flatMap(stringsOf);
-  if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsOf);
-  return [];
 }
 
 // The transcripts.

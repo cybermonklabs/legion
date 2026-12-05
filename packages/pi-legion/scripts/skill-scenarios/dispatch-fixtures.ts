@@ -4,24 +4,49 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { buildDispatchBlocks, type DispatchParser, ENVOY_MODULE } from "./dispatch-blocks";
+import {
+  buildDispatchBlocks,
+  type DispatchParser,
+  ENVOY_MODULE,
+  KEPT_PARSERS,
+  keptDispatchBlocks,
+  openDispatchBlocks,
+  SOURCE_FILES,
+} from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
 
 let repository: DispatchParser | undefined;
 
-/** The tests' Dispatch parser (dispatch-blocks.ts): dispatch-blocks.go built once per test process
- * from this repository's packages/envoy, at this repository's commit, in place of a case's commit,
- * which every test of the replay that reads or writes blocks answers them with, and which a test
- * hands a process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts). The binary
- * goes with the process. */
+/** The tests' Dispatch parser (dispatch-blocks.ts), which every test of the replay that reads or
+ * writes blocks answers them with, and which a test hands a process it starts as
+ * SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's parser where the test's
+ * own process has it, else dispatch-blocks.go built from this repository's packages/envoy at this
+ * repository's commit, in place of a case's commit. A checkout whose packages/envoy and three
+ * sources git holds as committed keeps the build in KEPT_PARSERS (keptDispatchBlocks), so the
+ * --parallel workers of a run, and the runs after it, share one build of the commit; one that holds
+ * a change git has not committed builds in a directory of its own, which goes with the process, so
+ * no test opens a build of other sources than the ones it runs on. */
 export function repositoryParser(): DispatchParser {
   if (repository !== undefined) return repository;
+  const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
+  if (given !== undefined && given !== "") {
+    repository = openDispatchBlocks(given);
+    return repository;
+  }
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", ...args], { cwd: ENVOY_MODULE });
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} exited ${result.exitCode}`);
+    return result.stdout.toString().trim();
+  };
+  const commit = git("rev-parse", "HEAD");
+  const build = (binary: string) => buildDispatchBlocks(ENVOY_MODULE, commit, binary);
+  if (git("status", "--porcelain", "--", ENVOY_MODULE, ...SOURCE_FILES) === "") {
+    repository = keptDispatchBlocks(KEPT_PARSERS, commit, build);
+    return repository;
+  }
   const directory = mkdtempSync(path.join(os.tmpdir(), "dispatch-blocks-tests-"));
   process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
-  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
-  const commit = head.stdout.toString().trim();
-  if (head.exitCode !== 0) throw new Error(`git rev-parse HEAD exited ${head.exitCode}`);
-  repository = buildDispatchBlocks(ENVOY_MODULE, commit, path.join(directory, "dispatch-blocks"));
+  repository = build(path.join(directory, "dispatch-blocks"));
   return repository;
 }
 

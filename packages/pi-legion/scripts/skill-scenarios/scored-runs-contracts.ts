@@ -208,24 +208,25 @@ export const BrokenPointer = z.strictObject({
   pointer: nonEmpty,
 });
 export type BrokenPointer = z.infer<typeof BrokenPointer>;
-/** A refusal Dispatch's parser made of a write, as the replay stand-in answered it from the case's
- * parser (dispatch-blocks.ts): the status, and the code and the words of the body, Dispatch's route
- * answers it with. */
-export const SchemaRefusal = z.strictObject({
+/** A refusal Dispatch's own code made of a write, as the replay stand-in answered it from the
+ * case's parser (dispatch-blocks.ts): of its body (its route's read of it), of its precondition, or
+ * of its text (its parse, its block schema): the status, and the code and the words of the body,
+ * Dispatch's route answers it with. */
+export const DispatchCodeRefusal = z.strictObject({
   status: z.number().int().min(400).max(599),
   code: nonEmpty,
   error: z.string(),
 });
-export type SchemaRefusal = z.infer<typeof SchemaRefusal>;
-/** A write the replay stand-in answered with a refusal Dispatch's parser made, as it names the
- * refusal on the write's line of `case/dispatch-writes.jsonl` (`schemaRefusal`): the write's
- * method, its path with its query, as the request sent it, and the refusal (SchemaRefusal). */
-export const SchemaRefusedWrite = z.strictObject({
+export type DispatchCodeRefusal = z.infer<typeof DispatchCodeRefusal>;
+/** A write the replay stand-in answered with a refusal Dispatch's own code made, as it names the
+ * refusal on the write's line of `case/dispatch-writes.jsonl` (`dispatchRefusal`): the write's
+ * method, its path with its query, as the request sent it, and the refusal (DispatchCodeRefusal). */
+export const DispatchCodeRefusedWrite = z.strictObject({
   method: z.string().regex(/^[A-Z]+$/),
   path: absolutePath,
-  refusal: SchemaRefusal,
+  refusal: DispatchCodeRefusal,
 });
-export type SchemaRefusedWrite = z.infer<typeof SchemaRefusedWrite>;
+export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
 
 /** What a run of a replayed case did and met beside its clauses, changing none of them
  * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
@@ -235,15 +236,15 @@ export type SchemaRefusedWrite = z.infer<typeof SchemaRefusedWrite>;
  * document the stage held out of the records (the `withheld: true` rows); `noRoute`, each line of
  * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
- * `case/dispatch-writes.jsonl`), in log order; `schemaRefusals`, each write the stand-in answered
- * with a refusal Dispatch's parser made (the rows of `case/dispatch-writes.jsonl` that name a
- * `schemaRefusal`, SchemaRefusedWrite), in log order; `parser`, the commit the case's parser was
- * built from (dispatch-blocks.ts), the commit the case's block schema is staged from, as the run's
- * case.json names it; `ownerTextReads`, each read of the arm's texts in the case's checkout
- * (owner-cases.ts OWNER_TEXTS) that a tool call of the run made, each once in the order first
- * made: a path of one of them that it named, or the command of a git call that reaches them or the
- * history of the case's commit, or of a search of a directory above them (owner-cases-score.ts
- * ownerTextReads); `brokenPointers`, each block pointer the answered rows of
+ * `case/dispatch-writes.jsonl`), in log order; `dispatchRefusals`, each write the stand-in
+ * answered with a refusal Dispatch's own code made (the rows of `case/dispatch-writes.jsonl` that
+ * name a `dispatchRefusal`, DispatchCodeRefusedWrite), in log order; `parser`, the commit the
+ * case's parser was built from (dispatch-blocks.ts), the commit the case's block schema is staged
+ * from, as the run's case.json names it; `ownerTextReads`, each read of the arm's texts in the
+ * case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of the run made, each once in the
+ * order first made: a path of one of them that it named, or the command of a git call that reaches
+ * them or the history of the case's commit, or of a search of a directory above them
+ * (owner-cases-score.ts ownerTextReads); `brokenPointers`, each block pointer the answered rows of
  * `case/dispatch-writes.jsonl` name in their `brokenPointers` (BrokenPointer), in log order, each
  * once with the path of the write that first names it. */
 const ReplayRecords = z.strictObject({
@@ -252,7 +253,7 @@ const ReplayRecords = z.strictObject({
   withheld: z.array(nonEmpty),
   noRoute: z.array(nonEmpty),
   refusedWrites: z.array(RefusedWrite),
-  schemaRefusals: z.array(SchemaRefusedWrite),
+  dispatchRefusals: z.array(DispatchCodeRefusedWrite),
   parser: commitId,
   ownerTextReads: z.array(nonEmpty),
   brokenPointers: z.array(BrokenPointer),
@@ -618,7 +619,7 @@ export const OWNER_WALK_PROJECT = "LWEVAL";
 /** The forms whose owner gets no guidance file. */
 const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
 export const FAMILIES = ["claude", "gpt"] as const;
-const family = z.enum(FAMILIES);
+export const family = z.enum(FAMILIES);
 
 /** The guidance an owner of form A, C or D gets: its file, relative to the world's directory, and
  * the families and models it names for the implementer and the reviewer. */
