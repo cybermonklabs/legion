@@ -124,7 +124,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
               const read = await rebuildListed(
                 index,
                 replay,
-                prior,
+                prior.filter((row) => !found.has(row.file)),
                 async () => candidate,
                 record.note,
                 async (row, { kase, details }) => {
@@ -136,8 +136,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
                     matchedKinds.add(kindKey);
                     writtenKinds.add(kindKey);
                   }
-                },
-                found
+                }
               );
               if (!read) continue;
               // The recorded cases are written first; only unlisted kinds can be written below.

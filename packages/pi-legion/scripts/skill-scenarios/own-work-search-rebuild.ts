@@ -67,15 +67,14 @@ export async function buildRecordedCase(
 /** Rebuild one act's listed cases, in the record's order, each with the recorded judge's indexes,
  * and give each case built to `write`. `find` gives the act's candidate. False where the act is not
  * found or its reads fail, which is noted as `recorded-read`; a row whose case fails to build or to
- * be written is noted as `recorded-case`. A row whose file is in `written` is not built again. */
+ * be written is noted as `recorded-case`. */
 export async function rebuildListed(
   index: SearchIndex,
   replay: Replay,
   rows: readonly RecordedCase[],
   find: () => Promise<Candidate | undefined>,
   note: Note,
-  write: (row: RecordedCase, build: RecordedBuild) => Promise<void> | void,
-  written?: ReadonlySet<string>
+  write: (row: RecordedCase, build: RecordedBuild) => Promise<void> | void
 ): Promise<boolean> {
   let candidate: Candidate | undefined;
   try {
@@ -87,7 +86,6 @@ export async function rebuildListed(
   }
   const cache = new RecordedVariantCache(candidate);
   for (const row of rows) {
-    if (written?.has(row.file)) continue;
     try {
       const build = await buildRecordedCase(index, candidate, row, cache, note);
       if (build) await write(row, build);

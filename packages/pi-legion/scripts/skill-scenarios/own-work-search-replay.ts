@@ -1,5 +1,12 @@
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
-import { githubReads, type PolicyReads, restRead, restWrite } from "./own-work-search-github";
+import {
+  accountAtCut,
+  appAtCut,
+  githubReads,
+  type PolicyReads,
+  restRead,
+  restWrite,
+} from "./own-work-search-github";
 import {
   handoffListPath,
   handoffPath,
@@ -90,21 +97,64 @@ async function settledAll<T extends readonly unknown[] | []>(
   return values as { -readonly [K in keyof T]: Awaited<T[K]> };
 }
 
-/** A comment as it read at the cut. A body edited after the cut comes from GitHub's edit history,
- * with the time of the edit that wrote it as its update time. */
+// What GitHub gives a comment or review as it is at the time of the read, which no read the search
+// makes gives as it stood at the cut: the author's relation to the repository, the reactions so
+// far, and whether the comment is hidden.
+const readNow: Record<string, true> = {
+  author_association: true,
+  reactions: true,
+  minimized: true,
+};
+// A comment's or review's own URLs, which GitHub forms with the repository's name at the time of
+// the read: `https://github.com/<owner>/<name>/…` or `https://api.github.com/repos/<owner>/<name>/…`.
+const urlFields = ["url", "html_url", "issue_url", "pull_request_url"];
+const repositoryUrl = /^(https:\/\/(?:api\.github\.com\/repos|github\.com))\/[^/]+\/[^/]+\//;
+
+type Fields = Record<string, unknown>;
+const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null;
+
+/** A URL of the case's repository, with the repository named as it was at the cut. */
+function urlAtCut(url: unknown) {
+  return typeof url === "string" ? url.replace(repositoryUrl, `$1/${repository}/`) : url;
+}
+
+/** A comment or review with only what stood at the cut: without what GitHub gives as it is at the
+ * time of the read, its author by login and ids, the App it was made through as `appAtCut` gives
+ * it, and its URLs naming the repository as at the cut. */
+function postedAtCut<T extends object>(row: T): T {
+  const atCut: Fields = Object.fromEntries(
+    Object.entries(row).filter(([key]) => !Object.hasOwn(readNow, key))
+  );
+  if ("user" in atCut) atCut.user = accountAtCut(atCut.user);
+  const app = atCut.performed_via_github_app;
+  if (isFields(app)) atCut.performed_via_github_app = appAtCut(app);
+  for (const key of urlFields) if (key in atCut) atCut[key] = urlAtCut(atCut[key]);
+  if (isFields(atCut._links))
+    atCut._links = Object.fromEntries(
+      Object.entries(atCut._links).map(([name, link]) => [
+        name,
+        isFields(link) ? { ...link, href: urlAtCut(link.href) } : link,
+      ])
+    );
+  return atCut as T;
+}
+
+/** A comment as it read at the cut, with only what stood then. A body edited after the cut comes
+ * from GitHub's edit history, with the time of the edit that wrote it as its update time. */
 async function commentAtCut<T extends Editable>(
   index: SearchIndex,
   row: T,
   at: string
 ): Promise<T> {
-  if (Date.parse(row.updated_at) <= Date.parse(at)) return row;
+  const posted = postedAtCut(row);
+  if (Date.parse(row.updated_at) <= Date.parse(at)) return posted;
   const edits = await index.commentEdits(row.node_id);
   // A comment never edited keeps its creation body, whatever else moved its update time.
-  if (!edits.length) return { ...row, updated_at: row.created_at };
+  if (!edits.length) return { ...posted, updated_at: row.created_at };
   const revision = commentAt(edits, at);
   if (!revision)
-    throw new Error(`GitHub's edit history gives no body of comment ${row.id} at the cut`);
-  return { ...row, body: revision.body, updated_at: revision.editedAt };
+    throw new Error(`GitHub's edit history gives no body of comment ${row.id} at ${at}`);
+  return { ...posted, body: revision.body, updated_at: revision.editedAt };
 }
 /** A review comment as it read at the cut. Its body comes from GitHub's edit history where edited
  * after the cut, and its commit and diff placement stay at the original values from when it was
@@ -163,8 +213,9 @@ function reviewStatesAtCut(
   });
 }
 
-/** The reviews as they read at the cut. GitHub's REST reviews hold no edit time, so GraphQL gives
- * each review's last edit, and a body edited after the cut comes from its edit history. */
+/** The reviews as they read at the cut, with only what stood then. GitHub's REST reviews hold no
+ * edit time, so GraphQL gives each review's last edit, and a body edited after the cut comes from
+ * its edit history. */
 async function reviewsAtCut(index: SearchIndex, number: number, rows: Review[], at: string) {
   if (!rows.length) return rows;
   const cut = Date.parse(at);
@@ -173,13 +224,40 @@ async function reviewsAtCut(index: SearchIndex, number: number, rows: Review[], 
     rows.map(async (row) => {
       const node = edited.get(row.id);
       if (!node) throw new Error(`GitHub's GraphQL reviews of PR ${number} omit review ${row.id}`);
-      if (!node.lastEditedAt || Date.parse(node.lastEditedAt) <= cut) return row;
+      const posted = postedAtCut(row);
+      if (!node.lastEditedAt || Date.parse(node.lastEditedAt) <= cut) return posted;
       const revision = commentAt(await index.commentEdits(node.id), at);
       if (!revision)
-        throw new Error(`GitHub's edit history gives no body of review ${row.id} at the cut`);
-      return { ...row, body: revision.body };
+        throw new Error(`GitHub's edit history gives no body of review ${row.id} at ${at}`);
+      return { ...posted, body: revision.body };
     })
   );
+}
+
+/** A pull request's review comments as they read when `review` was submitted: each posted by then,
+ * and each of the review's own, which reads as at the later of its posting and the submission. */
+export function commentsAsSubmitted(index: SearchIndex, rows: readonly Comment[], review: Review) {
+  const at = review.submitted_at;
+  if (!at) throw new Error(`Review ${review.id} was not submitted`);
+  const submitted = Date.parse(at);
+  return settledAll(
+    rows.flatMap((row) => {
+      if (Date.parse(row.created_at) <= submitted) return [reviewCommentAtCut(index, row, at)];
+      if (row.pull_request_review_id !== review.id) return [];
+      return [reviewCommentAtCut(index, row, row.created_at)];
+    })
+  );
+}
+
+/** A review as it stood when it was submitted, with only what stood then: its state before any
+ * later dismissal, from the pull request's timeline, and its body before any later edit. */
+async function reviewAsSubmitted(index: SearchIndex, number: number, row: Review) {
+  const at = row.submitted_at;
+  if (!at) throw new Error(`Review ${row.id} of PR ${number} was not submitted`);
+  const events = row.state === "DISMISSED" ? await index.timeline(number) : [];
+  const [stated = row] = reviewStatesAtCut(number, [row], events, Date.parse(at));
+  const [held = stated] = await reviewsAtCut(index, number, [stated], at);
+  return held;
 }
 
 export class Replay {
@@ -310,8 +388,15 @@ export class Replay {
     };
   }
 
+  /** The reviewer's candidate for a review as it stood when submitted. Its findings are the
+   * review's comments as they read then, so no later edit changes them. */
   private async reviewerCandidate(facts: CaseFacts, review: Review): Promise<Candidate> {
-    const observed = findings(await this.index.comments(facts.pull.number), review, facts.turn);
+    const rows = await this.index.comments(facts.pull.number);
+    const observed = findings(
+      await commentsAsSubmitted(this.index, rows, review),
+      review,
+      facts.turn
+    );
     facts.anchors = [...new Set([...observed.map((finding) => finding.path), ...facts.anchors])];
     return { facts, role: "reviewer", review, findings: observed, evidence: [] };
   }
@@ -339,9 +424,14 @@ export class Replay {
           (!step.start_commit || step.start_commit === head)
       );
     } else {
-      review = (await this.index.reviews(pull.number)).find(
+      // Each review as it stood when submitted, so a later edit or dismissal moves no act.
+      const rows = (await this.index.reviews(pull.number)).filter(
+        (item) => item.submitted_at && (reviewId === undefined || `Review${item.id}` === reviewId)
+      );
+      review = (
+        await settledAll(rows.map((item) => reviewAsSubmitted(this.index, pull.number, item)))
+      ).find(
         (item) =>
-          (reviewId === undefined || `Review${item.id}` === reviewId) &&
           (reviewFooter(item)?.head ?? item.commit_id) === head &&
           reviewTurn(transcript.turns, item, pull.number) === turn
       );
@@ -563,10 +653,24 @@ export class Replay {
         .map((step) => ({ task, step }))
     );
     if (reviewSteps.length && Date.parse(pull.updated_at) >= day.start) {
-      const reviewRows = (await reviews(pull.number)).filter(
-        (review) =>
-          review.submitted_at &&
-          inDay(review.submitted_at) &&
+      // Each review submitted in the day as it stood when submitted, so a later edit or dismissal
+      // changes no act, finding or judge input.
+      const submittedRows = await Promise.all(
+        (await reviews(pull.number))
+          .filter((review) => review.submitted_at && inDay(review.submitted_at))
+          .map((review) =>
+            reviewAsSubmitted(this.index, pull.number, review).catch((error: unknown) => {
+              note(
+                "review-at-submission",
+                `${issue} #${pull.number} review ${review.id}: ${String(error)}`
+              );
+              return undefined;
+            })
+          )
+      );
+      const reviewRows = submittedRows.filter(
+        (review): review is Review =>
+          !!review &&
           (review.user.login === reviewerBot || !!reviewFooter(review)) &&
           review.state !== "PENDING" &&
           (review.state !== "COMMENTED" || !!review.body?.trim())
@@ -627,7 +731,14 @@ export class Replay {
           headHint: review.commit_id,
         });
         if (!fact) continue;
-        candidates.push(await this.reviewerCandidate(fact, review));
+        try {
+          candidates.push(await this.reviewerCandidate(fact, review));
+        } catch (error) {
+          note(
+            "review-at-submission",
+            `${issue} #${pull.number} review ${review.id}: ${String(error)}`
+          );
+        }
       }
     }
     for (const task of tasks)

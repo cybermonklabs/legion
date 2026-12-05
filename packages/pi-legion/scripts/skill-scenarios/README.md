@@ -124,7 +124,7 @@ A check run started after the cut is left out, and so is one not yet started whe
 A run that had not completed by the cut is served in progress, with no conclusion and an empty output, whether it completed later or is still running when GitHub is read.
 GitHub names in each check run the open pull requests of the run's branch, with their head and base at the time of the read, and none once they are closed.
 So each check run a case serves names only the case's own pull request, with the head and base it had at the cut, and only where it was open at the cut; another pull request of the branch is left out.
-A check run's App is served without the settings its owner can change at any time: `description`, `external_url`, `events`, `permissions` and `updated_at`.
+A check run's App is served without the settings its owner can change at any time (`description`, `external_url`, `events`, `permissions` and `updated_at`), and with its owner by `login`, `id` and `node_id` alone.
 If GitHub still returns a server error or resets the diff or patch read after retries, replay returns that error without stopping the search.
 Where the diff read fails, `gh pr diff --name-only` is answered with the same failure, since gh lists the files of the diff it reads.
 A pull request whose diff GitHub refuses (over 300 files or 20,000 lines) is answered with gh's refusal for `gh pr diff`, `--patch` and `--name-only`, and its patch is not read.
@@ -142,6 +142,13 @@ Each review comment is served with its original commit and diff placement (`comm
 A comment made on a commit before the cut's head keeps its original place, since nothing records how it moved by the cut.
 Where a review submitted by the cut was dismissed after the cut, its prior state comes from the pull request's `review_dismissed` timeline event (`issues/<n>/timeline`), while one dismissed at or before the cut stays `DISMISSED`.
 Where that timeline cannot be read or omits the dismissal record, the case is dropped as `review-timeline-at-cut`.
+Each such comment and review is served without what GitHub gives as it is at the time of the read and no read of the search gives at the cut: `author_association`, `reactions` and `minimized` are left out.
+Its author is served by `login`, `id` and `node_id` alone, without the profile (`type`, `site_admin`, the avatar and the profile's URLs).
+The App it was made through is served as a check run's App is.
+Its own URLs (`url`, `html_url`, `issue_url`, `pull_request_url` and those in `_links`) name the repository as the case names it, since GitHub names it as it is named at the time of the read.
+A reviewer case's review, and its findings, are read as they stood when the review was submitted, after the cut, in the same way: the review's state before any later dismissal, from the timeline, its body before any later edit, and each finding's comment, and the placement it was posted with, as it read at the submission.
+The case's evidence (the review's URL and each finding's `path`, `line` and `text`), the judge's input, the review the record keeps beside the case, and the comment a suggestion variant applies all come from those.
+Where the timeline or an edit history cannot give them as they stood then, a search drops the review as `review-at-submission`, and a rebuild notes the act as `recorded-read`.
 A judge classifies each candidate review that could make a case using `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
 The judge runs `omp --print` without tools, with a fresh temporary HOME and only the selected provider's environment variables and runtime paths.
 Give it a model credential through the provider's environment (such as `OPENAI_API_KEY`), not the caller's OMP profile.
