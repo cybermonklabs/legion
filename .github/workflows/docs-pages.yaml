@@ -49,6 +49,7 @@ on:
       - '.github/scripts/check-private-names.sh'
       - '.github/scripts/ci-tools.sh'
       - '.github/scripts/fetch-depth-if-shallow.sh'
+      - '.github/scripts/gh-read.sh'
       - '.github/scripts/install-frozen-bun.sh'
       - '.github/scripts/postgres-service-settings.sh'
       - '.github/scripts/repo-paths.sh'
