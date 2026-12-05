@@ -466,6 +466,81 @@ func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
 	tscRequireNoOutput(t, repo)
 }
 
+// `tsc -b` reads a program as up to date from its root files, its configuration and its
+// references alone. This row builds the app and test programs in the head's root while the app
+// program's file reads x, a number, from a linked workspace package, then changes x to a string:
+// the app program's root files are unchanged, so Run's build reads it as up to date, and only the
+// clean before that build keeps the test program's check from reading the stale declaration of y.
+func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
+	requireTools(t, "bun", "git")
+	// The linked package serves its .ts source, as @legion/contracts serves src/*.ts. The fixture
+	// ignores .tsbuild/, as the repository ignores its programs' outputs, so the commit of the
+	// change below takes none of the earlier build's.
+	repo := prepareJSFixture(t, map[string]string{
+		".gitignore":                      "node_modules/\n.tsbuild/\n",
+		"packages/linked/package.json":    `{ "name": "@quality-fixture/linked", "private": true, "type": "module", "exports": { ".": { "types": "./src/x.ts", "bun": "./src/x.ts" } } }` + "\n",
+		"packages/linked/src/x.ts":        "export const x: number = 1;\n",
+		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/src/y.ts":           "import { x } from \"@quality-fixture/linked\";\nexport const y = x;\n",
+		"packages/app/test/y.test.ts":     "import { y } from \"../src/y\";\n\nexport const z: number = y;\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	// Bun links a workspace package into node_modules as a symlink to its directory. The fixture's
+	// package.json declares no workspaces, and `bun install --frozen-lockfile` refuses a package.json
+	// its bun.lock does not match, so the row makes the link itself, before PrepareJS: that install
+	// keeps a link it did not make, and a build that could not resolve the package would exit 2.
+	link := filepath.Join(repo, "node_modules", "@quality-fixture", "linked")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "packages", "linked"), link); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := PrepareJS(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier build of both programs, as Run's build runs tsc, declares y a number.
+	compiler := tscCompiler(run.Env{HeadRoot: repo})
+	out, err := command(ctx, repo, nil, "bun", compiler, "-b", "packages/app/tsconfig.test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaration := filepath.Join(repo, "packages", "app", ".tsbuild", "app", "src", "y.d.ts")
+	if out.Exit != 0 || !prepareJSFileExists(declaration) {
+		t.Fatalf("the earlier build exited %d, and %s exists: %t; want exit 0 and the declaration\n%s%s", out.Exit, declaration, prepareJSFileExists(declaration), out.Stdout, out.Stderr)
+	}
+	testgit.Commit(t, repo, map[string]string{
+		"packages/linked/src/x.ts": "export const x: string = \"1\";\n",
+	}, nil, "x becomes a string")
+	out, err = command(ctx, repo, nil, "bun", compiler, "-b", "--dry", "--verbose", "packages/app/tsconfig.app.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if printed := string(out.Stdout) + string(out.Stderr); out.Exit != 0 || !strings.Contains(printed, "is up to date") {
+		t.Fatalf("tsc -b --dry exited %d and reads the app program as out of date, so the row tests no stale output:\n%s", out.Exit, printed)
+	}
+	env := prepareJSEnv(t, repo, base)
+	files := []string{"packages/linked/src/x.ts"}
+	tool := NewTsc()
+	plan, err := tool.Plan(ctx, env, nil, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) || len(plan.Unread) != 0 {
+		t.Fatalf("plan units %v, unread %v; want %v and nothing unread", plan.Units, plan.Unread, want)
+	}
+	head, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(head.Findings) != 1 || head.Findings[0].Rule != "TS2322" || head.Findings[0].Path != "packages/app/test/y.test.ts" || head.Findings[0].Line != 3 {
+		t.Fatalf("head findings %#v, want exactly TS2322 at packages/app/test/y.test.ts:3", head.Findings)
+	}
+	tscRequireNoOutput(t, repo)
+}
+
 func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{

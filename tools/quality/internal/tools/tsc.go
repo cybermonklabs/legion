@@ -53,10 +53,10 @@ var tscCompositeFlags = func() []string {
 // tscParallel is how many tsc processes run at once.
 const tscParallel = 4
 
-// tscCleanTimeout bounds Run's clean, which runs under a context the side's deadline does not end,
-// so that a side the deadline cut short still deletes what its build and checks wrote, and which
-// therefore needs a bound of its own. `tsc -b --clean` deletes files and compiles nothing, which
-// takes seconds, so one minute is ample.
+// tscCleanTimeout bounds Run's last clean, which runs under a context the side's deadline does not
+// end, so that a side the deadline cut short still deletes what its build and checks wrote, and
+// which therefore needs a bound of its own. `tsc -b --clean` deletes files and compiles nothing,
+// which takes seconds, so one minute is ample.
 const tscCleanTimeout = time.Minute
 
 var (
@@ -149,13 +149,19 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 }
 
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
-// head's tsc, as tscSteps orders it: one build of what the composite programs reference, each
-// program's check, then the clean of what the two wrote. The clean runs whatever the build and
-// the checks returned, under a context the side's deadline does not end (tscCleanTimeout), so a
-// side tsc could not read, or one its deadline ended, leaves none of their output behind either.
-// The first error of the build and the checks is Run's; the clean's is Run's only where they
-// returned none. A side that holds none of the plan's programs, such as an empty base, reads
-// nothing and installs nothing.
+// head's tsc, as tscSteps orders it: a clean of the programs' outputs, one build of what the
+// composite programs reference, each program's check, then the clean of what the build and the
+// checks wrote. The first clean deletes the outputs an earlier build left in the root, as a
+// developer's own checkout may hold them, so the build reads no output an earlier run left:
+// `tsc -b` reads a program as up to date from its root files, its configuration and its
+// references alone, so after a change to a file the program reads through a linked package it
+// would keep the program's stale declarations, and the checks would read those. The build runs
+// only where the first clean returned no error, and the checks only where both returned none. The
+// last clean runs whatever the steps before it returned, under a context the side's deadline does
+// not end (tscCleanTimeout), so a side tsc could not read, or one its deadline ended, leaves none
+// of their output behind either. The first error of the first clean, the build and the checks is
+// Run's; the last clean's is Run's only where they returned none. A side that holds none of the
+// plan's programs, such as an empty base, reads nothing and installs nothing.
 func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	var programs []string
 	for _, p := range plan.Units {
@@ -183,7 +189,10 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	}
 	steps := tscStepsFor(programs, configs)
 	found := make([][]tscDiagnostic, len(steps.Check))
-	err = tscBuild(ctx, compiler, side.Root, false, steps.Build)
+	err = tscBuild(ctx, compiler, side.Root, true, steps.Clean)
+	if err == nil {
+		err = tscBuild(ctx, compiler, side.Root, false, steps.Build)
+	}
 	if err == nil {
 		err = tscEach(steps.Check, func(i int, check tscCheck) error {
 			out, err := command(ctx, side.Root, nil, "bun", append([]string{compiler, "-p", check.Program}, check.Flags...)...)
@@ -501,7 +510,8 @@ func tscReadEach[T any](ctx context.Context, compiler, root string, programs []s
 	return byProgram, nil
 }
 
-// tscSteps is what Run does on one side, in this order, read from each program's configuration.
+// tscSteps is what Run does on one side, read from each program's configuration: Build, then
+// Check, between two cleans of Clean.
 type tscSteps struct {
 	// Build is each program that a composite program of Check references, which one `tsc -b`
 	// builds before any check: a check reads a referenced program through the declarations its
@@ -511,7 +521,8 @@ type tscSteps struct {
 	// Check is each program but the solutions, with the flags of its `tsc -p`.
 	Check []tscCheck
 	// Clean is each composite program built or checked, whose declarations and .tsbuildinfo files
-	// `tsc -b --clean` deletes: dependency-cruiser and Knip read the same worktree after tsc.
+	// `tsc -b --clean` deletes before the build, so that it reads none an earlier run left, and
+	// after the checks: dependency-cruiser and Knip read the same worktree after tsc.
 	Clean []string
 }
 
