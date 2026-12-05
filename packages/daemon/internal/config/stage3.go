@@ -66,7 +66,7 @@ type Hold string
 
 const (
 	// HoldStart is the default: the first phase of each issue that has not started and every row
-	// of each merger not at work (internal/daemon's mergerAtWork) wait, and every running phase
+	// of each merger not at work (internal/workflow's MergerAtWork) wait, and every running phase
 	// goes on, a merger at work among them, which merges. No value of the hold stops a merger.
 	HoldStart Hold = "start"
 	// HoldWork also holds the tree's other running work: no phase or step starts, the retro

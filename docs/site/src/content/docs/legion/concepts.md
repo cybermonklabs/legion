@@ -525,11 +525,11 @@ A merger at work (its issue in `merging` and its claim on the current entry) goe
 A merger whose issue moved back out of `merging` after its claim took its last task is not at work until its claim takes the task of the current entry, so it waits too.
 After you approve a new version, the merger also waits for the daemon to record any design news it is owed, so it can read what changed before it merges.
 Under `start`, the default, every running phase goes on.
-The close tells a merger at work `Your phase goes on.` and tells each phase worker that is not a merger, and the root's architect, that their phase goes on and a merger that has not started waits.
+The close tells a merger at work `Your phase goes on.` and tells each other phase worker, a merger that is not at work among them, and the root's architect, that their phase goes on and a merger that has not started waits.
 Under `work`, no phase or step starts, including the retro.
 The daemon tells every live architect and phase worker of the tree that the gate closed.
-It tells a merger at work that its phase goes on, and tells each phase worker that is not a merger to end its turn.
-It stops those workers, with their sessions kept, when their turns end or 2 minutes after the message reached them.
+It tells a merger at work that its phase goes on, and tells each other phase worker, a merger that is not at work among them, to end its turn.
+It stops each of those workers but a merger, with their sessions kept, when their turns end or 2 minutes after the message reached them.
 The 2 minutes count from the delivery of the message that the daemon confirmed.
 A daemon restart or a late confirmation can make the stop later, by the length of the restart or of a retry's backoff, but never earlier.
 A project pause can release a worker before its close message runs.

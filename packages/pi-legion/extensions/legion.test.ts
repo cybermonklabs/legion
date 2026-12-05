@@ -932,10 +932,9 @@ interface ClaimPane {
   /** What `console.error` printed while `start()` ran. */
   readonly errors: string[];
   readonly intervals: (() => void)[];
-  /** Every one-shot timer the pane armed on its session context, in order: the phase reminder's
-   * and the model fallback's return. This repository's `SessionContext` slice keeps no handle to
-   * clear one by, so a test fires one by calling its callback, exactly as the host does when the
-   * delay is up. */
+  /** Every one-shot timer the pane armed on its session context, in order, the phase reminder's
+   * among them. This repository's `SessionContext` slice keeps no handle to clear one by, so a
+   * test fires one by calling its callback, exactly as the host does when the delay is up. */
   readonly timers: {
     readonly callback: () => void | Promise<void>;
     readonly delayMs: number;

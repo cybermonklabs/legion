@@ -21,7 +21,7 @@ import (
 // the slot rule gives `merging` (StartOrOwe), which is none, since merging is past the issue's
 // review (record.KeepsSlot), so admission holds nothing of it; but the daemon's outbox holds it
 // while the merger is owed news of the approved design whose change set is not recorded yet (the
-// outbox's mergerWaitsForItsNews), and, for a merger not at work (the outbox's mergerAtWork),
+// outbox's mergerWaitsForItsNews), and, for a merger not at work (MergerAtWork),
 // while the tree's design gate is closed, under either value of the hold (the outbox's
 // mergerWaitsForTheDesignGate), so the boot may give the merger nothing yet. The gate holds
 // nothing of the start of a merger at work.

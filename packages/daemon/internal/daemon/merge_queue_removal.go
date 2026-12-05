@@ -133,13 +133,13 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // that failed or retired, the news the merger is owed, the gate of a merger not at work, the wake
 // and the publish - is deliverHeld's.
 //
-// The design gate holds nothing of this row for a merger at work (mergerAtWork), which no value of
-// the hold holds: a released merger at work is woken for it while the gate is closed, and the
-// merger merges. A released merger not at work is not woken while the gate is closed, under either
-// value: the row waits for the opening (deliveryWake, mergerWaitsForTheDesignGate). A merger woken
-// before what changed in the approved design is recorded could enqueue the pull request again
-// before it reads that change, so the row waits for the merger's news (mergerWaitsForItsNews, which
-// startWaitsForTheHold reads).
+// The design gate holds nothing of this row for a merger at work (workflow.MergerAtWork), which no
+// value of the hold holds: a released merger at work is woken for it while the gate is closed, and
+// the merger merges. A released merger not at work is not woken while the gate is closed, under
+// either value: the row waits for the opening (deliveryWake, mergerWaitsForTheDesignGate). A
+// merger woken before what changed in the approved design is recorded could enqueue the pull
+// request again before it reads that change, so the row waits for the merger's news
+// (mergerWaitsForItsNews, which startWaitsForTheHold reads).
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
@@ -227,18 +227,19 @@ type heldMessage struct {
 // (mergerWaitsForItsNews). A role the fence holds is neither woken nor told, and the row waits.
 // The fence is read before the wake (wakeReleasedFor), which skips it for a role read here. The
 // wake reads the gate of a released merger itself, under either value (deliveryWake): a merger at
-// work (mergerAtWork) is woken while the gate is closed, and a merger not at work is neither woken
-// nor told while the gate is closed (mergerWaitsForTheDesignGate): the row waits for the opening.
-// Nor is a role the work hold holds (supervise.Claim.WorkHeld) woken: the row waits for the hold's
-// opening, which starts the role (wakeReleasedFor). A role whose session holds it, and that the
-// work hold does not hold, is told at once, gate or none, and m.delivered is logged. A reviewer is
-// told nothing by a process launched at another head than the one its record holds now: its clone
-// stands where that launch made it, so the row waits while its machine starts it again, on its
-// session, at the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
-// other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
-// prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// work (workflow.MergerAtWork) is woken while the gate is closed, and a merger not at work is
+// neither woken nor told while the gate is closed (mergerWaitsForTheDesignGate): the row waits for
+// the opening. Nor is a role the work hold holds (supervise.Claim.WorkHeld) woken: the row waits
+// for the hold's opening, which starts the role (wakeReleasedFor). A role whose session holds it,
+// and that the work hold does not hold, is told at once, gate or none, and m.delivered is logged.
+// A reviewer is told nothing by a process launched at another head than the one its record holds
+// now: its clone stands where that launch made it, so the row waits while its machine starts it
+// again, on its session, at the record's head (reviewerAtRecordedHead, supervise's
+// ReviewHeadHolds). The three other answers of the confirmed publish route keep the ordinary
+// retry, as they do for a hook prompt: a holder that did not confirm in time
+// (notify.ErrNotDelivered), one that does not advertise the delivery mode
+// (notify.ErrRefusedByHolder), and a forward the listener's own NATS grant denies
+// (notify.ErrPublishDenied).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for

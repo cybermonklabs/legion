@@ -406,9 +406,9 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // (startWaitsForTheHold) — under `work` every phase worker but the merger of a tree whose standing
 // gate is closed, released before the hold's stop took it over, and a merger whose news of the
 // approved design is not recorded yet — is not woken either, and the row waits. No value of the
-// hold holds a released merger at work (mergerAtWork) for the gate: it is woken while the gate is
-// closed, and it merges. A released merger not at work is not woken while the gate is closed, under
-// either value, and the row waits for the opening (deliveryWake).
+// hold holds a released merger at work (workflow.MergerAtWork) for the gate: it is woken while the
+// gate is closed, and it merges. A released merger not at work is not woken while the gate is
+// closed, under either value, and the row waits for the opening (deliveryWake).
 func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail string, mark int64) (waits bool, turn time.Time, err error) {
 	return r.wakeReleasedFor(ctx, token, detail, mark, false)
 }
@@ -520,8 +520,8 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 // as wakeForDelivery says; fenced leaves out the hold's fence on a released claim
 // (startWaitsForTheHold), as wakeReleasedFor says. A released merger is read against the gate
 // whether fenced or not, since no fence its callers read holds a merger for the gate: one not at
-// work (mergerAtWork, releasedMergerWaitsForTheDesignGate) waits, before anything is taken, and its
-// row waits on its backoff. Every delivery's wake of a released claim comes here:
+// work (workflow.MergerAtWork, releasedMergerWaitsForTheDesignGate) waits, before anything is
+// taken, and its row waits on its backoff. Every delivery's wake of a released claim comes here:
 // wakeReleasedFor's, for a delivery (wakeForDelivery, an architect's notice) and for a held message
 // (deliverHeld, fenced: a merge-queue removal, a merge forward's message and a conflict's), and
 // publishKeptToRole's, for a hook prompt or a phase-ended message, unfenced. A workflow's wake row

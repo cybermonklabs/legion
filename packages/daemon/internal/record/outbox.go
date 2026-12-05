@@ -2951,7 +2951,7 @@ func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead 
 // yet, it neither wakes nor tells a released merger, which could enqueue the pull request again
 // before it reads what changed, and it waits for that news (the daemon's mergerWaitsForItsNews); a
 // merger whose session holds its role is told at once. While the tree's design gate is closed,
-// under either value of its hold, a released merger at work (the daemon's mergerAtWork) is woken
+// under either value of its hold, a released merger at work (workflow.MergerAtWork) is woken
 // for the row, and a released merger not at work is neither woken nor told: the row waits for the
 // opening (the daemon's mergerWaitsForTheDesignGate). The row ends undelivered when the issue has
 // left merging at Head (its phase is not merging, it is out of the workflow, its tree lingers, or

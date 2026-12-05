@@ -3568,7 +3568,7 @@ func (c Claim) ServingEntry() int64 {
 // claimServes), the idle release's reminder hold, through the idle view
 // (pods.IdleClaim.ReadServing, workflow's IdleRelease), the three writers of a released or
 // pause-stopped worker's backstop (internal/daemon's getsBackstop), and the design gate's rule of
-// a merger at work (internal/daemon's mergerAtWork). Each of them knows the issue, and none of
+// a merger at work (internal/workflow's MergerAtWork). Each of them knows the issue, and none of
 // them reads ServingRun or ServingGeneration as the run a claim serves.
 //
 // It answers ServingRun and ServingEntry, with one fallback. A claim that has retired no run

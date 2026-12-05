@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // gatesStep says whether a person must approve step's document before the tree works: a step the
@@ -1726,14 +1728,15 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
 // The closed message is sent to each of them, with the ending of its recipient
-// (gateClosedSentence): a merger is told that its phase goes on, and every other holder and the
-// root's architect that a merger that has not started waits. The opening is decided for
-// each of them by openingDelivery, over what the tree owes of its approved design as this
-// transaction leaves the record (record.OwedNews): a holder owed news is sent no message, and its
-// told row records the opening as owed, so the task that carries its news leads with the opening;
-// every other holder is sent the opened message, which says as well that nothing its issue holds
-// changed since the version its phase took. So each holder is told the opening once. A member in
-// accepting that a child's architect holds is told the opening by its news alone
+// (gateClosedSentence): a merger at work (MergerAtWork, read in this transaction by
+// mergerAtWorkIn) is told that its phase goes on, and every other holder, a merger that is not at
+// work among them, and the root's architect that a merger that has not started waits. The opening
+// is decided for each of them by openingDelivery, over what the tree owes of its approved design
+// as this transaction leaves the record (record.OwedNews): a holder owed news is sent no message,
+// and its told row records the opening as owed, so the task that carries its news leads with the
+// opening; every other holder is sent the opened message, which says as well that nothing its
+// issue holds changed since the version its phase took. So each holder is told the opening once.
+// A member in accepting that a child's architect holds is told the opening by its news alone
 // (settleChildArchitectOpenings).
 //
 // Each of those deliveries settles the told row's owed opening here, in the transaction that moves
@@ -1748,8 +1751,8 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 //
 // What the move does beyond telling is the deployment's hold (Config.Hold, `gates.hold`). Under
 // `start`, the default, it is what this comment says: the first phase of each issue that has not
-// started waits (record.Waiting), and so does every row of a merger not at work (internal/daemon's
-// mergerAtWork); every running phase goes on, a merger at work among them, and the close message
+// started waits (record.Waiting), and so does every row of a merger not at work (MergerAtWork);
+// every running phase goes on, a merger at work among them, and the close message
 // says so (gateClosedSentence). Its message to a role whose claim the idle release suspended
 // wakes nothing, as no role message does (record.RoleMessage): a released merger is not woken for
 // it.
@@ -1815,7 +1818,19 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 		for _, to := range addressed {
 			body := closed
 			if to.role == claim.RoleMerger {
-				body = mergerClosed
+				// The recipient's row is its member's (recipients above): a merger at work is told
+				// that its phase goes on, and any other merger the other holders' text.
+				var member record.Issue
+				if i := slices.IndexFunc(members, func(m record.Issue) bool { return m.Key == to.issue }); i >= 0 {
+					member = members[i]
+				}
+				atWork, err := e.mergerAtWorkIn(ctx, tx, member, to.token)
+				if err != nil {
+					return err
+				}
+				if atWork {
+					body = mergerClosed
+				}
 			}
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body, Close: true}); err != nil {
 				return err
@@ -2082,17 +2097,76 @@ func nothingChangedSince(took int) string {
 // role message at the close, and a news task composed while the gate stood open and sent after a
 // later version closed it (RenderNews), which says closed rather than an opening that no longer
 // stands. It is the close's first sentence (gateClosedHead), which the work hold's texts begin
-// with too, and the ending of its recipient. merger is whether the recipient is a merger, which no
-// value of the hold stops, so it is told "Your phase goes on." (phaseGoesOn), under `start` and
-// under `work` (workHoldClose). Every other phase holder and the root's architect are told under
-// `start` that their phase goes on and that a merger that has not started waits until every gated
-// step stands open again (mergerWaits).
+// with too, and the ending of its recipient. merger is whether the recipient is a merger at work
+// (MergerAtWork) at the close (tellGateMoved, workHoldClose), and a holder of merging for a news
+// task (RenderNews). No value of the hold stops a merger at work, so it is told "Your phase goes
+// on." (phaseGoesOn), under `start` and under `work`. Every other phase holder, a merger that is
+// not at work among them, and the root's architect are told under `start` that their phase goes
+// on and that a merger that has not started waits until every gated step stands open again
+// (mergerWaits).
 func gateClosedSentence(tree string, step record.DesignStep, document string, version int, merger bool) string {
 	end := mergerWaits
 	if merger {
 		end = phaseGoesOn
 	}
 	return gateClosedHead(tree, step, document, version) + " " + end
+}
+
+// MergerAtWork says whether the merger of issue is at work, the one merger that goes on while its
+// tree's design gate is closed, under either hold: its issue stands in merging, and held, its
+// claim, which found says the daemon holds, serves the issue's run at entry, the entry the
+// merger's phases row stands on, or a later one. What the claim serves is read by the one reading
+// every reader of what a claim owes its phase takes (supervise.Claim.ServingAt): a claim that
+// retired a run serves the entry it retired (supervise.Claim.ServedEntry) until a turn confirms a
+// later task, and a claim that retired none serves the task it holds of the issue's run and phase,
+// confirmed or not. ServingAt holds the run to the issue's only where it reads that held task, so
+// the run is compared here: a claim kept from an earlier run serves none of this one. A merger
+// whose issue moved back out of merging after its claim took its last task is not at work, while
+// its issue stands out of merging and, once the issue enters merging again, until its claim takes
+// the task of the current entry: the move left its claim on the earlier entry, and the next
+// transition into merging raises the row past it. Nor is a merger with no claim found.
+//
+// Every row of a merger not at work waits for the gate (internal/daemon's
+// mergerWaitsForTheDesignGate), whatever its kind: each of its starts (designGateHoldsStart, over
+// the entry the outbox's phaseEntry reads and the claim the executor found) and each wake of it
+// once released, for a delivery or a held message (deliveryWake,
+// releasedMergerWaitsForTheDesignGate). A merger at work goes on: no row of it reads the gate but
+// its start of news alone, which waits on the record (mergerHeldOnTheRecord). The close of the
+// gate tells a merger by it too, under either hold (mergerAtWorkIn): a merger at work is told
+// "Your phase goes on.", and any other merger the close of the other phase workers under that
+// value, which stops no merger (tellGateMoved, workHoldClose).
+func MergerAtWork(issue record.Issue, entry int64, held supervise.Claim, found bool) bool {
+	if !found || issue.Phase != phase.Merging {
+		return false
+	}
+	run, served := held.ServingAt(issue.Generation, issue.Phase)
+	return run == issue.Generation && served >= entry
+}
+
+// mergerAtWorkIn reads in tx whether the merger of issue whose claim is token is at work
+// (MergerAtWork), for the close of the gate to tell it its text (tellGateMoved, workHoldClose):
+// the claim whole as the store holds it (store.ClaimTx: the entry it served and the task it holds,
+// which supervise.Claim.ServingAt reads and record.RoleClaim does not carry), where the store holds
+// one (record.Store.RoleClaims), and the merger's phases row now (phaseRowNow), as the outbox reads
+// both (internal/daemon's phaseEntry). An issue out of merging has no merger at work, so nothing is
+// read for it.
+func (e *Engine) mergerAtWorkIn(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token) (bool, error) {
+	if issue.Phase != phase.Merging {
+		return false, nil
+	}
+	stored, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil || stored[token] == nil {
+		return false, err
+	}
+	held, err := store.ClaimTx(ctx, tx, token)
+	if err != nil {
+		return false, err
+	}
+	row, err := phaseRowNow(ctx, e.store, tx, issue, claim.RoleMerger)
+	if err != nil {
+		return false, err
+	}
+	return MergerAtWork(issue, row.Entry, held, true), nil
 }
 
 // putGateTold writes gate's row and, when that write moves the standing gate of its tree, tells

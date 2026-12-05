@@ -20,9 +20,9 @@ body: |-
   reads "closed" after the gate opened.
   Under `start`, every running phase goes on. A merge-forward message to a released worker
   wakes it while the gate is closed, but for a merger that is not at work. The close tells a
-  merger at work `Your phase goes on.` and tells each phase worker that is not a merger, and the
-  root's architect, that their phase goes on and a merger that has not started waits until every
-  gated step stands open again.
+  merger at work `Your phase goes on.` and tells each other phase worker, a merger that is not at
+  work among them, and the root's architect, that their phase goes on and a merger that has not
+  started waits until every gated step stands open again.
   Under `work`, no phase or step starts, including the retro. A merge-forward message to a
   released worker that is not a merger waits until the gate opens. The daemon tells each phase
   worker that is not a merger to end its turn, stops it when the turn ends or 2 minutes after the
@@ -36,7 +36,9 @@ body: |-
   agent takes a task, or 2 minutes after the close at the latest. Where a daemon restart leaves
   a worker's launch uncertain, the daemon launches the worker again and stops it at the latest
   64 seconds after its agent's ready, where that is later than those 2 minutes. A merger at
-  work is told `Your phase goes on.` and is not stopped. The architects go on.
+  work is told `Your phase goes on.` and is not stopped. A live merger that is not at work is
+  told the close message that ends `End your turn now.` and is not stopped either. The
+  architects go on.
   `work` does not hold the retro that Legion runs after an issue closes, or the look of a
   production check, because that issue has left the workflow. Where the hold stopped the worker
   of that retro, or the checking worker of a child whose pull request merged, before the issue

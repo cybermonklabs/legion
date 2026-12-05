@@ -11788,7 +11788,7 @@ The normal delay applies again at the first wake tick after the issue takes a sl
 
 The merge-queue removal message tells a merger that GitHub took its pull request out of the merge queue at the head the record holds, and that the daemon's read of the pull request found no merge, or that no read of it succeeded.
 A merge-queue removal wakes a released merger at work (its issue in `merging` and its claim on the current entry) even while the root's design gate is closed.
-It wakes a released merger whose issue moved back out of `merging` after its claim took its last task only once every gated step of its tree stands open (`deliveryWake` in `internal/daemon/wake.go`, `mergerAtWork` in `internal/daemon/outbox.go`).
+It wakes a released merger whose issue moved back out of `merging` after its claim took its last task only once every gated step of its tree stands open (`deliveryWake` in `internal/daemon/wake.go`, `MergerAtWork` in `internal/workflow/gate.go`).
 It waits until the daemon records the change of each approved new version that the merger is owed news of, and only then wakes the merger (`mergerWaitsForItsNews` in `internal/daemon/outbox.go` reads `mergerNewsUnrecorded` in `internal/daemon/design_news.go`).
 That wait has a bound: after the reconcile's bounded attempts, the daemon records a change that Dispatch cannot read as unavailable, and a review history that it cannot read as unread.
 The message can also wait for a merger that has no claim yet, because the merger's start is still owed.

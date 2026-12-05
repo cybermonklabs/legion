@@ -143,12 +143,12 @@ const dequeueRetry = 20 * time.Millisecond
 //     the claim, waits. The test applies that retry as the API applies it, and the merger's news
 //     of the approved design, whose change set is not recorded (the outbox's
 //     mergerWaitsForItsNews), holds the start, so the claim is still failed when the row reads it.
-//  9. The design gate closed and the merger's pod released: the merger is at work (the outbox's
-//     mergerAtWork), so the row wakes it while the gate is closed and tells it once, as when no
-//     version waits. Its negative control is deliveryWake calling mergerWaitsForTheDesignGate for
-//     every released merger, which holds a released merger at work for the gate as well. With
-//     that call the row neither wakes nor tells the merger while the gate is closed, and the case
-//     fails waiting for the wake.
+//  9. The design gate closed and the merger's pod released: the merger is at work
+//     (workflow.MergerAtWork), so the row wakes it while the gate is closed and tells it once, as
+//     when no version waits. Its negative control is deliveryWake calling
+//     mergerWaitsForTheDesignGate for every released merger, which holds a released merger at work
+//     for the gate as well. With that call the row neither wakes nor tells the merger while the
+//     gate is closed, and the case fails waiting for the wake.
 //  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
 //     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
 //     the workflow no longer works the phase. An issue that is its own root leaves merging when that

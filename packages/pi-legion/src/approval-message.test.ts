@@ -200,8 +200,8 @@ type Model = NonNullable<SessionContext["model"]>;
 
 /** How a row hands the module one recorded request: the messages edited first (`edit`), going to
  *  a model (`model`), with the live model the context names where it is another (`liveModel`: a
- *  fallback return made in the `context` hook before this handler ran), or with the live
- *  compaction state the roster reports in place of the one recorded (`live`). */
+ *  model change made while the `context` hook awaited, before this handler decided), or with the
+ *  live compaction state the roster reports in place of the one recorded (`live`). */
 interface RequestOptions {
   readonly edit?: (messages: unknown[]) => unknown[];
   readonly model?: Model;
@@ -1374,11 +1374,11 @@ test("a placement whose request a model that takes no system message inside the 
   expect(p.records()).toEqual([]);
 });
 
-// The fallback's return made in the `context` hook (src/model-fallback.ts) moves the live model to
-// claude-opus-5-5 before this handler runs, while Oh My Pi sends the request to gemini-4-neon,
-// which it read before it ran the hook; gemini's answer comes back with the live model still on
+// A model change made while the `context` hook awaits moves the live model to claude-opus-5-5
+// before this handler decides, while Oh My Pi sends the request to gemini-4-neon, which it read
+// before it ran the hook; gemini's answer comes back with the live model still on
 // claude-opus-5-5.
-test("after a fallback return made in the context hook, the request to gemini-4-neon places nothing, its answer is marked and records nothing, and the next request to claude-opus-5-5 has the message last", async () => {
+test("after a model change made while the context hook awaits, the request to gemini-4-neon places nothing, its answer is marked and records nothing, and the next request to claude-opus-5-5 has the message last", async () => {
   const name = "task-prompt";
   const gemini = topLevelFixture("gemini-4-neon");
   const p = pane({ session: sessionOf(name), route: { answer: GOLDEN } });

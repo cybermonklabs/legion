@@ -550,7 +550,8 @@ A daemon restart or a late confirmation can make the stop later, by the length o
 A project pause can release a worker before its close message runs.
 The pause's resume then relaunches the worker, the worker gets the close message, and the daemon stops it 2 minutes later at most.
 A released worker that is not a merger got no message: the hold took it over at once.
-A merger at work goes on and merges; a live merger gets the close message that ends `Your phase goes on.`
+A merger at work goes on and merges; a live merger at work gets the close message that ends `Your phase goes on.`
+A live merger that is not at work, such as one whose issue moved back out of `merging`, gets the close message that ends `End your turn now.`, and the daemon does not stop it.
 The architects go on, and their close message ends
 `Your own work goes on, and a step that you report starts nothing until every gated step stands open again.`
 

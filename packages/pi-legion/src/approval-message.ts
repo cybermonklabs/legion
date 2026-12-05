@@ -49,23 +49,24 @@ import type {
  *   count the same messages before its cut.
  * - **A model that takes no system message inside the conversation** (its
  *   `compat.supportsMidConversationSystem` is not set), read from the request's own model, never
- *   the live one: a fallback return made in the `context` hook moves `ctx.model` to the next
- *   request's model at once. The `context` handler decides on the model its caller read before
- *   that return, the one Oh My Pi read for the request before it ran the `context` handlers;
- *   `before_provider_request` on `ctx.model`, which is that provider request's; `message_end` on
- *   the model the answer names. On such a model the `context` handler places no message and
- *   rebuilds no copy, and a placement still waiting for its answer is given up there and in
- *   `before_provider_request`, for no answer of such a model records it. That handler takes out any
- *   message whose text equals a text this plugin placed or stands for (a request built before a
- *   fallback switch still holds a copy), then puts the standing version's text at the end of the
- *   top-level system prompt: a new last text block of an Anthropic request's `system`; `\n\n` and
- *   the text at the end of the last leading `system` or `developer` message of a chat completion;
- *   `\n\n` and the text at the end of a Responses request's `instructions`, or of its last leading
- *   `developer` item. Every request of the architect's own session to such a model gets it, a side
- *   turn's and a compaction's summary request among them where they reach the handler; a `task`
- *   subagent's does not. A server-side compaction request reaches no payload hook and holds none:
- *   the next request of the conversation does. A placement is made and recorded only on a model
- *   that takes one, and a return to it rebuilds each earlier copy at its place.
+ *   the live one: a model change made while the `context` hook awaits (the route read) moves
+ *   `ctx.model` to the next request's model at once. The `context` handler decides on the model
+ *   its caller read as the hook began, the one Oh My Pi read for the request before it ran the
+ *   `context` handlers; `before_provider_request` on `ctx.model`, which is that provider
+ *   request's; `message_end` on the model the answer names. On such a model the `context` handler
+ *   places no message and rebuilds no copy, and a placement still waiting for its answer is given
+ *   up there and in `before_provider_request`, for no answer of such a model records it. That
+ *   handler takes out any message whose text equals a text this plugin placed or stands for (a
+ *   request built before a fallback switch still holds a copy), then puts the standing version's
+ *   text at the end of the top-level system prompt: a new last text block of an Anthropic
+ *   request's `system`; `\n\n` and the text at the end of the last leading `system` or `developer`
+ *   message of a chat completion; `\n\n` and the text at the end of a Responses request's
+ *   `instructions`, or of its last leading `developer` item. Every request of the architect's own
+ *   session to such a model gets it, a side turn's and a compaction's summary request among them
+ *   where they reach the handler; a `task` subagent's does not. A server-side compaction request
+ *   reaches no payload hook and holds none: the next request of the conversation does. A
+ *   placement is made and recorded only on a model that takes one, and a return to it rebuilds
+ *   each earlier copy at its place.
  * - **The mark.** When the answer to the first request that carried a version's text to such a
  *   model is saved, and names that model as the one that wrote it, one entry
  *   `APPROVAL_TOP_LEVEL_ENTRY` records the version, the model and the answer's key, once for each
@@ -137,8 +138,8 @@ export interface ApprovalMessage {
    *  on, edited in place: every copy rebuilt, and a new placement where one is due, on a model
    *  that takes a system message inside the conversation; none of that on any other model. It
    *  decides on `model`, the request's own model, which Oh My Pi read before it ran the `context`
-   *  handlers: `context.model` is the live model, which a switch made since (a fallback return in
-   *  the same hook) has moved to the next request's. True when it changed the array. */
+   *  handlers: `context.model` is the live model, which a model change made since (while the hook
+   *  awaits the route read) has moved to the next request's. True when it changed the array. */
   readonly context: (
     messages: unknown[],
     context: SessionContext,
@@ -739,8 +740,9 @@ export function createApprovalMessage(deps: ApprovalMessageDeps): ApprovalMessag
       // A model that takes no system message inside the conversation gets the text at the end of
       // its top-level system prompt, from `beforeProviderRequest`: nothing is placed or rebuilt
       // here, and a placement still waiting for its answer is given up, for no answer of this
-      // model records it. The request's own model decides, not `context.model`, which a fallback
-      // return made earlier in the same hook has already moved to the next request's.
+      // model records it. The request's own model decides, not `context.model`, which a model
+      // change made while this hook awaited the route read has already moved to the next
+      // request's.
       if (refusingMidConversationSystem(model) !== undefined) {
         giveUp(session);
         return false;
@@ -779,8 +781,8 @@ export function createApprovalMessage(deps: ApprovalMessageDeps): ApprovalMessag
         return;
       }
       // The model the answer names (`provider` and `model`, as Oh My Pi's `message_end` carries
-      // them) decides, not `context.model`, which a fallback return made in its request's
-      // `context` hook has already moved to the next request's.
+      // them) decides, not `context.model`, which a model change made since its request's
+      // `context` hook began has already moved to the next request's.
       const carried = carrying;
       if (
         carried !== undefined &&

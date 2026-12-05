@@ -52,7 +52,7 @@ import (
 // every opening task repeats after that first sentence (spec step 2). It is written out here, never
 // read from the code under test.
 const holdSentence = "The deployment holds the tree's work until every gated step stands open again: no phase " +
-	"starts, and the daemon stops each phase worker but a merger at work, with its session kept, when its turn ends " +
+	"starts, and the daemon stops each phase worker but a merger, with its session kept, when its turn ends " +
 	"or 2 minutes after this message."
 
 // architectCloseEnding ends the close message under `work` to an architect, which the hold stops
@@ -486,8 +486,9 @@ func (r *workHoldRig) workerClose(version int) string {
 	return r.closedSentence(version) + " " + holdSentence + " End your turn now."
 }
 
-// startClose is the close message under `start` to every phase holder but a merger and to the
-// root's architect: the phase goes on, and a merger that has not started waits.
+// startClose is the close message under `start` to every phase holder but a merger at work, a
+// merger that is not at work among them, and to the root's architect: the phase goes on, and a
+// merger that has not started waits.
 func (r *workHoldRig) startClose(version int) string {
 	return r.closedSentence(version) + " Your phase goes on; a merger that has not started waits until every gated step stands open again."
 }
@@ -1481,7 +1482,7 @@ func TestWorkHoldStopsTheFirstStartOfADeploymentRoleUnderWayAtTheClose(t *testin
 // mergingWithAReleasedMerger is a tree in merging under hold whose merger's pod was released
 // while its pull request sat in the merge queue, its architect at work. Its merger, whose claim
 // took and retired the task of merging entry 1 of the issue's run (releasedMergerOfEntry1), is at
-// work (the outbox's mergerAtWork).
+// work (workflow.MergerAtWork).
 func mergingWithAReleasedMerger(t *testing.T, hold config.Hold) *workHoldRig {
 	t.Helper()
 	r := newWorkHoldRig(t, legionTree(phase.Merging, hold))
@@ -1502,14 +1503,15 @@ func (r *workHoldRig) releasedMergerOfEntry1() *supervise.Machine {
 // mergerGoesOnWhileTheGateIsClosed covers H2 (b) and (c), H15 and H16, and I3's writers for a
 // merger already at work. The close neither wakes a released merger nor stops it. Work that
 // wakes or resumes a released merger at work, including CI settlement and merge-queue removal,
-// runs while the gate is closed. A merger in a turn at the close is told "Your phase goes on."
-// and goes on merging.
+// runs while the gate is closed. A merger at work in a turn at the close (liveMergerAtWork) is
+// told "Your phase goes on." and goes on merging.
 func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
 	t.Helper()
 	merger := claim.RoleMerger
 	t.Run("a merger in a turn at the close", func(t *testing.T) {
 		r := newWorkHoldRig(t, legionTree(phase.Merging, hold))
-		r.working(merger)
+		r.liveMergerAtWork()
+		r.handle(merger, supervise.StreamTurnStart{Claim: r.token(merger)})
 		r.close(4)
 		r.drain()
 		if got := r.published(merger); len(got) != 1 || got[0] != r.mergerClose(4) {
@@ -1707,7 +1709,7 @@ func TestWorkHoldKeepsAnUnstartedMergerWaiting(t *testing.T) {
 // start waits while the record is closed, then still waits if Dispatch's approval does not
 // stand. The same row runs within the retry backoff once both agree. A claim that took and
 // retired the task of entry 1 and holds the delivered task of entry 2, which no turn has
-// confirmed, is not at work (the outbox's mergerAtWork), so its retry waits as well.
+// confirmed, is not at work (workflow.MergerAtWork), so its retry waits as well.
 func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 	t.Helper()
 	merger := claim.RoleMerger
@@ -1832,7 +1834,7 @@ func (r *workHoldRig) wantMergerStartOnBackoff(reason string) {
 
 // liveMergerAtWork launches the merger's claim of the root, which took and retired the task of
 // merging entry 1 of the issue's run (supervise.Claim.ServedEntry), the entry its phases row names,
-// and makes its agent ready on a session of its own: a merger at work (the outbox's mergerAtWork).
+// and makes its agent ready on a session of its own: a merger at work (workflow.MergerAtWork).
 func (r *workHoldRig) liveMergerAtWork() *supervise.Machine {
 	r.t.Helper()
 	merger := claim.RoleMerger
@@ -2006,7 +2008,7 @@ func (r *workHoldRig) outboxRowsOf(kind record.OutboxKind) []heldRow {
 }
 
 // H2 (e): a merger whose issue moved back out of merging after its claim took its last task is
-// not at work (the outbox's mergerAtWork), so no row of it goes on while the gate is closed,
+// not at work (workflow.MergerAtWork), so no row of it goes on while the gate is closed,
 // whatever the row's kind (mergerMovedBack: its released claim served entry 1). The gate closes
 // while the root stands in retro. Each case hands the merger one row before the root enters
 // merging again and one after, when the merger's phases row stands on entry 2 beside the start of
@@ -2167,72 +2169,6 @@ func TestStartHoldKeepsAMergerThatMovedBackWaiting(t *testing.T) {
 func TestWorkHoldKeepsAMergerThatMovedBackWaiting(t *testing.T) {
 	t.Parallel()
 	mergerThatMovedBackWaits(t, config.HoldWork)
-}
-
-// H2's rule of a merger at work (the outbox's mergerAtWork): its issue stands in merging, and its
-// claim serves the issue's run at the entry the merger's phases row names, or a later one, as
-// supervise.Claim.ServingAt reads the claim. A claim that retired an entry serves it until a turn
-// confirms a later task, so a confirmed task of a lower entry, or an unconfirmed one of the
-// entry, leaves it behind; a claim that retired none serves the task it holds of the issue's run
-// and phase; and a claim kept from an earlier run serves none of this one. Each arm is pinned: a
-// claim that served an entry between 0 and the row's is not at work, so a rule that read any
-// served entry as at work fails here.
-func TestGatesHoldMergerAtWorkServesTheCurrentMergingEntry(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
-	task := func(entry int64, delivered, confirmed bool) *supervise.Delivery {
-		d := &supervise.Delivery{ID: "outbox:1", Task: "Merge the pull request.", Generation: 1, Entry: entry, Phase: phase.Merging, QueuedAt: at}
-		if delivered {
-			d.DeliveredAt = at
-		}
-		if confirmed {
-			d.ConfirmedAt = at
-		}
-		return d
-	}
-	merging := record.Issue{Key: "LEGION-208", Phase: phase.Merging, Generation: 1}
-	retro, nextRun := merging, merging
-	retro.Phase, nextRun.Generation = phase.Retro, 2
-	for _, tc := range []struct {
-		name  string
-		issue record.Issue
-		entry int64
-		held  supervise.Claim
-		found bool
-		want  bool
-	}{
-		{name: "no claim found", issue: merging, entry: 1, held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1}},
-		{name: "a claim that served the entry", issue: merging, entry: 1, found: true, want: true,
-			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1}},
-		{name: "a claim that served a later entry", issue: merging, entry: 1, found: true, want: true,
-			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 2}},
-		{name: "a claim that served the entry, its issue moved back out of merging", issue: retro, entry: 1, found: true,
-			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1}},
-		{name: "a claim that served an earlier entry, its issue in merging again", issue: merging, entry: 2, found: true,
-			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1}},
-		{name: "a claim that served an earlier entry and holds the entry's task a turn confirmed", issue: merging, entry: 2,
-			found: true, want: true, held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1, Pending: task(2, true, true)}},
-		{name: "a claim that served an earlier entry and holds the entry's task unconfirmed", issue: merging, entry: 2, found: true,
-			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 1, Pending: task(2, true, false)}},
-		{name: "a claim that holds a lower entry's task a turn confirmed", issue: merging, entry: 2, found: true,
-			held: supervise.Claim{ServingGeneration: 1, Pending: task(1, true, true)}},
-		{name: "a fresh claim that holds the entry's task, not yet sent", issue: merging, entry: 1, found: true, want: true,
-			held: supervise.Claim{Pending: task(1, false, false)}},
-		{name: "a fresh claim that holds a wake's task of no phase", issue: merging, found: true,
-			held: supervise.Claim{Pending: &supervise.Delivery{ID: "outbox:2", Task: "A CI settlement woke you.", Generation: 1, QueuedAt: at}}},
-		{name: "a fresh claim that holds no task", issue: merging, found: true},
-		{name: "a claim kept from an earlier run", issue: nextRun, entry: 1, found: true,
-			held: supervise.Claim{ServingGeneration: 1, ServedEntry: 3}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := mergerAtWork(tc.issue, tc.entry, tc.held, tc.found); got != tc.want {
-				run, served := tc.held.ServingAt(tc.issue.Generation, tc.issue.Phase)
-				t.Fatalf("mergerAtWork = %t (the claim serves run %d at entry %d; the issue is at run %d in %s, the row on entry %d), want %t",
-					got, run, served, tc.issue.Generation, tc.issue.Phase, tc.entry, tc.want)
-			}
-		})
-	}
 }
 
 // askedOfTheImplementer records r's pull request #42 at head1 with the merge forward of head1 onto

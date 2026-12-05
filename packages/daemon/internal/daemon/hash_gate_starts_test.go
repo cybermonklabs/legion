@@ -203,7 +203,7 @@ func (r *startsRig) released(role claim.Role) *supervise.Machine {
 
 // releasedMergerOn records the merger's phases row of the root on entry and creates the root's
 // released merger (releasedMergerOf), whose claim took and retired the task of entry served of
-// the issue's run: whether that merger is at work is the outbox's mergerAtWork over the two.
+// the issue's run: whether that merger is at work is workflow.MergerAtWork over the two.
 func (r *startsRig) releasedMergerOn(entry, served int64) *supervise.Machine {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -286,7 +286,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }},
 		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }},
 	}
-	// A held message to a released merger at work (the outbox's mergerAtWork; it served entry 1,
+	// A held message to a released merger at work (workflow.MergerAtWork; it served entry 1,
 	// the entry its phases row names): the gate holds nothing of it, so the message wakes the merger
 	// on a gate Dispatch does not show standing and on a closed record, with no read of Dispatch.
 	// Its negative control is deliveryWake calling mergerWaitsForTheDesignGate for every released
