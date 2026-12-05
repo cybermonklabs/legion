@@ -1,0 +1,1102 @@
+//go:build e2e
+
+// The live proof's driver of a plan of several tasks: the owner of an issue gives Legion a plan
+// whose tasks need each other, and the whole daemon runs each task once the tasks it needs are
+// done, two at one time where neither needs the other; holds a step whose agent works a step of
+// another task until that agent is free; takes a later version of the plan by the state of each
+// task; and refuses a plan whose needs form a cycle. A person reads each task, its needs and the
+// state of each planned step with the real `dispatch steps`, while two tasks run and once the
+// issue is done. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
+// nats-server and the PostgreSQL it runs against.
+//
+// The rig is the package's rig of a plan of several tasks (tasksRig, tasks_rig_test.go), booted
+// under the Kubernetes runtime's fake over four issues of one project on the real Dispatch this
+// checkout builds (startHandoffDispatch), with dispatch_url at it (newLiveTasksRun):
+// register_plan reads each version of plan.md from Dispatch with the daemon's own client, and
+// each step record and the plan node go through the daemon's outbox to the real routes. GitHub is
+// the rig's fake API over a real repository, so each task's branch, join and pull request are
+// ones git can read; a review is a person's on the run's broker, and the merge is GitHub's
+// envelope there. The walk plays each agent of the issue it walks as the rig's walk plays it
+// (walkUntil), and no agent of another issue of the run. The reader of the steps is the real CLI
+// as a person of the project, with the personal token Dispatch minted for that person
+// (stepRecordsLive).
+//
+// What is stood in for lies outside the plan: GitHub's REST API, the Apps' tokens, Envoy's
+// listener, and the panes, which the rig's fake runtime launches into each issue's one pod and the
+// driver plays. TASKS_CONTROL names one control, a change of the driver's input that one check
+// must fail on (tasksControls); a run with a control never passes. task_copies_live_test.go's
+// driver runs on the same run around its checks (liveTasksRun).
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// tasksControlEnv names the control a run of tasks.sh makes; unset or empty, it makes none.
+const tasksControlEnv = "TASKS_CONTROL"
+
+// tasksControls is each control of tasks.sh, by its value of tasksControlEnv, and the check it must
+// fail, as the script's header names them.
+var tasksControls = map[string]string{
+	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b is
+	// done. c's needs taken out alone would leave b needed by no task, a second last task, which
+	// Legion refuses for the reason of one last task.
+	"c-needs-nothing": "tasks-at-one-time",
+	// the example issue's plan rows deleted once its plan is given: the check reads no task and
+	// ends UNKNOWN, never ok.
+	"rows-deleted": "tasks-at-one-time",
+	// task e deleted from the plan node of the example issue in Dispatch's store, before the read
+	// after the issue is done.
+	"node-task-deleted": "steps-read",
+	// the key k taken off y's step, so that the step has an agent of its own and starts at the
+	// gate beside x's.
+	"y-own-agent": "step-waits-for-agent",
+	// version 3 changes only the waiting g, which Legion takes.
+	"v3-changes-g": "later-version",
+	// the cycle cut: a needs nothing.
+	"cycle-cut": "cycle-refused",
+}
+
+// tasksLive is one run of tasks.sh's proof: the run over its four issues, the person's CLI over
+// the same rig (reads), and what `dispatch steps` printed while a and b both ran (overlap), with
+// what its read found wrong in it (overlapWrong, nil for nothing), which steps-read judges.
+type tasksLive struct {
+	*liveTasksRun
+	reads        *stepRecordsLive
+	overlap      string
+	overlapWrong error
+}
+
+// TestTasksLive drives the proof's checks against one booted daemon and one Dispatch, over four
+// issues of one project: the first walks the example plan to its merge and is read with `dispatch
+// steps` while a and b both run and once it is done, the second runs two tasks whose steps are of
+// the one key k, the third is given two later versions while its first task runs, and the fourth
+// is given a plan whose needs form a cycle.
+func TestTasksLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
+	// (fixtureenv.Live, in newTasksLive).
+	l := newTasksLive(t)
+	example, agents, change, cycle := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key
+	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s and %s; daemon at dispatch_url %s",
+		l.dispatch.base, l.cfg.Project, liveRepo, example, agents, change, cycle, l.cfg.DispatchURL)
+	l.announce()
+	l.check("tasks-at-one-time", func() {
+		l.walkOn(example, false)
+		l.tasksAtOneTime()
+	})
+	l.check("steps-read", func() {
+		l.on(example)
+		l.stepsRead()
+	})
+	l.check("step-waits-for-agent", func() {
+		l.walkOn(agents, false)
+		l.stepWaitsForAgent()
+	})
+	l.check("later-version", func() {
+		l.walkOn(change, false)
+		l.laterVersion()
+	})
+	l.check("cycle-refused", func() {
+		l.walkOn(cycle, false)
+		l.cycleRefused()
+	})
+}
+
+// newTasksLive is the run around tasks.sh's checks: the broker the script names (or a skip naming
+// the script), the control it names, the checkout its script runs from and bun on PATH
+// (liveCLICheckout), the run over four issues on a Dispatch this checkout builds, and the
+// person's CLI with a personal token Dispatch minted for that person.
+func newTasksLive(t *testing.T) *tasksLive {
+	t.Helper()
+	fixtureenv.Live(t)
+	proof := newLiveProof(t, "scripts/e2e/tasks.sh")
+	control := liveControlOf(t, tasksControlEnv, tasksControls)
+	root := liveCLICheckout(t)
+	run := newLiveTasksRun(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, (*tasksRig).boot)
+	run.variable, run.controls, run.control = tasksControlEnv, tasksControls, control
+	l := &tasksLive{liveTasksRun: run, reads: &stepRecordsLive{stepRecordsRig: run.stepRecordsRig, root: root, cliHome: t.TempDir()}}
+	l.reads.mintReader("tasks-reader")
+	return l
+}
+
+// tasksAtOneTime is the check tasks-at-one-time, on the example plan (exampleNeeds, exampleSteps):
+// once the gate opens, a and b both run, their first steps taken by two agents in two
+// directories, while c, d and e wait; steps-read's first read is made then (readOverlap). The walk
+// then plays every step to e's merge: c starts once b is done, d once a and c are, e once d is,
+// the issue reaches done, and every agent of the issue started in its one pod (onePodOf).
+func (l *tasksLive) tasksAtOneTime() {
+	l.t.Helper()
+	ref := l.blockRef
+	l.givePlanText(l.controlled("c-needs-nothing", l.examplePlan(),
+		`{#c needs="`+ref("b")+`" `, `{#c `, `{#d needs="`+ref("a")+` `+ref("c")+`" `, `{#d needs="`+ref("a")+` `+ref("b")+` `+ref("c")+`" `))
+	if l.control == "rows-deleted" {
+		l.deletePlanRows()
+		l.note("control rows-deleted: deleted %s's rows from plan_steps, plan_tasks and issue_plans", l.key)
+	}
+	l.tasksNow("once its plan was given")
+	l.openGate(phase.Implementing)
+	starts := l.takeStartsOf("a", "b")
+	tasks := l.tasksNow("once the first steps of a and b were both taken")
+	for _, task := range []string{"a", "b"} {
+		if tasks[task].state != string(record.TaskRunning) {
+			l.t.Fatalf("task %s of %s stands %s once its first step was taken, want running", task, l.key, tasks[task].state)
+		}
+	}
+	for _, task := range []string{"c", "d", "e"} {
+		if tasks[task].state != string(record.TaskWaiting) {
+			l.t.Fatalf("task %s of %s stands %s while a and b run and neither is done, want waiting: c starts once b is done, d once a and c are, e once d is",
+				task, l.key, tasks[task].state)
+		}
+	}
+	a, b := l.told["a"], l.told["b"]
+	if a.dir == "" || b.dir == "" || a.dir == b.dir {
+		l.t.Fatalf("the first steps of a and b were told the working copies %+v and %+v, want two directories", a, b)
+	}
+	l.note("a and b run at one time, neither done, a's agent %s in %s and b's agent %s in %s; c, d and e wait",
+		starts["a"].agent.token, a.dir, starts["b"].agent.token, b.dir)
+	l.readOverlap()
+	for _, task := range []string{"a", "b"} {
+		step, _ := taskStepOf(starts[task].prompt)
+		l.implement(starts[task].agent, step)
+	}
+	l.walkUntil("the next step of "+l.key, nil)
+	l.tasksNow("once e's pull request merged")
+	l.startedAfter("c", "b")
+	l.startedAfter("d", "a", "c")
+	l.startedAfter("e", "d")
+	l.note("c started once b was done, d once a and c were, e once d was; e's pull request merged and %s is done", l.key)
+	launches, creates := l.podLaunches()
+	l.onePodOf(l.key, launches, creates, l.rt.Calls())
+}
+
+// readOverlap is steps-read's first read, made while a and b both run, each agent in the turn of
+// its first step that the walk holds open: `dispatch steps --issue <KEY>` as the person, read again
+// until it prints a's and b's first steps running (overlapRuns) or the wait ends, and then held to
+// the line of each task of the plan, a's and b's first steps running and every other step not
+// started. It fails nothing here: steps-read judges what it kept.
+func (l *tasksLive) readOverlap() {
+	l.t.Helper()
+	l.overlap, l.overlapWrong = l.readStepsUntil(overlapRuns)
+	if l.overlapWrong == nil {
+		l.overlapWrong = planLinesHold(l.overlap, exampleTaskLines(func(task string, place int) string {
+			if place == 1 && (task == "a" || task == "b") {
+				return "running"
+			}
+			return "not started"
+		}))
+	}
+	l.note("read `dispatch steps --issue %s` as the person while a and b both run; steps-read judges it", l.key)
+}
+
+// stepsRead is the check steps-read: the read readOverlap made while a and b both ran holds the
+// line of each of the plan's five tasks and its needs, with a's and b's first steps running and
+// every other step not started, and those two runs, of two agents; and `dispatch steps --issue
+// <KEY>` as the person, once the issue is done, read again until every run it prints has ended
+// (doneRuns), prints the five tasks with each planned step passed, a passed run of each, and e's
+// retro and merge.
+func (l *tasksLive) stepsRead() {
+	l.t.Helper()
+	l.note("`dispatch steps --issue %s` as the person while a and b both ran:", l.key)
+	for _, line := range strings.Split(strings.TrimSpace(l.overlap), "\n") {
+		l.note("  %s", line)
+	}
+	if l.overlapWrong != nil {
+		l.t.Fatalf("the read of `dispatch steps --issue %s` while a and b both ran does not hold: %v", l.key, l.overlapWrong)
+	}
+	if l.control == "node-task-deleted" {
+		l.dropFromPlanNode("e")
+	}
+	out, wrong := l.readStepsUntil(doneRuns)
+	l.note("`dispatch steps --issue %s` as the person once the issue was done:", l.key)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		l.note("  %s", line)
+	}
+	if wrong != nil {
+		l.t.Fatalf("the read of `dispatch steps --issue %s` once the issue was done does not hold its runs: %v", l.key, wrong)
+	}
+	if wrong := planLinesHold(out, exampleTaskLines(func(string, int) string { return "passed" })); wrong != nil {
+		l.t.Fatalf("the read of `dispatch steps --issue %s` once the issue was done: %v", l.key, wrong)
+	}
+}
+
+// readStepsUntil runs `dispatch steps --issue <KEY>` as the person until holds answers nil of what it
+// printed, or stepRecordsWait ends, the records riding the daemon's outbox, and answers the last
+// output and what holds found wrong in it.
+func (l *tasksLive) readStepsUntil(holds func(key, out string) error) (string, error) {
+	l.t.Helper()
+	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
+		out, code := l.reads.steps()
+		wrong := holds(l.key, out)
+		if code != 0 {
+			wrong = fmt.Errorf("`dispatch steps --issue %s` exited %d", l.key, code)
+		}
+		if wrong == nil || time.Now().After(deadline) {
+			return out, wrong
+		}
+	}
+}
+
+// exampleTaskLines is the line `dispatch steps` prints of each task of the example plan, in the
+// plan's order: `task <id> needs [<needs>]: <place> <step> <state>, …`, each step's state as state
+// says.
+func exampleTaskLines(state func(task string, place int) string) []string {
+	var lines []string
+	for _, task := range []string{"a", "b", "c", "d", "e"} {
+		var steps []string
+		for i, step := range strings.Fields(exampleSteps[task]) {
+			steps = append(steps, fmt.Sprintf("%d %s %s", i+1, step, state(task, i+1)))
+		}
+		lines = append(lines, fmt.Sprintf("task %s needs [%s]: %s", task, strings.Join(exampleNeeds[task], ","), strings.Join(steps, ", ")))
+	}
+	return lines
+}
+
+// taskLinesOf is each line of a task of the plan that out, what `dispatch steps` printed, holds
+// (`task <id> needs …: …`), in order.
+func taskLinesOf(out string) []string {
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "task" && fields[2] == "needs" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// planLinesHold says whether out holds exactly want as its lines of the plan's tasks, naming the
+// first line of want it lacks.
+func planLinesHold(out string, want []string) error {
+	got := taskLinesOf(out)
+	for _, line := range want {
+		if !slices.Contains(got, line) {
+			return fmt.Errorf("it prints no line %q; its lines of the plan's tasks are %q", line, got)
+		}
+	}
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("its lines of the plan's tasks are %q, want %q", got, want)
+	}
+	return nil
+}
+
+// stepTypes is the type a step record of each role of the example plan names.
+var stepTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing"}
+
+// overlapRuns says whether out, what `dispatch steps --issue key` printed while a and b both ran,
+// holds the header of the plan's five tasks and exactly two runs: the first steps of a and b, each
+// of an implementer, running, each with an agent, the two agents two.
+func overlapRuns(key, out string) error {
+	printed, err := parseSteps(key, out)
+	if err != nil {
+		return err
+	}
+	if printed.tasks != 5 || len(printed.lines) != 2 {
+		return fmt.Errorf("the header says %d steps in %d tasks, want 2 steps in 5 tasks", printed.steps, printed.tasks)
+	}
+	agents := map[string]bool{}
+	for _, task := range []string{"a", "b"} {
+		i := slices.IndexFunc(printed.lines, func(line stepLine) bool { return line.task == task })
+		if i < 0 {
+			return fmt.Errorf("no run of task %s", task)
+		}
+		line := printed.lines[i]
+		if line.kind != "step" || line.step != 1 || line.attempt != 1 || line.role != "implementer" || line.typ != stepTypes["implementer"] ||
+			line.ended != "running" || line.result != "running" || line.agent == "-" {
+			return fmt.Errorf("task %s's run prints %q: want step 1 of the implementer, attempt 1, running, with an agent", task, line.text)
+		}
+		agents[line.agent] = true
+	}
+	if len(agents) != 2 {
+		return fmt.Errorf("the runs of a and b print the agents %v, want two agents", slices.Sorted(maps.Keys(agents)))
+	}
+	return nil
+}
+
+// doneRuns says whether out, what `dispatch steps --issue key` printed once the example issue was
+// done, holds the header of the plan's five tasks, a run of each planned step of each task ended
+// passed with its role, its type and an agent, and e's retro and merge ended passed, and no run
+// that has not ended.
+func doneRuns(key, out string) error {
+	printed, err := parseSteps(key, out)
+	if err != nil {
+		return err
+	}
+	if printed.tasks != 5 {
+		return fmt.Errorf("the header says %d steps in %d tasks, want 5 tasks", printed.steps, printed.tasks)
+	}
+	if i := slices.IndexFunc(printed.lines, func(line stepLine) bool { return !printedMoment(line.ended) }); i >= 0 {
+		return fmt.Errorf("the run %q has not ended", printed.lines[i].text)
+	}
+	find := func(task, kind string, place int) (stepLine, error) {
+		i := slices.IndexFunc(printed.lines, func(line stepLine) bool {
+			return line.task == task && line.kind == kind && line.step == place && line.attempt == 1
+		})
+		if i < 0 {
+			return stepLine{}, fmt.Errorf("no run of task %s's %s %d", task, kind, place)
+		}
+		if line := printed.lines[i]; line.result != "passed" {
+			return line, fmt.Errorf("task %s's %s %d prints %q: want it ended passed", task, kind, place, line.text)
+		}
+		return printed.lines[i], nil
+	}
+	for _, task := range []string{"a", "b", "c", "d", "e"} {
+		for i, step := range strings.Fields(exampleSteps[task]) {
+			role, _, _ := strings.Cut(step, ":")
+			line, err := find(task, "step", i+1)
+			if err != nil {
+				return err
+			}
+			if line.role != role || line.typ != stepTypes[role] || line.agent == "-" {
+				return fmt.Errorf("task %s's step %d prints %q: want the role %s, the type %s and an agent", task, i+1, line.text, role, stepTypes[role])
+			}
+		}
+	}
+	for _, kind := range []string{"retro", "merge"} {
+		if _, err := find("e", kind, 0); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropFromPlanNode deletes task from the tasks of the walk's issue's plan node in Dispatch's own
+// store, the control of steps-read: the plan a person reads then lacks it.
+func (l *tasksLive) dropFromPlanNode(task string) {
+	l.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, l.dispatch.database)
+	if err != nil {
+		l.t.Fatalf("connect to Dispatch's store: %v", err)
+	}
+	defer conn.Close(ctx)
+	tag, err := conn.Exec(ctx, `update workflow_nodes n set attributes = jsonb_set(n.attributes, '{tasks}',
+			(select coalesce(jsonb_agg(held), '[]'::jsonb) from jsonb_array_elements(n.attributes->'tasks') held where held->>'id' <> $2))
+		from workflow_tuples t
+		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
+			and n.kind = t.from_kind and n.id = t.from_id and n.attributes->'tasks' @> jsonb_build_array(jsonb_build_object('id', $2::text))`,
+		l.key, task)
+	if err != nil {
+		l.t.Fatalf("delete task %s from the plan node of %s: %v", task, l.key, err)
+	}
+	if tag.RowsAffected() != 1 {
+		l.t.Fatalf("the delete of task %s changed %d plan nodes of %s, want 1", task, tag.RowsAffected(), l.key)
+	}
+	l.note("control node-task-deleted: deleted task %s from the plan node of %s in Dispatch's store", task, l.key)
+}
+
+// The blocks of the plan of step-waits-for-agent: x and y each one step of the key k, and z, which
+// needs both, so the plan has one last task.
+var (
+	agentsX = tasksBlock{id: "x", steps: "implementer:k"}
+	agentsY = tasksBlock{id: "y", steps: "implementer:k"}
+	agentsZ = tasksBlock{id: "z", needs: []string{"x", "y"}, steps: "tester"}
+)
+
+// stepWaitsForAgent is the check step-waits-for-agent, on the plan of x and y whose one step each
+// is of the key k (agentsX, agentsY): once the gate opens, x and y both run, and y's step waits for
+// its agent with no start of its own; x's step is the one given, to k; once x's step passes, y's
+// step is given to k's claim, in its one session, and the implementer was launched once, for k;
+// once y's step passes, z runs.
+func (l *tasksLive) stepWaitsForAgent() {
+	l.t.Helper()
+	l.givePlanText(l.controlled("y-own-agent", l.livePlan(agentsX, agentsY, agentsZ),
+		`{#y steps="implementer:k"}`, `{#y steps="implementer"}`))
+	l.tasksNow("once its plan was given")
+	l.openGate(phase.Implementing)
+	tasks := l.waitTasks("x and y running once its gate opened", func(tasks map[string]liveTask) bool {
+		return tasks["x"].state == string(record.TaskRunning) && tasks["y"].state == string(record.TaskRunning)
+	})
+	l.tasksNow("once its gate opened")
+	l.yWaits(tasks["y"], "once its gate opened")
+	k, x := l.firstStepOf("x")
+	l.note("k's claim %s, session %s, works x's step", k.token, k.session)
+	l.yWaits(l.tasks()["y"], "while k works x's step")
+	l.implement(k, x)
+	c, y := l.firstStepOf("y")
+	if c.token != k.token {
+		l.t.Fatalf("y's step was given to %s, want k's claim %s, the agent of x's step", c.token, k.token)
+	}
+	if got := l.d.claim(k.token).Session; got != k.session {
+		l.t.Fatalf("k's claim holds the session %q at y's step, want %q, the session of x's step", got, k.session)
+	}
+	if launches := l.roleLaunches(claim.RoleImplementer); !slices.Equal(launches, []string{string(k.token)}) {
+		l.t.Fatalf("the implementers of %s were launched %v, want k's claim %s once: y's step in the session of x's", l.key, launches, k.token)
+	}
+	l.note("y's step started once x's passed, on k's claim in its one session %s; the implementer was launched once", k.session)
+	l.implement(c, y)
+	l.waitTasks("z running once y's step passed", func(tasks map[string]liveTask) bool { return tasks["z"].state == string(record.TaskRunning) })
+	l.tasksNow("once y's step passed")
+}
+
+// yWaits fails the check unless task y, as plan_tasks holds it when, runs with its step waiting for
+// its agent, and step_starts holds no start of it.
+func (l *tasksLive) yWaits(y liveTask, when string) {
+	l.t.Helper()
+	if y.state != string(record.TaskRunning) || y.wait != string(record.StepWaitAgent) {
+		l.t.Fatalf("task y of %s stands %s at its %s %d waiting for %q %s, want running with its step waiting for its agent k, which works x's step (implementers launched %v)",
+			l.key, y.state, y.kind, y.position, y.wait, when, l.roleLaunches(claim.RoleImplementer))
+	}
+	if starts := l.startsOf("y"); starts != 0 {
+		l.t.Fatalf("task y of %s has %d step starts %s, want none: its step waits for k", l.key, starts, when)
+	}
+}
+
+// The blocks of the plan of later-version, as the engine's test of the check writes them
+// (TestALaterVersionAddsChangesAndRemovesTasks): version 1 has a, which runs, and g, k and z, which
+// wait; version 2 adds f, which needs nothing and z now needs, changes g's steps and removes k;
+// version 3 changes the steps of the running a, and the control's changes only the waiting g.
+var (
+	changeA  = tasksBlock{id: "a", steps: "implementer:a reviewer:ar"}
+	changeG  = tasksBlock{id: "g", needs: []string{"a"}, steps: "implementer:g"}
+	changeK  = tasksBlock{id: "k", needs: []string{"a"}, steps: "tester:k"}
+	changeZ  = tasksBlock{id: "z", needs: []string{"g", "k"}, steps: "implementer:z"}
+	changeF  = tasksBlock{id: "f", steps: "implementer:f"}
+	changeG2 = tasksBlock{id: "g", needs: []string{"a"}, steps: "implementer:g reviewer:gr"}
+	changeZ2 = tasksBlock{id: "z", needs: []string{"f", "g"}, steps: "implementer:z"}
+	changeA3 = tasksBlock{id: "a", steps: "implementer:a tester:at"}
+	changeG3 = tasksBlock{id: "g", needs: []string{"a"}, steps: "implementer:g tester:gt"}
+)
+
+// laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
+// changes the steps of g, which has not started, and removes k, which has not started, is taken:
+// f's first step is given to its agent, g waits with its changed steps, and k is gone, never
+// started. Version 3, which changes the steps of the running a, is refused 409 PLAN_REFUSED with
+// the one reason that names a (stepplan.RunningTaskChanged), and a keeps the steps it started with.
+func (l *tasksLive) laterVersion() {
+	l.t.Helper()
+	artifact := l.givePlanText(l.livePlan(changeA, changeG, changeK, changeZ))
+	l.tasksNow("at version 1")
+	l.openGate(phase.Implementing)
+	l.firstStepOf("a")
+	l.tasksNow("while a's first step runs")
+
+	version := l.nextVersion(artifact, l.livePlan(changeA, changeF, changeG2, changeZ2))
+	status, body := l.registerPlan(artifact, version)
+	l.note("register_plan of version %d (adds f, changes g, removes k): %d %s", version, status, strings.TrimSpace(body))
+	if status != http.StatusOK {
+		l.t.Fatalf("register_plan of version %d of %s = %d %s, want 200", version, artifact, status, body)
+	}
+	l.firstStepOf("f")
+	tasks := l.tasksNow("once version 2 was taken")
+	if a := tasks["a"]; a.state != string(record.TaskRunning) || a.position != 1 {
+		l.t.Fatalf("task a of %s stands %+v after version 2, want running at its step 1", l.key, a)
+	}
+	if k, held := tasks["k"]; held {
+		l.t.Fatalf("the plan of %s holds k after version 2 removed it: %+v", l.key, k)
+	}
+	if g := tasks["g"]; g.state != string(record.TaskWaiting) {
+		l.t.Fatalf("task g of %s stands %+v after version 2, want waiting for a", l.key, g)
+	}
+	if got := l.stepWords("g"); !slices.Equal(got, strings.Fields(changeG2.steps)) {
+		l.t.Fatalf("task g's steps after version 2 are %v, want %s", got, changeG2.steps)
+	}
+	if starts := l.startsOf("k"); starts != 0 {
+		l.t.Fatalf("task k of %s has %d step starts, want none: version 2 removed it before it started", l.key, starts)
+	}
+	l.note("f runs, g waits with the steps %v, and k is gone and never started", l.stepWords("g"))
+
+	third := l.livePlan(changeA3, changeF, changeG2, changeZ2)
+	if l.control == "v3-changes-g" {
+		third = l.livePlan(changeA, changeF, changeG3, changeZ2)
+		l.note("control v3-changes-g: version 3 changes only the waiting g, to %s", changeG3.steps)
+	}
+	version = l.nextVersion(artifact, third)
+	status, body = l.registerPlan(artifact, version)
+	l.note("register_plan of version %d: %d %s", version, status, strings.TrimSpace(body))
+	running := stepplan.RunningTaskChanged("a")
+	want := []api.PlanReason{{Task: running.Task, Reason: running.Reason}}
+	if status != http.StatusConflict {
+		l.t.Fatalf("register_plan of version %d of %s = %d %s, want 409 PLAN_REFUSED with the one reason %+v", version, artifact, status, body, want)
+	}
+	var refusal api.PlanRefusal
+	decodeInto(l.t, "the refusal of register_plan", body, &refusal)
+	if len(refusal.Reasons) == 0 {
+		l.nothingRead("the refusal of version %d names no reason: %s", version, body)
+	}
+	if refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
+		l.t.Fatalf("register_plan of version %d = %d %s, want 409 PLAN_REFUSED with the one reason %+v", version, status, body, want)
+	}
+	if got := l.stepWords("a"); !slices.Equal(got, strings.Fields(changeA.steps)) {
+		l.t.Fatalf("task a's steps after version %d was refused are %v, want the steps it started with, %s", version, got, changeA.steps)
+	}
+	l.note("version %d was refused with the one reason of a; a keeps the steps %s", version, changeA.steps)
+}
+
+// cycleReason is the reason that names the cycle of the plan of cycle-refused, a needing b and b
+// needing a.
+var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
+
+// cycleRefused is the check cycle-refused: register_plan of a plan whose a needs b and b needs a,
+// on an issue at admitted, is refused 409 PLAN_REFUSED, among its reasons the one that names the
+// cycle (cycleReason), and the issue holds no plan row.
+func (l *tasksLive) cycleRefused() {
+	l.t.Helper()
+	form := l.controlled("cycle-cut", l.livePlan(tasksBlock{id: "a", needs: []string{"b"}, steps: "implementer reviewer"},
+		tasksBlock{id: "b", needs: []string{"a"}, steps: "implementer"}), `{#a needs="`+l.blockRef("b")+`" `, `{#a `)
+	status, body := l.registerPlan(l.document("plan.md", form), 1)
+	l.note("register_plan of the plan given: %d %s", status, strings.TrimSpace(body))
+	if status != http.StatusConflict {
+		l.t.Fatalf("register_plan of a plan whose needs form a cycle on %s = %d %s, want 409 PLAN_REFUSED naming the cycle %+v", l.key, status, body, cycleReason)
+	}
+	var refusal api.PlanRefusal
+	decodeInto(l.t, "the refusal of register_plan", body, &refusal)
+	if len(refusal.Reasons) == 0 {
+		l.nothingRead("the refusal of the plan whose needs form a cycle names no reason: %s", body)
+	}
+	if refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, cycleReason) {
+		l.t.Fatalf("register_plan of a plan whose needs form a cycle = %d %s, want 409 PLAN_REFUSED holding the reason %+v", status, body, cycleReason)
+	}
+	if rows := l.planRows(); rows != 0 {
+		l.t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, l.key)
+	}
+	l.note("the plan was refused naming the cycle; %s holds no plan rows", l.key)
+}
+
+// liveControlOf is the control a run makes, the value of variable, read once fixtureenv.Live gave
+// the process the operator's environment back: "" for none. A value controls does not name fails
+// the run before anything boots.
+func liveControlOf(t *testing.T, variable string, controls map[string]string) string {
+	t.Helper()
+	control := os.Getenv(variable)
+	if _, known := controls[control]; control != "" && !known {
+		t.Fatalf("%s=%q names no control; the controls are %v", variable, control, slices.Sorted(maps.Keys(controls)))
+	}
+	return control
+}
+
+// liveTasksRun is one run of a live driver over the tasks rig: the rig over the run's issues on one
+// daemon and one Dispatch; the control the run makes (control, a value of variable, which controls
+// maps to the check it must fail, "" for none); why the running check read nothing to judge
+// (unknown); and each claim that took a step of a task, by issue (played).
+type liveTasksRun struct {
+	*tasksRig
+	variable string
+	controls map[string]string
+	control  string
+	unknown  string
+	played   map[string]map[claim.Token]bool
+}
+
+// newLiveTasksRun readies the tasks rig as newTasksRig readies it, over proof, the broker and the
+// store the script names, and dispatch, a Dispatch the script's checkout builds, with issues issues
+// of one project seeded at admitted (seededOwnerStepsRig), boots its daemon with boot (tasksRig.boot,
+// or a control's own) and registers each issue's architect, the issue's owner.
+func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, boot func(*tasksRig)) *liveTasksRun {
+	t.Helper()
+	// Boot reads runtime.kubernetes' kubeconfig whatever runtime it is given (readSandbox), so the
+	// rig names an API address, which nothing dials, as newTasksRig does.
+	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+		RepositoryCache: config.DefaultRepositoryCache(),
+	}}
+	root := t.TempDir()
+	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
+		git: fixturegit.Isolated(t, filepath.Join(root, "home")), merged: map[int]string{}}
+	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, nil)
+	// Registered before the boot, so it runs after the daemon's stop and reads all it did.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("what the tasks rig saw of %s:\n%s", r.key, r.diagnose())
+		}
+	})
+	boot(r)
+	r.registerArchitects()
+	l := &liveTasksRun{tasksRig: r, played: map[string]map[claim.Token]bool{}}
+	l.walkOn(r.issues[0].key, false)
+	return l
+}
+
+// announce prints the control the run makes and the check it must fail.
+func (l *liveTasksRun) announce() {
+	if l.control != "" {
+		l.note("control %s=%s: the check %s must fail", l.variable, l.control, l.controls[l.control])
+	}
+}
+
+// check runs one of the proof's checks between its `== <name>` line and its one line of outcome:
+// `ok <name> (<s>s)`; `UNKNOWN <name> (<s>s): <why>` when it read nothing to judge (nothingRead); or
+// `FAIL <name> (<s>s)` when it failed the test. Either of the last two ends the run. The check the
+// run's control names must fail: when it passes, the run ends after its ok line with `FAIL control
+// <variable>=<control>`.
+func (l *liveTasksRun) check(name string, body func()) {
+	l.t.Helper()
+	started := time.Now()
+	passed := false
+	fmt.Printf("== %s\n", name)
+	defer func() {
+		switch {
+		case passed || !l.t.Failed():
+		case l.unknown != "":
+			fmt.Printf("UNKNOWN %s (%ds): %s\n", name, int(time.Since(started).Seconds()), l.unknown)
+		default:
+			fmt.Printf("FAIL %s (%ds)\n", name, int(time.Since(started).Seconds()))
+		}
+	}()
+	body()
+	passed = true
+	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+	if l.control != "" && l.controls[l.control] == name {
+		fmt.Printf("FAIL control %s=%s: the check %s passed\n", l.variable, l.control, name)
+		l.t.Fatalf("control %s=%s: the check %s passed, and the control must make it fail", l.variable, l.control, name)
+	}
+}
+
+// nothingRead ends the running check as UNKNOWN: it read nothing to judge, as format says.
+func (l *liveTasksRun) nothingRead(format string, args ...any) {
+	l.t.Helper()
+	l.unknown = fmt.Sprintf(format, args...)
+	l.t.Fatal("UNKNOWN: " + l.unknown)
+}
+
+// controlled is form with each old text of pairs (old, new, old, new, ...) replaced by its new,
+// when the run's control is control, and form as it is otherwise. Each old text must stand in form
+// exactly once, so a form that changed fails the run rather than running the control on a plan it
+// was not meant for.
+func (l *liveTasksRun) controlled(control, form string, pairs ...string) string {
+	l.t.Helper()
+	if l.control != control {
+		return form
+	}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if n := strings.Count(form, pairs[i]); n != 1 {
+			l.t.Fatalf("control %s: the plan holds %q %d times, want once:\n%s", control, pairs[i], n, form)
+		}
+		form = strings.Replace(form, pairs[i], pairs[i+1], 1)
+	}
+	l.note("control %s: the plan given is", control)
+	for _, line := range strings.Split(strings.TrimSpace(form), "\n") {
+		l.note("  %s", line)
+	}
+	return form
+}
+
+// walkOn moves the walk to the issue key, conflicting as the rig's conflicting says, with nothing
+// of the rig's walk seen yet: the rig keeps what a walk saw for one issue, and a run walks its
+// issues one after another on one daemon.
+func (l *liveTasksRun) walkOn(key string, conflicting bool) {
+	l.t.Helper()
+	l.on(key)
+	r := l.tasksRig
+	r.conflicting, r.queue, r.together = conflicting, nil, nil
+	r.told, r.firstRunning, r.conflictsAtStart = map[string]toldCopy{}, map[string]map[string]record.TaskState{}, map[string][]string{}
+	r.lasts, r.tested = map[string]string{}, map[string]string{}
+	r.repair, r.joinRepaired, r.retroBy, r.done = "", "", "", false
+	if l.played[key] == nil {
+		l.played[key] = map[claim.Token]bool{}
+	}
+}
+
+// liveTask is a task of the walk's issue as plan_tasks holds it at its newest generation: its
+// state, the kind and place of the act it stands at, what its step waits for, and its branch.
+type liveTask struct {
+	state, kind, wait, branch string
+	position                  int
+}
+
+// tasks is each task of the walk's issue as plan_tasks holds it now, by id.
+func (l *liveTasksRun) tasks() map[string]liveTask {
+	l.t.Helper()
+	rows, err := l.st.Pool().Query(context.Background(), `select task, state, running_kind, position, step_wait, branch from plan_tasks
+		where issue = $1 and generation = (select max(generation) from plan_tasks where issue = $1)`, l.key)
+	if err != nil {
+		l.t.Fatalf("read the tasks of %s: %v", l.key, err)
+	}
+	defer rows.Close()
+	tasks := map[string]liveTask{}
+	for rows.Next() {
+		var id string
+		var task liveTask
+		if err := rows.Scan(&id, &task.state, &task.kind, &task.position, &task.wait, &task.branch); err != nil {
+			l.t.Fatal(err)
+		}
+		tasks[id] = task
+	}
+	if err := rows.Err(); err != nil {
+		l.t.Fatal(err)
+	}
+	return tasks
+}
+
+// tasksNow is each task of the walk's issue as plan_tasks holds it, printed with when. A read of no
+// task is no observation: the check ends UNKNOWN.
+func (l *liveTasksRun) tasksNow(when string) map[string]liveTask {
+	l.t.Helper()
+	tasks := l.tasks()
+	if len(tasks) == 0 {
+		l.nothingRead("plan_tasks holds no task of %s %s", l.key, when)
+	}
+	var stands []string
+	for _, id := range slices.Sorted(maps.Keys(tasks)) {
+		task, at := tasks[id], id+" "+tasks[id].state
+		if task.state == string(record.TaskRunning) {
+			at += fmt.Sprintf(" at its %s %d", task.kind, task.position)
+			if task.wait != string(record.StepWaitNone) {
+				at += ", its step waiting for its " + task.wait
+			}
+		}
+		if task.branch != "" {
+			at += " on " + task.branch
+		}
+		stands = append(stands, at)
+	}
+	l.note("%s %s: %s", l.key, when, strings.Join(stands, "; "))
+	return tasks
+}
+
+// waitTasks waits at most stepRecordsWait for the tasks of the walk's issue to hold, and answers
+// them; what names what it waits for.
+func (l *liveTasksRun) waitTasks(what string, holds func(map[string]liveTask) bool) map[string]liveTask {
+	l.t.Helper()
+	var tasks map[string]liveTask
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		tasks = l.tasks()
+		return holds(tasks)
+	}) {
+		l.tasksNow("when the wait ended")
+		l.t.Fatalf("%s did not hold within %s on %s", what, stepRecordsWait, l.key)
+	}
+	return tasks
+}
+
+// tasksBlock is a task block of a plan a live driver gives: its id, the tasks it needs and its
+// steps attribute.
+type tasksBlock struct {
+	id    string
+	needs []string
+	steps string
+}
+
+// livePlan is the plan.md of blocks on the walk's issue, written as the rig writes the example's
+// (tasksRig.examplePlan): each need a reference to the block of the issue's own plan.md, each text
+// naming the file its work writes.
+func (l *liveTasksRun) livePlan(blocks ...tasksBlock) string {
+	var text strings.Builder
+	for _, block := range blocks {
+		needs := ""
+		if len(block.needs) > 0 {
+			named := make([]string, len(block.needs))
+			for i, need := range block.needs {
+				named[i] = l.blockRef(need)
+			}
+			needs = ` needs="` + strings.Join(named, " ") + `"`
+		}
+		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", block.id, needs, block.steps, block.id, block.id)
+	}
+	return text.String()
+}
+
+// blockRef is the reference to task's block of the walk's issue's own plan.md.
+func (l *liveTasksRun) blockRef(task string) string {
+	return "dispatch://" + l.key + "/artifact/plan-md#b-" + task
+}
+
+// givePlanText writes text as the walk's issue's plan.md and has its architect give version 1 of
+// it, which the daemon must take, and answers the document's id.
+func (l *liveTasksRun) givePlanText(text string) string {
+	l.t.Helper()
+	artifact := l.document("plan.md", text)
+	status, body := l.registerPlan(artifact, 1)
+	if status != http.StatusOK {
+		l.t.Fatalf("register_plan of %s's plan = %d %s, want 200", l.key, status, body)
+	}
+	l.note("register_plan of %s's plan.md version 1: %d", l.key, status)
+	return artifact
+}
+
+// nextVersion writes text as the next version of artifact, the walk's issue's plan.md, as a person
+// uploads a document under a name the issue already holds, and answers the version Dispatch wrote.
+func (l *liveTasksRun) nextVersion(artifact, text string) int {
+	l.t.Helper()
+	var written struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	l.person(http.MethodPost, "/api/v1/issues/"+l.key+"/artifacts", map[string]string{"name": "plan.md", "content": text}, http.StatusCreated, &written)
+	if written.Artifact.ID != artifact || written.Version.Number < 2 {
+		l.t.Fatalf("Dispatch answered the upload of a later plan.md on %s with %+v, want a version above 1 of %s", l.key, written, artifact)
+	}
+	return written.Version.Number
+}
+
+// stepWords is each step of task of the walk's issue's generation, in order, as plan_steps holds
+// it: `role`, or `role:key`.
+func (l *liveTasksRun) stepWords(task string) []string {
+	l.t.Helper()
+	rows, err := l.st.Pool().Query(context.Background(), `select role || coalesce(':' || nullif(agent_key, ''), '') from plan_steps
+		where issue = $1 and task = $2 and generation = (select generation from issues where key = $1) order by position`, l.key, task)
+	if err != nil {
+		l.t.Fatalf("read the steps of task %s of %s: %v", task, l.key, err)
+	}
+	defer rows.Close()
+	var words []string
+	for rows.Next() {
+		var word string
+		if err := rows.Scan(&word); err != nil {
+			l.t.Fatal(err)
+		}
+		words = append(words, word)
+	}
+	if err := rows.Err(); err != nil {
+		l.t.Fatal(err)
+	}
+	return words
+}
+
+// startsOf is how many rows of step_starts task of the walk's issue has.
+func (l *liveTasksRun) startsOf(task string) int {
+	l.t.Helper()
+	var starts int
+	if err := l.st.Pool().QueryRow(context.Background(), `select count(*) from step_starts where issue = $1 and task = $2`, l.key, task).Scan(&starts); err != nil {
+		l.t.Fatalf("count the step starts of task %s of %s: %v", task, l.key, err)
+	}
+	return starts
+}
+
+// roleLaunches is the claim of each launch the runtime was asked for of an agent of role on the walk's
+// issue, in order.
+func (l *liveTasksRun) roleLaunches(role claim.Role) []string {
+	var launches []string
+	for _, call := range l.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == l.key && call.Spec.Role == role {
+			launches = append(launches, string(call.Spec.Claim))
+		}
+	}
+	return launches
+}
+
+// attachOn is the rig's attach over the launches of the walk's issue alone: it makes an agent of
+// each claim of that issue the daemon launched that the rig plays none of yet, and fails on a claim
+// launched again after the rig met its agent.
+func (l *liveTasksRun) attachOn() {
+	l.t.Helper()
+	for _, call := range l.rt.Calls() {
+		if (call.Method != "Spawn" && call.Method != "Resume") || call.Spec.Issue != l.key {
+			continue
+		}
+		c, ok := l.claims[call.Spec.Claim]
+		if !ok {
+			l.agentOf(call.Spec)
+			continue
+		}
+		if c.bootToken != call.Spec.BootToken {
+			l.t.Fatalf("the daemon launched %s again (%s at generation %d) after the rig met its agent", call.Spec.Claim, call.Method, call.Spec.Generation)
+		}
+	}
+}
+
+// nextPromptOn is the rig's nextPrompt over the agents of the walk's issue alone (attachOn): a
+// prompt held back first (queue), then the issue's agents in token order. A run walks its issues
+// one after another on one daemon, and an agent of an issue walked before may still be given
+// something once that walk ended, which no walk of another issue takes.
+func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt) {
+	l.t.Helper()
+	if len(l.queue) > 0 {
+		next := l.queue[0]
+		l.queue = l.queue[1:]
+		return next.agent, next.prompt
+	}
+	var got takenPrompt
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		l.attachOn()
+		l.observe()
+		var tokens []claim.Token
+		for token, c := range l.claims {
+			if c.issue == l.key {
+				tokens = append(tokens, token)
+			}
+		}
+		slices.Sort(tokens)
+		for _, token := range tokens {
+			select {
+			case prompt := <-l.claims[token].prompts:
+				got = takenPrompt{agent: l.claims[token], prompt: prompt}
+				return true
+			default:
+			}
+		}
+		return false
+	}) {
+		l.tasksNow("when no agent had been given " + what)
+		l.t.Fatalf("no agent of %s was given %s within %s", l.key, what, stepRecordsWait)
+	}
+	first, _, _ := strings.Cut(got.prompt.Message, "\n")
+	step, _ := taskStepOf(got.prompt)
+	l.prompts = append(l.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
+	l.observe()
+	return got.agent, got.prompt
+}
+
+// takeStartsOf is the rig's takeStarts of tasks, each taken by its own agent, which it counts as an
+// agent of a step of the walk's issue (played).
+func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
+	l.t.Helper()
+	starts := l.takeStarts(tasks...)
+	for _, taken := range starts {
+		l.played[l.key][taken.agent.token] = true
+	}
+	return starts
+}
+
+// firstStepOf waits for the first step of task of the walk's issue to be given to an agent, passing
+// over each prompt that tells no step, and takes it (take). Any other step given first fails the
+// check.
+func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
+	l.t.Helper()
+	for {
+		c, prompt := l.nextPromptOn("the first step of task " + task)
+		step, ok := taskStepOf(prompt)
+		if !ok {
+			l.passOver(c, prompt)
+			continue
+		}
+		if step.task != task || step.place != 1 {
+			l.t.Fatalf("%s was given task %s's %s step %d while the walk waited for the first step of %s: %q", c.token, step.task, step.phase, step.place, task, step.text)
+		}
+		l.take(c, prompt, step)
+		l.played[l.key][c.token] = true
+		return c, step
+	}
+}
+
+// walkUntil plays each step the daemon gives an agent of the walk's issue as the rig's walk plays
+// it (walkFromGate), in the order given, until it is given a step stop holds of, which it takes
+// (take) and answers unplayed, or, with stop nil, until the issue is done.
+func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep) {
+	l.t.Helper()
+	for !l.done {
+		c, prompt := l.nextPromptOn(what)
+		step, ok := taskStepOf(prompt)
+		if !ok {
+			l.passOver(c, prompt)
+			continue
+		}
+		l.take(c, prompt, step)
+		l.played[l.key][c.token] = true
+		if stop != nil && stop(step) {
+			return c, step
+		}
+		switch phase.Phase(step.phase) {
+		case phase.Implementing:
+			l.implement(c, step)
+		case phase.Reviewing:
+			l.review(c, step)
+		case phase.Testing:
+			l.test(c, step)
+		case phase.Retro:
+			l.retroOf(c, step)
+		case phase.Merging:
+			l.mergeOf(step)
+		default:
+			l.t.Fatalf("%s was given task %s in %s, a phase the walk plays no step in: %q", c.token, step.task, step.phase, step.text)
+		}
+	}
+	if stop != nil {
+		l.t.Fatalf("%s reached done before the walk was given %s", l.key, what)
+	}
+	return nil, taskStep{}
+}
+
+// issuePart is the part of each claim token of issue that every claim of the issue shares
+// (claim.Token.Cut).
+func (l *liveTasksRun) issuePart(issue string) string {
+	l.t.Helper()
+	part, _, ok := l.tokenOf(issue, claim.RoleArchitect).Cut()
+	if !ok {
+		l.t.Fatalf("the architect's token of %s names no issue", issue)
+	}
+	return part
+}
+
+// onePodOf fails the check unless every launch of an agent of issue (launches) went into the one pod
+// the runtime created for the issue's Sandbox (creates), every adoption of a working copy by a
+// claim of the issue (calls) went to a process in that pod, each claim that took a step of the
+// issue (played) was launched once, so every step it took, in every task, ran in the session of
+// that one launch, and Legion asked the runtime to replace no pod. A read of no launch or no
+// adoption of the issue is no observation: the check ends UNKNOWN.
+func (l *liveTasksRun) onePodOf(issue string, launches []podLaunch, creates []string, calls []fake.Call) {
+	l.t.Helper()
+	part := l.issuePart(issue)
+	ofIssue := func(token claim.Token) bool {
+		of, _, ok := token.Cut()
+		return ok && of == part
+	}
+	sandbox := "sandbox-" + strings.ToLower(issue)
+	var pods []string
+	for _, created := range creates {
+		if name, pod, _ := strings.Cut(created, " "); name == sandbox {
+			pods = append(pods, pod)
+		}
+	}
+	launched := map[claim.Token]int{}
+	var mine []podLaunch
+	for _, launch := range launches {
+		if ofIssue(launch.claim) {
+			mine = append(mine, launch)
+			launched[launch.claim]++
+		}
+	}
+	var adoptions []fake.Call
+	for _, call := range calls {
+		switch {
+		case call.Method == "ReplacePod" || call.Method == "ReplaceIssuePod" || call.Method == "ReplaceRoundPodAtLaunch":
+			l.t.Fatalf("Legion asked the runtime for another pod: %s of %s %s", call.Method, call.Issue, call.PodUID)
+		case call.Method == "AdoptWorkingCopy" && ofIssue(call.Locator.Claim):
+			adoptions = append(adoptions, call)
+		}
+	}
+	if len(mine) == 0 || len(adoptions) == 0 {
+		l.nothingRead("the runtime recorded %d launches and %d adoptions of a working copy of %s", len(mine), len(adoptions), issue)
+	}
+	if len(pods) != 1 {
+		l.t.Fatalf("the runtime created the pods %v for %s's Sandbox %s, want its one pod", pods, issue, sandbox)
+	}
+	pod := pods[0]
+	for _, launch := range mine {
+		if launch.pod != pod {
+			l.t.Fatalf("%s of %s went into %s, not %s's one pod %s", launch.method, launch.claim, launch.pod, issue, pod)
+		}
+	}
+	for _, adoption := range adoptions {
+		if adoption.Locator.Sandbox == nil || adoption.Locator.Sandbox.PodUID != pod {
+			l.t.Fatalf("the adoption of %q by %s went to the process %+v, not one in %s's one pod %s", adoption.Branch, adoption.Locator.Claim, adoption.Locator.Sandbox, issue, pod)
+		}
+	}
+	for _, token := range slices.Sorted(maps.Keys(l.played[issue])) {
+		if n := launched[token]; n != 1 {
+			l.t.Fatalf("%s, which took steps of %s, was launched %d times, want once: each step it took, in every task, in the session of its one launch in %s",
+				token, issue, n, pod)
+		}
+	}
+	l.note("%s: %d launches of %d claims, each in its one pod %s; %d adoptions of a working copy, each to a process in that pod; each of the %d agents that took a step launched once",
+		issue, len(mine), len(launched), pod, len(adoptions), len(l.played[issue]))
+}
