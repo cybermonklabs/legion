@@ -5,7 +5,7 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs>
+#   .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> <stacks>
 #
 # <shard> is this leg's number out of the job's legs, the shard job's `${{ matrix.shard }}`: it
 # is the `--shard` numerator below, and it names the blob report this leg writes, the row count
@@ -20,8 +20,14 @@
 # denominator below. The job's matrix is the one place the count is written, and this argument
 # is how it reaches Playwright
 # (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
+# <stacks> is how many Playwright workers this leg runs, the `--workers` below, and so how many
+# stacks the run's `globalSetup` starts, one per worker, each with a file-store bucket of its own
+# (e2e/harness-pool.ts): the output `count` of the shard job's step "Name the stacks and the file
+# store's buckets", which names those buckets from the same count, so the count and the buckets the
+# store's preparation makes and grows change together
+# (.github/ci-notes/dispatch-browser.md#where-the-stack-count-and-the-file-stores-buckets-are-named).
 #
-# All four are arguments rather than keys of the step's `env:`, for the reason
+# All five are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out
 # of check-ci-filters.sh's reduction of what a go command compiles.
@@ -34,27 +40,33 @@
 # and the stacks' binaries are read from.
 #
 # Run from packages/dispatch, with $RUNNER_TEMP and $GITHUB_WORKSPACE set:
-#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6
+#   ../../.github/scripts/dispatch-browser-shard-suite.sh 1 full 100 6 4
 # CI runs it in dispatch-browser.yaml's shard job, at the step "Browser-test dispatch dashboard
 # (shard ${{ matrix.shard }} of ${{ strategy.job-total }})".
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
-    "lane, the stacks' connection limit and the job's leg count:" \
+    "lane, the stacks' connection limit, the job's leg count and the leg's stack count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
-    "<shard> <pull-request|full|references> <connections> <legs>. It was given: $*"
+    "<shard> <pull-request|full|references> <connections> <legs> <stacks>. It was given: $*"
   exit 1
 }
 
-[ "$#" -eq 4 ] || usage "$@"
+[ "$#" -eq 5 ] || usage "$@"
 shard=$1
 lane=$2
 connections=$3
 legs=$4
+stacks=$5
 [[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
   echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
     "whole number, not '$legs'"
+  exit 1
+}
+[[ "$stacks" =~ ^[1-9][0-9]*$ ]] || {
+  echo "::error::<stacks> is the leg's stack count, the output count of the shard job's step" \
+    "\"Name the stacks and the file store's buckets\", a positive whole number, not '$stacks'"
   exit 1
 }
 
@@ -228,7 +240,7 @@ esac
 # of a pipeline is its own subshell, so a variable set in the left-hand one does not
 # survive it, which is why the status goes into a file; the script exits on it at the end.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+{ bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers "$stacks" \
     --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0

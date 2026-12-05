@@ -31,13 +31,9 @@ import (
 // a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
-// collection holds every object the server stores. one-collection.sh gives the server one rule,
-// every path into this collection, and grows its volumes before anything is written, so no write
-// grows a collection; that file says why a write must not.
-const collection = "tests3"
-
-// oneCollection is one-collection.sh, the one implementation of that rule, which the shard job of
-// .github/workflows/dispatch-browser.yaml runs for the browser suite's server too.
+// oneCollection is one-collection.sh, the one implementation of the rule that no write grows a
+// collection, which the shard job of .github/workflows/dispatch-browser.yaml runs for the browser
+// suite's server too.
 //
 //go:embed one-collection.sh
 var oneCollection string
@@ -51,9 +47,9 @@ const (
 
 // scriptDeadline bounds one run of a step of one-collection.sh. The script bounds each wait of its
 // own and fails by name when one runs out, and the head of that file says how. A prepare whose
-// waits each ran to the end of their bounds would take at most 333 s: 71 s for the volume server
-// (its 60 s, a second's pause and one request's 10 s), 21 s for the grow, three shells of 60 s and
-// 61 s for the rule in force; a check, 70 s. On a store that stops answering, the first wait that
+// waits each ran to the end of their bounds would take at most 152 s: 71 s for the volume server
+// (its 60 s, a second's pause and one request's 10 s), 21 s for the grow of the one collection
+// and one shell of 60 s; a check, 70 s. On a store that stops answering, the first wait that
 // meets it fails by name within its own bound, 71 s at most. prepare ended within seconds of the S3
 // port answering in this script's runs on a dev box, and 11 to 12 s after it with the volume
 // server held back 10 s. So a step still running at 6 minutes is one the script did not end, a
@@ -79,22 +75,26 @@ const portDeadline = 2 * time.Minute
 // Start runs an S3-compatible server holding the empty bucket, removed when t ends, points this
 // process's AWS SDK at it for the rest of t (filestest.PointSDKAt), so files.NewS3(ctx, bucket)
 // reaches it exactly as a deployment's reaches its bucket, and returns the endpoint for a caller
-// that hands it to another process. t.Setenv makes it unusable in a parallel test.
+// that hands it to another process. t.Setenv makes it unusable in a parallel test. The server
+// writes every object into one collection, the bucket's own, which one-collection.sh grows before
+// the first write; its own files go there too, since it is started with that collection as its
+// -filer.collection (startServer).
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
 	// Each phase logs one line as it ends, so the Time of that line's go test -json event splits the
 	// test's time into the server's start, its prepare, the first object and its checks.
-	container, endpoint := startServer(ctx, t, oneCollection)
+	container, endpoint := startServer(ctx, t, oneCollection, bucket)
 	t.Log("tests3: the S3 port answers")
-	if code, output := runScript(ctx, t, container, "prepare"); code != 0 {
-		t.Fatalf("give the S3-compatible server its one collection: exit %d:\n%s", code, output)
-	}
-	t.Log("tests3: prepare ended")
-	// The server creates a bucket on an anonymous PUT of its name.
+	// The server creates a bucket on an anonymous PUT of its name, and refuses one whose collection
+	// exists, so the bucket is made before prepare grows its collection (one-collection.sh, step 2).
 	if status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket, ""); status != http.StatusOK {
 		t.Fatalf("create bucket %s: %d %s", bucket, status, body)
 	}
+	if code, output := runScript(ctx, t, container, "prepare", bucket); code != 0 {
+		t.Fatalf("give the S3-compatible server its one collection: exit %d:\n%s", code, output)
+	}
+	t.Log("tests3: prepare ended")
 	// The first object, written, read back and deleted, which proves the server takes one.
 	object := endpoint + "/" + bucket + "/tests3-readiness"
 	if status, body := call(ctx, t, http.MethodPut, object, "ready"); status != http.StatusOK {
@@ -107,14 +107,14 @@ func Start(t testing.TB, bucket string) string {
 		t.Fatalf("delete the first object: %d %s", status, body)
 	}
 	t.Log("tests3: the first object written, read back and deleted")
-	if code, output := runScript(ctx, t, container, "check"); code != 0 {
+	if code, output := runScript(ctx, t, container, "check", bucket); code != 0 {
 		t.Fatalf("check the S3-compatible server after its first write: exit %d:\n%s", code, output)
 	}
 	t.Log("tests3: check ended")
 	// The same check when the test is done with the server, so a write of the test's own that
 	// grew storage fails it by name. A cleanup registered after CleanupContainer's runs before it.
 	t.Cleanup(func() {
-		if code, output := runScript(ctx, t, container, "check"); code != 0 {
+		if code, output := runScript(ctx, t, container, "check", bucket); code != 0 {
 			t.Errorf("check the S3-compatible server after the test: exit %d:\n%s", code, output)
 		}
 		t.Log("tests3: the check after the test ended")
@@ -123,9 +123,10 @@ func Start(t testing.TB, bucket string) string {
 	return endpoint
 }
 
-// startServer runs the server in a container removed when t ends, with script at scriptPath,
-// and answers the container and its S3 endpoint once that port answers.
-func startServer(ctx context.Context, t testing.TB, script string) (testcontainers.Container, string) {
+// startServer runs the server in a container removed when t ends, with script at scriptPath and
+// collection as the server's -filer.collection, and answers the container and its S3 endpoint once
+// that port answers.
+func startServer(ctx context.Context, t testing.TB, script, collection string) (testcontainers.Container, string) {
 	t.Helper()
 	container, err := testcontainers.Run(ctx, Image,
 		// The image's own entrypoint, which adds the server's volume flags, with the server's
@@ -135,6 +136,8 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 			// The one-node master bootstraps its own HashiCorp Raft at once instead of
 			// waiting for the default Raft election.
 			"-master.raftHashicorp", "-master.raftBootstrap",
+			// The filer's own files, its log among them, go into the collection the script grows.
+			"-filer.collection="+collection,
 		),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(script),
@@ -164,11 +167,11 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 	return container, endpoint
 }
 
-// runScript runs step of one-collection.sh inside c, for collection and serverLog, and answers
+// runScript runs step of one-collection.sh inside c, for serverLog and collection, and answers
 // its exit code and its output; a step that has not ended within scriptDeadline fails t.
-func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step string) (int, string) {
+func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step, collection string) (int, string) {
 	t.Helper()
-	code, output, err := runScriptWithin(ctx, c, scriptPath, step, scriptDeadline)
+	code, output, err := runScriptWithin(ctx, c, scriptPath, step, collection, scriptDeadline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +180,7 @@ func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, st
 
 // runScriptWithin is runScript with the script's path in c and the deadline given, which answers
 // an error naming the step when it could not run or had not ended by then.
-func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step string, deadline time.Duration) (int, string, error) {
+func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step, collection string, deadline time.Duration) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	type result struct {
@@ -191,7 +194,7 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	// when the container is removed with t.
 	done := make(chan result, 1)
 	go func() {
-		code, reader, err := c.Exec(ctx, []string{path, step, collection, serverLog}, tcexec.Multiplexed())
+		code, reader, err := c.Exec(ctx, []string{path, step, serverLog, collection}, tcexec.Multiplexed())
 		if err != nil {
 			done <- result{err: err}
 			return

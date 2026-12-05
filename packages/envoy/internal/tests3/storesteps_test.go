@@ -17,8 +17,13 @@ const (
 	waitStep       = "Wait for the S3-compatible server"
 	checkStep      = "Check that no write grew the file store"
 	waitScriptPath = ".github/scripts/dispatch-browser-wait-for-store.sh"
-	prepareLine    = `packages/envoy/internal/tests3/one-collection.sh prepare dispatch-e2e-objects "$RUNNER_TEMP/weed.log"`
-	checkLine      = `packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"`
+	// buckets is the shard job's one list of its store's buckets, the output of its step "Name the
+	// stacks and the file store's buckets", which the wait step and the check step hand on whole.
+	buckets     = "${{ steps.stacks.outputs.buckets }}"
+	waitRun     = waitScriptPath + " " + buckets
+	checkRun    = `packages/envoy/internal/tests3/one-collection.sh check "$RUNNER_TEMP/weed.log" ` + buckets
+	prepareLine = `packages/envoy/internal/tests3/one-collection.sh prepare "$RUNNER_TEMP/weed.log" "$@"`
+	checkLine   = `packages/envoy/internal/tests3/one-collection.sh check "$RUNNER_TEMP/weed.log" "$@"`
 )
 
 // portWait matches the wait script's deadline for the S3 port's first answer, with its seconds.
@@ -47,7 +52,7 @@ func storeStepFindings(workflow, wait, script string) []string {
 	if err := yaml.Unmarshal([]byte(workflow), &parsed); err != nil {
 		return []string{fmt.Sprintf("dispatch-browser.yaml: %v", err)}
 	}
-	for _, want := range []struct{ name, run string }{{waitStep, waitScriptPath}, {checkStep, checkLine}} {
+	for _, want := range []struct{ name, run string }{{waitStep, waitRun}, {checkStep, checkRun}} {
 		found := 0
 		for _, step := range parsed.Jobs["shard"].Steps {
 			if step.Name != want.name {
@@ -134,16 +139,16 @@ func TestTheStoreStepsRunTheRuleWholeUnderTheirBounds(t *testing.T) {
 	if findings := storeStepFindings(workflow, wait, oneCollection); len(findings) > 0 {
 		t.Fatalf("the file-store steps break their rule:\n%s", strings.Join(findings, "\n"))
 	}
-	waitTimeout := "        timeout-minutes: 3\n        run: " + waitScriptPath + "\n"
-	checkTimeout := "        timeout-minutes: 2\n        run: " + checkLine + "\n"
+	waitTimeout := "        timeout-minutes: 3\n        run: " + waitRun + "\n"
+	checkTimeout := "        timeout-minutes: 2\n        run: " + checkRun + "\n"
 	for _, plant := range []struct{ name, file, old, replacement, want string }{
 		{"prepare run in the background", "wait", prepareLine + "\n", prepareLine + " &\n", "other than as the prepare or check line alone"},
 		{"prepare's failure taken by ||", "wait", prepareLine + "\n", prepareLine + " || true\n", "other than as the prepare or check line alone"},
 		{"check in an if's condition", "wait", checkLine + "\n", "if " + checkLine + "; then :; fi\n", "other than as the prepare or check line alone"},
 		{"prepare on the line after an &&", "wait", prepareLine + "\n", "true &&\n" + prepareLine + "\n", `the line before ends in "&&"`},
 		{"a second prepare line", "wait", prepareLine + "\n", prepareLine + "\n" + prepareLine + "\n", "2 times, not once"},
-		{"the wait step without timeout-minutes", "workflow", waitTimeout, "        run: " + waitScriptPath + "\n", "has no timeout-minutes"},
-		{"the check step without timeout-minutes", "workflow", checkTimeout, "        run: " + checkLine + "\n", "has no timeout-minutes"},
+		{"the wait step without timeout-minutes", "workflow", waitTimeout, "        run: " + waitRun + "\n", "has no timeout-minutes"},
+		{"the check step without timeout-minutes", "workflow", checkTimeout, "        run: " + checkRun + "\n", "has no timeout-minutes"},
 		{"set +e after set -eu in the wait script", "wait", "set -eu\n", "set -eu\nset +e\n", "after set -eu"},
 		{"set +u after set -eu in one-collection.sh", "script", "set -eu\n", "set -eu\nset +u\n", "after set -eu"},
 		{"a port wait of 90 s", "wait", "$(date +%s) + 120 ))", "$(date +%s) + 90 ))", "portDeadline's 120 s"},

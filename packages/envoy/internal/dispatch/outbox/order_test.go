@@ -1398,14 +1398,14 @@ type claimCost struct {
 	fastest     float64
 }
 
-// claimReads runs the claim on conn, inside a transaction it rolls back, until two runs in a row
-// read the same, and reports what Postgres read while the later of those two ran: the rows it read
-// from events, all of them and the ones a sequential scan read, the blocks it fetched from the
+// claimReads runs the claim on conn three times in one call of claimReadsSQL's function, inside a
+// transaction it rolls back, and reports what Postgres read while the third run ran: the rows it
+// read from events, all of them and the ones a sequential scan read, the blocks it fetched from the
 // indexes of events, and the event ids the claim returned. Both counters count for the whole
 // backend and a rollback keeps the count, so each figure is the difference across one run of the
 // claim rather than the counter itself, and every call must take the same pinned connection.
 //
-// Two runs in a row, rather than one, because the figure counts the claim's planning, and the
+// The third run, rather than the first, because the figure counts the claim's planning, and the
 // planner reads a btree index's metapage whenever the backend's relcache holds no copy of it:
 // _bt_getrootheight (Postgres 18's nbtpage.c:675-704), which the planner calls for each index of
 // each table the claim names. Postgres drops the relcache and catalog caches of a backend that
@@ -1420,15 +1420,18 @@ type claimCost struct {
 // and the measurement gave the same 57 and 49, and the server logged "cache state reset" for this
 // backend.
 //
-// A reset is taken wherever the backend reads from the client with a catch-up signal pending
-// (postgres.c:512-513) and wherever it calls AcceptInvalidationMessages, which parsing a statement
-// that names a relation does (RangeVarGetRelidExtended), so no run of the claim can be fenced off
-// from one. A reset costs the run it lands in and no later run, because the run after it finds the
-// caches loaded again: the figures of two runs in a row are equal only if no reset fell in the
-// later of them. So the two counted runs and the counters around each go in one statement,
-// claimReadsSQL's function, which runs the claim until two in a row agree and reports the later;
-// the figure it reports is then the claim's own reads, on a machine where another database's
-// catalog is busy as well as on a quiet one (claimReadRuns).
+// A reset is taken only where the backend accepts invalidation messages: where it reads from the
+// client with a catch-up signal pending (postgres.c:512-513), and where it calls
+// AcceptInvalidationMessages, which parsing a statement that names a relation does
+// (RangeVarGetRelidExtended), and so does locking a relation in a mode the transaction does not
+// hold it in yet (LockRelationOid, lmgr.c:107-139). Run 1 may take one: it parses the claim, takes
+// the locks the claim and the counters need, and loads every cache the claim's planning reads.
+// Runs 2 and 3 cannot. The claim is a static statement of the function, which PL/pgSQL parses once
+// and keeps prepared (exec_prepare_plan), so they parse nothing; every lock they take the
+// transaction has held since run 1, in the same mode, so taking it accepts no invalidation; and the
+// backend reads no client message until the call returns. A reset posted while the call runs is
+// taken after it, so runs 2 and 3 read the same, and the figure of the third is the claim's own
+// reads, on a machine where another database's catalog is busy as well as on a quiet one.
 func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, indexBlocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -1440,67 +1443,52 @@ func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRe
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, claimReadsSQL); err != nil {
-		t.Fatalf("create the function that counts the claim's reads: %v", err)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(claimReadsSQL, claim.sql)); err != nil {
+		t.Fatalf("create the function that counts the claim's reads: %v\n%s", err, claim.sql)
 	}
 	var fetched int64
-	var runs int
-	var agreed bool
 	var readings []int64
-	if err := tx.QueryRow(ctx, `select seq, fetched, blocks, ids, runs, agreed, readings from pg_temp.claim_reads($1, $2, $3, $4)`,
-		claim.sql, claim.args[0], claim.args[1], claimReadRuns).Scan(&seqRead, &fetched, &indexBlocks, &kept, &runs, &agreed, &readings); err != nil {
+	if err := tx.QueryRow(ctx, `select seq, fetched, blocks, ids, readings from pg_temp.claim_reads($1, $2)`,
+		claim.args[0], claim.args[1]).Scan(&seqRead, &fetched, &indexBlocks, &kept, &readings); err != nil {
 		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
 	}
-	if !agreed {
-		t.Fatalf("no two runs in a row of the claim read the same in %d runs, which fetched %v blocks from the indexes of events: a reset of this backend's caches costs the run it falls in, and with this many in a row the figure is nobody's measurement",
-			runs, readings)
-	}
-	t.Logf("the claim's reads held still on run %d of at most %d, which fetched %v blocks from the indexes of events",
-		runs, claimReadRuns, readings)
+	t.Logf("the claim's three runs in one call fetched %v blocks from the indexes of events, and the figure is the third's", readings)
 	return seqRead + fetched, seqRead, indexBlocks, kept
 }
 
-// claimReadRuns bounds the runs claimReads takes to get two in a row that agree. Two is the usual
-// answer: a reset costs one run, and only a reset in the run after it costs a third. On 2026-11-26
-// every measurement held still on run 2 on a quiet server, and on run 2 or 3 under twelve floods
-// of 1,000 catalog changes each, 700 ms apart through the whole test.
-const claimReadRuns = 8
-
-// claimReadsSQL creates claimReads' function in the session's own schema, inside claimReads'
-// transaction, whose rollback drops it. The function runs claim with size and lanes as its $1 and
-// $2, as the scan passes them, until two runs in a row read the same rows and blocks of events or
-// it has run it tries times, and answers what the last run read: seq_tup_read, idx_tup_fetch and
-// the blocks fetched from the indexes of events, each the difference across that run, and the ids
-// it returned, in order; with how many runs it took, whether two in a row agreed, and every run's
-// blocks, which the caller prints. pg_stat_xact_user_tables holds no row for events until the
-// transaction has read it, so each reading sums over the rows it does hold, which answers 0 rather
-// than no row at all. A dynamic EXECUTE is planned on each run with the values it is given, as the
-// scan's own statement is on each of its first five runs on a connection, and claim's first column
-// is the event's id.
+// claimReadsSQL is the text of claimReads' function with %s where the claim goes; claimReads
+// creates it in the session's own schema, inside claimReads' transaction, whose rollback drops it.
+// The claim is a static statement of the function, so its $1 and $2 are the function's size and
+// lanes, as the scan passes them, and a name that is both a column and one of the function's own
+// names means the column, as it does in the scan's statement (#variable_conflict use_column).
+// PL/pgSQL parses the claim on its first run and keeps it prepared (exec_prepare_plan), and the
+// plan cache plans it on each run with the values it is given, as it does the scan's own statement
+// on each of its first five runs on a connection. The function runs the claim three times and
+// answers what the third run read: seq_tup_read, idx_tup_fetch and the blocks fetched from the
+// indexes of events, each the difference across that run, and the ids it returned, in order; with
+// every run's blocks, which the caller prints. pg_stat_xact_user_tables holds no row for events
+// until the transaction has read it, so each reading sums over the rows it does hold, which answers
+// 0 rather than no row at all. The claim's first column is the event's id.
 const claimReadsSQL = `
-	create function pg_temp.claim_reads(claim text, size bigint, lanes text[], tries int,
-		out seq bigint, out fetched bigint, out blocks bigint, out ids bigint[],
-		out runs int, out agreed boolean, out readings bigint[])
+	create function pg_temp.claim_reads(size bigint, lanes text[],
+		out seq bigint, out fetched bigint, out blocks bigint, out ids bigint[], out readings bigint[])
 	language plpgsql as $fn$
+	#variable_conflict use_column
 	declare
 		seq_before bigint;
 		fetched_before bigint;
 		blocks_before bigint;
-		last_rows bigint := -1;
-		last_blocks bigint := -1;
 		claimed record;
 	begin
 		readings := '{}';
-		agreed := false;
-		for run in 1..tries loop
-			runs := run;
+		for run in 1..3 loop
 			select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0),
 			       (select coalesce(sum(pg_stat_get_xact_blocks_fetched(indexrelid)), 0)
 			          from pg_index where indrelid = 'events'::regclass)
 			  into seq_before, fetched_before, blocks_before
 			  from pg_stat_xact_user_tables where relname = 'events';
 			ids := '{}';
-			for claimed in execute claim using size, lanes loop
+			for claimed in %s loop
 				ids := ids || claimed.id;
 			end loop;
 			select coalesce(sum(seq_tup_read), 0) - seq_before, coalesce(sum(idx_tup_fetch), 0) - fetched_before,
@@ -1509,12 +1497,6 @@ const claimReadsSQL = `
 			  into seq, fetched, blocks
 			  from pg_stat_xact_user_tables where relname = 'events';
 			readings := readings || blocks;
-			if seq + fetched = last_rows and blocks = last_blocks then
-				agreed := true;
-				return;
-			end if;
-			last_rows := seq + fetched;
-			last_blocks := blocks;
 		end loop;
 	end
 	$fn$`
@@ -1629,11 +1611,10 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 			rowsRead, secondRowsRead)
 	}
 	// The blocks are as steady as the rows once the dead entries the scan's publish left are
-	// vacuumed away (above), and once each measurement is two runs of the claim in a row that
-	// read the same, which no reset of this backend's caches fell in (claimReads): 37 on both
-	// measurements of each size, in all 12 readings of 3 runs of the healthy claim on 2026-11-09,
-	// and 56 and 113 on both of the mutated one; 49 on both of each size on 2026-11-26, events
-	// having gained indexes since.
+	// vacuumed away (above), and once each measurement is a run of the claim that no reset of this
+	// backend's caches can reach (claimReads): 37 on both measurements of each size, in all 12
+	// readings of 3 runs of the healthy claim on 2026-11-09, and 56 and 113 on both of the mutated
+	// one; 49 on both of each size on 2026-11-26, events having gained indexes since.
 	if indexBlocks != secondIndexBlocks {
 		t.Errorf("the claim fetched %d blocks from the indexes of events in the first measurement and %d in the second, want one figure twice: each figure is the difference across a run that read the same as the run before it, and no claim whose own reads are steady gives two such figures",
 			indexBlocks, secondIndexBlocks)
