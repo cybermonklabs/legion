@@ -27,9 +27,9 @@ import (
 // has read the narrowed subjects, answers such a send 200 and hands it to whoever is subscribed
 // at that instant over core NATS, where nothing stores it.
 //
-// The listener in the image reads the deployed subjects every 60 s, so the test waits for that read
-// by its effect: a send before it takes JetStream, and no stream answers it, which is a 503 that
-// does not name the refusal.
+// The listener in the image reads the deployed subjects every 60 s (streamSubjectsRefresh in
+// internal/bus), so the test waits for that read by its effect: a send before it takes JetStream,
+// and no stream answers it, which is a 503 that does not name the refusal.
 func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	const (
 		target = "ses_smoke_not_deployed"
