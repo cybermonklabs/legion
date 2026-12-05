@@ -22,7 +22,7 @@ const heldParentChild = "LEGION-209"
 // rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
 // retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-	"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 	record.StatusNotTakenYet + " " + record.EndChildRule
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
@@ -77,17 +77,17 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 }
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
-// the workflow. A parent is accepted only once no issue beneath it is still in the workflow, so
-// Legion holds it before its retro: issues.phase held, from retro for its children, its task held
-// at the retro's place for its children, with no slot
-// and no retro started, its owner told once in a retro-held notice naming the child. The child's
-// leave is the last one, so the hold ends, the parent stands in retro, its Dispatch status is
-// written retro, and the implementer starts the retro once, at a raised entry, with the task the
-// approval would have started it with; a task held with the parent, as the upgrade to the release
-// that holds a task leaves it, runs again at its retro. The control is the same parent with no
-// child, which moves into its retro at the approval with no hold. The twin is an issue with no plan
-// rows, which walks today's line: its approval takes it to accepting, and the child's leave
-// changes nothing of it.
+// the workflow. A parent is accepted only once no issue beneath it has work still to happen
+// (record.WorkBeneath), so Legion holds it before its retro: issues.phase held, from retro for
+// its children, its task held at the retro's place for its children, with no slot and no retro
+// started, its owner told once in a retro-held notice naming the child. The child's leave is the
+// last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
+// and the implementer starts the retro once, at a raised entry, with the task the approval would
+// have started it with; a task held with the parent, as the upgrade to the release that holds a
+// task leaves it, runs again at its retro. The control is the same parent with no child, which
+// moves into its retro at the approval with no hold. The twin is an issue with no plan rows, which
+// walks today's line: its approval takes it to accepting, and the child's leave changes nothing of
+// it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
@@ -293,7 +293,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	const movedBack = "LEGION-208 moved back from merging, and Legion holds it before its retro while "
 	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these issues beneath it are still in the workflow: LEGION-209. " +
-		"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
 		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
