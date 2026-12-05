@@ -114,9 +114,14 @@ func TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor(t 
 // committed right after the page read its moment is stamped after that moment, is read by the
 // statement that reads the observations, and is the last the clock committed; every earlier one
 // is stamped before that moment. The check reads the page's moment from the cursor of the
-// observations read ahead (its at), so it counts no readings of the clock. With every page's hold
-// decided by the pass's first reading of the clock, every observation the clock committed is held
-// and this test fails as well; what it guards is the hold a page's own moment keeps.
+// observations read ahead (its at), so it counts no readings of the clock.
+//
+// Negative control: with ran, the pass's one reading of the clock, deciding every page's hold and
+// the moment the cursor of the observations read ahead records (aheadAt), while each page still
+// reads the clock again for its change cursor (checked, readPages), the observation committed at
+// that second reading is held along with the one committed at ran: two rows are stamped after the
+// moment the cursor records, and this test fails at its check that the last one committed is the
+// only one held.
 func TestAnObservationCommittedAfterItsPageReadItsMomentIsHeld(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 4)
