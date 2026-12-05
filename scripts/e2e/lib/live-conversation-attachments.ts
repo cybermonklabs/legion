@@ -62,6 +62,7 @@ export function recordedAttachmentText(row: TranscriptRow): string | undefined {
 }
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+const BARE_ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i;
 
 /** Metadata interpolated by the fixture's native renderers, but not public conversation words. */
 function privateFields(attachment: Record<string, unknown>): unknown[] {
@@ -188,8 +189,13 @@ export function expectedClaudeAttachment(
       removedHookPrefix = true;
     }
   }
+  // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
+  // so it is never redacted or guarded.
   const privateValues = [...privateFields(attachment), ...(mention?.privateValues ?? [])]
-    .filter((value): value is string => typeof value === "string" && value.length > 0)
+    .filter(
+      (value): value is string =>
+        typeof value === "string" && value.length > 0 && !BARE_ROOT.test(value)
+    )
     .sort((a, b) => b.length - a.length);
   const replacement = check.kind.startsWith("hook_") ? "[hook metadata]" : "[local path]";
   if (!mention) {

@@ -101,6 +101,7 @@ const HOOK_LABELS: Readonly<Record<string, string>> = {
   hook_success: "hook success",
 }
 const HOOK_EVENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
+const BARE_ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i
 
 /** A guarded attachment sometimes also appears as a mod notice or delivery. */
 export function isSupplementalAttachment(name: string | undefined): boolean {
@@ -217,8 +218,10 @@ function redactFields(
   values: readonly unknown[],
   replacement = "[local path]",
 ): string {
+  // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
+  // so it is never redacted.
   const strings = values.filter(
-    (value): value is string => typeof value === "string" && value !== "",
+    (value): value is string => typeof value === "string" && value !== "" && !BARE_ROOT.test(value),
   )
   // A working directory can also prefix an extra directory. Remove the whole path first.
   strings.sort((left, right) => right.length - left.length)
@@ -310,12 +313,8 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
       return typeof uri === "string" && /^file:/i.test(uri) ? redactFields(text, [uri]) : text
     }
     case "at_mention_reference": {
-      // A root alone would also replace slashes and tildes in unrelated words.
       const paths = items(attachment["mentions"]).filter(
-        (mention) =>
-          typeof mention === "string" &&
-          /^(?:file:|[~/\\]|[a-z]:[\\/])/i.test(mention) &&
-          !/^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i.test(mention),
+        (mention) => typeof mention === "string" && /^(?:file:|[~/\\]|[a-z]:[\\/])/i.test(mention),
       )
       return redactFields(text, paths)
     }

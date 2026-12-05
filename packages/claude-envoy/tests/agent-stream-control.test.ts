@@ -826,6 +826,7 @@ test("Claude projects public attachment text once in live and replay order", asy
   const workDir = "/private/workdir"
   const extraDir = `${workDir}/private-extra`
   const oldDir = "/private/previous-workdir"
+  const rootExtra = "/private/root-extra"
   const hookName = "PostToolUse:Bash"
   const hookCommand = "/private/blocking-hook-command --quiet"
   const local = "[local path]"
@@ -879,6 +880,14 @@ test("Claude projects public attachment text once in live and replay order", asy
             snapshot: { additionalWorkingDirectories: [extraDir], workingDirectory: workDir },
           },
           rendered(`Working directory: ${workDir} (was ${oldDir})\nAdditional: ${extraDir}`),
+        ),
+        native(
+          "env-root",
+          "environment",
+          { snapshot: { additionalWorkingDirectories: [rootExtra], workingDirectory: "/" } },
+          rendered(
+            `Working directory: /\nAdditional: ${rootExtra}\nRead https://example.test/a/b and docs/guide.md.`,
+          ),
         ),
         native(
           "memory",
@@ -1043,6 +1052,12 @@ test("Claude projects public attachment text once in live and replay order", asy
       ],
       [
         1_000,
+        "e:env-root",
+        "Claude Code environment context:",
+        `Working directory: /\nAdditional: ${local}\nRead https://example.test/a/b and docs/guide.md.`,
+      ],
+      [
+        1_000,
         "e:memory",
         "Claude Code nested_memory:",
         `Contents of ${local}:\n\nKeep the public instruction.`,
@@ -1116,6 +1131,7 @@ test("Claude projects public attachment text once in live and replay order", asy
       workDir,
       extraDir,
       oldDir,
+      rootExtra,
       ...localMentions,
       hookName,
       hookCommand,
