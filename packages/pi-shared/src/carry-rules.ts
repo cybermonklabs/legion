@@ -31,8 +31,9 @@ function isPlainObject(value: unknown): value is Readonly<Record<string, unknown
  *  `custom_message`'s `details`, when it is an object. */
 export function entryPayload(entry: unknown): Readonly<Record<string, unknown>> | undefined {
   if (!isPlainObject(entry)) return undefined;
-  const payload = entry.type === "custom" ? entry.data : entry.details;
-  return entry.type === "custom" || entry.type === "custom_message"
+  const { type, data, details } = entry;
+  const payload = type === "custom" ? data : details;
+  return type === "custom" || type === "custom_message"
     ? isPlainObject(payload)
       ? payload
       : undefined
@@ -42,7 +43,8 @@ export function entryPayload(entry: unknown): Readonly<Record<string, unknown>> 
 /** `entry` holding `payload` in place of its own, as a fold's result: the record frames it as the
  *  newest entry it folded, and a `custom_message`'s text, which no reader reads there, is left out. */
 export function withPayload(entry: CarryEntry, payload: object): CarryEntry {
-  return entry.type === "custom_message"
+  const { type } = entry;
+  return type === "custom_message"
     ? { ...entry, content: "", details: payload }
     : { ...entry, data: payload };
 }

@@ -60,7 +60,10 @@ export const HANDLED_ATTEMPT_CARRY: CarryRuleDeclaration = {
   name: HANDLED_ATTEMPT_ENTRY,
   spec: {
     rule: "newest",
-    accepts: (entry) => entry.type === "custom" && handledOf(entry).length > 0,
+    accepts: (entry) => {
+      const { type } = entry;
+      return type === "custom" && handledOf(entry).length > 0;
+    },
     fold: (kept, entry) => {
       const handled: Record<string, number[]> = {};
       for (const { messageId, attempt } of [...handledOf(kept), ...handledOf(entry)]) {
@@ -82,10 +85,10 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
 function handledOf(entry: unknown): { readonly messageId: string; readonly attempt: number }[] {
   const data = entryPayload(entry);
   if (data === undefined) return [];
-  if (typeof data.message_id === "string" && typeof data.attempt === "number") {
-    return [{ attempt: data.attempt, messageId: data.message_id }];
+  const { message_id: recordId, attempt, handled: folded } = data;
+  if (typeof recordId === "string" && typeof attempt === "number") {
+    return [{ attempt, messageId: recordId }];
   }
-  const folded = data.handled;
   if (typeof folded !== "object" || folded === null || Array.isArray(folded)) return [];
   return Object.entries(folded).flatMap(([messageId, attempts]) =>
     Array.isArray(attempts)

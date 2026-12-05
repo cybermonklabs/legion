@@ -108,7 +108,8 @@ export const PHASE_STALL_CARRY: CarryRuleDeclaration = {
     rule: "newest-on-path",
     accepts: (entry) => {
       const data = entryPayload(entry);
-      return entry.type === "custom" && data !== undefined && phaseStallFrom(data) !== undefined;
+      const { type } = entry;
+      return type === "custom" && data !== undefined && phaseStallFrom(data) !== undefined;
     },
   },
 };
