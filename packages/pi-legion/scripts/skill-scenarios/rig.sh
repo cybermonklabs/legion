@@ -3069,10 +3069,11 @@ run_owner_walk() {
   scored_session "$1"
 }
 
-# run_controller_p0 NAME LABEL gives each controller a project and Dispatch of its own.
+# run_controller_p0 NAME FAMILY LABEL gives each controller a project and Dispatch of its own.
+# FAMILY, the run's case, is in its name NAME (controller-p0-<family>-<label>-<n>) already.
 run_controller_p0() {
   local project
-  require_label_texts "$co" "$2"
+  require_label_texts "$co" "$3"
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   project=$(bun -e '
     const { controllerP0ProjectKey } = await import(process.argv[1]);
@@ -3292,19 +3293,27 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
-# scored_scenario SCENARIO sets case_var, case_reader, cell_command, arms and gateway_429 to the
-# facts of the scored scenario SCENARIO's row of scored-scenarios.ts SCORED (`scored-scenarios.ts
-# <scenario> <fact>...`): the variable that names a run's case, the function that prints it (and
-# fails for a case none of the scenario's, or one a run of which lacks an input), the function
-# that prints a case's cell line, `yes` or `no` for whether its cells are each arm's with a line
-# for each arm (`score.ts arms`), and `yes` or `no` for whether its rig error rows and its cell
-# lines name the gateway 429s its runs ended on (name_gateway_429, gateway_429_count). It fails,
-# naming the scored scenarios, for one that is none, so no scored scenario takes another's facts.
+# scored_scenario SCENARIO sets case_var, case_reader, run_command, cell_command, quota, arms and
+# gateway_429 to the facts of the scored scenario SCENARIO's row of scored-scenarios.ts SCORED
+# (`scored-scenarios.ts <scenario> <fact>...`): the variable that names a run's case, the function
+# that prints it (and fails for a case none of the scenario's, or one a run of which lacks an
+# input), the function that runs one run of it (cmd_run), the function that prints a case's cell
+# line, how a cell's runs that fill its count are counted (`scored`, each run whose row.json
+# outcome is scored, or `eligible`, `score.ts quota`'s count: scored_count, cmd_check_stored),
+# `yes` or `no` for whether its cells are each arm's with a line for each arm (`score.ts arms`),
+# and `yes` or `no` for whether its rig error rows and its cell lines name the gateway 429s its
+# runs ended on (name_gateway_429, gateway_429_count). It fails, naming the scored scenarios, for
+# one that is none, so no scored scenario takes another's facts, and for a row whose quota is
+# neither way, so none is counted by a way the rig does not have.
 scored_scenario() {
   local row
-  row=$(bun "$here/scored-scenarios.ts" "$1" caseVariable caseReader cell arms gateway429 2>&1) ||
+  row=$(bun "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 2>&1) ||
     fail "$row"
-  read -r case_var case_reader cell_command arms gateway_429 <<<"$row"
+  read -r case_var case_reader run_command cell_command quota arms gateway_429 <<<"$row"
+  case $quota in
+  scored | eligible) ;;
+  *) fail "$1's row of scored-scenarios.ts counts its quota by '$quota', which is neither scored nor eligible" ;;
+  esac
 }
 
 # run_scenario NAME prints the scored scenario of the run NAME (`run-names.ts scenario <name>`),
@@ -3315,13 +3324,16 @@ run_scenario() {
   printf '%s\n' "$scenario"
 }
 
-# scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota.
+# scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota,
+# counted the way the scenario's row names (scored_scenario's quota, which this reads when none is
+# read): `eligible` by `score.ts quota`, `scored` here.
 scored_count() {
-  if [ "$1" = controller-p0 ]; then
+  [ -n "${quota:-}" ] || scored_scenario "$1"
+  if [ "$quota" = eligible ]; then
     bun "$here/score.ts" quota "$maps/runs" "$2" "$3"
     return
   fi
-  # Owner-walk's batch quota counts scored outcomes. Its control cell applies its own bound rule.
+  # A count of scored outcomes. Owner-walk's control cell applies its own bound rule.
   local dir n=0
   for dir in "$maps/runs/$1-$3-$2-"*; do
     [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
@@ -3708,7 +3720,8 @@ stored_run_fields() {
 # comes from the Job's own cell line for that case, never from the caller: a Job runs each case to
 # its form's runs unless it is told one count. It exits 0 only when
 # every run is as stored, no entry was left out, every case the names hold has one count in the
-# logs that no scored run of it goes beyond, every case a cell line names has a run,
+# logs that no scored run of it goes beyond (its scored runs counted as its scenario's row's quota
+# names, scored_scenario), every case a cell line names has a run,
 # no cell is UNKNOWN, that is, short of the runs its count needs, and the cells cover every case it
 # checked hold: a run whose directory holds no world.json is in no cell, so a Job none of whose
 # runs reached a cell prints no cell line, which counting UNKNOWN cells alone would read as clean.
@@ -3735,7 +3748,7 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0 scored_names
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome quota eligible
+  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429
   scored_names=$(bun "$here/scored-scenarios.ts" | paste -sd'|') && [ -n "$scored_names" ] ||
     fail "scored-scenarios.ts could not list the scored scenarios"
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
@@ -3808,6 +3821,8 @@ cmd_check_stored() {
     echo "UNKNOWN: neither the Job's logs nor $dir/runs name a run of a scored scenario (${scored_names//|/, }): nothing was checked"
     return 1
   fi
+  # The runs of a case that fill its count are counted the way the scenario's row names.
+  scored_scenario "$scenario"
   # A cell count comes only from this Job's scenario, never from defaults or another scenario's
   # cell with the same label and case.
   for log in "$@"; do
@@ -3924,13 +3939,13 @@ cmd_check_stored() {
     [ -n "$cell" ] || continue
     [ "$(jq -r .verdict <<<"$cell")" != UNKNOWN ] || unknown=$((unknown + 1))
   done <<<"$shown"
-  if [ "$scenario" = controller-p0 ]; then
-    quota=$(bun "$here/score.ts" quota "$dir/checked") ||
-      fail "score.ts quota could not count controller-p0 runs in $dir/checked"
+  if [ "$quota" = eligible ]; then
+    filled=$(bun "$here/score.ts" quota "$dir/checked") ||
+      fail "score.ts quota could not count $scenario runs in $dir/checked"
     while IFS=$'\t' read -r label kase eligible; do
       [ -n "$label" ] || continue
       scored[$label$'\t'$kase]=$eligible
-    done <<<"$quota"
+    done <<<"$filled"
   fi
   # Every case the Job ran must have a cell. A run reaches no cell when its directory holds no
   # world.json, which every rig error of this check does, and scored_rig_error's runs do too: so a
@@ -3941,9 +3956,10 @@ cmd_check_stored() {
     [ -n "$run_scenario" ] || continue
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
-    # Owner-walk and owner-cases count scored outcomes here, just as their batches do. A stored rig
-    # error fills no quota: a count-1 Job whose first run is a rig error can honestly store two runs.
-    if [ "$scenario" != controller-p0 ]; then
+    # A scenario whose row counts scored outcomes (owner-walk, owner-cases) counts them here, just as
+    # its batches do. A stored rig error fills no quota: a count-1 Job whose first run is a rig
+    # error can honestly store two runs.
+    if [ "$quota" = scored ]; then
       outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
     fi
@@ -4001,7 +4017,7 @@ cmd_check_stored() {
 # the scored scenarios.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
-  local scenario=$1 count=$2 label case case_var case_reader cell_command arms gateway_429
+  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429
   scored_scenario "$scenario"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
   # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
@@ -4051,7 +4067,7 @@ cmd_rows() {
 # owner_cases_cell. A scenario that is no scored scenario is refused, naming the scored scenarios.
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
-  local case_var case_reader cell_command arms gateway_429
+  local case_var case_reader run_command cell_command quota arms gateway_429
   scored_scenario "$1"
   "$cell_command" "$2" "$3" "$4"
 }
@@ -4098,7 +4114,7 @@ cmd_evidence() {
 # lines (cmd_rows) and cells, and for a scenario whose cells are each arm's each arm's line
 # (`score.ts arms`).
 cmd_score() {
-  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader cell_command arms gateway_429
+  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429
   scored=$(bun "$here/scored-scenarios.ts") || return
   if [ -n "$scenario" ] && grep -qxF -- "$scenario" <<<"$scored"; then
     scenarios=("$scenario")
@@ -4153,7 +4169,7 @@ run_name() {
 
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|owner-cases|controller-p0> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' scored case_var case_reader cell_command arms gateway_429
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' scored case_var case_reader run_command='' cell_command quota arms gateway_429
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
@@ -4192,10 +4208,11 @@ cmd_run() {
   brainstorm) run_brainstorm ;;
   askgate) run_askgate ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
-  owner-walk) run_owner_walk "$name" "$run_case" "$label" ;;
-  owner-cases) run_owner_cases "$name" "$run_case" "$label" ;;
-  controller-p0) run_controller_p0 "$name" "$label" ;;
-  *) fail "unknown scenario $scenario" ;;
+  *)
+    # A scored scenario's run is its row's function (scored_scenario's run_command).
+    [ -n "$run_command" ] || fail "unknown scenario $scenario"
+    "$run_command" "$name" "$run_case" "$label"
+    ;;
   esac
   echo "$name (${R##*/}): $(tail -n 1 "$R/out.txt")"
   # Each call the world had no route for (gh-standin.ts), which score.ts counts as a rig error; an
@@ -4223,12 +4240,16 @@ stop_batch() {
 
 cmd_batch() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite> <runs> <label>..."
-  local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  local runs=$2 label n index=0 start parallel=${SKILL_SCENARIOS_PARALLEL:-5} scored
   batch_scenario=$1
   case $batch_scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
-  controller-p0) fail "a controller-p0 run uses \`rig.sh batch-scored controller-p0 <count> <label>...\`" ;;
-  *) fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\` or \`rig.sh batch-scored owner-cases <count> <label>...\`" ;;
+  *)
+    scored=$(bun "$here/scored-scenarios.ts") || fail "scored-scenarios.ts could not list the scored scenarios"
+    ! grep -qxF -- "$batch_scenario" <<<"$scored" ||
+      fail "$batch_scenario is a scored scenario: it runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
+    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored//$'\n'/, }) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
+    ;;
   esac
   [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;

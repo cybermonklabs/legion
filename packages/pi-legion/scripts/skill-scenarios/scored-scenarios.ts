@@ -3,7 +3,8 @@
 // from, so a scenario added here takes no other's facts in silence. It imports nothing, so every
 // module reads it, the contracts too.
 //   bun scored-scenarios.ts
-//     prints each scored scenario, one a line: rig.sh's cmd_score and check-stored read it.
+//     prints each scored scenario, one a line: rig.sh's cmd_run, cmd_batch, cmd_score and
+//     check-stored read it.
 //   bun scored-scenarios.ts <scenario> <fact>...
 //     prints the facts of the scenario's row that the shell reads, in the order named, on one line:
 //     each name of FACTS, a boolean as `yes` or `no` and a null as `-`. It exits 1, naming the
@@ -21,8 +22,18 @@ interface ScoredFacts {
    * case caseVariable names, and fails, naming its cases, when it names none of them or when a run
    * of it lacks what it takes from outside the rig (`rig.sh run`, `rig.sh batch-scored`). */
   readonly caseReader: string;
+  /** The rig.sh function (owner-cases.sh's, for a name that holds `owner_cases`) that runs one run
+   * of it in the run's directory, given the run's name, the case caseReader printed and its label
+   * (`rig.sh run`). */
+  readonly run: string;
   /** The rig.sh function that prints the line of one case's cell (`rig.sh cell`). */
   readonly cell: string;
+  /** How the rig counts the runs of a cell that fill its count, which `rig.sh batch-scored`
+   * launches until it reaches and `rig.sh check-stored` finds no case beyond (rig.sh scored_count,
+   * cmd_check_stored): `scored`, each run whose row.json outcome is scored; `eligible`, the runs
+   * `score.ts quota` counts, the scored runs less the control label's runs held to their bound
+   * (scored-runs.ts controllerQuota). rig.sh refuses a row that names another (scored_scenario). */
+  readonly quota: "scored" | "eligible";
   /** What a case's second field names, a group of cases a cell can be keyed by and a label group
    * of its Job runs: owner-walk's form, owner-cases' arm; null for a scenario whose case is one
    * field, which each label of its Job runs. */
@@ -59,7 +70,9 @@ export const SCORED = {
     caseVariable: "SKILL_SCENARIOS_OWNER_WALK_CASE",
     casesTool: "owner-walk.ts",
     caseReader: "owner_walk_case",
+    run: "run_owner_walk",
     cell: "owner_walk_cell",
+    quota: "scored",
     group: "form",
     arms: false,
     gateway429: false,
@@ -73,7 +86,9 @@ export const SCORED = {
     caseVariable: "SKILL_SCENARIOS_OWNER_CASES_CASE",
     casesTool: "owner-cases.ts",
     caseReader: "owner_cases_case",
+    run: "run_owner_cases",
     cell: "owner_cases_cell",
+    quota: "scored",
     group: "arm",
     arms: true,
     gateway429: true,
@@ -87,7 +102,9 @@ export const SCORED = {
     caseVariable: "SKILL_SCENARIOS_FAMILY",
     casesTool: "controller-p0.ts",
     caseReader: "controller_p0_case",
+    run: "run_controller_p0",
     cell: "controller_p0_cell",
+    quota: "eligible",
     group: null,
     arms: false,
     gateway429: false,
@@ -124,7 +141,9 @@ const FACTS = [
   "caseVariable",
   "casesTool",
   "caseReader",
+  "run",
   "cell",
+  "quota",
   "group",
   "arms",
   "gateway429",

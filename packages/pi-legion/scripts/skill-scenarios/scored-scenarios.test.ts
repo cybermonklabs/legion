@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { SCORED, SCORED_SCENARIOS, scoredScenario } from "./scored-scenarios";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
@@ -42,8 +43,8 @@ test("the table refuses a scenario that is none, and its command line prints the
     stdout: "SKILL_SCENARIOS_OWNER_CASES_CASE owner-cases.ts arm owner_cases\n",
     stderr: "",
   });
-  expect(cli("controller-p0", "gateway429", "group", "arms", "cell").stdout).toBe(
-    "no - no controller_p0_cell\n"
+  expect(cli("controller-p0", "gateway429", "group", "arms", "cell", "run", "quota").stdout).toBe(
+    "no - no controller_p0_cell run_controller_p0 eligible\n"
   );
   const unknown = cli("owner-planning", "job");
   expect({ code: unknown.code, stdout: unknown.stdout }).toEqual({ code: 1, stdout: "" });
@@ -61,8 +62,9 @@ test("the table refuses a scenario that is none, and its command line prints the
   }
 });
 
-// Catches: a row that names a case reader, a cell command or a cases tool the rig does not have,
-// or a Job whose steps of a scenario are missing, so the scenario would take no steps or another's.
+// Catches: a row that names a case reader, a run function, a cell command or a cases tool the rig
+// does not have, or a Job whose steps of a scenario are missing, so the scenario would take no
+// steps or another's.
 test("each function and tool a row names is where the rig and the Job read it", () => {
   const shell = (file: string) => readFileSync(path.join(here, file), "utf8");
   const defined = (text: string, name: string) => new RegExp(`^${name}\\(\\) \\{`, "m").test(text);
@@ -73,12 +75,57 @@ test("each function and tool a row names is where the rig and the Job read it", 
   for (const scenario of SCORED_SCENARIOS) {
     const row = SCORED[scoredScenario(scenario)];
     const missing = [
-      ...[row.caseReader, row.cell].filter((name) => !defined(rig, name)),
+      ...[row.caseReader, row.run, row.cell].filter((name) => !defined(rig, name)),
       ...steps.map((step) => `${row.job}_${step}`).filter((name) => !defined(job, name)),
       ...(existsSync(path.join(here, row.casesTool)) ? [] : [row.casesTool]),
     ];
     expect({ scenario, missing }).toEqual({ scenario, missing: [] });
   }
+});
+
+// Catches: a row whose quota names a way of counting a cell's runs the rig has none of, which the
+// batch and the store's check would count by whichever way their branch fell to, and a rig that
+// reads such a row rather than refusing it.
+test("each row names a way the rig counts its quota by, and the rig refuses a row that names none", () => {
+  const rig = scriptFunctions(path.join(here, "rig.sh"));
+  /** rig.sh's scored_scenario of SCENARIO, with STUB above the call, then the quota it read. */
+  const quota = (scenario: string, stub = "") =>
+    run(
+      [
+        "bash",
+        "-c",
+        [
+          rig("fail"),
+          rig("scored_scenario"),
+          stub,
+          "here=$1",
+          'scored_scenario "$2"',
+          'printf "%s\\n" "$quota"',
+        ].join("\n"),
+        "-",
+        here,
+        scenario,
+      ],
+      "rig.sh scored_scenario"
+    );
+  for (const scenario of SCORED_SCENARIOS)
+    expect({ scenario, ...quota(scenario) }).toEqual({
+      scenario,
+      code: 0,
+      stdout: `${SCORED[scoredScenario(scenario)].quota}\n`,
+      stderr: "",
+    });
+  // A table whose row names another word, the facts scored_scenario asks for in its order.
+  const other = quota(
+    "owner-walk",
+    'bun() { echo "SKILL_SCENARIOS_OWNER_WALK_CASE owner_walk_case run_owner_walk owner_walk_cell outcome no no"; }'
+  );
+  expect(other).toEqual({
+    code: 1,
+    stdout: "",
+    stderr:
+      "skill-scenarios: owner-walk's row of scored-scenarios.ts counts its quota by 'outcome', which is neither scored nor eligible\n",
+  });
 });
 
 // Catches: a Job that takes a scenario's steps from its name rather than from its row, or that
