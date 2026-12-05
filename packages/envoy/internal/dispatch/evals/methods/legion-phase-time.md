@@ -7,7 +7,7 @@
 - reviewer: `reviewing`
 - merger: `merging` and `awaiting_merge`
 - a role the deployment defines: `step`, while the daemon reports that role as the step's role
-- no role: `awaiting_person`, `awaiting_children` and `held`
+- no role: `awaiting_person`, `awaiting_children`, `verifying` (a merged issue whose close waits for the checks of its Verification document) and `held`
 
 The hours in the queue and the hours out of the workflow before the close, as legion-work-time counts them, are on no bar. So the bars of an issue, the seven and one for each role the deployment defines whose step it worked, add up to its work time, and this eval and legion-work-time agree. When the daemon stops reporting an issue, its sampler writes `null` for every field of the issue at one moment, and that is a drop, not a release. The phase and the slot that the issue held run on through a drop until the next observation that names a phase, and from that moment the issue holds a slot only if a slot observation at the same moment names one; where no such observation comes, they run to the issue's end.
 
