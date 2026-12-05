@@ -687,6 +687,20 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 	return names, nil
 }
 
+// proxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement: enrollment $1's live grants
+// (grantAndEnrollmentLive) but $2 that hold a placeholder of one of $3, one row per placeholder.
+var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
+		p.name, p.slot, p.placeholder,
+		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
+		from grants g
+		join enrollments e on e.id = g.enrollment_id
+		join requests r on r.id = g.request_id
+		join airlock_placeholders p on p.grant_id = g.id
+		left join launcher_credentials c on c.id = e.launcher_credential_id
+		where g.enrollment_id = $1 and g.id::text <> $2 and ` + grantAndEnrollmentLive("g", "e") + `
+		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
+		order by g.id`
+
 // ProxyGrantsOfEnrollment is every live grant of enrollment enrollmentID but exceptGrantID that
 // holds a placeholder of one of names, each answered as AirlockConnection answers a connection
 // opened with one of that grant's own placeholders, in grant id order. names are the secrets whose
@@ -712,24 +726,14 @@ func (m *Machine) proxyNamesOf(ctx context.Context, grantID, decidedBy string, h
 // the project rule ends, is left out rather than refused, since no connection names it; a
 // restricted member's person ends every grant listed, as a connection of each would, and is
 // refused with ErrGrantNotLive. An enrollment that is not live has no live grant. Besides those
-// two questions it is two indexed reads: the enrollment's live grants by enrollment_id
-// (grants_enrollment_live), joined to their enrollment, their requests and their placeholders,
-// and the enrollment's withheld names.
+// two questions it is two indexed reads: the enrollment's live grants by enrollment_id and expiry
+// (proxyGrantsOfEnrollmentQuery), joined to their enrollment, their requests and their
+// placeholders, and the enrollment's withheld names.
 func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]AirlockConnection, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	rows, err := m.Store.Pool.Query(ctx, `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
-		p.name, p.slot, p.placeholder,
-		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service
-		from grants g
-		join enrollments e on e.id = g.enrollment_id
-		join requests r on r.id = g.request_id
-		join airlock_placeholders p on p.grant_id = g.id
-		left join launcher_credentials c on c.id = e.launcher_credential_id
-		where g.enrollment_id = $1 and g.id::text <> $2 and `+grantAndEnrollmentLive("g", "e")+`
-		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
-		order by g.id`, enrollmentID, exceptGrantID, names)
+	rows, err := m.Store.Pool.Query(ctx, proxyGrantsOfEnrollmentQuery, enrollmentID, exceptGrantID, names)
 	if err != nil {
 		return nil, err
 	}
