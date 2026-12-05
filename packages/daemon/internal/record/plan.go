@@ -333,6 +333,13 @@ func (t PlanTask) BranchOf(issueKey string) string {
 	return t.Branch
 }
 
+// JoinBranchOf is the join branch of task, for the task of the issue keyed issueKey: its branch
+// (BranchOf) with claim.JoinBranchSuffix, the branch the join of its needs is made on where it
+// needs several tasks.
+func (t PlanTask) JoinBranchOf(issueKey string) string {
+	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
+}
+
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
 // role's work (plan.Type), the agent key the plan names for it ("" for none) and the name of its
 // agent (Agent; plan.StoredAgentName is the one rule for a step's stored name, which AgentName
@@ -456,8 +463,8 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
 // the task that merges and a task with no step of the type implementation, the need's branch for a
-// task with one need, and the task's join branch (claim.JoinBranchSuffix) for any other. A task
-// the plan does not hold, or a need of the task it does not hold, is an error naming it.
+// task with one need, and the task's join branch (JoinBranchOf) for any other. A task the plan
+// does not hold, or a need of the task it does not hold, is an error naming it.
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
@@ -480,7 +487,7 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	case len(task.Needs) == 1:
 		return first.BranchOf(issue.Key), nil
 	default:
-		return task.BranchOf(issue.Key) + claim.JoinBranchSuffix, nil
+		return task.JoinBranchOf(issue.Key), nil
 	}
 }
 

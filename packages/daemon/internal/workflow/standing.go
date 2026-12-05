@@ -560,10 +560,10 @@ func readPull(row *record.PullRequest) taskPull { return taskPull{row: row, read
 // planTold is what a step's task is told from its issue's plan beside the walk of its task
 // (standingPart reads it): base, the base of the task's pull request where the plan gives one
 // other than the issue's default branch (record.StoredPlan.BaseOf), and "" where it gives that
-// branch; join, the task's join branch (claim.JoinBranchSuffix), the branch the join of its needs
-// is made on, and "" for a task with fewer than two needs; conflicts, each need whose join GitHub
-// refused as a conflict (record.PlanTask.JoinConflicts), with its branch, in the order the row
-// holds them; and unmerged, whether GitHub refused as a conflict the merge of the task's join
+// branch; join, the task's join branch (record.PlanTask.JoinBranchOf), the branch the join of its
+// needs is made on, and "" for a task with fewer than two needs; conflicts, each need whose join
+// GitHub refused as a conflict (record.PlanTask.JoinConflicts), with its branch, in the order the
+// row holds them; and unmerged, whether GitHub refused as a conflict the merge of the task's join
 // branch into its branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
 type planTold struct {
 	base      string
@@ -593,7 +593,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		told.base = base
 	}
 	if len(of.Needs) > 1 {
-		told.join = of.BranchOf(issue.Key) + claim.JoinBranchSuffix
+		told.join = of.JoinBranchOf(issue.Key)
 		told.unmerged = of.JoinUnmerged
 	}
 	for _, need := range of.JoinConflicts {
