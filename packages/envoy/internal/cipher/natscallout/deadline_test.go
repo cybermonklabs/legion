@@ -32,7 +32,7 @@ const raisedBudget = 2500 * time.Millisecond
 // before then, and waiting for the hub's give-up line before releasing the verifier proves that
 // a longer budget would leave the hub without an answer.
 func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the deployed decision budget (decideBudget) must refuse a slow verifier inside the Go client's and the hub's two-second authorization deadlines (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
 	account := "system:serviceaccount:example-ns:example-daemon"
 
 	// blockingFor simulates a verifier waiting on a key set. It answers a live token after
