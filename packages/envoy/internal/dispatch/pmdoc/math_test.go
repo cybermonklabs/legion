@@ -409,6 +409,57 @@ func TestMathMarksKeepRequiredLinkSpellingAndRejectCode(t *testing.T) {
 	}
 }
 
+// A formula's closing `$` followed by a digit does not close it, so a text that starts with a
+// digit right after a formula, no mark syntax between, writes that digit as a reference. Nothing
+// else does: a document holding no math, with no test setting, keeps the bytes a build that reads
+// no math writes, where a `$` right before such a text gives the digit no reference of its own.
+func TestMathDigitRightAfterAFormulaIsWrittenAsAReference(t *testing.T) {
+	strong := []Mark{{Type: "strong", Attrs: Attrs{"marker": "*"}}}
+	address := []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/a$", "title": nil}}}
+	text := func(value string, marks []Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	formula := func(marks []Mark) *Node { return &Node{Type: "math_inline", Marks: marks, Children: mathText("x")} }
+	paragraph := func(children ...*Node) *Node {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+		EnsureBlockIDs(doc)
+		return doc
+	}
+	type row struct {
+		name string
+		tree *Node
+		want string
+	}
+	writes := func(t *testing.T, rows []row) {
+		t.Helper()
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				if rendered, err := Render(row.tree); err != nil || rendered != row.want {
+					t.Fatalf("Render = %q, %v; want %q", rendered, err, row.want)
+				}
+				if back, err := ReadBack(row.tree); err != nil || !back.Equal(row.tree) {
+					got, _ := back.JSON()
+					t.Fatalf("%q reads back as %s, %v", row.want, got, err)
+				}
+			})
+		}
+	}
+	t.Run("no test setting", func(t *testing.T) {
+		writes(t, []row{
+			// The reference here is the flanking rules': `**` after a `$` closes before no digit.
+			{"a strong dollar before a digit", paragraph(text("a$", strong), text("1 b", nil)), "**a$**&#49; b\n"},
+			{"an address ending in a dollar before a digit", paragraph(text("https://example.com/a$", address), text("1 b", nil)), "<https://example.com/a$>1 b\n"},
+		})
+	})
+	restore := CreateStagedForTest()
+	defer restore()
+	t.Run("a build that creates math", func(t *testing.T) {
+		writes(t, []row{
+			{"a digit right after a formula", paragraph(formula(nil), text("1 b", nil)), "$x$&#49; b\n"},
+			{"a digit right after a formula in the same mark", paragraph(formula(strong), text("1", strong)), "**$x$&#49;**\n"},
+			{"a digit after a mark that opens after a formula", paragraph(formula(nil), text("1", strong)), "$x$**1**\n"},
+		})
+	})
+}
+
 func TestMathEmptyInlineCanonicalizesStorage(t *testing.T) {
 	allow := CreateStagedForTest()
 	tree, err := Parse("Before $x_1$ after.\n")

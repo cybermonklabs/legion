@@ -61,6 +61,9 @@ type escapeContext struct {
 	// beforeFormula reports whether a formula's `$` follows the text with no intervening syntax.
 	// A text dollar there needs a reference: even `\$` keeps the following `$` from opening math.
 	beforeFormula bool
+	// afterFormula reports whether the node before the text is a formula, on a rendering that
+	// reads math: its closing `$`, written right before a digit, would not close it.
+	afterFormula bool
 	// delimiters is which of the text's delimiter characters are escaped beyond the rules, because
 	// the run they are in does not read back with them as written (inlineWithEscapes).
 	delimiters delimiterEscapes

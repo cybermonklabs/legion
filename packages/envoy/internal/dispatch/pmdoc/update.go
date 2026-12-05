@@ -397,9 +397,11 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
-// a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree, and allocates
-// nothing of its own.
+// a write leaves alone: it groups node's children into runs of adjacent text as it walks them,
+// rather than building normalizePNodeContent's slice at each level of the tree, and allocates
+// nothing of its own. normalizePNodeContent also joins the text on each side of an empty inline
+// formula into one run, and this walk does not: an empty inline formula anywhere below makes the
+// answer false, since the write must remove it, so the walk never has to join runs across one.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	// An erased inline formula must be removed even when the input still holds the same node.
 	if element.NodeName != node.Type || emptyMathInline(node) {

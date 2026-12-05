@@ -439,6 +439,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				followed:       index+1 < len(nodes) || len(next) > 0,
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
 				beforeFormula:  r.math && index+1 < len(nodes) && opensFormula(next, following, nodes[index+1]),
+				afterFormula:   r.math && index > 0 && nodes[index-1].Type == "math_inline",
 				delimiters:     spelling.escapes,
 				heading:        context.heading,
 				marked:         len(next) > 0,
@@ -710,9 +711,11 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		// An escaped `$` still prevents a following formula from opening. Write the text's final
-		// dollar as a reference when the formula's opener follows it directly.
-		flank := byteOffset == 0 && (context.flankFirst || r.endsWith('$') && char >= '0' && char <= '9') ||
+		// A formula's closing `$` followed by a digit does not close it, so a text written right
+		// after a formula's closing `$`, no mark syntax between, writes its first digit as a
+		// reference. An escaped `$` still prevents a following formula from opening, so the text's
+		// final dollar is written as a reference when the formula's opener follows it directly.
+		flank := byteOffset == 0 && (context.flankFirst || context.afterFormula && r.endsWith('$') && char >= '0' && char <= '9') ||
 			byteOffset+width == len(value) && (context.flankLast || char == '$' && context.beforeFormula)
 		if flank {
 			// A character reference is punctuation to the flanking rules, where the letter or
