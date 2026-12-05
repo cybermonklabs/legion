@@ -2364,8 +2364,12 @@ test("the default shapes keep their recorded class strings", async () => {
       "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "ProofDocument Next open decision":
       "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-slate-300 dark:border-slate-700 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 text-slate-700 dark:text-slate-300",
+    // Moved: the count centred in its circle at every width (INFRA-6758's second picture round,
+    // item 68); it was "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full
+    // text-xs font-semibold …", whose count stood at the circle's left below 80 rem under a
+    // finger, where every button is an inline flex box.
     "ProofDocument block references":
-      "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "pointer-events-auto absolute right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's
     // last read.
     "ProofDocument read line": "text-sm text-slate-700 dark:text-slate-300",

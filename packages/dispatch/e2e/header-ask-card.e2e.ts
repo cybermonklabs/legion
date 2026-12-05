@@ -11804,3 +11804,34 @@ test("row 79: a row's Copy reference stands on the selected row and where the re
   await page.locator("body").focus();
   await expect.poll(drawn, { message: "the selected row" }).toBe(1);
 });
+
+// The Inbox list's item 2: "Reply rows draw their issue with no status mark, so their issue
+// starts about 24 px left of the ask rows'". The replies read carries the issue's status now, and
+// the reply row draws it as the one icon before the key, as an ask row does (dispatch://INFRA-6758
+// R2), so the keys of both kinds of row stand on one column.
+test("row 80: a reply row draws its issue's status mark, and its key stands on the ask rows' column", async ({
+  page,
+}) => {
+  const { open, thread } = await seedReplyRow();
+  await at(page, 1440);
+  await page.goto("/");
+  const ask = page.locator(`[data-inbox-row="${open.askId}"]`).first();
+  const reply = page.locator(`[data-inbox-row="reply:${thread.askId}"]`).first();
+  await expect(ask, "the open question's row").toBeVisible({ timeout: INBOX_READ_WAIT });
+  await expect(reply, "the reader's thread's row").toBeVisible();
+  await expect(
+    reply.locator("[data-inbox-row-context] [data-status-icon]"),
+    "the reply row's status mark"
+  ).toHaveCount(1);
+  /** Where the row's issue link starts, after its status mark. */
+  const keyAt = (row: Locator) =>
+    row
+      .locator("[data-inbox-row-context] a")
+      .first()
+      .evaluate((link) => link.getBoundingClientRect().left);
+  const [askKey, replyKey] = [await keyAt(ask), await keyAt(reply)];
+  expect(
+    Math.abs(replyKey - askKey),
+    `the reply row's key at ${replyKey} px, the ask row's at ${askKey} px`
+  ).toBeLessThanOrEqual(1);
+});

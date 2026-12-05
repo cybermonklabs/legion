@@ -180,7 +180,12 @@ export function InboxOwnerLink({
  *  document, so it names the session that answered instead - by the title the session stamped,
  *  or by what every surface calls that kind of row. The three hosts weight and size that name
  *  differently, so each passes its own classes; the owner link takes the line's width either
- *  way. */
+ *  way.
+ *
+ *  A Reply row's issue draws its status as the one compact icon before the key, as an ask row's
+ *  does (`InboxOwnerLink`; dispatch://INFRA-6758 R2), where the replies read carries it: without
+ *  the mark the reply row's key stood about 24 px left of the ask rows' above and below it (the
+ *  Inbox list's item 2). A read from a server that sends no status draws the key alone. */
 export function ThreadOwnerLine({
   className,
   thread,
@@ -199,5 +204,15 @@ export function ThreadOwnerLine({
     );
   }
   const owner = threadOwner(thread);
-  return owner === null ? null : <AskOwnerLink className="grow" owner={owner} />;
+  if (owner === null) return null;
+  const link = <AskOwnerLink className="grow" owner={owner} />;
+  const status = thread.issue?.status;
+  return status === undefined || status === "" ? (
+    link
+  ) : (
+    <span className="flex min-w-0 grow items-center gap-2" data-thread-owner-status="">
+      <StatusIcon status={status} />
+      {link}
+    </span>
+  );
 }

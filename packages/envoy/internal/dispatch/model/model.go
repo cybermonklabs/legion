@@ -3087,10 +3087,13 @@ type OpenAskOwner struct {
 	Document *OpenAskDocument `json:"document,omitempty"`
 }
 
-// OpenAskIssue is the issue shape an ask-owned list row needs.
+// OpenAskIssue is the issue shape an ask-owned list row needs. Status is the replies read's
+// alone: its Reply row draws the issue's status as an icon beside the key, as the Inbox's own
+// rows do (INFRA-6758), and the other reads that carry this shape leave it out.
 type OpenAskIssue struct {
-	Key   string `json:"key"`
-	Title string `json:"title"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status,omitempty"`
 }
 
 // OpenAskDocument is the project document shape an ask-owned list row needs.

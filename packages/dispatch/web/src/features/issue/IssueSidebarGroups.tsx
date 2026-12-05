@@ -223,7 +223,11 @@ function FilesAndDocuments({
         aria-controls={panelId}
         aria-expanded={open}
         aria-label={`${PROPERTY_LABELS.files} ${documents.length}`}
-        className={`${dsGhostControlStart} ${textMutedOnSurface}`}
+        // At least 32 px wide, about as wide as "(1)" was: a count of one digit drew a box of
+        // 24 px, which starts 8 px left of the value's edge (`dsGhostControlStart`), and its
+        // 44 px press square then reached past the window's edge at 390 px, where a press lands
+        // on nothing (the press-square audit of `e2e/header-ask-card.e2e.ts`).
+        className={`${dsGhostControlStart} min-w-8 ${textMutedOnSurface}`}
         data-sidebar-files-count=""
         onClick={() => setOpen((shown) => !shown)}
         type="button"

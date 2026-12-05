@@ -1455,7 +1455,7 @@ test("a range action whose next row stands wholly out of sight lands on that row
   }
 });
 
-// SLOW(>=2s): sixteen seeded short rows at 390x664, two marked, the window scrolled, one Dismiss
+// SLOW(>=2s): twenty seeded short rows at 390x664, two marked, the window scrolled, one Dismiss
 // pressed and the row it lands on marked with `x`.
 test("at 390 px a landing the press leaves cut at the window's foot scrolls by the cut alone", async ({
   browser,
@@ -1464,7 +1464,12 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
   await createProject({ key: "CORE", name: "Core" });
   const mirror = await createIssue({ project: "CORE", title: "Mirror retries" });
   await patchIssue(mirror.key, { priority: 2 });
-  const count = 16;
+  // Twenty rows, the two marked the first and the fifteenth: fifteen rows reach past the
+  // window's 664 px, so the first stands wholly above it once row 16 stands at its foot. Moved
+  // from sixteen rows and the eleventh, whose eleven rows reached past it only while each row's
+  // age, "32 minutes ago", wrapped onto a second line in its 80 px column; the rows say "32m"
+  // now, one line (INFRA-6758's Inbox list item 5), and eleven of them stand 93 px short.
+  const count = 20;
   await seedBulkReplyThreads({ count, issueKey: mirror.key, prefix: "Mirror" });
 
   const alice = await asUser(browser, "alice");
@@ -1483,13 +1488,13 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
       "the page's scroll padding at its foot"
     ).toBe(`${FOOT_PADDING_PX}px`);
 
-    // The first row marked with its checkbox, then row 11 with `x` on the focused row, as the
-    // keys act below the reading column's width. Once both have gone, row 12 stands at row 11's
+    // The first row marked with its checkbox, then row 15 with `x` on the focused row, as the
+    // keys act below the reading column's width. Once both have gone, row 16 stands at row 15's
     // place, moved up by the space the two take, each from its own top to the top of the row
     // after it.
     const above = drawn[0] ?? "";
-    const last = drawn[10] ?? "";
-    const landing = drawn[11] ?? "";
+    const last = drawn[14] ?? "";
+    const landing = drawn[15] ?? "";
     await mark(page, above).click();
     await expectCount(page, 1);
     await row(page, last).focus();
@@ -1499,10 +1504,10 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     const up = (await spaceOf(page, above, drawn[1] ?? "")) + (await spaceOf(page, last, landing));
     expect(up, `the two marks take ${up} px of the page`).toBeGreaterThan(0);
 
-    // The window is scrolled until, once both have gone, row 12 stands cut by the window's bottom
+    // The window is scrolled until, once both have gone, row 16 stands cut by the window's bottom
     // edge by a pixel more than CUT_PX, so a scroll by whole pixels still cuts it by at least
     // CUT_PX, with the rest of it in sight. The first row then stands wholly above the window, and
-    // row 11 just below it, the first row wholly below it. Below the window the page holds room to
+    // row 15 just below it, the first row wholly below it. Below the window the page holds room to
     // scroll by the cut and by the foot padding too, so neither scroll is held at the page's end,
     // and the window's scroll tells the one from the other.
     const placing = await sightOf(page, landing, "row", up);
@@ -1512,15 +1517,15 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     const coming = await sightOf(page, landing, "row", up);
     expect(
       coming.seenBottom,
-      `the list reaches below the window, so the window's bottom edge cuts row 12; ${sightWords(coming)}`
+      `the list reaches below the window, so the window's bottom edge cuts row 16; ${sightWords(coming)}`
     ).toBe(phone.height);
     expect(
       coming.cutBelow,
-      `once both have gone, row 12 stands cut by the window's bottom edge by at least ${CUT_PX} px; ${sightWords(coming)}`
+      `once both have gone, row 16 stands cut by the window's bottom edge by at least ${CUT_PX} px; ${sightWords(coming)}`
     ).toBeGreaterThanOrEqual(CUT_PX);
     expect(
       coming.top,
-      `once both have gone, part of row 12 stands in sight above the window's bottom edge; ${sightWords(coming)}`
+      `once both have gone, part of row 16 stands in sight above the window's bottom edge; ${sightWords(coming)}`
     ).toBeLessThan(coming.seenBottom);
     const aboveFoot = await row(page, above).evaluate((box) => box.getBoundingClientRect().bottom);
     expect(
@@ -1529,7 +1534,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBeLessThanOrEqual(0);
     expect(
       (await rowsBelowSight(page))[0],
-      "row 11, the row marked last, is the first row wholly below the window"
+      "row 15, the row marked last, is the first row wholly below the window"
     ).toBe(last);
     const room = await page.evaluate(
       () => document.documentElement.scrollHeight - window.innerHeight - window.scrollY
@@ -1543,7 +1548,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     for (const id of [above, last]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // Row 12's own row holds the focus, and is shown whole with its bottom edge at the window's:
+    // Row 16's own row holds the focus, and is shown whole with its bottom edge at the window's:
     // the window scrolled down by the cut alone. A scroll that kept the foot padding would leave
     // that edge about the padding above the window's.
     expect(
@@ -1552,12 +1557,12 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toEqual(drawn.filter((id) => id !== above && id !== last));
     expect(
       await holdsFocus(row(page, landing)),
-      `the focus is on row 12's own row (${landing}), the row after the two, and not on its checkbox; it is on ${await focusWords(page, drawn)}`
+      `the focus is on row 16's own row (${landing}), the row after the two, and not on its checkbox; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
     const shown = await sightOf(page, landing, "row");
     expect(
       wholeInSight(shown),
-      `row 12 stands whole in the window, shown by a scroll down of the cut of ${coming.cutBelow} px read before the press; ${sightWords(shown)}`
+      `row 16 stands whole in the window, shown by a scroll down of the cut of ${coming.cutBelow} px read before the press; ${sightWords(shown)}`
     ).toBe(true);
     const after = await scrollPositions(page);
     expect(
@@ -1566,7 +1571,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBeLessThanOrEqual(EDGE_SLACK_PX);
     expect(
       Math.abs(shown.bottom - shown.seenBottom),
-      `row 12 stands with its bottom edge at the window's bottom edge; ${sightWords(shown)}`
+      `row 16 stands with its bottom edge at the window's bottom edge; ${sightWords(shown)}`
     ).toBeLessThanOrEqual(EDGE_SLACK_PX);
 
     // At this width no row is drawn as selected, so no row carries `aria-current`: the row that
@@ -1579,7 +1584,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     await expectCount(page, 1);
     expect(
       await markedIds(page),
-      "x marks row 12, the row that holds the focus, and no other row"
+      "x marks row 16, the row that holds the focus, and no other row"
     ).toEqual([landing]);
   } finally {
     await alice.close();
