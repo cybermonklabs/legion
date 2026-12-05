@@ -689,6 +689,7 @@ test("c-built: the list's sort reorders the list", async ({ browser, context, pa
       .slice(0, PAGE_ROWS)
       .map((thread) => thread.id);
     await on.reload();
+    await expectRows(on, "the sort after a reload");
     expect(await drawnRowIds(on), "the sort after a reload").toEqual(first);
     const menu = await openDisplayMenu(on, VIEW, threadsView(on));
     await expectChosen(menu, SORT_BY.section, SORT_BY.started);
@@ -700,6 +701,7 @@ test("c-built: the list's sort reorders the list", async ({ browser, context, pa
     await openFirstRowAndGoBack(on);
     expect(await drawnRowIds(on), "the sort after Back").toEqual(first);
     const copied = await openCopied(on);
+    await expectRows(copied, "the sort in the copied address");
     expect(await drawnRowIds(copied), "the sort in the copied address").toEqual(first);
     const copiedMenu = await openDisplayMenu(copied, VIEW, threadsView(copied));
     await expectChosen(copiedMenu, SORT_BY.section, SORT_BY.started);
