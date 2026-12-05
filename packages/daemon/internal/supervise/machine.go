@@ -2569,9 +2569,9 @@ func (m *Machine) Handle(ctx context.Context, ev Event) error {
 // TurnOutcomeAnswer is what one turn-outcome report's decision left, read under that decision's
 // own lock (HandleTurnOutcome): the claim's run of refused turns (Claim.RefusedRun), and whether
 // this report failed the claim, which only the report of a turn that ran no prompt of the
-// daemon's does, refused with a status that cannot clear or with the class of OpenAI's
-// cyber-policy refusal (RequestTurnOutcome.Code), whatever its status (unpromptedTurnEnded,
-// classifyProviderError).
+// daemon's does, refused with a status that cannot clear (unpromptedTurnEnded,
+// classifyProviderError). One with the class of OpenAI's cyber-policy refusal
+// (RequestTurnOutcome.Code) fails nothing, whatever its status.
 type TurnOutcomeAnswer struct {
 	RefusedRun int
 	Failed     bool
