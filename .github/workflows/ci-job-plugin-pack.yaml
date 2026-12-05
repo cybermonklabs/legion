@@ -26,7 +26,7 @@ name: CI job plugin-pack
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
 # itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
 # by name now: their Bazel target declares bun.lock and skills/, so a change to either runs the
-# plugin-pack tests and no other daemon Go test (dispatch://INFRA-1413).
+# plugin-pack tests and no other daemon Go test.
 #
 # The tests' names are written once, in packages/daemon/internal/daemon/test_groups.bzl
 # (PLUGIN_PACK): the plugin-pack part runs them by its -test.run and the package's other targets

@@ -997,9 +997,9 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
-  # The Bazel caches each job of ci.yaml restores through .github/actions/setup-bazel, for each
-  # job and each architecture its sub-jobs run Bazel on (dispatch://INFRA-6699's plan, D12): the
-  # pairs, read from the units the workflows write, for the bazel job's matrix.
+  # The Bazel caches each job of ci.yaml restores through .github/actions/setup-bazel, one for
+  # each job and each architecture its sub-jobs run Bazel on: the pairs, read from the units the
+  # workflows write, for the bazel job's matrix.
   bazel-units:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
@@ -1029,11 +1029,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Not measured: a first fill builds every target of the job from nothing (envoy-go's legs,
     # the race units), on one runner where the job's legs build their shares on several, and
-    # tests nothing; a later one mostly reads its restored entry. 45, the most R7 of
-    # dispatch://INFRA-4858's spec lets a new job hold: in run 47006401693, cold, the longest step
-    # that built and tested one unit's leg took 32.6 min (dispatch-two-builds-go, its tests the
-    # most of it). A fill this limit cancels saves nothing, so the restore keeps main's last good
-    # fill, as it does after a fill that fails.
+    # tests nothing; a later one mostly reads its restored entry. 45, the most a new job may
+    # hold: cold, the longest step that built and tested one unit's leg took 32.6 min
+    # (dispatch-two-builds-go, its tests the most of it). A fill this limit cancels saves nothing,
+    # so the restore keeps main's last good fill, as it does after a fill that fails.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

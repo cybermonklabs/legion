@@ -90,7 +90,7 @@ versions), about 89 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: the bytes item goes from 3
 minutes to 4 and the sum to 13.
-The limit stays 22: R7 of dispatch://INFRA-4858's spec holds a job's ceiling where it stood unless a
+The limit stays 22: a job's ceiling stays where it stood unless a
 person approves a raise, so the headroom over the sum is nine minutes here, not ten.
 The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
 passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.

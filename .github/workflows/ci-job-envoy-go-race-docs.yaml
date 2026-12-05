@@ -121,7 +121,7 @@ jobs:
         with:
           job: envoy-go-race-docs
       # Under .github/scripts/race_memory.py via --run_under, with RACE_MEM_LIMIT_KB=8388608
-      # (8 GiB, half of a 16 GiB runner; dispatch://INFRA-1085). GODEBUG=checkfinalizers=1 is in
+      # (8 GiB, half of a 16 GiB runner). GODEBUG=checkfinalizers=1 is in
       # the docs targets' own env.
       - name: Race-test the document service
         uses: ./.github/actions/bazel-test

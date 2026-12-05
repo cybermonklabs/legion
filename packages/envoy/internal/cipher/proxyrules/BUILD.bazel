@@ -60,7 +60,7 @@ go_test_part(
 )
 
 # Job airlock-lean: its step "Build the Lean model" (`lake build`, then `test -x
-# .lake/build/bin/airlock-model`, in lean/), the plan's D9 target, which the two Go targets above
+# .lake/build/bin/airlock-model`, in lean/), as a target, which the two Go targets above
 # hold: it runs that step from the checkout, outside the sandbox, with the elan and the toolchain
 # the job's install-elan put on PATH (lake downloads the toolchain lean-toolchain names when the
 # cache missed it). Its unit runs it before them, and AIRLOCK_MODEL names the binary it leaves in
@@ -101,7 +101,7 @@ filegroup(
 )
 
 # The Lean toolchain pin, which airlock-lean's elan cache key hashes, for its step target
-# (//.github/ci/jobs, the plan's D14).
+# (//.github/ci/jobs).
 # keep
 exports_files(
     [

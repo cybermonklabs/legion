@@ -16,7 +16,7 @@ name: CI job private-names-port
 # It is a job of its own because the harness builds ./cmd/legion out of packages/daemon
 # (`.github/scripts/check-private-names-port.test.sh#go build -o "$engine" ./cmd/legion`), so its
 # Bazel target depends on that Go binary closure and runs with Go installed without starting the
-# test job's other harnesses (dispatch://INFRA-1413).
+# test job's other harnesses.
 #
 # Everything the harness needs, and nothing else:
 #   * the checkout, which is the whole of its corpus: the harness, the frozen script it compares

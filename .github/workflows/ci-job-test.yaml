@@ -31,8 +31,7 @@ name: CI job test
 #
 # Each job runs the targets of its one unit (BAZEL_UNIT and BAZEL_TARGETS in its env:) that
 # ci.yaml's first job reached, with bazel test: a change to one script runs the harness targets
-# that declare it, and no step here reads which paths changed (dispatch://INFRA-6699's plan, D2,
-# D8).
+# that declare it, and no step here reads which paths changed.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

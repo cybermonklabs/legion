@@ -1,4 +1,4 @@
-"""The repository rules of the Bun targets (dispatch://INFRA-6699's plan, D5).
+"""The repository rules of the Bun targets.
 
 bun_toolchain: the Bun binary for the host, of the version .bun-version pins, held to the digest
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.

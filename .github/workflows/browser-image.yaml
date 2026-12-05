@@ -54,12 +54,12 @@ jobs:
     # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
     # 6 s the post steps. The build carries a budget of its own, at 71 s x 1.15 = 82 s -> 2 min,
     # the floor, where it builds cold. A run whose ci.yaml call lists this job's unit runs the
-    # image target's build first (job 143915066277 of run 47006401693, cold, no Bazel cache: the
-    # Bazel set-up 2 s, the target 54 s), and the build that follows reads its layers from the
-    # builder's cache: 12 s there, 12 s x 1.15 = 14 s -> 1 min, its budget after the target
+    # image target's build first (cold, no Bazel cache: the Bazel set-up 2 s, the target 54 s),
+    # and the build that follows reads its layers from the builder's cache: 12 s there,
+    # 12 s x 1.15 = 14 s -> 1 min, its budget after the target
     # passed. The two Bazel steps carry none, and count at those maxima. The job's is the larger
     # of the two paths, with the measured maximum of every other step, 49 s: 49 + 2 + 54 + 60 =
-    # 165 s, and 49 + 120 = 169 s -> 3 min, the ceiling R7 of dispatch://INFRA-4858's spec holds.
+    # 165 s, and 49 + 120 = 169 s -> 3 min.
     # A run whose row already names a served digest skips the login and build steps, and their
     # post steps. Where its call lists no unit, it skips the buildx and Bazel steps too and is
     # left with 28 s of work at those maxima; where its call lists the unit, the builder and the

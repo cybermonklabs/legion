@@ -179,7 +179,7 @@ check "says why it passed" "$(contains "$out" 'changes and lint succeeded, every
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 
 echo "case: changes wrote selector_failed=true, and every job it started succeeded"
-# D11: a first job that cannot answer starts every job whole, so every other rule passes; the
+# A first job that cannot answer starts every job whole, so every other rule passes; the
 # output alone fails the run.
 failed_selects=$(jq -c '. + {typecheck: "true", envoy_client: "true", worker_image: "true", docs: "true", selector_failed: "true"}' <<<"$selects")
 run_ci_ok "$(needs success "$failed_selects" success typecheck=success envoy-client=success worker-image=success docs=success)"

@@ -159,9 +159,9 @@ front_of_queue() {
   fi
   [ "$tip" = "$BASE_SHA" ]
 }
-# selector_failed=true is `changes` saying it could not answer which targets the change reaches
-# (dispatch://INFRA-6699's plan, D11): it started every job whole and the run cannot pass, so it
-# decides the group as a failed `changes` does.
+# selector_failed=true is `changes` saying it could not answer which targets the change reaches:
+# it started every job whole and the run cannot pass, so it decides the group as a failed
+# `changes` does.
 selector_failed=$(jq -r '.outputs.selector_failed // ""' <<<"$CHANGES")
 if [ "$EVENT" = merge_group ]; then
   case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")/$selector_failed" in

@@ -16,9 +16,8 @@ name: Docs (main)
 # waiting in the group below only the newest builds, and the site loses nothing by that: each
 # build covers the whole tree, so the site still ends at the newest commit.
 #
-# The push carries no paths: list. One held a copy of the path filter that once chose ci.yaml's
-# docs job, which Bazel's answer replaced (dispatch://INFRA-6699's plan, D16), and no filter is
-# left to copy, so the site builds on each push to main.
+# The push carries no paths: list: Bazel's graph is the one record of what the site reads, so
+# the site builds on each push to main.
 on:
   push:
     branches: [main]

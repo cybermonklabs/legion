@@ -196,7 +196,7 @@ odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages o
 standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
 variant and test main included, 37 neither belong to nats-server nor import it: they and the race
 standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both, on 2026-12-04). That
+are in the five packages' race build (`go list -race -deps -test` of both). That
 race build compiles 1,474 packages outside the standard library, so most of it is read by no host
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
@@ -304,7 +304,7 @@ one cannot share an entry with a build of the checkout: they compile in each run
 fill built.
 
 Before this family, no cache held a race object of the envoy module: envoy-go-race and
-envoy-go-race-api restored go-envoy-test (since #5626; nothing before it), which holds the modules
+envoy-go-race-api restored go-envoy-test, which holds the modules
 and the plain objects of every package, and envoy-go-race-docs restored go-envoy, which holds the
 modules and the listener's plain objects. The measurements below were taken when the three jobs
 ran their race tests on the host go, with the same build.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The inventory tests of dispatch://INFRA-6699's plan over this repository's own tree: every job
-# of ci.yaml is either a set of Bazel targets or a job that runs on every change, and each input
-# that decides what a job runs is an input of those targets in the Bazel graph.
+# The inventory tests over this repository's own tree: every job of ci.yaml is either a set of
+# Bazel targets or a job that runs on every change, and each input that decides what a job runs is
+# an input of those targets in the Bazel graph.
 #
 # Cases (each prints one PASS or FAIL line, and the problems it found):
-#   every-job-has-a-class      I1. Each job of ci.yaml is in one class of ci-ok's, as
+#   every-job-has-a-class      Each job of ci.yaml is in one class of ci-ok's, as
 #                              ci_ok_classes.py reads them off its if: (CI_OK_EXEMPT, run on
 #                              every change, or selected by an output of changes), and each job
 #                              an output selects has a unit: a BAZEL_UNIT and its BAZEL_TARGETS
@@ -18,7 +18,7 @@
 #                              so; each pattern of a unit matches at least one test target (a
 #                              target, for a unit no step runs with bazel test), but the job's
 #                              own //.github/ci/jobs:<job>_steps, which holds its step files.
-#   every-step-file-declared   I1. For each such job, each local action its steps use, each tracked
+#   every-step-file-declared   For each such job, each local action its steps use, each tracked
 #                              file its run: steps
 #                              run or read (resolving relative paths against the step's
 #                              working-directory:), each tracked file a step's with: names, and
@@ -27,8 +27,8 @@
 #                              $GITHUB_ACTION_PATH or $script_dir joined to the file's own
 #                              directory; comment lines left out; a Python script's imports of the
 #                              modules beside it) is a source file of
-#                              //.github/ci/jobs:<job>_steps (plan D21). A test file (*.test.sh,
-#                              *.test.ts, *_test.go) is its test target's input (I2), not a step's.
+#                              //.github/ci/jobs:<job>_steps. A test file (*.test.sh,
+#                              *.test.ts, *_test.go) is its test target's input, not a step's.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and
@@ -47,7 +47,7 @@
 #                              job that unit belongs to runs it when the tool reaches it, or is
 #                              one ALWAYS_RUN_STEPS names, whose file a step of lint runs on every
 #                              change.
-#   every-test-file-in-a-target I2: bazel/test-inventory.sh passes.
+#   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory: the script's --check mode
 #                              passes, and the script with no argument writes what it lacks.
@@ -56,13 +56,13 @@
 #                              inputs of every Bun test target that installs (rdeps): one tagged
 #                              bun-no-install (install = False in bazel/bun/defs.bzl) runs with
 #                              no node_modules and reads none of them. bazel-diff's
-#                              answers (fixtures F1) for a go.sum change and a MODULE.bazel.lock
-#                              change name each Go test target that reads them.
+#                              answers (bazel/testdata/f1) for a go.sum change and a
+#                              MODULE.bazel.lock change name each Go test target that reads them.
 #   pin-inputs                 .bazelversion and .bazelrc are inputs of every test target,
 #                              .bun-version of every Bun test target; each of the pins only shell
 #                              steps read is an input of a target of the units of each job whose
 #                              step files name it (its _steps target among them, which starts it
-#                              whole); bazel-diff's answer (fixture F1) for a change to
+#                              whole); bazel-diff's answer (bazel/testdata/f1) for a change to
 #                              the go line of go.work names every Go test target.
 #   go-name-lists              the Go test name lists of the targets are current
 #                              (.github/scripts/go_name_lists.py): each name a part's -test.run or
@@ -74,8 +74,8 @@
 #                              package a race unit runs is run by a plain unit, the units read
 #                              through `bazel/bazel-select.sh units`.
 #
-# A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The F1 fixtures are
-# bazel-diff's answer for one scratch change each, under bazel/testdata/f1/: go-sum.txt
+# A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
+# bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
 # (an empty line after packages/daemon/go.sum's last), module-bazel-lock.txt (the same after
 # MODULE.bazel.lock's) and go-work-go-line.txt (go.work's go line one patch release up), each the
 # raw answer of bazel/affected.sh from the commit the fixture names to a scratch commit on it that
@@ -228,7 +228,7 @@ def bazelrc_configs():
     return names
 
 
-# --- what a job's steps read (plan D21) ---------------------------------------------------------
+# --- what a job's steps read ------------------------------------------------------------------
 
 TOKEN = re.compile(r"[A-Za-z0-9_.@%+/-]+")
 # The words a step or script builds a path from its own directory with: an action's
@@ -366,8 +366,8 @@ def job_steps(job):
             yield step
 
 
-# A test file is the input of the test target that runs it (I2 holds each to one), not a step
-# file: a step that runs a harness or a bun test today runs that target after the cut-over.
+# A test file is the input of the test target that runs it (every-test-file-in-a-target holds each
+# to one), not a step file: a step that runs a harness or a bun test runs that target.
 TEST_FILE = re.compile(r"(\.test\.(sh|ts|tsx)|_test\.(go|py))$")
 
 
@@ -578,11 +578,11 @@ def held_by(inputs, universe, what):
 
 
 def f1(name):
-    """Fixture F1 name: bazel-diff's answer for its change names each test its expect
-    lines list, the tests that read the changed file at the commit it was captured at."""
+    """Fixture bazel/testdata/f1/<name>: bazel-diff's answer for its change names each test its
+    expect lines list, the tests that read the changed file at the commit it was captured at."""
     path = F1 / name
     if not path.is_file():
-        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change, plan F1)")
+        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
         return
     lines = path.read_text().splitlines()
     changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)

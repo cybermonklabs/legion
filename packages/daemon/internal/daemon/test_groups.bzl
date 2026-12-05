@@ -1,12 +1,10 @@
-"""The groups of //packages/daemon/internal/daemon's top-level tests that its race legs run apart
-(dispatch://INFRA-6699, plan D7), each as long as one leg.
+"""The groups of //packages/daemon/internal/daemon's top-level tests that its race legs run apart,
+each as long as one leg.
 
-The groups were taken at 1b1eb4df from .github/go-legs/packages/daemon/internal/daemon.yaml, the
-file that split the package's tests over the race legs before Bazel; the go-legs lists went with
-the path filters (plan D16). The groups hold 609, 615 and 748 names now. Each group
-but the last is a go_test_part of the package with a -test.run of its names; the package's own go_test
-skips them, so it runs the last group, and a test added later lands there with no edit. Moving names
-from the last group into another, or between groups, rebalances the legs.
+Each group but the last is a go_test_part of the package with a -test.run of its names; the
+package's own go_test skips them, so it runs the last group, and a test added later lands there
+with no edit. Moving names from the last group into another, or between groups, rebalances the
+legs.
 """
 
 GROUPS = [

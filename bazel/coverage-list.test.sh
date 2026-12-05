@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Tests for bazel/coverage-list.py, the comparison crb-coverage runs (dispatch://INFRA-6699's plan,
-# I3): each of the five shapes of a run's record parses to the tests it holds, the steps of a job's
-# log list the tests no artifact holds (a go test without -json, a Bun file with no test case, a
-# Lake library, a harness a step runs by its path), a Go run keeps every tag it ran under, a record
-# it cannot read fails the list and names it, a BEP file of a run after the cut-over lists the tests
-# of the targets its legs ran under the race flag and tags they ran with, and --compare passes when
-# every test is held, fails naming a test no target of a unit holds, and lists a test the head
-# deleted with its reason.
+# Tests for bazel/coverage-list.py, the comparison crb-coverage runs: each of the five shapes of a
+# run's record parses to the tests it holds, the steps of a job's log list the tests no artifact
+# holds (a go test without -json, a Bun file with no test case, a Lake library, a harness a step
+# runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the list
+# and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran under
+# the race flag and tags they ran with, and --compare passes when every test is held, fails naming
+# a test no target of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
 # captured ones, a subset):
-#   run/  merge-group run 46755317678 of ci.yaml (2026-12-01), fixture F2 of the plan
-#         (dispatch://INFRA-6699/artifact/infra-6699-f2-fixtures-tar-gz):
+#   run/  a merge-group run of ci.yaml before Bazel chose the jobs' work:
 #         jobs-steps.json   `gh api 'repos/cybermonklabs/legion/actions/runs/46755317678/jobs?
 #                           filter=latest&per_page=100' --paginate`, six of its jobs' objects whole,
 #                           split over two pages as --paginate writes them;
@@ -27,7 +25,7 @@
 #         unittest-step.log.txt, lake-step.log.txt  `gh run view --job <id> --log`, the unittest
 #                           step of test / test and the lake build step of airlock-lean (record
 #                           below names them *.log again, as --from-run reads them).
-#   daily/  the first scheduled run of ci.yaml, 47174138196 (2026-12-03): the records of the tests
+#   daily/  the first scheduled run of ci.yaml, 47174138196: the records of the tests
 #         a run's artifacts alone leave out or mislabel:
 #         jobs-steps.json   as run/'s, five jobs' objects whole over two pages;
 #         go-test-events-144511173294/forced-order-XzdmfR.jsonl  envoy-go-race (leg 6)'s
@@ -40,8 +38,8 @@
 #                           test case and so no report names;
 #         envoy-e2e-local.log.txt, envoy-go-checks.log.txt  steps that run a harness by its path,
 #                           and one that only names one, as a harness pool's arguments.
-#   bep/  pull request run 47158748266 (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`),
-#         fixture F3: the two legs of text-checks, each bep.json cut to its started event, its
+#   bep/  a pull-request run (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`): the
+#         two legs of text-checks, each bep.json cut to its started event, its
 #         canonical command line and its testResult events (the text-checks leg's for six of its
 #         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
 #         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each

@@ -1,4 +1,4 @@
-"""The Bun test macros (dispatch://INFRA-6699's plan, D5 and D6).
+"""The Bun test macros.
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is

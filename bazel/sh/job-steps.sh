@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # The src of each //.github/ci/jobs:<job>_steps target (bazel/sh/defs.bzl, job_steps_test): the
-# files one job's own steps read (dispatch://INFRA-6699's plan, D21), which are the target's
-# runfiles. It checks each of them:
+# files one job's own steps read, which are the target's runfiles. It checks each of them:
 # - an action (action.yml or action.yaml) parses as YAML, and each file it names from its own
 #   directory ($GITHUB_ACTION_PATH/<path>, ${{ github.action_path }}/<path>) and each local action
 #   its steps use (uses: ./<directory>) is in the runfiles, so the target declares it;

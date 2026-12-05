@@ -1,9 +1,9 @@
-"""The shell test macros (dispatch://INFRA-6699's plan, D8, D9 and D21).
+"""The shell test macros.
 
 harness_test: one shell harness (a *.test.sh) as a test target. The target is named after the
 harness's file, with each - and . as _ (check-workflow-files.test.sh is check_workflow_files_test),
 in the BUILD.bazel of the harness's own directory. It holds //:bazel_pins in its data, as every test
-target does (D14); data holds the scripts and fixtures the harness reads.
+target does; data holds the scripts and fixtures the harness reads.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
@@ -15,13 +15,13 @@ The harness runs through a runner of this package, with the harness itself in da
   checkout's root, outside the sandbox, and its data still names every file it reads.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
 
-step_test: one step of a job that cannot run in the sandbox (D9: a browser leg, the docs build, an
+step_test: one step of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build), as that step runs it today: its command, from its working directory
 of the checkout (checkout.sh), on the runner with the services and tools the job's earlier steps
 set up. It is tagged no-sandbox, and its data names every file the command reads, which is what
 the tool hashes.
 
-job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read (D21): the local
+job_steps_test: //.github/ci/jobs:<job>_steps, the files a job's own steps read: the local
 actions it uses, the scripts its steps run and the files those read in turn, each in data.
 job-steps.sh checks each of them: an action parses and names files that exist, a shell script
 passes bash -n, a Python script compiles.
@@ -111,7 +111,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
     )
 
 def job_steps_test(name, data, **kwargs):
-    """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job> (D21).
+    """//.github/ci/jobs:<job>_steps: the step files of the job of ci.yaml named <job>.
 
     Args:
       name: <ci.yaml job id>_steps, the id as ci.yaml writes it.

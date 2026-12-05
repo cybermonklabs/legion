@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The test targets a change reaches, from <base> to <head>, as Bazel's graph answers it
-# (dispatch://INFRA-6699's plan, D3, with the tool its architect chose in
-# dispatch://INFRA-6699/comment/ed0274d8-3b1d-49a2-b9bc-35b4089ae1c7): bazel-diff v81.1.0 hashes
-# every target of each commit, from its attributes, its source files and its dependencies'
-# hashes, and names each target whose hash differs; `bazel query` keeps the tests among them
+# The test targets a change reaches, from <base> to <head>, as Bazel's graph answers it:
+# bazel-diff v81.1.0 hashes every target of each commit, from its attributes, its source files and
+# its dependencies' hashes, and names each target whose hash differs; `bazel query` keeps the
+# tests among them
 # (`kind(".*_test", ...)`). It prints those tests, one label a line, sorted.
 #
 # It is the one command that asks the question: ci.yaml's first job runs it, and so do a
@@ -28,13 +27,13 @@
 # extension reads them through labels it builds itself, which bazel-diff does not see, so a
 # derivation would keep the Go module repositories the change moves.
 #
-# Its raw answer (F1 of the plan: every target of this repository whose hash changed, tests and
-# other rules, and each source file whose content changed, with nothing filtered) is kept in
+# Its raw answer (every target of this repository whose hash changed, tests and other rules, and
+# each source file whose content changed, with nothing filtered) is kept in
 # $BAZEL_AFFECTED_DIR/bazel-diff.txt where that variable names a directory; ci.yaml's first job
 # uploads that directory as the artifact bazel-affected.
 #
 # A base commit with no MODULE.bazel has no graph to compare with, so this script refuses it
-# (exit 3); the first job does not ask in that case (D13). Any failure of the tool or of the
+# (exit 3); the first job does not ask in that case. Any failure of the tool or of the
 # query exits non-zero with the tool's own message on stderr, and prints nothing on stdout.
 #
 # Usage: bazel/affected.sh <base> <head> [bazel-diff generate-hashes flag...]

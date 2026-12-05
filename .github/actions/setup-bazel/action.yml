@@ -12,8 +12,8 @@ description: >-
   and restores both from the Actions cache: neither where `restore-cache` is 'false', and the
   repository cache alone where `restore-disk-cache` is 'false'. It restores and never saves: the
   caches are saved on a push to main only, by the workflow that builds each job's targets there,
-  per architecture and job (dispatch://INFRA-6699's plan, D12), so no pull request or merge group
-  writes what another run reads. `.bazelrc`'s ci configuration runs every reached test again
+  per architecture and job, so no pull request or merge group writes what another run reads.
+  `.bazelrc`'s ci configuration runs every reached test again
   (--nocache_test_results), so a restored disk cache holds builds and no test result a run would
   replay.
 inputs:

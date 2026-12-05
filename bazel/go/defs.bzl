@@ -10,7 +10,7 @@ go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion an
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test (dispatch://INFRA-6699's plan, D14).
+either reaches every Go test.
 
 go_vet_darwin is the darwin vet each Go module's job runs as a step of its own.
 """
@@ -62,9 +62,8 @@ _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"
 def go_test_part(name, of, args, data = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
     dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
-    A test group of a package, as plan D7 says: `of` passes the complementary `-test.skip`, so a
-    test added later lands in `of`. Gazelle writes `of`, and the part follows each change of it
-    with no edit.
+    A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
+    lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
     The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
     all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,

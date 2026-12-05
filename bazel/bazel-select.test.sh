@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Tests for bazel/bazel-select.sh, the answer of ci.yaml's first job (dispatch://INFRA-6699's
-# plan: D2, D4, D10, D11, D13, D14, D21, and the trace rows of R1). One row for each event of D13
-# and for each case that runs a job whole, and the negative rows the trace names.
+# Tests for bazel/bazel-select.sh, the answer of ci.yaml's first job. One row for each event and
+# for each case that runs a job whole, and the negative rows.
 #
 # Each row builds a small repository of its own: a router (ci.yaml) whose changes job answers
 # from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS as
 # .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel writes them, a
 # base commit and a head commit. The event is a payload the
-# script's own event-fields verb reads (fixture F4). bazel-diff's answer is fixture F1:
+# script's own event-fields verb reads. bazel-diff's answer is
 # bazel/testdata/select/<change>.bazel-diff.txt and <change>.reached.txt, its raw answer
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
 # each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
@@ -675,7 +674,7 @@ check "bazel_units lists the services unit alone" "$(is "$(units)" '{"envoy-go-b
 check "the build unit's file is the binary the tool reached" \
   "$(file_is "$root.run/reached2/envoy-go-build/services.1.txt" //packages/daemon/cmd/legion:legion)"
 
-echo "case: D11, the bazel-diff step failed: every job, whole, selector_failed"
+echo "case: the bazel-diff step failed: every job, whole, selector_failed"
 root=$(repo failed-affected)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=success affected=failure"
@@ -685,21 +684,21 @@ check "every output is true" "$(every_output_true)"
 check "every unit runs whole" "$(is "$(units)" "$WHOLE_UNITS")"
 check "selector_failed is true" "$(is "$(value selector_failed)" true)"
 
-echo "case: D11, the Bazel setup failed on a run that queries: selector_failed"
+echo "case: the Bazel setup failed on a run that queries: selector_failed"
 root=$(repo failed-setup)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=failure affected=skipped"
 check "says which step" "$(contains "$out" '::error::bazel-select: the setup step ended failure')"
 check "every output is true, and selector_failed" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
 
-echo "case: D11, bazel query failed: selector_failed"
+echo "case: bazel query failed: selector_failed"
 root=$(repo failed-query)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf STUB_FAIL=1
 check "says the query failed" "$(contains "$out" 'bazel query tests(.*) failed: ERROR: the stand-in fails every query')"
 check "every output is true, and selector_failed" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
 
-echo "case: D11, a job an output selects names no unit: selector_failed, also on a run that selects every job"
+echo "case: a job an output selects names no unit: selector_failed, also on a run that selects every job"
 root=$(repo no-unit)
 rm "$root/.github/workflows/ci-job-pi-shared.yaml"
 printf 'on: workflow_call\njobs:\n  pi-shared:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n' > "$root/.github/workflows/ci-job-pi-shared.yaml"
@@ -709,7 +708,7 @@ run_select "$root" schedule '{}' - EVERY_JOB=true OUTCOMES=plan=success
 check "names the job" "$(contains "$out" 'no BAZEL_UNIT names the job pi-shared, which an output of changes selects')"
 check "every output is true, and selector_failed" "$(is "$(every_output_true)/$(value selector_failed)" true/true)"
 
-echo "case: D11, a unit that names a job which does not run its workflow: selector_failed"
+echo "case: a unit that names a job which does not run its workflow: selector_failed"
 root=$(repo wrong-job)
 called "$root" ci-job-pi-shared.yaml text-checks/pi-shared "//packages/pi-shared:all"
 git -C "$root" commit -qam 'wrong job' && git -C "$root" tag -f base >/dev/null
@@ -718,13 +717,13 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "names the unit and the job" "$(contains "$out" 'names text-checks, which is no job of .github/workflows/ci.yaml that runs .github/workflows/ci-job-pi-shared.yaml')"
 check "selector_failed is true" "$(is "$(value selector_failed)" true)"
 
-echo "case: D11, the plan step failed: every job, whole, selector_failed"
+echo "case: the plan step failed: every job, whole, selector_failed"
 root=$(repo failed-plan)
 change "$root" README.md
 run_select "$root" merge_group '{"merge_group": {}}' go-leaf OUTCOMES="plan=failure"
 check "selector_failed is true, and every output true" "$(is "$(value selector_failed)/$(every_output_true)" true/true)"
 
-echo "case: D11, ci-ok's classes cannot be read off ci.yaml: every job, whole, selector_failed"
+echo "case: ci-ok's classes cannot be read off ci.yaml: every job, whole, selector_failed"
 # The jobs each output selects are ci-ok's reading (ci_ok_classes.py, which runs jq): a jq that
 # fails leaves the answer no job to hold an output to.
 root=$(repo no-classes)

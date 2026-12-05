@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The fill of the Bazel caches that each job of .github/workflows/ci.yaml restores through
-# .github/actions/setup-bazel (dispatch://INFRA-6699's plan, D12): on a push to main,
-# .github/workflows/ci-caches.yaml builds, with no test, what each job runs with Bazel on each
-# architecture it runs Bazel on, and saves that job's repository cache and disk cache for that
+# .github/actions/setup-bazel: on a push to main, .github/workflows/ci-caches.yaml builds, with no
+# test, what each job runs with Bazel on each architecture it runs Bazel on, and saves that job's
+# repository cache and disk cache for that
 # architecture. Pull requests and merge groups restore them and save nothing. A saved cache holds
 # builds and fetches and no test result: this runs no test, and .bazelrc's ci configuration runs
 # each reached test again (--nocache_test_results).

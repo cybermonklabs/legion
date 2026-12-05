@@ -10,7 +10,7 @@ filegroup(
 )
 
 # Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
-# the plan's D9 image target. Its data are the Dockerfile, the .dockerignore that shapes the
+# its image target. Its data are the Dockerfile, the .dockerignore that shapes the
 # context (the root's), and every source a COPY, ADD or RUN bind mount of the Dockerfile reads, a
 # directory by its tree, so a change to any of them reaches this target;
 # .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. The job keeps its

@@ -74,7 +74,7 @@ exports_files(
 # the module's whole dependency graph with the host go, one compile per CPU (pulumi-gcp's compute
 # package alone is 20.8 MiB of Go), which Bazel counts as one CPU of its own; beside the unit's
 # race build of the same SDKs the runner (4 CPUs, 16 GB) stopped finishing actions and was shut
-# down, twice at the same point (runs 47006401693 and 47066911705). Alone, after the build and the
+# down, twice at the same point. Alone, after the build and the
 # other tests, each runs as main ran it, as a step of its own.
 # keep
 step_test(

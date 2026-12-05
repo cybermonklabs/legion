@@ -1,7 +1,7 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The scripts of ci.yaml's first job (dispatch://INFRA-6699's plan, D3 and D4) and the shared
-# target-pattern / `bazel query` module: affected.sh asks bazel-diff which test targets a change
+# The scripts of ci.yaml's first job and the shared target-pattern / `bazel query` module:
+# affected.sh asks bazel-diff which test targets a change
 # reaches, bazel-select.sh writes the job's answer, and .github/actions/bazel-test runs
 # bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh and the CI checks.
 exports_files(
@@ -13,9 +13,9 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Job test: bazel-select.sh's answer for each event of D13 and each case that runs a job whole,
-# over fixtures F1 (bazel-diff's answers, captured in the pod) and F4 (event payloads),
-# with a stand-in Bazel that answers bazel query over the test targets testdata/select/tests.txt
+# Job test: bazel-select.sh's answer for each event and each case that runs a job whole, over
+# bazel-diff's answers (captured in the pod) and event payloads, with a stand-in Bazel that
+# answers bazel query over the test targets testdata/select/tests.txt
 # lists; and .github/actions/bazel-test's run step over that answer's files, and with none. The
 # answer reads the job each output selects through ci_ok_classes.py, which runs ci-ok-classes.jq.
 harness_test(
@@ -31,11 +31,11 @@ harness_test(
     ] + glob(["testdata/select/**"]),
 )
 
-# Job test: coverage-list.py, the comparison crb-coverage runs (the plan's I3): each shape of a
-# run's record (fixture F2), the lines of the first daily run's logs and records that only a log
+# Job test: coverage-list.py, the comparison crb-coverage runs: each shape of a run's record, the
+# lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
-# files (F3) with a stand-in Bazel that answers its one query from
+# files with a stand-in Bazel that answers its one query from
 # testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",

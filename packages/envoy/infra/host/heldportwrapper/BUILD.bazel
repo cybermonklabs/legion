@@ -50,7 +50,7 @@ go_test(
 )
 
 # Job envoy-smoke: its step "Build the held-port listener image the envoy-infra live tests run"
-# (.github/workflows/ci-job-envoy-smoke.yaml), the plan's D9 image target, which runs that step's
+# (.github/workflows/ci-job-envoy-smoke.yaml), its image target, which runs that step's
 # build: the root context through this Dockerfile's own Dockerfile.dockerignore, on the smoke
 # image (BASE), loaded into the runner's Docker under the job's tag
 # (--test_env=ENVOY_SMOKE_HELD_PORT_IMAGE). The unit runs it after the smoke image and before the

@@ -77,9 +77,8 @@ jobs:
   text-checks:
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
     runs-on: ubuntu-24.04-arm
-    # At #6877's head 70026666 (run 47258062058), this job took 377 s (job 144799999960) and the
-    # repository walks, a sub-job of their own then, 264 s (job 144799999731, under --config=race,
-    # which this job does not use); one runner of both stays well inside 15 minutes.
+    # The job took 377 s and the repository walks, run apart under --config=race (which this job
+    # does not use), 264 s; one runner of both stays well inside 15 minutes.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

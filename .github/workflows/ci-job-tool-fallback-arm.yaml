@@ -313,8 +313,8 @@ jobs:
   # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
   # under the fault, from their ghcr copies. A job of its own because the job above's budget is
-  # 44 of the 45 minutes R7 of dispatch://INFRA-4858's spec holds it to (no change raises a job's
-  # ceiling unless a person approves it), and these six fetches would add 12.4 minutes to it.
+  # 44 of its 45 minutes (no change raises a job's ceiling unless a person approves it), and
+  # these six fetches would add 12.4 minutes to it.
   # ci.yaml's call decides whether this file runs, so this job runs where that one does.
   # The budget, added up as the job above adds up its own, from the slowest run that still
   # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch
@@ -324,9 +324,9 @@ jobs:
   # minutes (13); the two probes, each two requests bounded at 15 s (1); the readings, the fault's
   # start and stop and the stand-in, seconds in the job above, where setup-bazel restores no cache
   # (restore-cache: "false") (1). That is 16, and a job its own limit cuts off reports
-  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Measured: in run
-  # 47006401693 the job above ran these cases with its own, and took 90 s whole. Each install step
-  # declares `timeout-minutes: 11`, for the reason the job above gives.
+  # `cancelled`, which ci-ok fails, so the limit is the next minute up, 17. Measured: the job
+  # above, running these cases with its own, took 90 s whole. Each install step declares
+  # `timeout-minutes: 11`, for the reason the job above gives.
   tool-fallback-arm-bazel:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 17

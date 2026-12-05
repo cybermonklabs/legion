@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rules that hold the Go test name lists of the Bazel targets current (dispatch://INFRA-6699).
+"""The rules that hold the Go test name lists of the Bazel targets current.
 
 The Go jobs split a package's tests between targets by name: a part (bazel/go/defs.bzl's
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips

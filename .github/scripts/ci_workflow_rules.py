@@ -6,8 +6,7 @@ jobs that ci-ok's accounting reads, what ci-caches.yaml's browser-binaries fill 
 job that runs the results action may run go test with, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
 which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
-a change touched: they held ci.yaml's router beside the path filters that once chose its jobs,
-and stayed when Bazel took that choice over (dispatch://INFRA-6699's plan, D16).
+a change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the rules that
 hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
@@ -1805,7 +1804,7 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 # run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
 # branch's own tree, not its merge with the base, and its check runs land on the branch's head,
 # which is a pull request's head: under the plain name that commit carried a second ci-ok with
-# another tree's verdict (pull request #3513 at a368687e, from workflow_dispatch run 44860519340).
+# another tree's verdict.
 #
 # Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
 # expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false

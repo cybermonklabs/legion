@@ -119,7 +119,7 @@ filegroup(
         "fixtures/short-thumbprint.json",
     ] + glob(
         # The stop control's stream fixture that AgentConversationPage.test.tsx imports.
-        # cybermonklabs/legion#6904 adds the file; until then the glob matches nothing.
+        # The file is not in the tree yet; until it is, the glob matches nothing.
         ["fixtures/agent-stream-stop.json"],
         allow_empty = True,
     ),

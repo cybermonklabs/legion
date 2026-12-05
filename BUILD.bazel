@@ -1,9 +1,9 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# Gazelle writes the BUILD.bazel file of every Go package (dispatch://INFRA-6699's plan, D7), and
-# CI's lint job runs `bazel run //:gazelle -- -mode=diff` (D15): a Go change whose BUILD.bazel
-# change is missing fails the run, and `bazel run //:gazelle` writes it.
+# Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
+# `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
+# run, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
 # rule is //bazel/go:defs.bzl's, which declares the package's all_files, and its go_test adds
@@ -37,7 +37,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
 
-# The pins no rule reads as a label: every test target holds them through its macro (D14).
+# The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
     name = "bazel_pins",
     srcs = [
@@ -49,7 +49,7 @@ filegroup(
 
 # What decides the install every Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. Every Bun target holds them (D5, D14), so a
+# manifest installs, the patches, and the Bun version. Every Bun target holds them, so a
 # change to one reaches every Bun target; .github/scripts/ci-bazel-jobs.test.sh's lock-inputs
 # case holds this list to the root manifest.
 filegroup(
@@ -428,7 +428,7 @@ exports_files(
 )
 
 # Job browser-image: the build of its step "Build and push" (.github/workflows/browser-image.yaml),
-# the plan's D9 image target, in this package because .github/docker is the build's whole context
+# its image target, in this package because .github/docker is the build's whole context
 # and ci_images.recipe_sha256 hashes every file of it, so a BUILD.bazel there would move the
 # published row's recipe. Its data are the context, whose one file is the Dockerfile; the
 # Dockerfile copies nothing out of it. The job keeps its step for the push: that step runs only

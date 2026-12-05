@@ -1,6 +1,6 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The deploy scripts' harnesses that envoy-go-checks runs (dispatch://INFRA-6699's plan, D8), each
+# The deploy scripts' harnesses that envoy-go-checks runs, each
 # a harness_test that holds this directory's scripts (:files) and the compose files its lines
 # name. Their names end _test.sh, not .test.sh, so bazel/test-inventory.sh does not count them;
 # they are targets because envoy-go-checks runs them today.

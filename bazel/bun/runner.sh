@@ -4,8 +4,7 @@
 #
 # A copy and not the runfiles tree: Bun resolves a module to its real path, and a runfiles entry
 # is a link into the source tree, so in the runfiles tree every import reads the checkout and the
-# sandbox holds nothing (dispatch://INFRA-6699's research, Part 4). The copy's real paths stay
-# in $TEST_TMPDIR/ws.
+# sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
 #   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>

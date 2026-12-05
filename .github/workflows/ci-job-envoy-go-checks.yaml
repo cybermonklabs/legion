@@ -104,16 +104,15 @@ jobs:
 
       # The cluster suite's render of nats.yaml runs this helm, the version render-nats.sh pins,
       # instead of building helm with `go run`, which downloads and compiles it first: the render
-      # took 40.6 s that way in job 137308591036, 60.0 s in job 137294623668 and 52.1 s in job
-      # 137388344183. It is a step before Bazel's, whose tests take the PATH the steps before them
-      # left (.bazelrc's --test_env=PATH).
+      # took 40.6 s, 60.0 s and 52.1 s that way in three jobs. It is a step before Bazel's, whose
+      # tests take the PATH the steps before them left (.bazelrc's --test_env=PATH).
       - uses: ./.github/actions/install-helm
       # The deploy tests' URL cases run under en_US.UTF-8, where bash's [[ =~ ]] ranges reach past
       # ASCII, to hold the deployer's URL grammar to ASCII; their groups refuse to run without that
       # locale.
       - name: Generate en_US.UTF-8 where the runner lacks it, for the deploy tests' URL cases
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
-      # The last group of the env cases pulled this image inside its own harness run at d519fc9a
+      # The last group of the env cases pulled this image inside its own harness run
       # (2.6 to 3.9 s); pulled once here, before Bazel's step, no harness waits on it. No
       # continue-on-error: a failed pull is this repository's fault and must be seen.
       - name: Pull the Compose 2.12.2 image the deploy tests take

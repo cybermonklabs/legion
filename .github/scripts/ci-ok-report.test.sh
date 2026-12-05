@@ -403,7 +403,7 @@ check "says the cancelled changes decided it" \
   "$(contains "$(field .output.summary)" 'reporting after changes was cancelled, which decides this merge-group run')"
 
 echo "case: a merge_group run whose changes wrote selector_failed=true"
-# D11: changes could not answer which targets the change reaches, so it started every job whole,
+# changes could not answer which targets the change reaches, so it started every job whole,
 # and no run passes such a changes (ci-ok.sh): the group is decided, as by a failed changes, and
 # the posted verdict names the output.
 jobs typecheck=in_progress lint=in_progress envoy-client=queued

@@ -1,5 +1,4 @@
-"""Bazel target patterns, read as Bazel's command line reads them, and `bazel query`
-(dispatch://INFRA-6699).
+"""Bazel target patterns, read as Bazel's command line reads them, and `bazel query`.
 
 A unit's patterns (BAZEL_TARGETS, whitespace-separated, a leading - subtracting:
 .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel) are read left to

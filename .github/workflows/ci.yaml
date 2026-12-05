@@ -62,14 +62,11 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 32 minutes: the query's 10 (D11's bound on
-    # bazel-diff), 3 each for the cache restore, the checkout, the base and the answer, 2 for the
-    # Bazel setup, and 1 each for the ref, the scope, the event fields, the plan, the three uploads
-    # and the statement of what decided each slow suite. In #6877's runs 47223657954,
-    # 47204650977, 47158748266 and 47103841044 (cold, no Bazel cache, workflow mode) its steps
-    # took 113 to 119 s, 100 to 104 s of it the Gazelle diff and the test inventory, which lint
-    # runs now (D15); the rest took 13 to 15 s, the setup 2 to 3 s of it, which the query mode
-    # alone runs. 40 is the ceiling R7 of dispatch://INFRA-4858's spec holds.
+    # Above the sum of its steps' own timeouts, 32 minutes: the query's 10 (bazel-diff's bound,
+    # past which the job cannot answer and every job runs whole), 3 each for the cache restore,
+    # the checkout, the base and the answer, 2 for the Bazel setup, and 1 each for the ref, the
+    # scope, the event fields, the plan, the three uploads and the statement of what decided each
+    # slow suite.
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -149,8 +146,8 @@ jobs:
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       proof_sdk_offline: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.proof_sdk_offline }}
       # bazel/bazel-select.sh's answer beside the outputs above: each unit of each job that runs,
-      # with its legs (the called workflows read it), and whether the first job could not answer
-      # (D11), which ci-ok fails.
+      # with its legs (the called workflows read it), and whether the first job could not answer,
+      # which ci-ok fails.
       bazel_units: ${{ steps.select.outputs.bazel_units }}
       selector_failed: ${{ steps.select.outputs.selector_failed }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -206,12 +203,13 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The fields of the event the answer reads, kept as the artifact event-fields (F4).
+      # The fields of the event the answer reads, kept as the artifact event-fields.
       - name: Keep the event fields this job reads
         timeout-minutes: 1
         run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
-      # How this run answers (D13, D14): two-builds, every-job, no-workspace, bazel-version,
-      # workflow or query. A failure here is D11's, which the answer step reads from its outcome.
+      # How this run answers: two-builds, every-job, no-workspace, bazel-version, workflow or
+      # query. A failure here means the job cannot answer, which the answer step reads from its
+      # outcome.
       - name: Decide how this run answers
         id: plan
         continue-on-error: true
@@ -223,10 +221,11 @@ jobs:
           EVERY_JOB: ${{ steps.scope.outputs.every_job }}
           TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
         run: bazel/bazel-select.sh plan
-      # Each Bazel step runs only where the plan queries: never on a run that selects every job
-      # (D13), so a broken BUILD.bazel at main's tip cannot fail the scheduled run's first job, and
-      # never where the plan runs every job whole, whose answer calls no Bazel; each failure is
-      # D11's, read by the answer step. The graph checks (D15) run in lint, on every run.
+      # Each Bazel step runs only where the plan queries: never on a run that selects every job,
+      # so a broken BUILD.bazel at main's tip cannot fail the scheduled run's first job, and
+      # never where the plan runs every job whole, whose answer calls no Bazel; any failure means
+      # the job cannot answer, which the answer step reads. The graph checks run in lint, on every
+      # run.
       - id: setup
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.query == 'true' }}
         continue-on-error: true

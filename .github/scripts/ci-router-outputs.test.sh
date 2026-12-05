@@ -34,8 +34,8 @@
 # run id, never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and runs
 # no Bazel step, nor does any run that selects every job or the two-build job alone, whatever the
-# plan step wrote (dispatch://INFRA-6699's plan, D13). What the select step answers on each of
-# those runs is bazel/bazel-select.test.sh's, which runs that step's script.
+# plan step wrote. What the select step answers on each of those runs is
+# bazel/bazel-select.test.sh's, which runs that step's script.
 #
 # It also holds the two step gates, go_notices and dispatch_two_builds_go, through the steps of
 # the called workflows they gate (--steps), the fail-open term of daemon-go's and text-checks'
@@ -413,8 +413,8 @@ check "a dispatch of a branch the tool reached nothing of: every line is its out
   "$(is "$(lines_hold "$(outputs --event workflow_dispatch --ref refs/heads/feature --verdicts false)")" "")"
 
 echo "case: a job the answer runs whole says why, on the run that runs it"
-# The answer's `whole` as bazel-select.sh writes it on a merge group that changed a workflow file
-# (D14), one reason for every job.
+# The answer's `whole` as bazel-select.sh writes it on a merge group that changed a workflow file,
+# one reason for every job.
 jq -n --argjson map "$selected_by" \
   '{mode: "workflow", whole: ($map | keys | map({key: ., value: "this merge group changes .github/workflows/release.yaml under .github/workflows/"}) | from_entries)}' \
   > "$work/answer-whole.json"
@@ -614,7 +614,7 @@ step_runs() {
   fi
 }
 # A plan step that planned the query, so each Bazel step's `if:` reads the scope step's terms
-# alone (D13).
+# alone.
 printf 'mode=query\nquery=true\n' > "$work/plan-query.out"
 query_step="Ask bazel-diff which tests the change reaches"
 echo "case: no Bazel step runs on a run that selects every job or the two-build job alone, whatever the plan says"
@@ -693,7 +693,7 @@ merge_base=3333333333333333333333333333333333333333
 # A pull request event's own base.sha, older than the merge commit's first parent once main has moved.
 event_base=4444444444444444444444444444444444444444
 echo "case: the plan step measures a change against the commit it lands onto"
-# The query compares the head with the base it is handed (D13): a branch's dispatch handed none
+# The query compares the head with the base it is handed: a branch's dispatch handed none
 # could not ask, where its merge group does. A pull request's base is the first parent of its merge
 # commit, which the base step finds, and never the event's base.sha
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).

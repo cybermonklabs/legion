@@ -51,10 +51,10 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   The implementer adds that job's own `lane:<output>` label, then pushes, because the workflow starts on a push and not on a label.
   The label stays on while a `ci_check` of the issue names such a job, and comes off when none does: a pull request runs a held-back job only for a need its body names, a check that names the job is that need, and while the label is on each push runs the job again.
   On cybermonklabs/legion the label acts on the pull request's runs alone: the merge queue runs a slow suite when Bazel (`bazel/affected.sh`) reaches one of its targets against the queue's base, whatever the labels, so a change can merge with no run of a held-back job Bazel reaches and no check names, and ci-ok's `not run at this head:` line names that job on the pull request.
-  No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`).
+  On cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, are never held back: each runs on a pull request whenever Bazel reaches one of its targets, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`).
   The browser suite's ordinary pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`.
   When the run selects the full lane (`lane:dispatch_browser`), it replaces that subset: its `@pr` rows prove in `dispatch-browser / <job>`, and no `dispatch-browser-pr / <job>` run exists.
-  On cybermonklabs/legion a check of the edited-migrations, gofmt, OpenAPI or pmdoc steps names `envoy-go-build / envoy-go-build`, which every pull request runs; envoy-go-checks is envoy's script tests, a held-back slow suite, and a check naming it for those steps passes under its label with none of them run.
+  On cybermonklabs/legion a check of the edited-migrations, gofmt, OpenAPI or pmdoc steps names `envoy-go-build / envoy-go-build`, which is never held back; envoy-go-checks is envoy's script tests, a held-back slow suite, and a check naming it for those steps passes under its label with none of them run.
 
 ## A name that no run answers
 

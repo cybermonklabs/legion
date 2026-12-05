@@ -78,8 +78,8 @@
 #     buildx build`), found with `bazel query` (BAZEL names the command, default bazel), whose
 #     `data` must hold each input of the build as a source file. A BUILD file is Bazel's own and
 #     is passed over; a file COMPUTED INTO the build (below) may be held by the job's own step
-#     target instead, //.github/ci/jobs:<job>_steps, whose change runs the whole job (plan D21);
-#     and the workflow files are left to the plan's D14 rule, which starts a job on a change to
+#     target instead, //.github/ci/jobs:<job>_steps, whose change runs the whole job; and the
+#     workflow files are left to the selector's workflow rule, which starts a job on a change to
 #     the workflow it runs. Such a build with no image target, and a query that fails, are
 #     refused, naming them.
 #     One more term is
@@ -232,7 +232,7 @@ from workflow_paths import (
 )
 
 WORKFLOWS = Path(".github/workflows")
-# The script the changes job selects its jobs with (the plan's D4): a step that runs it is the
+# The script the changes job selects its jobs with: a step that runs it is the
 # job's answer for the jobs it gates (selector_step).
 SELECTOR_SCRIPT = "bazel/bazel-select.sh"
 # What a test target's data hold that is no input of an image build: every test target holds the
@@ -584,7 +584,7 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         ".github/docker/**, which is the context directory, and a change to "
         ".github/workflows/browser-image.yaml, which holds the build step, its `labels:`, "
         "`outputs:`, `platforms:`, `provenance:` and build-args and the pins of the action and "
-        "of the BuildKit image it runs in, starts the job by the plan's D14 rule. The other "
+        "of the BuildKit image it runs in, starts the job by the selector's workflow rule. The other "
         "files that decide whether this job runs reach nothing the build receives: "
         ".github/workflows/ci.yaml, which holds the job's `if:` and hands it one input, "
         "ci-ok-changes, which reaches the ci-ok report, and the files of the job's own step "
@@ -1807,8 +1807,9 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
         for name, files in inputs:
             allowed: set[str] = set()
             if selected:
-                # The workflow is left to the plan's D14 rule; a BUILD file is Bazel's own; a file
-                # computed into the build may be held by the job's own step target instead.
+                # The workflow is left to the selector's workflow rule; a BUILD file is Bazel's
+                # own; a file computed into the build may be held by the job's own step target
+                # instead.
                 if name == str(workflow):
                     continue
                 allowed = set(image[1]) | {path for path in files if posixpath.basename(path) in {"BUILD", "BUILD.bazel"}}

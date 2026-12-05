@@ -1,9 +1,9 @@
 """go_srcs: the repository's own Go sources a host `go build` of some Go packages reads.
 
-A Bun or shell test that runs `go build`, `go run` or `go test -c` itself (dispatch://INFRA-6699,
-the implementer's decisions) names in its data a go_srcs over the go_binary, go_library or
-go_test targets of the packages it builds. The target's deps are those targets, so a change to any
-package they import reaches the test; its files are the sources of each of them and of every
+A Bun or shell test that runs `go build`, `go run` or `go test -c` itself names in its data a
+go_srcs over the go_binary, go_library or go_test targets of the packages it builds. The target's
+deps are those targets, so a change to any package they import reaches the test; its files are
+the sources of each of them and of every
 package of this repository they import (each package's srcs and embedsrcs, as rules_go holds
 them), which the test's copy of its declared files must hold for the host go to build them. It
 compiles nothing: only the source files are its outputs. The test also holds //:go_work, the

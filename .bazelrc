@@ -1,9 +1,9 @@
 # Bazel's options for this repository. Every test target holds this file and .bazelversion in its
-# data (//:bazel_pins), so a change here reaches every test (dispatch://INFRA-6699's plan, D14).
+# data (//:bazel_pins), so a change here reaches every test.
 #
 # `bazel test <target>` runs a test as a developer runs it. A CI job adds --config=ci, and a job
 # whose tests need a Go build tag or the race detector adds that configuration too, from its
-# bazel-config: a tag is a configuration of the same go_test target, never a second target (D7).
+# bazel-config: a tag is a configuration of the same go_test target, never a second target.
 
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
@@ -36,7 +36,7 @@ build:ci --verbose_failures
 # `general`, which Bazel writes for an extension whose result depends on no OS or architecture),
 # so a run that would change it found a lock its change did not update.
 build:ci --lockfile_mode=error
-# CI runs each reached test once in each run: no result is read back from a cache (D12).
+# CI runs each reached test once in each run: no result is read back from a cache.
 test:ci --nocache_test_results
 # A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default

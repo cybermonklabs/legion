@@ -57,9 +57,9 @@
 #                      for every job before the label terms, which is how a job a pull request
 #                      held back is told from one the change never reached (ci-ok.jq), and
 #                      `selector_failed`, which `changes` writes `true` when it could not answer
-#                      which targets the change reaches (dispatch://INFRA-6699's plan, D11): it
-#                      then starts every job whole, so every other rule here passes, and this
-#                      verdict fails the run on that output alone.
+#                      which targets the change reaches: it then starts every job whole, so
+#                      every other rule here passes, and this verdict fails the run on that
+#                      output alone.
 #   EVENT              `github.event_name`.
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is
@@ -103,10 +103,11 @@
 # lane:<output> runs it here only for a need the pull request names)`, naming the job's
 # own `changes` output, the job summary lists those lines apart from the jobs that ran and passed,
 # and one notice annotation carries them all, which GitHub shows on the pull request's checks, so
-# the pull request's page says what a green ci-ok did not run. No job runs in part: each runs all
-# its steps wherever it runs, or its own output skips it, so a success is the whole job's. A run
-# that held nothing back writes no summary and no notice: only a pull request can hold a job back,
-# so ci-ok-report.sh's merge-group calls, inside other jobs, never write one.
+# the pull request's page says what a green ci-ok did not run. A job that runs runs the units and
+# legs whose targets the tool reached, and a unit it skips is one the change does not reach, so a
+# success covers every part of the job the change can affect. A run that held nothing back writes
+# no summary and no notice: only a pull request can hold a job back, so ci-ok-report.sh's
+# merge-group calls, inside other jobs, never write one.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \

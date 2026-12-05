@@ -7,12 +7,11 @@
 # (15), the job shapes ci-ok's accounting reads (16), the browser-binaries fill's texts (17), the
 # go test lines of a job that runs the results action (18) and the results workflows (19).
 #
-# The cases came from check-ci-filters.sh's harness with the rules, when Bazel took the choice of
-# jobs over from the path filters (dispatch://INFRA-6699's plan, D16); rule 17's are written for
-# the table the rule now holds itself. Each case builds a miniature repository under a temporary
-# directory, the router fixture() writes, and runs the real check-workflow-files.sh in it, so the
-# script under test is the file CI runs; the check's own rules 1 to 11 hold the fixture too, and
-# it passes them. check-workflow-files.test.sh holds rules 1 to 11.
+# Rule 17's cases are written for the table the rule holds itself. Each case builds a miniature
+# repository under a temporary directory, the router fixture() writes, and runs the real
+# check-workflow-files.sh in it, so the script under test is the file CI runs; the check's own
+# rules 1 to 11 hold the fixture too, and it passes them. check-workflow-files.test.sh holds rules
+# 1 to 11.
 #
 # It needs python3 with PyYAML, and jq, which rule 16 runs ci-ok-classes.jq with.
 #
@@ -505,8 +504,8 @@ check "says a skipped required check passes" \
   "$(contains "$out" "job pr-title is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run")"
 
 echo "case: pr-title skipped on a dispatch, so its check run carries the name expression's text"
-# The shape before #5231: a dispatched run skipped pr-title, and GitHub, which evaluates a skipped
-# job's name nowhere, named its check run by the expression's literal text.
+# The shape this rule refuses: a dispatched run skipped pr-title, and GitHub, which evaluates a
+# skipped job's name nowhere, named its check run by the expression's literal text.
 root=$(fixture pr-title-skips-dispatch)
 replace "$root/.github/workflows/ci.yaml" \
   "    if: \${{ !github.event.pull_request.draft }}" \
@@ -1102,7 +1101,7 @@ check "names the job and the step id it cannot find" \
   "$(contains "$out" "job fill saves under .*, but no actions/cache/restore of that job has the id go-other")"
 
 # A save evaluates its own hashFiles() after the build, which can change a file it hashes:
-# go-envoy-infra's save did, and every push missed its lookup (run 45088325195).
+# go-envoy-infra's save did, and every push missed its lookup.
 echo "case: a save of ci-caches.yaml whose own key holds hashFiles()"
 root=$(fixture cache-save-hashfiles)
 cache_workflow "$root"

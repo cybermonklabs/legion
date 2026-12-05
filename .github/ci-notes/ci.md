@@ -52,9 +52,10 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   `bazel run //:gazelle -- -mode=diff` checks that every Go package's `BUILD.bazel` matches
   Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel
   test target (or its explicit exclusion list). A failure fails `lint`, which `ci-ok` requires.
-  Every other job waits on this job, and the two checks took 100 to 104 s of its 113 to 119 s in
-  four runs of #6877; `lint` sets Bazel up with its caches for its other checks already, so there
-  they cost only their own run time, and `lint` waits on this job too, so a run ends no later.
+  Every other job waits on this job, and the two checks would be most of its run time (100 to
+  104 s of 113 to 119 s, cold); `lint` sets Bazel up with its caches for its other checks already,
+  so there they cost only their own run time, and `lint` waits on this job too, so a run ends no
+  later.
 - `answer`: intersects the reached labels with each unit's patterns (marking a job whole when its
   `//.github/ci/jobs:<job>_steps` target was reached, and marking a single unit whole when one of
   its own `//.github/ci/jobs:<name>_steps` targets was reached while deciding the job's other units
@@ -94,16 +95,6 @@ another unit runs (the memory, multiprocess, natslive, serverchange and twobuild
 the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
-
-## The changes job computes its filters when it runs
-
-History: before Bazel took over job selection, the `changes` job installed Go (via
-`.github/scripts/go-install-archive.sh`) and Bun, computed per-job `dorny/paths-filter` files from
-`.github/ci-gates/` and `//ci:` directives in Go tests, and restored main's `.git` objects from
-`.github/workflows/ci-caches-changes.yaml`. The `changes-git` cache entry stays
-(`.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores`); the path-filter engine,
-`.github/ci-gates/`, `//ci:` directives and `.github/go-legs.yaml` are gone, replaced by the Bazel
-selection above.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
@@ -426,11 +417,11 @@ check-workflow-files.sh rule 16 holds its name and its `if:`
 (`.github/scripts/workflow_paths.py#merge_group_check_name` and
 `.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
 
-What a scheduled run ran is the list crb-coverage holds the Bazel targets to (dispatch://INFRA-6699,
-the plan's I3): `bazel/coverage-list.py` lists every test a run ran, every test the head's targets
-hold, and each test of the first that none of them holds. On a scheduled run of the jobs from
-before the cut-over, which upload go-test-events, bun-test-reports and harness-times, run from the
-root of a checkout at the head, with Bazel on PATH (its header says what each shape maps to).
+What a scheduled run ran is the list crb-coverage holds the Bazel targets to: `bazel/coverage-list.py`
+lists every test a run ran, every test the head's targets hold, and each test of the first that
+none of them holds. On a scheduled run of the jobs from before the cut-over, which upload
+go-test-events, bun-test-reports and harness-times, run from the root of a checkout at the head,
+with Bazel on PATH (its header says what each shape maps to).
 Every job's log is read too: some tests are in no artifact, only in a step's log (a `go test`
 without `-json`, a harness a step runs by its path, a Bun file with no test case, a Lake library).
 The reader takes a log a line at a time, so no log is held whole in memory.
@@ -904,7 +895,7 @@ checks, and the fast tests. The merge queue runs each job Bazel reaches from the
 the tree the change lands as, except the two jobs that run on a pull request alone (below), so a
 slow test runs once, in the queue, and main stays green. The rule that sorts a job, read off its
 pull-request runs (attempt 1, every leg of the job that ran succeeded, a job's time from its first
-leg's start to its last leg's end; the numbers below are 2026-11-22's):
+leg's start to its last leg's end; the numbers below are one day's):
 
 - A job whose pull-request run takes 10 minutes or less at the 90th percentile runs on a pull
   request wherever Bazel reaches one of its targets.
@@ -1014,7 +1005,7 @@ it only reads.
 
 A line number names whatever line a later edit moves there, and nothing reads a citation of a
 file the citing change does not touch, so a line-number citation in the CI's own files drifted
-with the next merge that edited the cited file (dispatch://INFRA-4017). A citation under .github
+with the next merge that edited the cited file. A citation under .github
 is therefore one exact token on one line: a backtick, the path of a tracked file from the
 repository root as git ls-files prints it, a hash, a name, a backtick, as in
 `.github/workflows/ci.yaml#browser_image`. Several names are several tokens, each with its path.
@@ -1640,11 +1631,11 @@ those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
 the test job runs its ladder-report verb as well, over logs of its own.
 It needs ci-images for order, since that job fills the copy this proof reads, and carries
-`!cancelled()` so a run that selected this job and not that one still runs: the ci_images
-filter names what the ci-images job reads and nothing more, so it is no superset of this
+`!cancelled()` so a run that selected this job and not that one still runs: the targets that
+start ci-images hold what that job reads and nothing more, so they are no superset of this
 job's, and a skipped need would otherwise skip a job ci-ok has as selected. The file that
-can bring a new row in, .github/ci-tools.yaml, is in both filters, so the fill runs before
-this proof on every change that adds one.
+can bring a new row in, .github/ci-tools.yaml, is an input of both jobs' step targets, so the
+fill runs before this proof on every change that adds one.
 
 WHAT THIS JOB DRIVES, AND WHAT IT ONLY REASONS ABOUT.
 Everything a case is read on is driven here: the fault, the origin that stands in for all
@@ -1745,9 +1736,9 @@ carries `!cancelled()`, as tool-fallback does and for the reason
 gives.
 `setup-bazel`'s arm64 rows are proved the same way by a second job of the called file,
 `tool-fallback-arm-bazel`, which reports ci-ok under this job's name. They have a job of their own
-because this job's `timeout-minutes` ceiling is 44 of the 45 minutes R7 of dispatch://INFRA-4858's
-spec holds (a job's ceiling only goes down), and their fetches would add 12.4 minutes; the called
-file's comment on that job adds up its 17.
+because this job's `timeout-minutes` ceiling is 44 of the 45 minutes it may have (a job's ceiling
+only goes down), and their fetches would add 12.4 minutes; the called file's comment on that job
+adds up its 17.
 ## Why the tool-fallback-arm job needs no other scope
 
 contents: read is the checkout's; actions: read and checks: write are the ci-ok-report
@@ -1850,7 +1841,7 @@ daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 
 The three tests of `packages/daemon/internal/daemon` in the `daemon_plugin_pack_test` target: the
 one that packs the two plugin releases and loads them, and the two prompt probes of
-`agentmodels_omp_test.go`. They left `daemon-go` in dispatch://INFRA-1413: the pack reads
+`agentmodels_omp_test.go`. They are out of `daemon-go` because the pack reads
 `bun.lock` and the two plugin packages, and the agent-model probe stages `skills/`, so they run on
 their own Bazel target and `daemon-go`'s `daemon_test` skips them by name
 (`.github/scripts/go_name_lists.py` rules 1, 2 and 4 hold the part and the skip in step).
@@ -1875,8 +1866,9 @@ repository it runs in (https://cybermonklabs.github.io/legion/ today), one push 
 order. Both callers run the steps of docs-site.yaml, which holds them once. The site's
 reference pages are generated from packages/ and skills/ at build time,
 scripts/third-party-notices.ts writes the THIRD_PARTY_NOTICES.txt it publishes, and the built
-site is checked with the private-name guard; the docs filter names all of them, docs-site.yaml
-among them.
+site is checked with the private-name guard; the docs job's Bazel targets hold what those steps
+read, so a change to any of it starts the job, and a change to docs-site.yaml, the workflow it
+calls, runs the job whole.
 
 No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
 docs-site.yaml's own job carries the limit.
@@ -2029,11 +2021,10 @@ own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs i
 (packages/dispatch/e2e/harness-pool.ts) and the lane's four are in the store already. The run starts
 its own four stacks, which took 13 to 17 s on a leg.
 
-What it costs, measured on 2026-12-04, when the rows were still a job of their own: that job took
-1,199 to 1,226 job-seconds in each of runs 47257172379, 47257511107 and 47257644926 (binaries 55 to
-59 s, dashboard 60 to 77 s, six legs 1,034 to 1,057 s in all, merge 41 to 46 s). The same rows as the
-step of the pull-request legs took 64 to 92 s a leg over the 18 legs of those runs (p90 90 s; 502 s
-in all in the last of them), with the merge job of their own below.
+What it costs: as a job of their own, the rows took 1,199 to 1,226 job-seconds a run (binaries 55
+to 59 s, dashboard 60 to 77 s, six legs 1,034 to 1,057 s in all, merge 41 to 46 s); as the step of
+the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s in all in one run), with the
+merge job of their own below.
 
 Outside ci-ok on purpose. A red reference row fails its step, which carries `continue-on-error`, so
 the leg, the shard job and the lane's merge job read nothing of it. `merge-references`, a job of
@@ -2063,18 +2054,18 @@ the merge queue's full lane holds these rows already, and a pull request that se
 (`lane:dispatch_browser`) runs it in place of the pull-request lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them. Before they shared the pull-request lane's legs, the job ran beside the
-full lane too, and measured over every pull-request run of `ci.yaml` created on 2026-11-26 it ran
+full lane too, and measured over every pull-request run of `ci.yaml` of one day it ran
 in 495 attempts for 7,213 runner-minutes, 346 of those attempts (5,170 runner-minutes) beside the
 full lane, where it ran each row a second time and reported the full lane's own failures again
 under a check that gates nothing: it failed 275 jobs that day, 267 of them in such attempts. In each of the
 eleven attempts read row by row, one per pull request, every row it failed also failed on the full
 lane's `chromium` project, and the other 8 failures were the only browser reading of those rows,
-on #3513 and #5677, neither a flake.
+on two pull requests, neither a flake.
 
 Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step keeps its 17, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
-(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step has the sum). No job's
+(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum). No job's
 `timeout-minutes` rose, and the new job carries 5.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -2199,8 +2190,7 @@ rows while the package's own `go_test` skips them, held in step by `.github/scri
 (rules 1, 3 and 4):
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (forty-five tests in twelve packages, by the rule of dispatch://INFRA-1075 that
-  #2733 applied over its paired runs);
+  slowest reading (forty-five tests in twelve packages, read over paired runs);
 - the rows of the plain run the race build cannot make that measure time (every xid window test,
   the xid rig's own tests, the API's 200 ms bound on the issue list, and the auth service's
   restart storm), with the documents package running under Go's cleanup detector.
@@ -2370,8 +2360,8 @@ Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test b
 run, the package, the wall seconds and the user and system CPU seconds, so that a job's time can be
 split by package and compared across the runners of one label, whose CPUs differ.
 
-Under Bazel (dispatch://INFRA-6699) each job's tests run under `bazel test`, not `go test`, so
-`GOFLAGS=-exec=...` reaches no test binary of theirs.
+Under Bazel each job's tests run under `bazel test`, not `go test`, so `GOFLAGS=-exec=...` reaches
+no test binary of theirs.
 Each `.github/actions/bazel-test` step of the five jobs names `.github/scripts/go-cpu-exec.py` in
 its `go-cpu-exec` input, and Bazel runs every test of that step under it
 (`--run_under=<wrapper> --bazel`).
@@ -2487,7 +2477,7 @@ that walks a live document without its lock races the room's peers, which no ord
 shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits beside
 envoy-go because -race runs these packages several times slower, and each job carries a
 package deadline of its own, since go test's ten-minute default is a whole package's.
-`envoy-go` runs none of these packages plain any more (INFRA-1408) except the NATS auth service,
+`envoy-go` runs none of these packages plain any more except the NATS auth service,
 whose skips its unit legs count, and the test NATS servers: its `envoy-go/legs` unit subtracts
 every other package of the race lane, and `envoy-go-race-impossible` / `envoy-go-alone` run the
 handful of `//go:build !race` and `raceEnabled` targets that the race detector makes impossible or
@@ -2814,8 +2804,8 @@ packages/envoy's ./cmd/dispatch, makes a database of its own on DISPATCH_TEST_DA
 runs the real `dispatch` CLI against that server (packages/envoy-client/test/dispatch-stack.ts),
 so it needs a PostgreSQL and a Go, which this job is the only envoy-client lane to have: the
 envoy-client job sets up neither, so a suite gated on LEGION_E2E_DISPATCH_STACK would skip
-there for ever. The filter envoy_session_stall already selects packages/envoy/** and
-packages/envoy-client/**, so the suite brings no new path into this job's closure.
+there for ever. The suite's Bazel target declares what it builds and reads, so a change to any
+of it starts this job.
 
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
@@ -2839,9 +2829,9 @@ and ./cmd/cipher), and each suite that runs one builds its own, so the first bui
 run compiles it. One step after another, only the first suite that built each paid that compile:
 22.6 s to the first Dispatch suite's first row against 5.9 s for the next (job 140522567454), and
 49.5 s to the first CI-result suite's first row against 11.3 s for the second (job 140850240061).
-Run beside each other, as the harness pool ran them on 2026-11-27, the four Dispatch suites started
+Run beside each other, as the harness pool ran them, the four Dispatch suites started
 within 16 s of each other and each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of
-CPU, job 140590752284), and a compile beside the suites shares the processors with rows that read
+CPU), and a compile beside the suites shares the processors with rows that read
 real clocks. So the job
 compiles each command once, before any suite starts, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (I2 of dispatch://INFRA-6699's plan, run by the lint job's step "Check every test file
-# is in a Bazel test target", .github/workflows/ci-job-lint.yaml, for decision D15). A test file
-# that no target holds would stop running with no failure, which the issue's R2 forbids, so such
-# a file fails this check with its path.
+# reason (the lint job's step "Check every test file is in a Bazel test target",
+# .github/workflows/ci-job-lint.yaml, runs this). A test file that no target holds would stop
+# running with no failure, so such a file fails this check with its path.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
@@ -31,10 +30,10 @@ bazel=${BAZEL:-bazel}
 # directories. Each entry says why: an entry is a test file that stops running, which only a
 # reason a reviewer can read justifies.
 EXCLUDED='
-docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs (plan D7)
+docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs
 docs/research/internet-of-cognition/evidence/*_test.go a research evidence file in no Go module, which no job runs
-scripts/nats-census/* a Go module with no test, which no job runs (plan D7)
-packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests (plan D7)
+scripts/nats-census/* a Go module with no test, which no job runs
+packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
@@ -42,7 +41,7 @@ docs/research/internet-of-cognition/check.test.sh no job runs it today: the self
 packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
-.github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness of the plan (I1, I2), which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
+.github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness, which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '
 
 excluded() {

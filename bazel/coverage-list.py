@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The tests one run of ci.yaml ran, the tests the head's Bazel targets hold, and whether each test
-of the first list is in the second (dispatch://INFRA-6699's plan, I3; the check crb-coverage, R2:
-no test is lost when the jobs choose their work through Bazel).
+of the first list is in the second (the check crb-coverage: no test is lost when the jobs choose
+their work through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
     coverage-list.py --from-bep <dir> [--root <checkout>] [--units <file>]
@@ -29,8 +29,8 @@ runs in a merge group, with why (its units, or the class ci-ok-classes.jq reads 
 target that no unit names runs in no job: --from-graph lists it on a `target` line, and each test it
 holds, with `no-unit` as the third field, which holds nothing in --compare.
 
---from-run <dir>: the run's list, from what `gh run download` and `gh api` put in <dir> (fixture F2
-of the plan, the five output shapes of the CI before the cut-over):
+--from-run <dir>: the run's list, from what `gh run download` and `gh api` put in <dir> (the five
+output shapes of the CI before Bazel chose the jobs' work):
   (a) jobs-steps.json, `gh api 'repos/<repo>/actions/runs/<id>/jobs?filter=latest&per_page=100'
       --paginate` (one JSON page after another): every step that ran, as a `step` test of its job.
       A step the runner names itself (Set up job, Complete job, Initialize and Stop containers,
@@ -94,8 +94,8 @@ of the plan, the five output shapes of the CI before the cut-over):
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
---from-bep <dir>: the head's list from a run after the cut-over, from what `gh run download -p
-'bazel-bep-*'` put in <dir> (fixture F3): each bazel-bep-<job>-<unit>-<leg>/bep.json that
+--from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
+'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<unit>-<leg>/bep.json that
 .github/actions/bazel-test wrote, its job and unit read against the units (a job id and a unit
 name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
 line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),

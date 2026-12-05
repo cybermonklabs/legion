@@ -50,7 +50,7 @@ PY
 
 # tree <name>: create a workspace using ./a and echo its root. It keeps a Git index, as a
 # checkout does, so that the Verification document's negative control can run these cases over
-# the script at b836532eab4f, which read the tracked go.sum files with `git ls-files`.
+# an earlier form of the script, which read the tracked go.sum files with `git ls-files`.
 tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a"

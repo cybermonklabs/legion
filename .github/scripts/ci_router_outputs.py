@@ -65,7 +65,7 @@ eleven 1s. --base is the commit the run is measured against, forty 3s by default
 base, or the commit the `base` step finds - the first parent of a pull request's merge commit,
 the merge base with main on a dispatch. --pull-base is the pull request event's own base.sha,
 --base by default, which is older than the first parent when main has moved since the branch's
-base (98 of 149 pull-request runs on 2026-11-26). --step-outputs gives the outputs of the changes
+base (98 of 149 pull-request runs of one day). --step-outputs gives the outputs of the changes
 job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>` lines, in place
 of running or modelling it. --step-env prints, as one JSON object, the whole `env:` of the changes
 job's step of that name, evaluated when it starts, and refuses a step that is skipped;

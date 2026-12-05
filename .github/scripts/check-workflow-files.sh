@@ -126,11 +126,10 @@
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
 # Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
-# whose harness is .github/scripts/ci-workflow-rules.test.sh. They held ci.yaml's router beside the
-# path filters that once chose its jobs, and none reads which files a change touched, so they
-# stayed when Bazel took that choice over (dispatch://INFRA-6699's plan, D16). Rules 12, 13, 14, 16
-# and 17 hold the router: ci.yaml where it holds its `changes` job, and every workflow its jobs
-# call. A ci.yaml without that job (a fixture of another rule) is held to none of them.
+# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
+# touched. Rules 12, 13, 14, 16 and 17 hold the router: ci.yaml where it holds its `changes` job,
+# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
+# to none of them.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
 #      github.ref being a branch ref: ci.yaml runs on no push, and its runs carry no branch ref;
 #  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a

@@ -4,7 +4,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 
 # Job docs: "Typecheck the docs site" (`bun run typecheck`: contracts' gen-api.ts, then tsc over
 # tsconfig.tools.json's scripts, generators and media scripts). The site's build and its
-# screenshots are the docs job's own target (the plan's D9), :build below.
+# screenshots are the docs job's own target, :build below.
 bun_script_test(
     name = "typecheck",
     data = glob(
@@ -22,7 +22,7 @@ bun_script_test(
     ],
 )
 
-# Job docs: the site's build and its screenshots, the plan's D9 target (docs-site.yaml's job
+# Job docs: the site's build and its screenshots, out of the sandbox (docs-site.yaml's job
 # build): "Build the Dispatch dashboard the screenshots show" (`bun run build:web` in
 # packages/dispatch), "Take the screenshots" (`bun run docs:media`, which boots Dispatch on the e2e
 # harness against the job's Postgres, DATABASE_URL) and "Build the docs site" (`bun run

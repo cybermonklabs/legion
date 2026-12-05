@@ -155,22 +155,20 @@ jobs:
       # seconds it waited for a slot, which the pool's wait step printed for each suite. Each
       # paragraph below takes its own suite's slowest start over the green envoy-session-stall jobs
       # that ran the suites in the pool. The NATS stall's, the session state rig's and
-      # claude-envoy's read the green ci.yaml runs created from 2026-11-28T12:04Z to
-      # 2026-11-29T07:42Z: 67 jobs of the 101 merge-group runs (runs 46142853375 to 46234424303; the
-      # other 34 ran no such job) and 726 jobs of the 888 pull-request runs (runs 46142888400 to
-      # 46239239431; 19 more ran these steps one after another, on a branch whose base predates the
-      # pool, and are left out). Those runs are `gh run list -R cybermonklabs/legion --workflow
-      # ci.yaml --event <merge_group|pull_request> --status success --created
-      # '>2026-11-28T12:04:00Z'`. The pi-envoy freeze's paragraph reads a newer record, where its
-      # suite's slowest start is later: the 395 green envoy-session-stall jobs that ran the
-      # ci-report suite, of 312 pull-request, 80 merge-group and 3 workflow_dispatch ci.yaml runs
-      # created from 2026-12-01T15:48Z to 2026-12-02T01:40Z (16 runs whose jobs GitHub would not
+      # claude-envoy's read the green ci.yaml runs of one day: 67 jobs of the 101 merge-group runs
+      # (the other 34 ran no such job) and 726 jobs of the 888 pull-request runs (19 more ran these
+      # steps one after another, on a branch whose base predates the pool, and are left out). Those
+      # runs are `gh run list -R cybermonklabs/legion --workflow ci.yaml --event
+      # <merge_group|pull_request> --status success` over that day. The pi-envoy freeze's paragraph
+      # reads a newer record, where its suite's slowest start is later: the 395 green
+      # envoy-session-stall jobs that ran the ci-report suite, of 312 pull-request, 80 merge-group
+      # and 3 workflow_dispatch ci.yaml runs over ten hours (16 runs whose jobs GitHub would not
       # list are left out). The step times are from
       # `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`, and the slot waits are from each
       # job's log (`gh run view <run> --log --job <job>`). The older record's jobs, and job
       # 142852885786 of the newer one, ran no step "Build natsd and the listener the Envoy stacks
-      # start", so each start adds that step's slowest time on record, 2 s (job 141381005392 of
-      # pull-request run 46272876577). The steps after the pool's wait step, which ran too once it
+      # start", so each start adds that step's slowest time on record, 2 s. The steps after the
+      # pool's wait step, which ran too once it
       # had failed (the two uploads, the ci-ok report and the post steps), took at most 7 s in the
       # older record's jobs, from the wait step's end to the end of the job's last step. A suite's
       # hooks are read with Bun's own start, as the most a run spent outside its rows (the run's
@@ -185,7 +183,7 @@ jobs:
       # options"): test:stall:nats's --timeout is its one guard: six times the worst reading of a
       # row it runs, 51 811 ms, is 310.9 s, rounded up to 320 s. The room is 1 200 s less 191.5 s
       # from the job's start to this suite's at its slowest (its step's start, 191 s, and 0.5 s
-      # waiting for a slot, in job 141089490204 of pull-request run 46178353077), less the link
+      # waiting for a slot, in a pull-request run), less the link
       # step's 2 s, less 7 s: 999.5 s, more than the guard. Each row and hook, at its worst reading,
       # ends before its waits' deadline, 320 s less 16 s: 304 s.
       # Readings: the file's three rows, 20 of 20, the slowest row of a run 51 811 ms
@@ -213,8 +211,8 @@ jobs:
       # //packages/claude-envoy:bun_test_stall ("Stall test of claude-envoy"): test:stall's
       # --timeout is its one guard: six times the worst reading of a row it runs, 131 200 ms, is
       # 787.2 s, rounded up to 790 s. The room is 1 200 s less 191.5 s from the job's start to this
-      # suite's at its slowest (its step's start, 191 s, and 0.5 s waiting for a slot, in job
-      # 141089490204 of pull-request run 46178353077), less the link step's 2 s, less 7 s: 999.5 s,
+      # suite's at its slowest (its step's start, 191 s, and 0.5 s waiting for a slot, in a
+      # pull-request run), less the link step's 2 s, less 7 s: 999.5 s,
       # more than the guard. Each row and hook, at its worst reading, ends before its waits'
       # deadline, 790 s less 39.5 s: 750.5 s.
       # Readings: the file's two rows, 20 of 20 in each set: the SIGTERM row's 131 200 ms (the
@@ -233,8 +231,8 @@ jobs:
       # times the worst reading of what it runs, a run's 51.5 s outside its row (Bun's start and
       # the describe's hooks), is 309.0 s, rounded up to 310 s; the row's own worst, 42 726 ms, is
       # less. The room is 1 200 s less 307.3 s from the job's start to this suite's at its slowest
-      # (its step's start, 175 s, and 132.3 s waiting for a slot, in job 142852885786 of
-      # pull-request run 46704839280, which ran no link step), less the link step's 2 s, less 7 s:
+      # (its step's start, 175 s, and 132.3 s waiting for a slot, in a pull-request run that ran no
+      # link step), less the link step's 2 s, less 7 s:
       # 883.7 s, more than the guard. The hooks, at their worst reading, end before the guard less
       # 15.5 s: 294.5 s; the `-t` runs the freeze row alone.
       # Readings: the freeze row, 20 of 20, 37 195 ms at its slowest (infra-1580-r31fza-gtvqp,
@@ -250,20 +248,19 @@ jobs:
       # consumer filter, so a message stored on it after the stream gained the subject reaches the
       # session. test:newer-subject's --timeout is its one guard, the same 320 s as
       # test:stall:nats, under this step's --test_timeout=900. The four's rule does not size it,
-      # and its numbers are those of pull request #6201, which added the suite as a step of its
+      # and its numbers are those of the change that added the suite as a step of its
       # own in the pool, not the records above; its readings are under 131 busy loops on 4 CPUs,
       # not at the calibrated load. Six times the worst reading of what it runs, a run's 35.4 s
       # (Bun's start, the describe's hooks and its row), is 212.5 s, less than the guard. The room
       # is 1 200 s less 255.2 s from the job's start to this suite's at its slowest (its step's
-      # start, 136.9 s, and 118.3 s waiting for a slot, in job 143580822891 of pull-request run
-      # 46913198325), less the link step's 2 s, less 7 s: 935.8 s, more than the guard. The row
+      # start, 136.9 s, and 118.3 s waiting for a slot, in a pull-request run), less the link
+      # step's 2 s, less 7 s: 935.8 s, more than the guard. The row
       # and the hooks, at their worst reading, end before their waits' deadline, 320 s less 16 s:
       # 304 s.
       # Readings: 20 of 20 runs under 131 busy loops on 4 CPUs, with natsd and the listener linked
       # before the run, the slowest run 35.4 s, 29.5 s of it outside the row, and the slowest row
-      # 7 126 ms (Job infra6310-9cf0cff7w-nsguard-8xzh2, at 9cf0cff7 with #6201's change); in CI,
-      # before that change, at most 3.0 s a run in the 17 envoy-session-stall jobs of #6201 from
-      # 2026-11-29 to 2026-12-03.
+      # 7 126 ms, with that change; in CI, before that change, at most 3.0 s a run in the 17
+      # envoy-session-stall jobs of its pull request.
       - name: Run the reached session-stall suites with Bazel
         uses: ./.github/actions/bazel-test
         env:

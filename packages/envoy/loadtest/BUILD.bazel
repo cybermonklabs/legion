@@ -299,8 +299,8 @@ filegroup(
     ],
 )
 
-# The shell harnesses of loadtest, loadtest/cluster and loadtest/vm (dispatch://INFRA-6699's
-# plan, D8). The cluster and vm harnesses are here, not in BUILD files of their own directories:
+# The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
+# are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
 # boundary at either directory would cut off from this package. Each target's comment names the
 # job and the step that run it today; envoy-go-checks runs them from packages/envoy, and each

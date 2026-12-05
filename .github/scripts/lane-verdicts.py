@@ -17,7 +17,7 @@ annotation: ci-ok's notice names the suites a run held back
 
 Why a job runs whole is read from the answer file bazel-select.sh writes beside its outputs
 (answer.json: its `whole` names each job it runs whole and the reason, the plan's mode or a case
-of the answer, each of which bazel-select.sh's header lists, or D11's failure). A file that
+of the answer, each of which bazel-select.sh's header lists, or the first job's failure). A file that
 cannot be read is an `::error::` and exit 1, and each line that would say the tool reached its
 suite says instead that whether it runs whole is UNKNOWN.
 

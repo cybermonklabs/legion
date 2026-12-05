@@ -163,7 +163,7 @@ filegroup(
     ],
 )
 
-# The browser suite's legs (dispatch-browser.yaml), the plan's D9 targets: one a leg of each of
+# The browser suite's legs (dispatch-browser.yaml), as targets: one a leg of each of
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
 # directory of the checkout, outside the sandbox, in its job's container or on its runner with the
 # Postgres image, the file store and the browsers the job's earlier steps set up. Their data are
