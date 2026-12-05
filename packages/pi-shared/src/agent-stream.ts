@@ -870,12 +870,7 @@ export class AgentStreamPublisher {
       this.#context === undefined ? 0 : jsonBytes(this.#contextFrame(this.#context)) + 1;
     const emptyBytes = jsonBytes(this.#commandsFrame(EMPTY_COMMANDS, this.#seq + 1));
     const limit =
-      AGENT_STREAM_LIMITS.historyBytes -
-      JSON_ARRAY_BYTES -
-      turn -
-      settings -
-      context -
-      emptyBytes;
+      AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES - turn - settings - context - emptyBytes;
     const { commandJson, commands, prefixBytes } = listed;
     const previous = this.#commands;
     const previousList = this.#fitListed;
