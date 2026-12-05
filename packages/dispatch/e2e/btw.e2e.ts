@@ -1,3 +1,4 @@
+/** @stack real delivery modes and sends asserted against the fake Envoy */
 import { type FakeSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import { createIssue, createProject, listComments } from "./api";
 import { selectMention } from "./mention";

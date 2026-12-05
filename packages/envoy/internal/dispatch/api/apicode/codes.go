@@ -135,6 +135,7 @@ var (
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision                   = both("ADVANCES_REVISION", http.StatusConflict)
+	AgentNoAnswer                      = both("AGENT_NO_ANSWER", http.StatusConflict)
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError)
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable)
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
@@ -269,6 +270,7 @@ var (
 	InvalidIssue         = both("INVALID_ISSUE", http.StatusBadRequest)
 	InvalidIssueRef      = both("INVALID_ISSUE_REF", http.StatusBadRequest)
 	InvalidJSON          = both("INVALID_JSON", http.StatusBadRequest)
+	InterruptInput       = both("INTERRUPT_INPUT", http.StatusBadRequest)
 	InvalidKeep          = both("INVALID_KEEP", http.StatusBadRequest)
 	InvalidKeywordsOnly  = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 	InvalidKind          = both("INVALID_KIND", http.StatusBadRequest)
@@ -316,21 +318,26 @@ var (
 	MessageTargetChanged      = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	NearCopyCheckIDInput      = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound     = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NotAnIssueMessage         = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
-	NotAnswerer               = both("NOT_ANSWERER", http.StatusForbidden)
-	NotAuthor                 = both("NOT_AUTHOR", http.StatusForbidden)
-	NotDocument               = both("NOT_DOCUMENT", http.StatusBadRequest)
-	NotFound                  = both("NOT_FOUND", http.StatusNotFound)
-	NotPlanDocument           = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
-	NotRemovable              = both("NOT_REMOVABLE", http.StatusConflict)
-	NotSpecDocument           = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
-	NoVerificationDocument    = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
-	NoVersion                 = both("NO_VERSION", http.StatusConflict)
-	NULCharacter              = both("NUL_CHARACTER", http.StatusBadRequest)
-	OAuthScopeRequired        = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
-	OIDCIssuerUnavailable     = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
-	OIDCTokenInvalid          = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
-	OwnerInvalid              = both("OWNER_INVALID", http.StatusBadRequest)
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
+	// before_merge check whose input carries an empty negative_control, or one of whitespace
+	// alone: a passing before_merge result states the negative control that would have caught its
+	// failure.
+	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
+	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
+	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
+	NotAuthor               = both("NOT_AUTHOR", http.StatusForbidden)
+	NotDocument             = both("NOT_DOCUMENT", http.StatusBadRequest)
+	NotFound                = both("NOT_FOUND", http.StatusNotFound)
+	NotPlanDocument         = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
+	NotRemovable            = both("NOT_REMOVABLE", http.StatusConflict)
+	NotSpecDocument         = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
+	NoVerificationDocument  = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
+	NoVersion               = both("NO_VERSION", http.StatusConflict)
+	NULCharacter            = both("NUL_CHARACTER", http.StatusBadRequest)
+	OAuthScopeRequired      = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
+	OIDCIssuerUnavailable   = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
+	OIDCTokenInvalid        = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
+	OwnerInvalid            = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
 	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
@@ -661,6 +668,13 @@ var (
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
 	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204.
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
+	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
+	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)
+	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
+	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
+	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
+	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
@@ -718,10 +732,11 @@ var (
 
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, and RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified. The broker refused Dispatch, not
-	// the caller, so none is answered at the 401, 403 or 429 the broker wrote, which would tell
-	// the caller its own credential failed or that it sent too many.
+	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
+	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
+	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
+	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
+	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker
@@ -749,6 +764,15 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
+	// IssuerUnavailable is the broker's 503 to Dispatch's call when it could not check Dispatch's
+	// own ServiceAccount token because the key set of the token's issuer could not be read: no
+	// refusal of the token, which may be sound, but an outage the broker asks to be waited out.
+	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
+	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
+	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
+	// wait, so the caller would ask again sooner than the broker asked
+	// (dispatch://INFRA-6421/spec R2).
+	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
 	// broker spends before it verifies any token. It is answered 503 with the broker's Retry-After
@@ -772,4 +796,42 @@ var (
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
+
+	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
+	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
+	// of the run showed), beside the codes above whose condition the read holds a run to as the
+	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
+	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
+	// refused run is a record, and the read answers no request. Each is declared a /api/v1 code
+	// because the read records a refusal under its code's /api/v1 name (Code.V1Name), as it records
+	// those five, which both versions answer and which stand in the block of codes both versions
+	// answer, above. Each has the status the results route answers a refusal of its kind with: 403
+	// for a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a
+	// job's artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	//
+	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
+	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
+	// run of .github/workflows/ci-results.yaml on main.
+	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
+	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
+	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
+	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
+	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
+	// run's commit does not have the shape delivery's callerShape documents.
+	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
+	// ArtifactMissing refuses a run whose reporting job has no artifact
+	// spec-report--<job id>--<attempt>.
+	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
+	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
+	// artifact of another run.
+	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
+	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
+	// answers as gone.
+	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
+	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
+	// sha256 digest, or a digest that is no sha256.
+	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
+	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
+	// file report.jsonl within the bound, a go test -json report.
+	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 )

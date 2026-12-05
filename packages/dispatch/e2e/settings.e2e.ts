@@ -1,8 +1,10 @@
+/** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
 
 import type { PageOfProjectV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
+import { badgeLow } from "../web/src/theme/classes";
 import {
   createIssue,
   createProject,
@@ -131,13 +133,24 @@ test("a person sets a project's default repository in Settings, a new issue of t
       resolved_repo: "acme/gadgets",
     });
     await page.goto(`/issues/${inheriting.key}`);
+    // The trigger shows the inherited value as a muted badge and describes it as inherited.
     await openIssueDetails(page);
-    const repository = page.getByLabel(`Repository of ${inheriting.key}`, { exact: true });
-    await expect(repository).toHaveValue("");
-    await expect(repository).toHaveAttribute("placeholder", "acme/widgets");
+    const repositoryLabel = `Repository of ${inheriting.key}`;
+    const repository = listTrigger(page, repositoryLabel);
+    const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
+    await expect(inheritedBadge).toBeVisible();
+    await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
+    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
     await expect(repository).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
     );
+    // Inherit represents an empty issue repository. No repository option is picked, and the
+    // list's text box starts empty.
+    await repository.click();
+    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveValue("");
+    await expect(
+      listOf(page, repositoryLabel).getByRole("option", { selected: true })
+    ).toHaveAccessibleName("Inherit");
 
     // The page read again from the server holds the default. Clear sends null: the box is empty
     // and reads None again, and the issue that took the default resolves to no repository.
@@ -166,6 +179,49 @@ test("a person sets a project's default repository in Settings, a new issue of t
       { input: { default_repository: "acme/widgets" }, key: expect.any(String) },
       { input: { default_repository: null }, key: expect.any(String) },
     ]);
+  } finally {
+    await context.close();
+  }
+});
+
+// The box holds what it sends to the rule the server reads a repository by
+// (`parseGitHubRepository`): `-owner/name` is one slash between two halves, and GitHub holds no
+// owner that begins with a hyphen, so the box refuses it and the browser sends nothing. A name
+// GitHub could hold, typed into the same box next, is sent, so the watch below sees what this box
+// writes: a write of the refused name would stand before it.
+// SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
+test("a default repository written -owner/name is refused at its box with no write sent, and acme/widgets typed next is the one write", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const box = page.getByRole("textbox", { exact: true, name: "Default repository of CORE" });
+  const save = page.getByRole("button", {
+    exact: true,
+    name: "Save the default repository of CORE",
+  });
+
+  try {
+    const writes = watchWrites(page, "PATCH", coreProject);
+    await page.goto("/settings");
+    await expect(box).toHaveValue("");
+
+    await box.fill("-owner/name");
+    await save.click();
+    // The refusal is drawn under the box, in the box's own cell, and the box keeps what was typed.
+    await expect(page.getByRole("cell").filter({ has: box }).getByRole("alert")).toHaveText(
+      "Write the repository as owner/name."
+    );
+    await expect(box).toHaveValue("-owner/name");
+    await expect(box).toHaveAttribute("aria-invalid", "true");
+
+    const set = answerTo(page, "PATCH", coreProject);
+    await box.fill("acme/widgets");
+    await save.click();
+    expect((await set).status()).toBe(200);
+    expect(writes.map(({ input }) => input)).toEqual([{ default_repository: "acme/widgets" }]);
+    await expect(box).toHaveValue("acme/widgets");
   } finally {
     await context.close();
   }
@@ -297,7 +353,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     const sourceSaved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v2/projects/CORE/architecture-sources/Legion/Arch") &&
+        response.url().endsWith("/api/v2/projects/CORE/architecture-sources/legion/arch") &&
         response.ok()
     );
     await page.getByRole("button", { name: "Add source" }).click();

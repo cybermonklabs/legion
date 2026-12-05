@@ -822,6 +822,14 @@ export function markThreadRead(threadId: string, readThrough: string, options: A
   );
 }
 
+/** `PATCH /api/v2/me/marks`: the Inbox's **Mark all read**, its **Dismiss** and, with
+ *  `set.dismissed: false`, its **Move to Inbox** - by the marks a page drew (`items`), or under
+ *  the list's own narrowing (`filter`) with what to set on every thread it narrows to, the request
+ *  **Select all** sends. Answers how many marks it changed. */
+export function patchMarks(body: Body<"/api/v2/me/marks", "patch">, options: ApiOptions = {}) {
+  return patch("/api/v2/me/marks", { body }, options);
+}
+
 /** `PATCH /api/v2/me/marks/ask/{id}`: the caller's own snooze on an Inbox row, until
  *  `snoozedUntil` (RFC 3339, in the future). */
 export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {

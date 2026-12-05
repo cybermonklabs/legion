@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, MarkV2 } from "../api/types";
 import { AuthGate } from "../app";
-import { liveViewsOf } from "../features/agent-view/live-views";
 import { marksOf } from "../features/agents/marks-fixture";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { jump, onFakeClock } from "./fake-clock";
@@ -98,6 +97,7 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getAsk: api.getAsk,
+  getCredentialPending: api.getCredentialPending,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
   getIssueSubscribers: api.getIssueSubscribers,
@@ -133,7 +133,8 @@ function renderShellAt(
   width: number,
   inbox: InboxRow[] = [],
   unreadThreads = 0,
-  listedAgents: Agent[] = []
+  listedAgents: Agent[] = [],
+  at = "/issues/CORE-1/children"
 ): QueryClient {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
@@ -144,6 +145,9 @@ function renderShellAt(
     offset: 0,
     total: unreadThreads,
   });
+  // No secrets broker, which is a credential list that answered: the shell's one Inbox number
+  // is drawn only once every read it adds up has answered (`useInboxCount`).
+  api.getCredentialPending = async () => null;
   api.listIssues = async () => [
     {
       advances: [],
@@ -213,7 +217,7 @@ function renderShellAt(
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/issues/CORE-1/children"]}>
+      <MemoryRouter initialEntries={[at]}>
         <AuthGate />
       </MemoryRouter>
     </QueryClientProvider>
@@ -225,6 +229,7 @@ afterEach(() => {
   cleanup();
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;
+  window.sessionStorage.removeItem("dispatch.agents.open:alice");
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -429,11 +434,8 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
   ).toBeTruthy();
 });
 
-// The registry keeps a sleeping pinned view and discards a sleeping unpinned one (`D8`), so the
-// shell - not the rail, which is off the page at a phone width or a collapsed sidebar - tells it
-// what the person has pinned. Without that, coming back to a pinned agent would lose where they
-// were reading.
-test("the shell tells the live-view registry which agents the person pinned", async () => {
+test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
+  const user = userEvent.setup();
   api.getMyAgentState = async () => ({
     "planner-session": {
       id: "planner-session",
@@ -442,28 +444,53 @@ test("the shell tells the live-view registry which agents the person pinned", as
       unread_replies: 0,
     },
   });
-  // The page of the view the registry mounts reads its session's messages; none are asserted.
   api.listAgentMessages = async () => [];
-  const queryClient = renderShellAt(1280, [], 0, [agent("planner-session", "Planner")]);
-  await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
-
-  const views = liveViewsOf(queryClient);
-  act(() => {
-    views.show("planner-session");
-    views.setPlace("planner-session", { id: "dispatch:m-4", top: -120 });
-    views.show("other-session");
-    views.setPlace("other-session", { id: "dispatch:m-7", top: -40 });
-    // A third view puts the first to sleep at once, where only a pin keeps its entry.
-    views.show("third-session");
-    views.show(null);
-  });
-  // The third view lingers, so the registry mounts its page, a lazily loaded part
-  // (`MountedLiveViews.tsx`): in a process's first run the page arrives after this commit, and in
-  // each later run it is already there. The row waits for the page either way, so it mounts the
-  // same page in every order, and the updates the page's reads make land inside this wait, not
-  // after the row.
+  renderShellAt(
+    390,
+    [],
+    0,
+    [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
+    "/agents/planner-session/live?beside=reviewer-session"
+  );
   await screen.findByTestId("agent-conversation");
+  expect(screen.queryByRole("button", { name: "Close left pane" })).not.toBeInTheDocument();
+  expect(screen.queryByTestId("open-agents-column")).not.toBeInTheDocument();
+  const opener = screen.getByRole("button", { name: "Open agents" });
+  await user.click(opener);
+  const sheet = screen.getByRole("dialog", { name: "Open agents" });
+  const reviewer = await within(sheet).findByRole("link", { name: "Reviewer" });
+  expect(reviewer.closest("li")).toHaveAttribute("data-view-state", "asleep");
+  await user.click(within(sheet).getByRole("button", { name: "Close Planner" }));
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Left pane" })).toHaveAttribute(
+      "data-session-id",
+      "reviewer-session"
+    )
+  );
+  expect(within(sheet).queryByRole("link", { name: "Planner" })).not.toBeInTheDocument();
+  await user.click(within(sheet).getByRole("button", { name: "Close Reviewer" }));
+  expect(screen.queryByTestId("agent-conversation")).not.toBeInTheDocument();
+  expect(screen.getByText("Open an agent from", { exact: false })).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(opener).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Open navigation" }));
+  expect(
+    await within(screen.getByRole("dialog", { name: "Navigation" })).findByRole("button", {
+      name: "Unpin Planner from the sidebar",
+    })
+  ).toBeInTheDocument();
+});
 
-  expect(views.place("planner-session")).toEqual({ id: "dispatch:m-4", top: -120 });
-  expect(views.place("other-session")).toBeNull();
+test("the desktop collapse control paints a rail and reserves its own gutter", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1440, [], 0, [], "/agents/workspace");
+  const expanded = await screen.findByTestId("open-agents-column");
+  expect(expanded).toHaveStyle({ width: "240px" });
+  await user.click(within(expanded).getByRole("button", { name: "Collapse open agents" }));
+  expect(screen.queryByTestId("open-agents-column")).not.toBeInTheDocument();
+  const rail = screen.getByTestId("open-agents-rail");
+  expect(rail).toHaveClass("w-14");
+  expect(screen.getByTestId("main-content")).toHaveClass("xl:pr-20");
+  await user.click(within(rail).getByRole("button", { name: "Expand open agents" }));
+  expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
 });

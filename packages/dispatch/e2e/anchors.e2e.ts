@@ -1,3 +1,4 @@
+/** @stack real live document edits with the server's anchor state read back */
 import { createIssue, createProject, type ListedComment, listComments } from "./api";
 import { barAction, deleteEditorText, documentEditor, selectEditorText } from "./editor";
 import { expect, test } from "./test";

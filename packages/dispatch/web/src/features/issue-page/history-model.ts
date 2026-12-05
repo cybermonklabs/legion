@@ -264,7 +264,9 @@ export function historyBlocks(
   return blocks;
 }
 
-const POST_WRITES: ReadonlySet<string> = new Set(POST_WRITE_TYPES);
+// Older Dispatch builds refuse an unknown exclude_types value. Suppress the new receipt
+// locally rather than asking those builds to filter it.
+const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
 
 /** The event types of a row the outline draws, which the history leaves out. Every other event
  *  of a comment or a message - a delivery, a resolution, a reopening, an anchor refresh, a

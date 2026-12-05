@@ -7,6 +7,7 @@ import type {
   AskApprovalDocument,
   ListedArtifact,
 } from "../../api/types";
+import { keyedListeners } from "../../lib/keyed-listeners";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -127,7 +128,7 @@ export interface FormRefusalPress {
 }
 
 const refusals = new Map<string, FormRefusal>();
-const listeners = new Map<string, Set<() => void>>();
+const listeners = keyedListeners();
 /** The order of draws and presses: each surface and each press takes the next number. */
 let moments = 0;
 /** The surfaces that are in the page now. */
@@ -158,21 +159,13 @@ export function setFormRefusal(
   if (refusal === undefined && !refusals.has(key)) return;
   if (refusal === undefined) refusals.delete(key);
   else refusals.set(key, { ...refusal, focusOwed: true, reasonOwed: true });
-  for (const listener of listeners.get(key) ?? []) listener();
+  listeners.tell(key);
 }
 
 /** The refusal of `key` at `versions`, or undefined. The component re-renders when it changes. */
 export function useFormRefusal(key: string, versions: string | undefined): ApiError | undefined {
   const subscribe = useCallback(
-    (listener: () => void) => {
-      const keyListeners = listeners.get(key) ?? new Set<() => void>();
-      listeners.set(key, keyListeners);
-      keyListeners.add(listener);
-      return () => {
-        keyListeners.delete(listener);
-        if (keyListeners.size === 0) listeners.delete(key);
-      };
-    },
+    (listener: () => void) => listeners.subscribe(key, listener),
     [key]
   );
   const refusal = useSyncExternalStore(subscribe, () => refusals.get(key));

@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1864,7 +1865,7 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 		t.Fatalf("sync the browser from the room: %v", err)
 	}
 	marks := browser.GetMap(marksMapName)
-	note := docstest.Transact(browser, func(txn *crdt.Transaction) {
+	note := docspeer.Transact(browser, func(txn *crdt.Transaction) {
 		marks.Set(txn, "browser-note", map[string]any{"kind": "comment", "text": "a browser's note"})
 	})
 	if note == nil {

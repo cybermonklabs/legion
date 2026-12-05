@@ -2,7 +2,7 @@
 // run's issues and answers its asks, Dispatch's approval answer, the session of the implementer
 // some of seed.ts's requests are made as, and every handoff record of an issue. e2e/api.ts, which
 // this module imports, reads its port (DISPATCH_E2E_PORT) when it loads.
-import { type HandoffWithBody, listHandoffs } from "../../../dispatch/e2e/api";
+import { type HandoffWithBody, listHandoffs } from "@legion/dispatch-e2e/api";
 
 /** The person who files the run's issue, posts the source's input and answers every ask. */
 export const PERSON = "alice";

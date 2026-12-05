@@ -1,3 +1,6 @@
+/** @stack real the page groups on what the server answers: the asks it holds open for the reader,
+ *  the event it stamps a session's activity with, and last_seen against the wall clock, which a
+ *  recording freezes; a row's pin is written and read back in the rail */
 import {
   agentFilter,
   agentGroupToggle,

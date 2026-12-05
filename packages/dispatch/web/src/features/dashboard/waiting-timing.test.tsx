@@ -7,10 +7,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { myRepliesKey } from "../../api/queries";
+import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import type {
   AskV2,
   Comment,
+  HandoffSummary,
   IssueCoverage,
   IssueDetails,
   LegionIssueResponse,
@@ -20,19 +21,23 @@ import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
+import { EVENT_FRESH } from "../refs/reference-target";
 import asksOpenBody from "./fixtures/asks-open-v2.json";
 import changesBody from "./fixtures/changes-v2.json";
 import coverageBody from "./fixtures/coverage-v2.json";
 import decisionsBody from "./fixtures/decisions-v2.json";
+import handoffsBody from "./fixtures/handoffs-v2.json";
 import issueBody from "./fixtures/issue-v2.json";
+import planningBody from "./fixtures/legion-issue/planning.json";
 import myRepliesBody from "./fixtures/my-replies-v2.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
 
-// The timing table of the plan (dispatch://INFRA-5702/spec#b-r-waiting, #b-r-in-place): what
+// The timing table of the plan: what
 // waits leaves the list and the count as each write lands and the event refreshes the read it
 // changed, with no reload, and the header's count, read from the same hook beside the list, is
 // the list's length on every render. One `QueryClient`, and a fake client over a store each row
@@ -461,7 +466,7 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   client.setQueryData(legionIssueQuery(KEY).queryKey, state("planning"));
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
-    return <PhaseTrack handoffs={[]} legion={legion} />;
+    return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
   const view = render(
     <AppProviders client={client}>
@@ -477,6 +482,80 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
     });
     expect(reload).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Testing");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The state table's S5 and S6 (S4 is P1 of `PhaseTrack.test.tsx`): in planning, with the captured
+// handoffs drawn, a newer `implement` round lands in `["handoffs", KEY]` as the `handoff.recorded`
+// event's refresh writes it (`api/event-refresh.ts`), with the fake client answering the list the
+// server would; then a live delta moves the phase to testing.
+test("L2: a newer handoff moves its step's link and count with no reload, and a move to testing keeps the links", async () => {
+  const store: { handoffs: HandoffSummary[] } = { handoffs: structuredClone(handoffsBody) };
+  spies.push(spyOn(api, "listHandoffs").mockImplementation(async () => store.handoffs));
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  spies.push(reload);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const inPlanning: LegionIssueResponse = planningBody;
+  client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
+  // The two reads as Dashboard reads them (`DashboardTab.tsx`).
+  function Track(): ReactNode {
+    const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
+    const handoffs = useQuery({ ...handoffsQuery(KEY), ...EVENT_FRESH }).data;
+    return <PhaseTrack handoffs={handoffs} issueKey={KEY} legion={legion} />;
+  }
+  const handoffPath = (id: string) => buildIssuePath({ handoffId: id, key: KEY, kind: "handoff" });
+  const links = () =>
+    screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
+  // The captured list's newest row of each phase, and the next `implement` round Legion writes:
+  // the captured newest `implement` row (version 39) with the version after it and an id of its own.
+  const implement39 = store.handoffs.find(
+    (handoff) => handoff.id === "dd3bb33a-cd76-4bf2-a01f-a05431dc1c99"
+  );
+  if (implement39 === undefined) throw new Error("the captured list holds no implement version 39");
+  expect([implement39.phase, implement39.version]).toEqual(["implement", 39]);
+  const newer: HandoffSummary = {
+    ...implement39,
+    id: "7c0b9e5e-3f6a-4d21-9b8e-5a1f2c4d6e70",
+    version: implement39.version + 1,
+  };
+  const drawnBefore = [
+    ["Planning 2", handoffPath("ed43a395-0a8f-4775-8464-b7c699f8a813")],
+    ["Implementing 3", handoffPath(implement39.id)],
+    ["Testing 3", handoffPath("136645d0-eca5-4744-bbd6-5315bd8d3eeb")],
+    ["Reviewing 2", handoffPath("d3d924ab-1b86-4f69-8cfb-1ce364fe57bc")],
+  ];
+  const drawnAfter = drawnBefore.map(([name, href]) =>
+    name === "Implementing 3" ? ["Implementing 4", handoffPath(newer.id)] : [name, href]
+  );
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <Track />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() => expect(links()).toEqual(drawnBefore));
+    // S5: the server lists the newer round first, as it lists every phase's newest first.
+    store.handoffs = [newer, ...store.handoffs];
+    await refresh(client, ["handoffs", KEY]);
+    await waitFor(() => expect(links()).toEqual(drawnAfter));
+    expect(reload).not.toHaveBeenCalled();
+    // S6: the live delta moves the phase; the track marks Testing and keeps every link.
+    const inTesting: LegionIssueResponse = {
+      ...planningBody,
+      state: { ...planningBody.state, phase: "testing" },
+    };
+    act(() => {
+      client.setQueryData(legionIssueQuery(KEY).queryKey, inTesting);
+    });
+    expect(document.querySelector('[aria-current="step"]')?.textContent).toBe("Testing 3");
+    expect(links()).toEqual(drawnAfter);
+    expect(reload).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

@@ -1,3 +1,5 @@
+/** @stack real approval currency and staleness are the server's computation over versions, with
+ *  writes and reloads */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { WriteAdvice } from "@legion/contracts";
@@ -47,7 +49,10 @@ function drawer(page: Page) {
  * width: it opens over whatever page is showing, so this navigates to one.
  */
 async function approvalCard(page: Page, askId: string): Promise<Locator> {
+  // The key waits for the page's heading: pressed as the page loads, before the shell has
+  // registered its keys, it can open nothing.
   await page.goto("/agents");
+  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press("i");
   await expect(drawer(page)).toBeVisible();
@@ -559,7 +564,7 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       await requestApproval(issue.primary_artifact_id, { summary }, session)
     );
     expect(handedBack.ask.id).toBe(requested.ask.id);
-    await expect(page.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await page.reload();
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(row).toContainText(`Approve spec.md (version 1)? ${summary}`);

@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * The question-map load of one open issue, measured in a real browser on the real server: how
  * many `GET /api/v2/asks?source=<kind>:<id>` requests the page makes for each event, by event class.
  *

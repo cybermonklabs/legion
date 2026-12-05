@@ -22,6 +22,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
+import { chooseDisplay } from "./filters";
 import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
@@ -345,16 +346,18 @@ export function sortedIds(
     .map((row) => row.id);
 }
 
-/** The ids the list is drawing, top to bottom. */
-export async function drawnIds(page: Page): Promise<string[]> {
-  return page
+/** The ids the list inside `within` is drawing, top to bottom: the page's, or a drawer's own,
+ *  never the page's under it. */
+export async function drawnIds(within: Page | Locator): Promise<string[]> {
+  return within
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
 }
 
-/** Every band heading the list is drawing, top to bottom, with its count. */
-export async function bandHeadings(page: Page): Promise<string[]> {
-  return inboxList(page)
+/** Every band heading the list inside `within` - the page, or a drawer - is drawing, top to
+ *  bottom, with its count. */
+export async function bandHeadings(within: Page | Locator): Promise<string[]> {
+  return inboxList(within)
     .locator("h2 button")
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
@@ -370,24 +373,9 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-/** The **View** menu, opened. Its trigger says whether it is open already. On a phone it is
- *  under the bar's Options, which this opens first. */
-export async function openView(page: Page): Promise<Locator> {
-  const menu = page.getByRole("menu", { name: "View" });
-  await showPhoneOptions(page);
-  const trigger = page.locator("[data-inbox-view]");
-  if ((await expandedState("the View menu", trigger)) === "shut") await trigger.click();
-  await expect(menu).toHaveCount(1);
-  return menu;
-}
-
-/** One choice of one section of the open **View** menu, read through the section's fieldset. */
-export function viewChoice(menu: Locator, section: string, value: string): Locator {
-  return menu.getByRole("group", { name: section }).locator(`[data-inbox-view-choice="${value}"]`);
-}
-
-/** Picks one choice of one **View** section; the sections share value words, so each is read
- *  through its own fieldset. */
+/** Picks one choice of one **View** section (`chooseDisplay`). On a phone the menu is under the
+ *  bar's Inbox options, which this opens first. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  await viewChoice(await openView(page), section, value).click();
+  await showPhoneOptions(page);
+  await chooseDisplay(page, section, value);
 }

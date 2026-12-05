@@ -1,3 +1,6 @@
+/** @stack real the setting is kept under the login the server's sign-in names, and one row signs a
+ *  second login in on the same context to read that it holds none; one row reads the server's 404
+ *  for a key it does not hold */
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";

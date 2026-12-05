@@ -1,3 +1,5 @@
+/** @stack real the upload's target is the server's record; upload and send against the server; the
+ *  delivered mention is the assertion */
 import {
   agentRow,
   issueListOf,

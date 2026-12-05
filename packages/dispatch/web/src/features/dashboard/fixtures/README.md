@@ -6,7 +6,7 @@ The `-v2` in a name is the version of the route that answered: every read is `/a
 
 ## `handoffs-v2.json`
 
-The handoffs list of `GET /api/v2/issues/{key}/handoffs`, which `api.listHandoffs` reads whole (every page, `items`), which `round-counts.test.ts` counts by phase and which `issue-page/waiting-walk.test.tsx` answers that read with.
+The handoffs list of `GET /api/v2/issues/{key}/handoffs`, which `api.listHandoffs` reads whole (every page, `items`), which `round-counts.test.ts` counts by phase, whose newest row of each phase `PhaseTrack.test.tsx` and `waiting-timing.test.tsx` link, and which `issue-page/waiting-walk.test.tsx` answers that read with.
 Read from production on INFRA-4097 at 2026-11-30T20:22Z, both pages of the list (`limit` 50):
 
 ```sh

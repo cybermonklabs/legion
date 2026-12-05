@@ -1,3 +1,4 @@
+/** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
 import { INBOX_DISMISSED_PAGE, inboxThreadRow } from "@legion/contracts";
 import type { MarkItemV2 } from "../web/src/api/types";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
@@ -11,12 +12,12 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
+import { chooseShow, controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import {
-  backToList,
-  headControls,
   inboxList,
   inboxPane,
+  paneScroller,
   readingView,
   selectedRow,
   selectRow,
@@ -33,11 +34,10 @@ import {
   THREAD_SESSION,
   unreadThreadRows,
 } from "./inbox-threads";
-import { openView } from "./inbox-view";
+import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
-import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -120,16 +120,11 @@ async function bandHeadings(page: Page): Promise<string[]> {
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
 
-/** Every `PATCH` to the dismiss route this page has made, in order, so a press that must be one
- *  request can be held to it. */
-function watchDismisses(page: Page): Request[] {
-  const posted: Request[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "PATCH" && new URL(request.url()).pathname === DISMISS_PATH) {
-      posted.push(request);
-    }
-  });
-  return posted;
+/** Every `PATCH` to the dismiss route this page makes from here on, in order, as body and key. A
+ *  press is one write, under one key, however many requests it takes: the store sends it again
+ *  under the same key when an answer is dropped, so a row counts the keys (`distinctKeys`). */
+function watchDismisses(page: Page) {
+  return watchWrites(page, "PATCH", DISMISS_PATH);
 }
 
 /** The next `PATCH` to the dismiss route, as a promise to await before pressing. */
@@ -197,15 +192,6 @@ async function seenReplies(): Promise<Record<string, MarkItemV2>> {
   );
 }
 
-/** Picks one choice of the **View** menu's **Show** section and shuts the menu again. */
-async function chooseShow(page: Page, label: string): Promise<void> {
-  const menu = await openView(page);
-  const trigger = page.locator("[data-inbox-view]");
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
-}
-
 // ---------------------------------------------------------------------------
 // A thread stays until it is dismissed.
 // ---------------------------------------------------------------------------
@@ -267,14 +253,13 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
   try {
     const page = await inboxPage(alice);
     const posted = watchDismisses(page);
-    const bar = page.locator("[data-inbox-bar]");
     const rows = page.locator("[data-inbox-row]");
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, bar, "Reply")).toBe(1);
-    expect(await typeFilterCount(page, bar, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Reply")).toBe(1);
+    expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
     // The selected row draws its Dismiss twice - on the short row and in the column's head -
     // and both name the thread.
@@ -298,13 +283,13 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
 
     // And out of the Filter control's count and the band's.
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, bar, "Reply")).toBe(0);
-    expect(await typeFilterCount(page, bar, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Reply")).toBe(0);
+    expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
     // The server holds the same: one thread dismissed, one left in the Inbox.
     await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
     await alice.close();
   }
@@ -331,7 +316,7 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
 
     // The mark is the row's own: it opens nothing.
     await agentRow.getByRole("checkbox").click();
-    await expect(page.getByRole("group", { name: "Selected rows" })).toContainText("1 selected");
+    await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
     await expect(readingView(page)).toHaveCount(0);
 
     await selectRow(page, replyRowId(seeded.reply));
@@ -346,16 +331,24 @@ test("on a phone a thread is marked from its short row, and replied to and dismi
       "Two hours from tonight, then."
     );
     expect(written.reply_to).toBe(seeded.reply);
+    // With the Agent row still marked, the selection bar replaces the reading strip and its More.
+    // Dismiss the open Reply with the Inbox's key without clearing the unrelated mark.
+    await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
+    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
+    await paneScroller(page).focus();
     const sent = nextDismiss(page);
-    await (await headControls(page))
-      .locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`)
-      .click();
+    await page.keyboard.press("e");
     expect((await sent).postDataJSON()).toMatchObject({
       items: [{ dismissed: true, id: seeded.reply, kind: "thread" }],
     });
     await expect.poll(async () => dismissedThreads()).toBe(1);
 
-    await backToList(page);
+    // The selection bar still replaces Back. Escape from the reading scroller returns to the list.
+    await paneScroller(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(readingView(page)).toHaveCount(0);
     await expect(replyRow).toHaveCount(0);
     await expect(rows).toHaveCount(2);
     await expect(agentRow.getByRole("checkbox")).toBeChecked();
@@ -463,7 +456,7 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
       await page.keyboard.press("x");
     }
 
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("3 selected");
     const dismiss = bar.getByRole("button", { name: "Dismiss selected threads" });
     await expect(dismiss).toBeVisible();
@@ -483,7 +476,7 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
     await expect(rows.first()).toHaveAttribute("data-inbox-row", drawn[3] ?? "");
     await expect.poll(async () => dismissedThreads()).toBe(3);
     expect(await inboxThreads()).toBe(1);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
     await alice.close();
   }
@@ -518,7 +511,7 @@ test("Select all dismisses every row of the group in one request that names each
     const checkbox = rows.first().getByRole("checkbox");
     await expect(checkbox).toHaveAttribute("aria-label", /^Select Mirror root \d+$/);
     await checkbox.check();
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await bar.getByRole("button", { name: "Select all" }).click();
     await expect(bar).toContainText("Every row selected");
@@ -542,7 +535,7 @@ test("Select all dismisses every row of the group in one request that names each
     await expect(rows).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(THREADS);
     expect(await inboxThreads()).toBe(0);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
 
     // The Dismissed view reads them a page at a time, and **Show more** reads the next page.
     await chooseShow(page, "Dismissed");
@@ -593,7 +586,7 @@ test("Select all under a search dismisses every matching row of a band wider tha
 
     const checkbox = rows.first().getByRole("checkbox");
     await checkbox.check();
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await bar.getByRole("button", { name: "Select all" }).click();
     await expect(bar).toContainText("Every row selected");
@@ -617,7 +610,7 @@ test("Select all under a search dismisses every matching row of a band wider tha
     await expect(rows).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(MATCHING);
     expect(await inboxThreads()).toBe(OTHERS);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
 
     // What the word hid is untouched, and the Inbox draws it again once the box is empty.
     await page.getByRole("searchbox", { name: "Search asks" }).fill("");
@@ -658,7 +651,11 @@ test("Show: Dismissed lists the dismissed threads, survives a reload, and Move t
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${agentId}"]`)).toBeVisible();
     expect(await bandHeadings(page)).toEqual([]);
-    await expect(page.locator("[data-inbox-mark-all]")).toHaveCount(0);
+    // No **Mark all read**: the bar's **More**, which holds it alone in the bar's wide line, is
+    // not drawn.
+    await expect(controlRow(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
+      0
+    );
 
     // The view is in the address, so a reload opens it again.
     await page.reload();
@@ -768,6 +765,54 @@ test("a reply the reader sends from the Dismissed view leaves the thread there",
 // ---------------------------------------------------------------------------
 // A dismiss the server refuses.
 // ---------------------------------------------------------------------------
+
+// SLOW(>=2s): three seeded rows, with one marked while a Dismiss of another is refused.
+test("on a phone a refused Dismiss is visible below the selection bar @phone @phone-only", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    await page
+      .locator(`[data-inbox-row="${agentRowId(seeded.agent)}"]`)
+      .getByRole("checkbox")
+      .check();
+    await selectRow(page, replyRowId(seeded.reply));
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await expect(bar).toContainText("1 selected");
+    const refuse = await refusePosts(page, DISMISS_ROUTE, WRITE_REFUSED, "PATCH");
+    await paneScroller(page).focus();
+    const sent = nextDismiss(page);
+    await page.keyboard.press("e");
+    expect((await sent).postDataJSON()).toMatchObject({
+      items: [{ dismissed: true, id: seeded.reply, kind: "thread" }],
+    });
+    refuse();
+
+    const alert = page.getByRole("alert").filter({ hasText: "Could not dismiss 1 thread" });
+    await expect(alert).toHaveText(`Could not dismiss 1 thread: ${WRITE_REFUSED.error}.`);
+    await expect(alert).toBeVisible();
+    await expect(readingView(page)).toBeVisible();
+    // The bar's bottom edge and the alert's top edge, read until the layout settles: the refusal
+    // starts at or below the bar, never under it.
+    await expect
+      .poll(
+        async () => {
+          const [barBox, alertBox] = await Promise.all([bar.boundingBox(), alert.boundingBox()]);
+          return (
+            (alertBox?.y ?? Number.NEGATIVE_INFINITY) - (barBox?.y ?? 0) - (barBox?.height ?? 0)
+          );
+        },
+        { message: "the refusal starts below the selection bar" }
+      )
+      .toBeGreaterThanOrEqual(0);
+  } finally {
+    await alice.close();
+  }
+});
 
 test("a refused dismiss puts the row back where it stood and says so", async ({ browser }) => {
   const seeded = await seedInbox();

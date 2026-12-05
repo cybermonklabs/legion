@@ -1,3 +1,4 @@
+/** @stack real two readers in one live document room */
 import {
   createComment,
   createIssue,

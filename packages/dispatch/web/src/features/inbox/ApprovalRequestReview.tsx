@@ -10,6 +10,7 @@ import type {
   AskWriteV2,
   InboxRow,
 } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
@@ -32,7 +33,8 @@ import {
 import { reviewReadKeys } from "../doc/review-reads";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import type { AskPress } from "./ask-writes";
+import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
@@ -200,9 +202,10 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  * document's header chip reads that key at those versions, it shows the refusal and opens
  * Request changes with Dispatch's reason. Otherwise the request's own alert shows the refusal.
  *
- * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`): the row leaves
- * the Inbox as it goes and comes back if Dispatch refuses it, and the ask is held under the
- * column while the answer is out or refused, so the column shows the refusal.
+ * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`, the Inbox's answer
+ * writes): the row leaves the Inbox as it goes and comes back if Dispatch refuses it, and the
+ * Inbox holds the ask under the column while the answer is out or refused, so the column shows
+ * the refusal.
  */
 export function ApprovalRequestReview({
   artifact,
@@ -224,31 +227,35 @@ export function ApprovalRequestReview({
   const formRefusal = useFormRefusal(formRefusalKey, versions);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
-  const approve = useOutstandingAnswerWrite<AskWriteV2, ApprovePress>({
-    label: (press) => `Approval of ${press.names}`,
-    write: (press, bounds) =>
-      api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
-    onError: (error, press) => {
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
-      }
-      if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        // The Inbox read holds the request at its new revision and versions, and each document
-        // its new state; the useOutstandingAnswerWrite above has read the Inbox again already.
-        for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
-          void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
+  const approve = useOutstandingAnswerWrite<AskWriteV2, ApprovePress>(
+    AskAnswerWritesContext,
+    ask.id,
+    {
+      label: (press) => `Approval of ${press.names}`,
+      scope: "request-approval",
+      write: (press, bounds) =>
+        api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
+      onError: (error, press) => {
+        if (isSpecFormRefusal(error)) {
+          setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
         }
-      }
-    },
-    onSettled: () => submitGuard.release(),
-    onSuccess: (_answered, press) => {
-      setFormRefusal(requestRefusalKey(press.ask.id), undefined);
-      onAnswered(press.ask.id);
-      invalidateRequestReviewReads(queryClient, press.ask, artifact);
-    },
-  });
+        if (error instanceof ApiError && error.code === "ASK_EDITED") {
+          // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
+          for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
+            void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
+          }
+        }
+      },
+      onSettled: () => submitGuard.release(),
+      onSuccess: (_answered, press) => {
+        setFormRefusal(requestRefusalKey(press.ask.id), undefined);
+        onAnswered(press.ask.id);
+        invalidateRequestReviewReads(queryClient, press.ask, artifact);
+      },
+    }
+  );
   const refusal =
-    approve.isError && !isSpecFormRefusal(approve.error)
+    approve.error !== null && approve.variables !== undefined && !isSpecFormRefusal(approve.error)
       ? approve.error
       : chipShowsFormRefusal
         ? undefined
@@ -273,13 +280,12 @@ export function ApprovalRequestReview({
       </ul>
       {awaitsReview(documents) ? (
         <button
-          // While the answer is out a press does nothing, and the button keeps the focus: a
-          // `disabled` button drops it to the page.
-          aria-disabled={approve.isPending || undefined}
+          // While the answer is out Approve is held (`heldPress`): `aria-disabled`, a press of it
+          // doing nothing, so the button keeps the focus, where a `disabled` button drops it to
+          // the page.
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
-          onClick={() => {
-            if (approve.isPending) return;
+          {...heldPress(approve.isPending, () =>
             submitGuard.guard(() => {
               setFormRefusal(formRefusalKey, undefined);
               approve.mutate({
@@ -287,8 +293,8 @@ export function ApprovalRequestReview({
                 at: pressOn(refusalSurface, versions),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
-            });
-          }}
+            })
+          )}
           type="button"
         >
           {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}

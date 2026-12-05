@@ -68,6 +68,9 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
 	SearchRecordMissing = Condition{"search record missing"}
+	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
+	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapMissing = Condition{"source map missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -79,7 +82,11 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -371,7 +378,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
+	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
@@ -456,15 +464,18 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	CheckReworded          = Condition{"check reworded while its result was written"}
-	ResultRetractedBefore  = Condition{"result retracted before"}
-	RetractionByOther      = Condition{"retraction by a caller the result is not open to"}
-	RetractionReasonBlank  = Condition{"retraction reason blank"}
-	StepInputInvalid       = Condition{"step input invalid"}
-	StepOfAnotherIssue     = Condition{"step of another issue"}
-	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
+	// absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	CheckReworded                    = Condition{"check reworded while its result was written"}
+	ResultRetractedBefore            = Condition{"result retracted before"}
+	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
+	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	StepInputInvalid                 = Condition{"step input invalid"}
+	StepOfAnotherIssue               = Condition{"step of another issue"}
+	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid                 = Condition{"plan input invalid"}
+	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
 // The conditions of a CI job's write of the result of one check of the spec files (POST
@@ -654,6 +665,7 @@ var (
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
 	BrokerInvalidLookup            = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
 	BrokerInvalidRevoke            = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+	BrokerIssuerUnavailable        = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
 	BrokerJudgeDecides             = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}
@@ -705,6 +717,10 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// of the slots of the reads one process runs at once within its wait, or whose read of the
+	// store, in a slot, did not end within its bound while its caller still waited.
+	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).

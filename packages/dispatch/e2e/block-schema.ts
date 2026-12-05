@@ -183,7 +183,7 @@ export async function processStartTimes(): Promise<string> {
 }
 
 /** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 13 and created only from version 14, and migration 20261201075933 writes
+ *  read from version 13 and created only from version 15, and migration 20261201081635 writes
  *  those numbers on its type node, so a write that adds one is refused at this build. */
 const STAGED_TYPE = "plan_role";
 
@@ -199,7 +199,7 @@ function stagedCreatableSince(schema: BlockSchema): number | undefined {
 }
 
 /** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
- *  20261201075933 copies onto the type's node. */
+ *  20261201081635 copies onto the type's node. */
 export function shippedStagedCreatableSince(): number {
   const since = stagedCreatableSince(shippedSchema);
   if (since === undefined) {
@@ -220,8 +220,8 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
 }
 
 /** Has the store create `plan_role` from this build's own version, where it ships creatable only
- *  from a later one. This models a store whose manifest creates plan_role at version 13, not a
- *  real version-14 build. A caller then waits for the server to serve it so
+ *  from a later one. This models a store whose manifest creates plan_role at version 14, not a
+ *  real version-15 build. A caller then waits for the server to serve it so
  *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function makeStagedTypeCreatable(): Promise<void> {
   await writeStagedCreatableSince(builtSchemaVersion);

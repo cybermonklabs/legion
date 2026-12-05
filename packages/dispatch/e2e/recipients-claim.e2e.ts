@@ -1,3 +1,4 @@
+/** @stack real claims and routes the server computes, with live card updates */
 import type { Result } from "../web/src/api/paths";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 

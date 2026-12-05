@@ -5,6 +5,8 @@
  * so the checkbox, the Snooze control and the grouping that counts twins cannot disagree.
  */
 
+import { cutText } from "@legion/contracts/text-cut";
+
 import type { AskV2 } from "../../api/types";
 
 /** What the naming rules read off a row: the ask's own fields, not a copy of their shapes. */
@@ -100,7 +102,7 @@ export function controlName(
   const words = question.replace(/\s+/g, " ").trim();
   const short =
     words.length > CONTROL_NAME_QUESTION_CHARS
-      ? `${words.slice(0, CONTROL_NAME_QUESTION_CHARS).trimEnd()}…`
+      ? `${cutText(words, CONTROL_NAME_QUESTION_CHARS).trimEnd()}…`
       : words;
   return `${which}: ${short}`;
 }

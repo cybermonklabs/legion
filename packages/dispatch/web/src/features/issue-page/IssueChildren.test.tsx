@@ -87,7 +87,11 @@ test("a child held by a session is named as the page names an author, with no li
   expect(facts?.textContent).not.toContain("session:");
   expect(facts?.textContent).not.toContain("0f8e2c4a");
   expect(facts?.querySelectorAll("a")).toHaveLength(0);
-  expect(holder?.querySelector("[class*='text-blue'], [class*='text-sky']")).toBeNull();
+  expect(
+    holder?.querySelector(
+      "[class*='text-blue'], [class*='text-sky'], [class*='text-link'], [class*='text-accent'], [class*='text-focus'], [class*='text-badge-info-ink']"
+    )
+  ).toBeNull();
 });
 
 // R5: a session that neither the registry nor its claim names a title for reads as the page's

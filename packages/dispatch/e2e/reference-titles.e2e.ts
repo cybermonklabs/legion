@@ -1,3 +1,4 @@
+/** @stack real asserts drawn titles inside the live editor */
 import {
   answerAsk,
   createAsk,
