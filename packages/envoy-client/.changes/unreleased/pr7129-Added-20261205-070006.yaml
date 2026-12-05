@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `@legion/envoy-client/typed-block-opener` is exported: `typedOpenerAt` reads a typed block's opening line as the Dispatch server reads it, and `unescapedValue` decodes a quoted attribute value as Go's `html.UnescapeString` does, the one decoder of `id="…"` and of any other `name="…"`, or gives none where it cannot tell what Go decodes. The skill-scenario rig's stand-in for Dispatch reads each typed block's line and its pointer attributes' values with them.
+time: 2026-12-05T07:00:06Z
+custom:
+  Issue: pr7129

@@ -548,6 +548,72 @@ test("replay writes name each pointer a write introduced that Dispatch would ref
   expect(reworded.brokenPointers).toBeUndefined();
 });
 
+// Catches: a typed block passed over where it follows a text line with no blank line between, as
+// Dispatch reads it (a typed block interrupts a paragraph, and a heading is one line): a good
+// pointer to such a block named, since the stand-in read no block of its id, and a broken pointer
+// such a block holds left unnamed, at the top level and inside a typed block.
+test("the pointer check reads a typed block that follows a text line with no blank line between", async () => {
+  const plan = [
+    "# Plan",
+    '::::plan_task{#t1 steps="implementer reviewer"}',
+    "On Claude.",
+    `:::check{#c1 serves="${missing}"}`,
+    "The check.",
+    ":::",
+    "::::",
+    "",
+    ':::plan_task{#t2 needs="dispatch://DEMO-21/artifact/plan-md#b-t1" steps="implementer reviewer"}',
+    "On GPT.",
+    ":::",
+    "",
+  ].join("\n");
+  const sent = await send(
+    new ReplayWrites(pointerCapture, { at }),
+    "POST",
+    "/api/v1/issues/DEMO-21/artifacts",
+    { name: "plan.md", content: plan, actor }
+  );
+  expect([sent.status, sent.brokenPointers]).toEqual([201, [missing]]);
+});
+
+// Catches: a block whose opener writes its id `id="t1"`, a spelling Dispatch reads though its own
+// render writes `#t1`, given a made-up id, so that an edit naming the block by that id is refused
+// where Dispatch applies it.
+test('an edit names a block by the id its opener writes as id="…"', async () => {
+  const writes = new ReplayWrites(capture, { at });
+  const plan = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name: "plan.md",
+    content: '# Plan\n\n:::plan_task{id="t1" steps="implementer reviewer"}\nOn Claude.\n:::\n',
+    actor,
+  });
+  const planId = Uploaded.parse(plan.body).artifact.id;
+  const deleted = await send(writes, "POST", `/api/v1/artifacts/${planId}/edits`, {
+    ops: [{ op: "delete", block: "t1" }],
+    actor,
+  });
+  expect(deleted).toMatchObject({ status: 200, body: { applied: 1, changed: true } });
+  expect(served(writes, `/api/v1/artifacts/${planId}/text`).body).toMatchObject({
+    markdown: "# Plan\n",
+  });
+});
+
+// Catches: a pointer attribute's value read as written rather than as Dispatch decodes it
+// (html.UnescapeString): pointers written with a character reference left unread, so the one to a
+// block the spec does not hold goes unnamed.
+test("the pointer check reads each pointer as Dispatch decodes its attribute's value", async () => {
+  const written = [
+    "dispatch://DEMO-21/spec#b-r-h&#x65;ld",
+    "dispatch://DEMO-21/spec#b-r-gon&#x65;",
+  ];
+  const sent = await send(
+    new ReplayWrites(pointerCapture, { at }),
+    "POST",
+    "/api/v1/issues/DEMO-21/artifacts",
+    { name: "plan.md", content: planServing(written.join(" ")), actor }
+  );
+  expect([sent.status, sent.brokenPointers]).toEqual([201, [missing]]);
+});
+
 // Catches: the pointers a write named left off its line of dispatch-writes.jsonl, a line that
 // names them twice, or a line of a write that introduced none given the record.
 test("the stand-in keeps the pointers an answered write named on its line of dispatch-writes.jsonl", async () => {

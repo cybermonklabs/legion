@@ -379,17 +379,14 @@ export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): 
  * Dispatch's `pmdoc.CheckBlockPointers` would refuse, though the stand-in answered it. In log
  * order, each pointer once, with the path of the write that first names it. */
 export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPointer[] {
-  const seen = new Set<string>();
-  const broken: BrokenPointer[] = [];
+  const broken = new Map<string, BrokenPointer>();
   for (const write of writes) {
     if (!write.answered) continue;
     for (const pointer of write.brokenPointers ?? []) {
-      if (seen.has(pointer)) continue;
-      seen.add(pointer);
-      broken.push({ path: write.path, pointer });
+      if (!broken.has(pointer)) broken.set(pointer, { path: write.path, pointer });
     }
   }
-  return broken;
+  return [...broken.values()];
 }
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {

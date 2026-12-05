@@ -2,11 +2,12 @@
  * A markdown text as Dispatch reads it in top-level blocks, and the doc-edit ops applied to those
  * blocks (docs/edits.go applyOperation): what the replay stand-in's answered writes hold of a
  * document (replay-writes.ts), the one fence rule every reader of this directory uses
- * (`fenceOpener`, `closesFence`), and the one reader of a typed block's opening line
- * (`typedOpenerOf`, `typedBlocks`).
+ * (`fenceOpener`, `closesFence`), and the typed blocks a text holds at any depth (`typedBlocks`),
+ * each opening line read by @legion/envoy-client's typedOpenerAt, that package's one copy of
+ * Dispatch's reader of the line.
  */
 import { randomUUID } from "node:crypto";
-import { askOpenerBlockId } from "@legion/contracts";
+import { type TypedOpener, typedOpenerAt } from "@legion/envoy-client/typed-block-opener";
 
 type Json = Record<string, unknown>;
 
@@ -36,9 +37,9 @@ export function closesFence(line: string, opener: string): boolean {
   );
 }
 
-/** A `:::` container's opening line: at most 3 spaces of indentation, 3 colons or more, and its
- *  name, a letter and then letters, digits, `_` and `-`. */
-const CONTAINER = /^ {0,3}(:{3,})([A-Za-z][\w-]*)/;
+/** A `:::` container's opening line, as the frame of the blocks inside it reads it: at most 3
+ *  spaces of indentation, 3 colons or more, and a letter. */
+const CONTAINER = /^ {0,3}(:{3,})[A-Za-z]/;
 
 /** The line that closes a `:::` container whose opener has `colons` colons: at most 3 spaces of
  *  indentation, that many colons, and nothing after them but white space. */
@@ -104,57 +105,16 @@ export function splitBlocks(markdown: string): string[] {
   return blocks;
 }
 
-/** A typed block's opening line as `typedOpenerOf` reads it: the count of its fence's colons, its
- *  name, its id, and each attribute it writes `name="value"`, by name, the value as written. */
-export type TypedOpener = {
-  readonly colons: number;
-  readonly name: string;
-  readonly id: string | undefined;
-  readonly attributes: ReadonlyMap<string, string>;
-};
-
-/** Each attribute between an opener's braces, as written: white space ends one, and a quoted value
- *  runs to its next quote, so a space inside it ends nothing. */
-const OPENER_ATTRIBUTE = /(?:[^\s"]|"[^"]*")+/g;
-
 /**
- * The opener of the block `markdown` starts with, read from its first line: a container
- * (CONTAINER), and the attributes between the `{` right after its name and the `}` that ends the
- * line. The id is the attribute written `#id` or `id="…"`, read by @legion/contracts'
- * askOpenerBlockId wherever it stands, so it reads as Dispatch writes an id
- * (`typedBlockIdAttribute`): `#q:1` names `q:1`, `id="R&amp;D"` names `R&D`, and a spelling
- * Dispatch writes no id in names none. Any other value is kept as written; the first of two of one
- * name is kept. Undefined where the line opens no container.
- */
-export function typedOpenerOf(markdown: string): TypedOpener | undefined {
-  const line = markdown.split("\n", 1)[0] ?? "";
-  const container = CONTAINER.exec(line);
-  const colons = container?.[1];
-  const name = container?.[2];
-  if (container === null || colons === undefined || name === undefined) return undefined;
-  const braces = line.slice(container[0].length).trimEnd();
-  let id: string | undefined;
-  const attributes = new Map<string, string>();
-  if (braces.startsWith("{") && braces.endsWith("}")) {
-    for (const [written] of braces.slice(1, -1).matchAll(OPENER_ATTRIBUTE)) {
-      if (written.startsWith("#") || written.startsWith('id="')) {
-        id ??= askOpenerBlockId(`{${written}}`);
-        continue;
-      }
-      const [, key, value] = /^([\w-]+)="(.*)"$/s.exec(written) ?? [];
-      if (key !== undefined && value !== undefined && !attributes.has(key)) {
-        attributes.set(key, value);
-      }
-    }
-  }
-  return { colons: colons.length, name, id, attributes };
-}
-
-/**
- * The opener of each `:::` container in `markdown` (typedOpenerOf), in document order: each
- * top-level block as splitBlocks reads it, and inside a container each block between its opener
- * and its closer, at any depth. A fenced code block, the front matter and any other block hold
- * none.
+ * The opener of each typed block in `markdown`, in document order and at any depth, its line read
+ * by typedOpenerAt as Dispatch reads it. The text is read line by line, since a typed block opens
+ * on any line of its own, a paragraph's next line too (pmdoc/directive.go, typedDirectiveParser's
+ * CanInterruptParagraph), as a fenced code block does, and a heading is one line: a line that opens
+ * neither a `:::` container (CONTAINER) nor a fence is passed alone; a fenced code block is passed
+ * whole (blockEnd), and holds none; a container runs through the closer of its own colon count
+ * (blockEnd), and the lines between its opening line and that closer are read by the same rule. A
+ * container line typedOpenerAt refuses holds no typed block, and still frames the lines inside it.
+ * The front matter holds none.
  */
 export function typedBlocks(markdown: string): TypedOpener[] {
   const lines = markdown.replaceAll("\r\n", "\n").split("\n");
@@ -163,15 +123,16 @@ export function typedBlocks(markdown: string): TypedOpener[] {
     let at = start;
     while (at < end) {
       const line = lines[at] ?? "";
-      if (line.trim() === "") {
+      const colons = CONTAINER.exec(line)?.[1]?.length;
+      if (colons === undefined && fenceOpener(line) === undefined) {
         at++;
         continue;
       }
       const next = Math.min(blockEnd(lines, at), end);
-      const opener = typedOpenerOf(line);
-      if (opener !== undefined) {
-        found.push(opener);
-        const closed = next - 1 > at && containerCloser(opener.colons).test(lines[next - 1] ?? "");
+      if (colons !== undefined) {
+        const opener = typedOpenerAt(line.trimStart(), 0);
+        if (opener !== undefined) found.push(opener);
+        const closed = next - 1 > at && containerCloser(colons).test(lines[next - 1] ?? "");
         read(at + 1, closed ? next - 1 : next);
       }
       at = next;
@@ -184,14 +145,16 @@ export function typedBlocks(markdown: string): TypedOpener[] {
 /** One top-level block of a document: its id and its markdown. */
 export type HeldBlock = { readonly id: string; readonly markdown: string };
 
-/** The id a typed block's opener names (`:::check{#c-id …}` or `id="…"`, typedOpenerOf), if any. */
+/** The id a typed block's opener names (`:::check{#c-id …}` or `id="…"`), if any. */
 export function openerId(markdown: string): string | undefined {
-  return typedOpenerOf(markdown)?.id;
+  const opener = /^ {0,3}:{3,}[A-Za-z][\w-]*\{([^}\n]*)\}/.exec(markdown)?.[1];
+  if (opener === undefined) return undefined;
+  return /(?:^|\s)#([^\s}]+)/.exec(opener)?.[1] ?? /(?:^|\s)id="([^"]+)"/.exec(opener)?.[1];
 }
 
 /** A block's type as Dispatch's block read names it. */
 export function blockType(markdown: string): string {
-  const typed = typedOpenerOf(markdown)?.name;
+  const typed = /^ {0,3}:{3,}([A-Za-z][\w-]*)/.exec(markdown)?.[1];
   if (typed !== undefined) return typed;
   if (fenceOpener(markdown) !== undefined) return "code_block";
   if (/^ {0,3}#{1,6}(\s|$)/.test(markdown)) return "heading";
