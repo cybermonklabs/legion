@@ -5822,6 +5822,17 @@ It is written at INFO when the request ends, through the process's own logger:
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
 ```
 
+Dispatch writes one `dispatch: agent stop` Info line for each call to the live stream relay.
+After the relay result and any withdrawal write attempt, Dispatch reads the listener registry and logs the result in separate work that the HTTP response does not wait for.
+The listener client's call window bounds the lookup.
+The line names the target session, caller kind, person, acting session, registered plugin and version, turn, outcome, and withdrawal counts (`withdrawn_recorded`, `withdrawn_skipped`).
+`elapsed_ms` ends when the relay answers or the HTTP wait ends, before database writes or the registry lookup.
+The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`.
+It carries no message body.
+While serving, Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
+It has the same correlation fields and withdrawal counts.
+Its `elapsed_ms` ends when Dispatch accepts the late answer.
+
 Each item below names a field of the line, then what it holds.
 
 - `method`
@@ -6286,6 +6297,35 @@ It makes the merge itself, so do not merge first: it refuses a tree that is mid-
 Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
+
+**Stopping an agent turn.**
+`POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
+They require a session UUID and `{turn_id}` from the live view.
+Dispatch sends a request for that turn on the session's core NATS control subject.
+Dispatch waits up to 5 seconds for a reply on a subject scoped to that session, even if an unkeyed client disconnects.
+A Stop that Dispatch has already admitted keeps its five-second reply window during graceful shutdown.
+Stop and replay do not wait for the NATS connection lock or reply subscription cleanup past their own deadlines.
+
+`200` echoes `turn_id` and the session's outcome.
+`stopped` always includes `withdrawn`, even when empty.
+The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
+Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
+Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
+Dispatch commits these writes before replying `200`, including during graceful shutdown.
+The receipt reaches the browser feed but is not sent to Envoy.
+A previously marked attempt still appears in the answer but receives no new write.
+
+`nothing_to_stop` changes nothing.
+`cannot_stop` includes the session's reason.
+No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
+A timeout warns that the turn may still stop.
+Dispatch cannot recall a publish already in progress.
+While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
+Dispatch skips late collection if shutdown is already in progress.
+Shutdown cancels the late wait, any late withdrawal write and the registry lookup for a late reply.
+Blocked Stop transport calls do not count toward the shutdown drain.
+Dispatch gives the withdrawal write its own deadline and logs late replies separately from the HTTP result.
+An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.
@@ -7984,6 +8024,9 @@ Each item below names a path with its method and identity, then its purpose.
   The result is appended as `result.recorded` on the check's own issue, naming the recording issue.
   A closed issue, the recording one or the check's, takes a result only for a check whose `when` is `after_merge` or `default_branch` — the production check after the merge
   — and refuses every other with `409 ISSUE_CLOSED`; every other write on a closed issue stays refused.
+  A pass of a `before_merge` check states the negative control that would have caught its failure:
+  one whose `negative_control` is empty or whitespace alone is `400 NEGATIVE_CONTROL_REQUIRED`, naming the field and the check's block id, asked after the closed-issue refusal, so a closed issue still answers `409 ISSUE_CLOSED` first.
+  A pass of an `after_merge` or `default_branch` check and any fail may leave the field empty, and a row stored with an empty one reads back as it was stored.
   The answer is `{result, line, role_notice?, role_not_taken?}`.
   `role_notice` is set where the request named a role: `This call named the role <r>. Dispatch records the role that the session holds, and that is <r>.` where the session holds it, and `Dispatch did not take the role <named> that this call named. It recorded the role that the session holds on <key>: <role, or no role>.` where it does not, each followed by `A later release refuses a result that names a role.`;
   it is set too, named role or not, where a session's result is stored with no role, and says why: `Project <P> records proven sessions, and the credential of this call does not prove session <s>, so Dispatch took no role of <key> for this call. A credential that proves the session, such as its broker token, records the role that the session holds.` (which takes the place of the `It recorded…` sentence), else `Session <s> is not among the role holders of <key> that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
@@ -8003,7 +8046,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/results/dry-run` (POST; cookie, trusted header, or bearer)
 
-  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`).
+  The dry run of a result's record, which `dispatch result --dry-run` sends: it takes the record's body and refuses it as the record does before it writes anything (`400 RESULT_INPUT`, `400 RESULT_CONTRADICTS`, `400 UNKNOWN_CHECK`, `409 CHECK_AMBIGUOUS`, `409 CHECK_PROVED_BY_CI`, `400 RESULT_COMMIT_UNKNOWN`, `502 GITHUB_UNREADABLE`, `400 NEGATIVE_CONTROL_REQUIRED`).
   Otherwise it answers `200 {line}`, the line the record would answer, with the role that the session holds now, and records nothing: no row and no event.
   A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone, since the record judges them under its locks.
   The dry run is a path of its own, not a flag on the record: a release that does not serve it answers `404`, where it would drop a flag it did not know and record the result.
