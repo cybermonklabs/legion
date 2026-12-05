@@ -28,13 +28,13 @@ var deploymentImplementer = claim.Token("legion-legion-legion-208-implementer")
 
 // deploymentRig is the sandbox rig of a deployment that defines two roles of its own, the
 // checker acting as the implement App and the critic as the review App, with the daemon's own gh
-// answers built over that map (withProjectTokens reads Options.DeploymentApps, so the rig sets the
+// answers built over that map (withProjectTokens reads Options.RoleApps, so the rig sets the
 // map first).
 func deploymentRig(t *testing.T) *rig {
 	t.Helper()
 	return newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 }
@@ -51,7 +51,7 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 	logs := &lockedLog{}
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 			o.Log = slog.New(slog.NewTextHandler(logs, nil))
 		}),
 		withProjectTokens(&tokens))
@@ -86,7 +86,7 @@ func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner s
 	return appauth.Lease{Token: "ghs_" + string(app) + "_" + *g.lease.Load() + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// The runtime holds the roles of its deployment (Options.DeploymentApps) as a field of its own, in
+// The runtime holds the roles of its deployment (Options.RoleApps.Deployed) as a field of its own, in
 // the order of an issue's roles (Legion's six, then the deployment's by name, whatever order the
 // map gives), and the image probe is told an overlay of a role the deployment defines: the role's
 // own (role_config_files), and an arm's whose experiment names no roles, which reaches every issue
@@ -111,7 +111,7 @@ func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
-			opts.DeploymentApps = deployed
+			opts.RoleApps.Deployed = deployed
 			opts.RoleConfigFiles = tc.own
 			opts.ExperimentVariants = tc.variants
 			r, err := configure(opts)
@@ -134,7 +134,7 @@ func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
 		})
 	}
 
-	a, err := configure(func() Options { o := testOptions(); o.DeploymentApps = deployed; return o }())
+	a, err := configure(func() Options { o := testOptions(); o.RoleApps.Deployed = deployed; return o }())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestANewIssuePodBindsEachRoleOfTheDeploymentWithItsApp(t *testing.T) {
 }
 
 // The launcher of a role of the deployment is accepted on its issue's pod as one of Legion's is,
-// and a role neither Legion nor the deployment defines is refused.
+// and a role neither Legion, the deployment nor the issue's plan defines is refused.
 func TestALauncherOfADeploymentRoleIsAccepted(t *testing.T) {
 	t.Parallel()
 	g := deploymentRig(t)
@@ -241,7 +241,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	logs := &lockedLog{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
 	})()
@@ -285,7 +285,7 @@ func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployed := testOptions()
-	deployed.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	deployed.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	withChecker, err := configure(deployed)
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestAnOperatorVolumeMayNotTakeADeploymentRolesVolumeName(t *testing.T) {
 func TestTheLauncherCredentialOfADeploymentRoleIsForgottenWithItsSandbox(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
-	opts.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Review}
+	opts.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +352,7 @@ func TestTheReleaseOfAKeptVolumeDeletesEachDeploymentRolesSecret(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 			keptVolumes(SandboxMicroVM)(o)
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
@@ -390,7 +390,7 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 	t.Parallel()
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
-			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 			keptVolumes(SandboxMicroVM)(o)
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
@@ -402,7 +402,7 @@ func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *test
 	}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 	})()
 	if slices.Contains(restarted.issueRoles, "checker") {
 		t.Fatalf("the restarted runtime's issue roles %v hold the checker, want it gone with the setting", restarted.issueRoles)
@@ -438,7 +438,7 @@ func TestAReplacementDeletesTheSecretOfARoleTheDeploymentDropped(t *testing.T) {
 	}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
-		o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+		o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(g, o)
 	})()
 	if slices.Contains(restarted.issueRoles, "checker") {

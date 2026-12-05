@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The documentation of a claim's role, of an issue's `workers` and of `stepRole` says that the role
+  can also be a role the issue's plan defines in a `plan_role` block. The daemon's settings type
+  names `models`, the listed models, absent where the deployment lists none; the wire shape is
+  unchanged.
+time: 2026-11-23T04:19:36Z
+custom:
+    Issue: pr5160

@@ -378,11 +378,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// that role's own resources, so its bindings are not read for a replacement: replacing it would
 	// end every role in it and delete the issue's disk with whatever they did not push. An update
 	// round that is over still replaces it below, and otherwise the launch waits for the pod's round
-	// or its release (runtime.AwaitsPodUpdate).
+	// or its release (runtime.AwaitsPodUpdate). A role the issue's plan defines has no resources of
+	// its own (it names none of the deployment's overlays, launch.overlays, and acts as the App of
+	// its type in the slot it runs in), so its launch asks the slot alone (runtime.JudgedRole): no
+	// pod has a slot named for such a role that a keyed agent runs in the slot of another, and no
+	// drift gives it one.
 	slot, _ := spec.Claim.Slot()
 	var lacks runtime.PodLack
 	if !replace {
-		lacks = podLack(pod, slot, spec.Role)
+		lacks = podLack(pod, slot, runtime.JudgedRole(spec.PlanRole, slot, spec.Role))
 	}
 	if !replace && !lacks.Any() {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
@@ -866,9 +870,17 @@ const (
 // since a recorded pod was made, a renamed overlay's new path and an arm whose mount the pod lacks
 // are each named. A changed order names nothing, and neither does a recorded entry the
 // configuration dropped that the role is still told.
+//
+// A role the plan of the launch's issue defines (runtime.SpawnSpec.PlanRole) takes none of the
+// settings the deployment keys by its name: it has no own entries, neither the configuration's
+// nor those the record holds for a deployment role of that name, and the record is read for the
+// slot it runs in, the key the pod's build wrote for it (settingsOverlaysRecord over its slots).
 func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, l launch) {
-	role := l.spec.Role
+	role, recordFor := l.spec.Role, l.spec.Role
 	operator, own := r.operatorOverlays(), r.roleConfigFiles[role]
+	if l.spec.PlanRole {
+		own, recordFor = nil, launcherOf(l.slot())
+	}
 	configured := make([]overlayEntry, 0, len(operator)+len(own))
 	for _, file := range operator {
 		configured = append(configured, overlayEntry{source: operatorOverlaysSource, file: file})
@@ -876,7 +888,10 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 	for _, file := range own {
 		configured = append(configured, overlayEntry{source: "role_config_files." + string(role), file: file})
 	}
-	recorded, arms, state, err := recordedOverlays(s.Spec.PodTemplate.Metadata.Annotations, role)
+	recorded, arms, state, err := recordedOverlays(s.Spec.PodTemplate.Metadata.Annotations, recordFor)
+	if l.spec.PlanRole {
+		recorded.Own = nil
+	}
 	if err != nil {
 		r.log.Warn("sandbox runtime: the settings overlays record of the pod this launch keeps cannot be read for its role; the role is told the configuration's entries that the pod can be shown to hold, as in a pod made before the record",
 			"sandbox", s.Name, "pod", podUID, "role", role, "error", err)
@@ -1901,7 +1916,8 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 //
 // An issue pod's slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the
 // role of the starting claim. One memo shares a bundle between slots that use
-// the same App and repository.
+// the same App and repository. Each is asked for on the launch's issue, whose plan can define the
+// slot's role and then decides its App (appauth.RoleApps.Of).
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
@@ -1927,7 +1943,10 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, role), l.spec.Repository)
+			var holds claim.Role
+			if holds, err = r.builtSlotApp(minting, l, holders, role); err == nil {
+				bundle, err = memo.Bundle(minting, l.spec.Issue, holds, l.spec.Repository)
+			}
 		}
 		cancel()
 		switch {
@@ -1964,19 +1983,28 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 }
 
 // builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
-// the stored claim that runs in it where that role names an App, else the App of a plan agent's
-// first step (l.agentRoles), else its own name's. A launching claim whose role names no App — a
-// claim of a role the deployment does not define — holds no slot built for its role: a plan agent's
-// slot it runs in holds its agent's first step's App instead, so the build does not fail for it.
-func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, role claim.Role) claim.Role {
+// the stored claim that runs in it where that role names an App on l's issue (namesApp, which
+// reads the plan in force there: a role that plan defines holds its slot as the App of its type),
+// else the App of a plan agent's first step (l.agentRoles), else its own name's. A launching claim
+// whose role names no App — a claim of a role that neither the deployment nor the issue's plan
+// defines — holds no slot built for its role: a plan agent's slot it runs in holds its agent's
+// first step's App instead, so the build does not fail for it. A read of the plan that fails is
+// the error, which fails the build naming the slot, as the slot's own bundle would.
+func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotKey]slotHolder, role claim.Role) (claim.Role, error) {
 	slot := slotOf(role)
-	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held && r.namesApp(h.role) {
-		return h.role
+	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held {
+		names, err := r.namesApp(ctx, l.spec.Issue, h.role)
+		if err != nil {
+			return "", err
+		}
+		if names {
+			return h.role, nil
+		}
 	}
 	if first, planned := l.agentRoles[slot]; planned {
-		return first
+		return first, nil
 	}
-	return role
+	return role, nil
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

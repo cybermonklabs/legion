@@ -98,7 +98,9 @@ func pruneAllBut(dir string, claims []supervise.Claim, log *slog.Logger) {
 }
 
 // ownedBy reports whether a secret file is one of token's: a claim token ends in its role, so no
-// other claim's token begins with `<token>-`.
+// other claim's token begins with `<token>-`. Every file a launch writes for its claim is named
+// so, the copy of its role's prompt where an owner's plan defines the role among them
+// (planRolePromptName), so it goes with the claim's other files.
 func ownedBy(name string, token claim.Token) bool {
 	return name == string(token) || strings.HasPrefix(name, string(token)+"-")
 }

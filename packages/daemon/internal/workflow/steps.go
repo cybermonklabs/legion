@@ -447,6 +447,22 @@ func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
 	return record.PlanStep{}, false
 }
 
+// implementationAgent is the agent that does the implementation work of issue's task where the
+// issue stands in at, on w, issue's walk, as a recipient of a role message: the role of the step
+// Walk.implementationPlace names from the place of at (placeIn, none where the walk holds no place
+// for at), addressed as the worker of that role's step (addressRoles), as every role message is.
+// So the agent is the same whatever its role is called - the implementer of a run with no plan
+// rows, or a role the deployment or the plan defines of the type implementation - and a role whose
+// step no task holds is never told. ok is false for a task with no step of that type.
+func implementationAgent(issue record.Issue, w Walk, at phase.Phase) (roleRecipient, bool) {
+	place, _ := w.placeIn(at)
+	step, ok := w.implementationPlace(place)
+	if !ok {
+		return roleRecipient{}, false
+	}
+	return roleRecipient{issue: issue.Key, role: claim.Role(w.Steps[step.Position-1].Role), row: issue.Key}, true
+}
+
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what
 // agent, that step's agent, took of the approved design by the fresh agent's rule
 // (record.Store.BaselineAgentTold): a phase worker's entry (enter) and the start of an accepting

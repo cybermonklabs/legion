@@ -94,8 +94,9 @@ func (r SlotRule) OrMain() SlotRule {
 // MainRule's list, the daemon's own, is the phases that hold one of the cap's slots: admitted,
 // where a root's architect writes its design and a started child waits to be entered again;
 // awaiting_person; the phases a step's worker runs besides the owner's acceptance — planning,
-// implementing, testing, reviewing, and step, where a role of the deployment works; and held,
-// which is reached here only where the record names no earlier phase for the hold (StandsAt).
+// implementing, testing, reviewing, and step, where a role of the deployment or of the issue's plan
+// works; and held, which is reached here only where the record names no earlier phase for the hold
+// (StandsAt).
 // Every other phase holds none: accepting, retro and merging (in the default steps, the phases
 // after the review); done, which has finished; and awaiting_children, a parent waiting on its
 // open children, which work under slots of their own. A step after accepting whose phase keeps a

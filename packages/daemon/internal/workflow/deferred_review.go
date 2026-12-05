@@ -18,7 +18,7 @@ func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.Pha
 	if e.cfg.ReadMergeState == nil || issue.Phase != phase.Reviewing || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
-	_, owed := record.OwedMergeForward(*pr, issue.Phase)
+	_, owed := record.OwedMergeForward(*pr, issue, issue.Phase)
 	return !owed
 }
 
@@ -57,7 +57,7 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+	if _, owed := record.OwedMergeForward(*pr, issue, issue.Phase); owed {
 		return e.clearDeferredReview(ctx, tx, row)
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {

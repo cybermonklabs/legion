@@ -98,6 +98,30 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
 }
 
+// AnotherAgentsReview is the commit another agent's review on row's task read, which the task of a
+// review step of a role of the deployment or of the plan names where its own row holds no commit
+// (reviewround.AnotherAgentsSentence, workflow's namingTheReviewRound), among rows: where row holds
+// no commit of its own (ReviewedHead "") and names the agent whose runs wrote it (a claim on a row
+// of a step), the commit held by the row of row's role on row's task at the nearest earlier place,
+// from 1, whose agent (its Claim) is another than row's and whose review read one. "" for every
+// other row: one that holds a commit, one that names no step's agent, and one with no such row
+// before it. A row holds no commit while its agent has no review of its own on the task, so such
+// an agent reads the whole change and is told what another agent's review read, so it can see what
+// changed since.
+func AnotherAgentsReview(rows []PhaseRow, row PhaseRow) string {
+	if row.ReviewedHead != "" || row.StepTask == "" || row.Claim == "" {
+		return ""
+	}
+	commit, nearest := "", 0
+	for _, other := range rows {
+		if other.Role == row.Role && other.StepTask == row.StepTask && other.StepPlace > nearest && other.StepPlace < row.StepPlace &&
+			other.Claim != "" && other.Claim != row.Claim && other.ReviewedHead != "" {
+			commit, nearest = other.ReviewedHead, other.StepPlace
+		}
+	}
+	return commit
+}
+
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
 // steps are steps: its steps, and where merges is true the retro, the implementer's
 // (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the retro and the merge

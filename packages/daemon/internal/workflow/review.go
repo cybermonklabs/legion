@@ -196,13 +196,13 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 //
 // The decision is R0's (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge), read on the
 // base's rules for its required checks, which the confirming read carries
-// (intake.PullRequestMergeability.Rules). A reason to act asks the implementer, or in merging the
-// merger, to merge the base forward, and the issue keeps its phase (mergeForward, R1); no reason
-// leaves the conflict recorded and logged with the checks the base requires and those green on
-// the head, and the task's steps go on at that head. A CONFLICTING read of a head the
-// record already holds conflicting decides again in the same way, since the phase the issue has
-// reached since can need what the phase before did not, and mergeForward asks nothing twice for
-// one head.
+// (intake.PullRequestMergeability.Rules). A reason to act asks the agent of the task's
+// implementation step, or in merging the merger, to merge the base forward, and the issue keeps
+// its phase (mergeForward, R1); no reason leaves the conflict recorded and logged with the checks
+// the base requires and those green on the head, and the task's steps go on at that head. A
+// CONFLICTING read of a head the record already holds conflicting decides again in the same way,
+// since the phase the issue has reached since can need what the phase before did not, and
+// mergeForward asks nothing twice for one head.
 //
 // GitHub's own merge state for the head rides along on the same fact: it is what says whether
 // GitHub would merge this head now, which the tri-state mergeability cannot, and it is what an
@@ -683,16 +683,19 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // no one task on that branch, as before tasks held branches of their own. One message goes to each
 // role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
 // a copy held for its stopped task, the worker of the step the stop ended, which is no running step
-// (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the checks ran on, and
-// the architect that owns the issue (owningArchitect) - each on its own role topic
-// (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
-// implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
-// asks the implementer when it needs it. A role named twice, the implementer holding the step, is
-// told once, and a task where no step works names no worker of a step (addressRoles). told is what
-// the settlement standing for the head said before this one (settledView), so a second settlement
-// of the same head that leaves the same conclusions tells nobody again, and so does a settlement
-// that stands for no head. Linger holds a member of a closed tree where it stood
-// (record.TreeLingers): every role of the tree is suspended there, so
+// (record.Store.StoppedStep of record.StandsAt), the agent of the step of the pull request's task
+// that does its implementation work where the task stands (implementationAgent, on the task's
+// walk, pullRequestScope: the implementer of today's steps, or a role of the type implementation
+// under another name), whose code the checks ran on, and the architect that owns the issue
+// (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
+// a role holder with a message. In merging the agent of the implementation step is not told: the
+// merge and what breaks it are the merger's to decide, and the merger asks the implementer when it
+// needs it. A role named twice, the implementer holding the step, is told once, and a task where
+// no step works names no worker of a step (addressRoles). told is what the settlement standing for
+// the head said before this one (settledView), so a second settlement of the same head that leaves
+// the same conclusions tells nobody again, and so does a settlement that stands for no head.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of the
+// tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -781,7 +784,13 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		roles = append(roles, stopped.Role)
 	}
 	if !record.StandsIn(issue, phase.Merging) {
-		roles = append(roles, claim.RoleImplementer)
+		s, err := e.pullRequestScope(ctx, tx, *recorded, *pr)
+		if err != nil {
+			return err
+		}
+		if agent, named := implementationAgent(s.issue, s.walk, record.StandsAt(s.issue)); named {
+			roles = append(roles, agent.role)
+		}
 	}
 	for _, role := range roles {
 		if role == claim.RoleArchitect {
@@ -1645,7 +1654,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 			if classify.ReviewedConflictingHead(&row, pr) {
-				if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+				if _, owed := record.OwedMergeForward(*pr, issue, issue.Phase); owed {
 					return false, nil
 				}
 			}

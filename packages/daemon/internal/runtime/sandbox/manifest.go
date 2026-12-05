@@ -445,11 +445,18 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // For a kept pod, files is the whole PI_CONFIG_FILES including operator entries; for a new pod, it
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
+// A role the plan of the launch's issue defines takes none of the settings the deployment keys by
+// its name (runtime.SpawnSpec.PlanRole), so it names none of the overlays role_config_files names
+// for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
 	}
-	return withVariantOverlays(r.roleConfigFiles[l.spec.Role], runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
+	own := r.roleConfigFiles[l.spec.Role]
+	if l.spec.PlanRole {
+		own = nil
+	}
+	return withVariantOverlays(own, runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
 // Variant overlays follow own because later entries outrank earlier ones.

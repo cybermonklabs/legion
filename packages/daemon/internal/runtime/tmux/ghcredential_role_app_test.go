@@ -39,7 +39,7 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	r := &Runtime{
 		stateDir: t.TempDir(),
 		newGitHubBundles: appauth.GitHubBundles(appLeaseTokens{}, servesOneOf(repo), ghrepo.Renames{}, nil, nil,
-			appauth.DeploymentApps{critic: appauth.Review}, slog.Default()),
+			appauth.RoleApps{Deployed: appauth.DeploymentApps{critic: appauth.Review}}, slog.Default()),
 		controllerCredential: staticControllerCredential,
 		claimRepository:      func(context.Context, claim.Token) (ghrepo.Repository, error) { return repo, nil },
 		claimRole:            func(context.Context, claim.Token) (claim.Role, error) { return checker, nil },

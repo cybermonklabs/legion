@@ -23,12 +23,12 @@ import (
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
 // back puts in front of a role (record.HookPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
-// (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
-// in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). Two reads of GitHub reach no session themselves, but their answers
-// are what write a message, so each holds the pod as its message does: the read that comes before
-// a merge-queue removal's message (record.MergeQueueRead), and the second read of a head a first
-// read found conflicting, whose confirmation writes a merge forward's messages
+// (record.MergeQueueRemoval), and each message of a merge forward, the ask to the agent of the
+// task's implementation step or, in merging, the merger, and the word to the worker of the phase
+// the issue stays in (record.MergeForwardMessage). Two reads of GitHub reach no session themselves,
+// but their answers are what write a message, so each holds the pod as its message does: the read
+// that comes before a merge-queue removal's message (record.MergeQueueRead), and the second read
+// of a head a first read found conflicting, whose confirmation writes a merge forward's messages
 // (record.ConflictConfirm). The issue's board writes — its Dispatch status, its messages on the
 // Dispatch issue — reach no session and hold no pod. The same set is what the release's boundary
 // is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its release

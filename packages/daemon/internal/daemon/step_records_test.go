@@ -264,8 +264,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the delivery
-	// branch's first of all, which takes branch off each queued start and drops a column of
+	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the roles a plan
+	// defines' first of all, which drops plan_roles, then the delivery
+	// branch's, which takes branch off each queued start and drops a column of
 	// pending_task_deliveries, then the step wait's two, which drop columns of plan_tasks alone, which
 	// nothing below reads, then the held task's, which takes planTask off each queued start, then the
 	// claim session agent's, which takes the key agent off each queued supervise row (none of this
@@ -276,6 +277,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// phases row of each role (step_run_witness), so the step key's way back, which keeps one, runs
 	// next, before the step records': this issue has one row of each role, but the database is the
 	// whole run's, whose other issues can hold a role at two steps.
+	r.rollBackPlanRoles()
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
 	r.rollBackHeldTask()
@@ -425,9 +427,22 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+// rollBackPlanRoles runs the way back of the roles a plan defines, in the header of the migration
+// whose name ends _plan_roles.up.sql (planRolesMigration), as an operator runs it with the daemon
+// stopped, before every other way back of the rollback, since that migration stands above every
+// other (docs/kubernetes.md, docs/rollbacks/20261205150814_plan_roles.md): it drops plan_roles, a
+// table whose foreign key stands on issue_plans, so the drop of issue_plans in the plan rows' way
+// back (rollBackOwnersPlans) is not refused, and deletes its version row, so the roll forward
+// creates the table again. It touches no other table, which the ways back after it read.
+func (r *stepRecordsRig) rollBackPlanRoles() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding(planRolesMigration))
+}
+
 // rollBackDeliveryBranch runs the way back of the delivery branch, in the header of the migration
-// whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, before
-// every other way back of the rollback, since that migration stands above every other
+// whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, after
+// the roles a plan defines' (rollBackPlanRoles) and before every other way back of the rollback,
+// since that migration stands above every other but that one
 // (docs/kubernetes.md, docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each
 // queued supervise start, drops pending_task_deliveries.branch and deletes its version row, so the
 // roll forward adds the column again. It touches no plan row, no phases row and no count of
@@ -509,9 +524,11 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // key of a phases row by its step runs before it (rollBackStepKey,
 // docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
-// first as their migrations' headers give them, before it, but for the delivery branch's, the step
-// wait's two and the held task's, the newest of them, which run before every other way back of the
-// walk's rollback (rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The first of these
+// first as their migrations' headers give them, before it, but for the roles a plan defines', the
+// delivery branch's, the step wait's two and the held task's, the newest of them, which run before
+// every other way back of the walk's rollback (rollBackPlanRoles, rollBackDeliveryBranch,
+// rollBackStepWaits, rollBackHeldTask): plan_roles has a foreign key on issue_plans, whose drop
+// would be refused while it stands. The first of these
 // is the way back of the outbox kinds, in the header of the migration whose name ends
 // _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
 // outbox_kind_check again from the table's rows, and drops the table and deletes its version row:

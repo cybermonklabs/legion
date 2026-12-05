@@ -106,8 +106,8 @@ func sameRoleHolders(a, b []issueRoleHolderRecord) bool {
 
 // issueRoleHolder is one pair of a publication: a role of the issue and the session that holds it.
 // Both are required: the route refuses a pair that leaves either out. The role is one of Legion's
-// six or a role the deployment defines, a name of the role grammar but the controller's
-// (legionclaim.IsRole), so the shape spells the grammar and lists no roles.
+// six, a role the deployment defines or a role the issue's plan defines, a name of the role grammar
+// but the controller's (legionclaim.IsRole), so the shape spells the grammar and lists no roles.
 type issueRoleHolder struct {
 	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session string `json:"session" required:"true"`
@@ -122,8 +122,9 @@ type issueRoleHolderRecord struct {
 }
 
 // issueRoleHolders is the stored set both routes answer: the issue and its holders, Legion's six in
-// the order of legionclaim.Roles, the order of the default steps, then every role the deployment
-// defines by name. An issue where no session holds a role answers [].
+// the order of legionclaim.Roles, the order of the default steps, then every other role, a role
+// the deployment or the issue's plan defines, by name. An issue where no session holds a role
+// answers [].
 type issueRoleHolders struct {
 	Issue   string                  `json:"issue"`
 	Holders []issueRoleHolderRecord `json:"holders"`
@@ -307,13 +308,14 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // adds, with the setting on or off. The answer does not carry the mark.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
-// (legionclaim.IsRole: one of Legion's six or a role the deployment defines), once, and each
-// session is a session id (text.IsSessionID) of at most maxRoleHolderSessionBytes, once. A body
-// that fails is 400 INVALID_ROLE_HOLDER and stores nothing, so no body gives a 500 from a check or
-// an index of the table, whose check takes the same roles. On a project whose proven_sessions is
-// on, a write whose credential does not prove its actor's session, the session of the issue's
-// project's daemon or of another project's daemon (isIssueDaemon), is 403 ROLE_HOLDER_NOT_PROVEN,
-// after those refusals; a write the route takes marks the issue's project in its transaction
+// (legionclaim.IsRole: one of Legion's six, a role the deployment defines or a role the issue's plan
+// defines), once, and each session is a session id (text.IsSessionID) of at most
+// maxRoleHolderSessionBytes, once. A body that fails is 400 INVALID_ROLE_HOLDER and stores nothing,
+// so no body gives a 500 from a check or an index of the table, whose check takes the same roles.
+// On a project whose proven_sessions is on, a write whose credential does not prove its actor's
+// session, the session of the issue's project's daemon or of another project's daemon
+// (isIssueDaemon), is 403 ROLE_HOLDER_NOT_PROVEN, after those refusals; a write the route takes
+// marks the issue's project in its transaction
 // (project_role_holder_marks).
 //
 // unchanged, where it is given, is asked of the stored set once the body has passed every check:
@@ -364,7 +366,7 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	for index, holder := range holders {
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the deployment defines.",
+				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, a role the deployment defines, or a role the issue's plan defines.",
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
