@@ -23,9 +23,12 @@ The inventories:
                            files and scripts) and .github/scripts with the command it repeats. Fails
                            when that command runs a test (`bun test`, `go test`, `*.test.sh`,
                            `harness-pool.sh`). A loop of any counter, or none (a shell `for`,
-                           `while` or `until`, a Python `for` or `while`), repeats a test when its
-                           condition runs one, or its body runs one and then breaks or continues;
-                           a `for attempt` loop is listed whatever it repeats.
+                           `while` or `until` where a command can start: at its line's start or
+                           after `&&`, `||`, `;`, `|`, `&`, `(`, `{`, `then`, `do` or `else` on it,
+                           and in a `bash -c` or `sh -c` script, never in another quoted string or
+                           a comment; a Python `for` or `while`), repeats a test when its condition
+                           runs one, or its body runs one and then breaks or continues; a
+                           `for attempt` loop is listed whatever it repeats.
 
 The reading:
   read --end <T0> --days <n> --cache <dir> [--files <file>...]
@@ -2047,9 +2050,21 @@ TEST_COMMAND_RE = re.compile(r"\bbun\s+test\b|\bgo\s+test\b|[^\s\"']*\.test\.sh\
 _CURL_RETRY_RE = re.compile(r"\bcurl\b[^\n]*--retry\b")
 _FOR_ATTEMPT_SH_RE = re.compile(r"^\s*for\s+attempt\s+in\b")
 _FOR_ATTEMPT_PY_RE = re.compile(r"^\s*for\s+attempt\s+in\s+range\b")
-# A loop's first line, whatever its counter: a shell `for`, `while` or `until` (its `do` on that line or the next,
-# which a Python loop inside a heredoc has not), and a Python `for` or `while`.
-_LOOP_SH_RE = re.compile(r"^\s*(?:for|while|until)\b")
+# What a line of shell holds that starts no command of its own, blanked by _sh_parts: a quoted string, an escaped
+# character, a comment (a `#` that starts a word), and a `bash -c` or `sh -c` with its script, whose commands
+# _sh_parts reads apart: `script`, its argument as one word, or `open`, the rest of the line after a quote left open.
+_SH_HIDDEN_RE = re.compile(
+    r"""(?<![\w.-])(?:ba)?sh(?:\s+[-+]\w*o\s+\w+|\s+[-+][-\w]+)*?\s+-\w*c\s+"""
+    r"""(?:(?P<script>(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\;&|()<>])+)(?=[\s;&|()<>]|$)|['"](?P<open>.*))"""
+    r"""|'[^']*'?|"(?:[^"\\]|\\.)*"?|\\.|(?<![^\s;&|()])#.*""")
+# Where a command can start on a line of shell as _sh_parts shows it: the line's start, after `&&`, `||`, `;`, `|`,
+# `&`, `(` or a `{` that opens no `${`, or after the word `then`, `do` or `else`.
+_SH_COMMAND_START = r"(?:^|[;&|(]|(?<!\$)\{|(?<![^\s;&|(])(?:then|do|else)\b)\s*"
+# A loop's first line, whatever its counter: a shell `for`, `while` or `until` where a command can start (its `do` on
+# that line or the next, which a Python loop inside a heredoc has not), and a Python `for` or `while`. A shell loop
+# ends at a `done` where a command can start.
+_LOOP_SH_RE = re.compile(_SH_COMMAND_START + r"((?:for|while|until)\b)")
+_LOOP_DONE_RE = re.compile(_SH_COMMAND_START + r"done\b")
 _LOOP_DO_RE = re.compile(r"(?:^|[;\s])do(?:\s|$)")
 _LOOP_PY_RE = re.compile(r"^\s*(?:for|while)\b.*:\s*(?:#.*)?$")
 # The condition of a shell `while` or `until`, up to its `do`, and of a Python `while`, up to its colon.
@@ -2066,15 +2081,41 @@ _GH_READ_CALL_RE = re.compile(r"\bgh_read\s+(.+)$")
 _PULL_IMAGES_USES_RE = re.compile(r"uses:\s+\./(?:[^/]+/)*\.github/actions/pull-test-images\b")
 
 
-def _extract_sh_loop_body(lines: list[str], start_idx: int) -> str:
+def _sh_parts(line: str, closed: bool = False) -> Iterator[tuple[str, str, bool]]:
+    """A line of shell, then each `bash -c` or `sh -c` script on it, through every level: its text, that text as
+    _SH_COMMAND_START reads it (what _SH_HIDDEN_RE matches blanked to dots at the same offsets), and whether it ends
+    before the line does."""
+    yield line, _SH_HIDDEN_RE.sub(lambda hidden: "." * len(hidden[0]), line), closed
+    for hidden in _SH_HIDDEN_RE.finditer(line):
+        if hidden["script"]:
+            for script in shlex.split(hidden["script"]):
+                yield from _sh_parts(script, True)
+        elif hidden["open"]:
+            yield from _sh_parts(hidden["open"], closed)
+
+
+def _sh_loops(lines: list[str], idx: int) -> Iterator[list[str]]:
+    """Each shell loop that starts on line `idx` of `lines`, as the lines _sh_loop_starts and _extract_sh_loop_body
+    read: its first line, from its `for`, `while` or `until` where a command can start to the end of the line, or of
+    the `bash -c` or `sh -c` script it is in, then the lines after it unless that script ends on the line. A keyword
+    in a word, in any other quoted string or in a comment starts no loop."""
+    for text, shown, closed in _sh_parts(lines[idx]):
+        for loop in _LOOP_SH_RE.finditer(shown):
+            first = text[loop.start(1):]
+            yield [first] if closed else [first, *lines[idx + 1:]]
+
+
+def _extract_sh_loop_body(loop: list[str]) -> str:
     depth = 0
     body: list[str] = []
-    for offset, line in enumerate(lines[start_idx:]):
+    for offset, line in enumerate(loop):
         stripped = line.lstrip()
         if stripped.startswith("#"):
             continue
-        opens = len(re.findall(r"(?:^|[;&|]\s*)(?:for|while|until)\b", stripped))
-        closes = len(re.findall(r"(?:^|[;&|]\s*)done\b", stripped))
+        # A line's depth counts the loops that start and end on it, and in each of its `bash -c` scripts.
+        shown = [part for _, part, _ in _sh_parts(stripped)]
+        opens = sum(len(_LOOP_SH_RE.findall(part)) for part in shown)
+        closes = sum(len(_LOOP_DONE_RE.findall(part)) for part in shown)
         if offset == 0:
             depth = max(1, opens) - closes
             if depth <= 0:
@@ -2089,12 +2130,13 @@ def _extract_sh_loop_body(lines: list[str], start_idx: int) -> str:
     return " ; ".join(body)
 
 
-def _sh_loop_starts(lines: list[str], idx: int) -> bool:
-    """Whether a line that starts with `for`, `while` or `until` starts a shell loop: its `do` is on it, or the next
-    line that is no comment starts with it."""
-    if _LOOP_DO_RE.search(lines[idx]):
+def _sh_loop_starts(loop: list[str]) -> bool:
+    """Whether a loop's lines (_sh_loops) start a shell loop: its `do` is on its first line, or the next line that is
+    no comment starts with it."""
+    if _LOOP_DO_RE.search(loop[0]):
         return True
-    following = next((ln.strip() for ln in lines[idx + 1:] if ln.strip() and not ln.lstrip().startswith("#")), "")
+    following = next((ln.strip() for ln in itertools.islice(loop, 1, None)
+                      if ln.strip() and not ln.lstrip().startswith("#")), "")
     return bool(re.match(r"do(?:\s|$)", following))
 
 
@@ -2205,20 +2247,20 @@ def cmd_retries(args: argparse.Namespace) -> int:
                     continue
                 stripped = value.strip()
                 shell, at = [stripped], 0
-            if path.suffix != ".py" and _LOOP_SH_RE.match(stripped) and _sh_loop_starts(shell, at):
-                body = _extract_sh_loop_body(shell, at)
-                is_attempt = bool(_FOR_ATTEMPT_SH_RE.match(stripped))
-            elif path.suffix == ".py" and _LOOP_PY_RE.match(line):
-                body = _extract_py_loop_body(lines, idx)
-                is_attempt = bool(_FOR_ATTEMPT_PY_RE.match(line))
+            python = path.suffix == ".py"
+            if python:
+                loops = [(stripped, _extract_py_loop_body(lines, idx))] if _LOOP_PY_RE.match(line) else []
             else:
-                continue
-            text = body if body.startswith(stripped) else f"{stripped.rstrip()} ; {body}"
-            # A `for attempt` loop is listed, and fails on any test it runs; any other loop only where it repeats one.
-            if is_attempt:
-                found.append(("attempt-loop", rel, line_no, text[:200], bool(TEST_COMMAND_RE.search(body))))
-            elif _loop_repeats_test(stripped, body, path.suffix == ".py"):
-                found.append(("attempt-loop", rel, line_no, text[:200], True))
+                loops = [(loop[0], _extract_sh_loop_body(loop)) for loop in _sh_loops(shell, at)
+                         if _sh_loop_starts(loop)]
+            for header, body in loops:
+                text = body if body.startswith(header) else f"{header.rstrip()} ; {body}"
+                # A `for attempt` loop is listed, and fails on any test it runs; any other loop only where it
+                # repeats one.
+                if (_FOR_ATTEMPT_PY_RE if python else _FOR_ATTEMPT_SH_RE).match(header):
+                    found.append(("attempt-loop", rel, line_no, text[:200], bool(TEST_COMMAND_RE.search(body))))
+                elif _loop_repeats_test(header, body, python):
+                    found.append(("attempt-loop", rel, line_no, text[:200], True))
     failures = [row for row in found if row[4]]
     for kind, rel, line_no, cmd, is_test in found:
         tag = "FAIL:test-retry" if is_test else "ok"
