@@ -657,10 +657,10 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * The pinned host (Oh My Pi 18.18.6-sami.20261203-095017, `.omp-pin`) answers undefined only
-   * from a runner not yet initialised, never after a good reading, so clearing on it cannot make
-   * the ring flicker. A window of zero comes from a model with no window, or from no model, and
-   * lasts until the model changes. The `percent: null` guard stays for an older pinned build,
+   * In Oh My Pi 18.18.6-sami.20261204-164134 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
+   * returns a window of zero when the model has no usable window or there is no model.
+   * The `percent: null` guard stays for an older pinned build,
    * 18.16.0-sami.20261105-032528, whose status line's startup wiring answered that shape: sent,
    * it would draw a ring at nought per cent over a conversation well underway.
    */
