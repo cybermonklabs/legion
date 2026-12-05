@@ -354,11 +354,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue of the admission line, `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, or a
-stranded claim names it: an answered root reads `waiting`, and an issue at work whose worker runs, one `held` and a root
+slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
+stranded claim names it, or its next change's start waits for the head its last pull request
+merged: an answered root reads `waiting`, a next change whose record names no merged head reads
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -426,18 +428,26 @@ Check, in order:
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
    branch, as the implement App, and again before the worker of each tree member's first step
    starts, so no agent's push is the one that creates it (GitHub can refuse that push on a large
-   repository). A branch GitHub already has is kept as it is. While GitHub refuses the read of the
-   base branch's ref or the create, the architect or the worker waiting for it does not start. The
-   daemon retries, backing off to about a minute, and logs each refusal as an error whose `msg` is
-   `outbox row failed`, with `kind` `issue_branch` and an `error` naming the repository, the ref,
-   GitHub's status and its body:
+   repository). A branch GitHub already has is kept as it is. While GitHub answers with a rate
+   limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
+   daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
+   `outbox row failed`, with `kind` `issue_branch`.
+
+   A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
+   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
+   private-name rules match. The daemon logs it once, records it, tells the owning architect once
+   for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
+   so the first push makes the branch. The daemon logs the refusal for good like this:
 
    ```text
-   {"level":"ERROR","msg":"outbox row failed","row":81,"kind":"issue_branch","error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
+   {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
    ```
 
-   Fix what GitHub names, such as the implement App's permissions or a ruleset on `legion/*`
-   branches. The next attempt then creates the branch, and the tree starts.
+   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
+   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
+   branch row, at its next change or its next run, then clears the refusal from `legion state` once
+   a create ends with no error — the branch it makes or one the roles' first push made already
+   standing — or a next change's move writes the branch.
 6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
@@ -541,7 +551,8 @@ re-admission, whatever its architect's claim reads.
 
 A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
 on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent (the daemon then sets it to `todo` itself; an approval Dispatch
+`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
+itself; an approval Dispatch
 carries from an earlier one does not count, and neither does an approval the daemon applies after
 the root's status changed again, because it reached the daemon late or the operator replayed it),
 or, when the controller parked it for a hold of its own, once the controller judges that a
@@ -627,7 +638,8 @@ it or says that `todo` on the root brings the architect back to answer. It says 
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
 `Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
 or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent, or asks the controller to start it). It stays
+it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
+controller to start it). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -692,7 +704,7 @@ the turn goes on in the same session on the next model of the chain, the model t
 out a cooldown, and only the end of that cooldown sends the session back to it. That daemon failed
 such a claim and held it: it refused every start of its own of the claim, and launched its agent
 again only for a start someone decided, in a new session. This release holds no claim. Store
-migration `20261202200423_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
+migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, so each claim that
 daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
 every start retries it on that session: a role's next phase start, a child architect's next phase
 start, the starts a re-admission gives the tree's members, a production check's look, the
@@ -707,7 +719,7 @@ empty on every row, so the release before reads each released claim as failed un
 A claim that release fails under `cyber_policy` after the rollback it holds again, and this release
 reads that claim as failed under `provider_error` once it is back, since it reads no `held_for`.
 That release also writes `decided` on each start someone decides, which this release refuses. The
-migration's way back deletes its version row alone (`docs/rollbacks/20261202200423_release_cyber_policy_holds.md`),
+migration's way back deletes its version row alone (`docs/rollbacks/20261205174728_release_cyber_policy_holds.md`),
 so the roll-forward runs the migration again and takes the key off, and clears `held_for`, again.
 
 **A turn that no prompt of the daemon's ran** — a phase reminder the plugin starts itself, an Envoy
@@ -1345,8 +1357,8 @@ The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
 Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
 
-A merged root's merger is never named silent.
-The merge ends the merger's work, but the root stands in `merging` until the rest of its tree leaves the workflow, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
+A merged issue's merger is never named silent.
+The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
@@ -1862,13 +1874,15 @@ These arrive as messages on the Dispatch issue:
   until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
-  decision that needs your authority.
+  decision that needs your authority. For an issue with a plan, the rounds are one task's, and the
+  line ends with that task: `… not counted. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that
   role's own topic, and posted this record of it. Nothing is held: the phase the move opened
   started its worker, and each role answers in its own turn. No hook writes to an architect: the
-  daemon's own wake to an architect is a notice.
+  daemon's own wake to an architect is a notice. For an issue with a plan, the moves back are one
+  task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
 - **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
   conclusion GitHub gave it, in one message each to the architect that owns the issue, the worker
   of the issue's current phase and the implementer, and judges none of them. Re-run a check that
@@ -1959,10 +1973,8 @@ These arrive as messages on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. And it enqueues nothing on a merge-queue base whose
-  `squash_merge_commit_message` still joins the branch's commit messages, since the enqueue can
-  carry no message of its own: it tells the architect, and only a person can change that
-  repository setting to `PR_BODY` or `BLANK`. A merge GitHub refuses is the merger's to decide
+  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
   for a change to the change's own logic, or tell the architect what only a person can change. A pull
@@ -1971,20 +1983,38 @@ These arrive as messages on the Dispatch issue:
   parked.
 - **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** The implementer's completion
   of implementing reads GitHub, as the implement App, for the open pull request on the issue's
-  branch, `legion/<KEY>`. The issue moves on only on an open pull request, or one the daemon
-  recorded merged. One the daemon has not recorded yet (its opened webhook lost or still
-  waiting) is recorded there and the issue moves on. A pull request merged while the issue was in
-  `implementing` already told the architect (`pr-merged`), and the completion is applied and moves
-  the issue on. With none, the completion is refused and nothing is recorded: `no open pull
-  request on <owner>/<repo> legion/<KEY>; nothing was recorded. Open the pull request and complete
-  again.` The implementer opens it and completes again at the same commit. When the record holds
-  the issue's pull request closed without merging, the refusal adds `pull request #<n> is closed;
-  your architect was told and decides this issue's phase.`: the close already told the architect,
-  and a pull request closed without merging never moves an issue on. When
+  branch, `legion/<KEY>`. The issue moves on only on a pull request open at the completion's
+  commit, or one the daemon recorded merged. One the daemon has not recorded yet (its opened
+  webhook lost or still waiting) is recorded there and the issue moves on. A pull request merged
+  while the issue was in `implementing` already told the architect (`pr-merged`), and the
+  completion is applied and moves the issue on. With none, the completion is refused and nothing
+  is recorded: `no open pull request on <owner>/<repo> legion/<KEY>; nothing was recorded. Open
+  the pull request and complete again.` The implementer opens it and completes again at the same
+  commit. With the open pull request at another head, the completion is refused too, and nothing
+  is recorded: `the open pull request #<n> on <owner>/<repo> legion/<KEY> is at head <head>, not
+  at this completion's commit <commit>; nothing was recorded. If <head> holds <commit>, stand on
+  it (…), write the handoff record with head set to <head>, and complete again. If <commit> is
+  newer, GitHub did not move the pull request onto your push: carry it with an empty commit of
+  your own (…), push it, write the handoff record with head set to that new @-, and complete
+  there.` The `legion` tool holds an implementing round's record `head` to `@-`, which
+  `legion/<KEY>@origin` carries, so the completion's commit is on the branch already. When the
+  pull request's head holds it, a newer commit is on the branch: the implementer stands on it
+  (`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record
+  that names it. When the completion's commit is newer, GitHub did not move the pull request onto
+  the push: the implementer carries it with an empty commit
+  (`jj new --no-edit --insert-after @- -m '<KEY>: carry the pull request to the pushed commit'`),
+  pushes it and completes at that new `@-`. When the record holds the issue's pull request closed
+  without merging, the refusal adds
+  `pull request #<n> is closed; your architect was told and decides this issue's phase.`: the
+  close already told the architect, and a pull request closed without merging never moves an
+  issue on. When
   GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
   the daemon logs a warning, `api: read the open pull request on a completing implementer's
-  branch; …`; the issue moves on once a pull request is recorded open, and when the daemon's next read of
-  the issue finds none open on the branch the architect is told
+  branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
+  by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
+  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
+  issue on it. A pull request recorded open at another head tells the architect, and when the
+  daemon's next read of the issue finds none open on the branch the architect is told too
   ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
@@ -2475,11 +2505,29 @@ open or merged pull request recorded and none GitHub lists open on its branch. T
 when the implementer's completion was applied without GitHub's answer (the read failed), or when
 the pull request was closed without merging since. A pull request merged since tells the architect
 `pr-merged` instead, and the implementer's completion moves the issue on it. The issue stays in
-`implementing` until a pull request is open on the branch. The implementer opens it, and the
-daemon records it from its webhook or its next read of the issue. The daemon then moves the issue
-to its task's next step, or toward its retro where implementing is the last step. When the work should not
-go on, the architect decides the issue's phase as for a pull request closed without merging. The
-notice comes once per handoff commit, from whichever read finds it first.
+`implementing` until a pull request is open on the branch at the handoff commit. The implementer
+opens it, and the daemon records it from its webhook or its next read of the issue. The daemon
+then moves the issue to its task's next step, or toward its retro where implementing is the last
+step. When the work should not go on, the architect decides the issue's phase as for a pull
+request closed without merging. The notice comes once per handoff commit, from whichever read
+finds it first.
+
+The same notice tells of a completion that waits on a pull request open at another head:
+`<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
+legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
+daemon moves an issue on only on a pull request at the commit its implementer's completion
+reports, so a pull request that opens, reopens or is pushed at another head after that completion
+leaves the issue waiting, and so does one recorded at another head when the completion was
+applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
+pull request's head holds the completion's commit, the implementer stands on that head
+(`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record that
+names it; where the completion's commit is newer, GitHub did not move the pull request onto the
+push, and the implementer carries it with an empty commit of its own, pushes it and completes at
+that new commit. The daemon then moves the issue on. This notice comes each time the pull request
+opens or reopens, or its head moves, at a head other than the completion's commit, a head already
+told among them, and once when the daemon holds a completion applied without GitHub's answer on
+such a pull request. A pull request the daemon records from a completion's own read of GitHub
+tells nothing: that completion decides the issue.
 
 ## GitHub, NATS and the Secrets Broker
 
@@ -2769,13 +2817,17 @@ notice comes once per handoff commit, from whichever read finds it first.
   asked. The line names the class the failure was sorted into (`class`), the retry schedule that
   class takes (`schedule`), the wait before the next login (`retry_in`) and the cause (`error`).
   When a login got no HTTP answer, or a 408, a 429 or a 5xx answer from the broker or its front
-  door (the broker is down, out of reach, cannot reach its database, or will not take a login
-  yet), the daemon retries 2 s later, doubling to at most 10 s, so it logs in within about 10 s of
-  the broker serving again. After a 429 it waits at least as long as the answer's `Retry-After`
-  asks, at most 5 minutes. After any other failure it retries 30 s later, doubling to at most 5
-  minutes: a refusal the broker decided (any other 4xx), a token file it could not read, and a
-  fault on the daemon's own side — a TLS handshake that failed, or a host name that does not
-  resolve — which no wait of seconds fixes.
+  door (the broker is down, out of reach, cannot reach its database, cannot read the key set of
+  the cluster's token issuer, or will not take a login yet), the daemon retries 2 s later,
+  doubling to at most 10 s, so it logs in within about 10 s of the broker serving again. After a
+  429 it waits at least as long as the answer's `Retry-After` asks, at most 5 minutes, and after a
+  503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
+  `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that key set, and the daemon
+  sends nothing to the route that answered so (its login, a pod's enrollment, a session's
+  registration or a release) before the wait has passed. After any other failure it retries 30 s
+  later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a token file
+  it could not read, and a fault on the daemon's own side — a TLS handshake that failed, or a host
+  name that does not resolve — which no wait of seconds fixes.
 
   ```sh
   legion state --config legion.yaml --json | jq .agentSecretsLogin
@@ -2795,4 +2847,7 @@ notice comes once per handoff commit, from whichever read finds it first.
   `403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod`. The token is not
   this pod's: it names another pod UID, it is not signed by the cluster the broker trusts
   (`BROKER_K8S_OIDC_ISSUER`), or it is for another audience. An expired token is answered
-  `POD_TOKEN_EXPIRED` instead.
+  `POD_TOKEN_EXPIRED` instead, and a token the broker cannot check, because it cannot read that
+  cluster's key set, `503 ISSUER_UNAVAILABLE`: the daemon logs `enrollment failed; retrying on the
+  next observation`, keeps the pod's key and enrolls it again no sooner than the answer's
+  `Retry-After` allows.

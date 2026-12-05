@@ -35,19 +35,6 @@ import { until } from "@legion/test-fixtures/wait";
 // ships it (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
-/**
- * The release `.omp-pin` names until the pin moves to a release of Oh My Pi's router. Its build
- * has no router and no `ctx.models.recordFailure`: the plugin records nothing there, and every
- * case here fails on it. The cases skip while `.omp-pin` names this release and run on any other
- * pin, so they cannot skip once the pin has moved; the commit that moves the pin deletes this
- * constant and the skip.
- */
-const PRE_ROUTER_PIN = "github:cybermonklabs/oh-my-pi@18.18.6-sami.20261201-121057";
-const pinnedBeforeRouter =
-  (await readFile(path.join(import.meta.dir, "..", "..", "..", ".omp-pin"), "utf8")).trim() ===
-  PRE_ROUTER_PIN;
-const skipCase = skip || pinnedBeforeRouter;
-
 /** The pane's own models: the one every model role names, the one its chain steps to, and the
  * one in between, for the case whose chain has two steps. */
 const STRONG = "standin/strong-model";
@@ -78,6 +65,39 @@ const TWO_STEPS: readonly string[] = [
   `    ${STRONG}: [${MIDDLE}, ${WEAK}]`,
   `    ${MIDDLE}: [${WEAK}]`,
 ];
+
+/** An aggregator's routed selection as the session's own model: the stronger model through
+ * OpenRouter on the OpenAI API, pinned to one upstream (`@cerebras`) by `--model`, which Oh My Pi
+ * resolves to a model whose id names no upstream, its compat routing holding the pin, and keys its
+ * route by `openrouter/strong-model@cerebras` (`config/model-resolver.ts`,
+ * `formatModelStringWithRouting`). A model role cannot name it: a configured role resolves within
+ * `enabledModels` to the model of its provider and id. The chain, keyed by the model's provider
+ * and id, steps to the stand-in's weaker model. */
+const ROUTED_PROVIDERS: readonly StandinProvider[] = [
+  { provider: "openrouter", models: ["strong-model"], api: "openai-completions" },
+  { provider: "standin", models: ["weak-model"] },
+];
+const ROUTED = "openrouter/strong-model@cerebras";
+const ROUTED_STEP: readonly string[] = [`    openrouter/strong-model: [${WEAK}]`];
+
+/** The OpenAI Chat Completions stream of one turn a content filter ended after `text`: a chunk
+ * of the text, then one whose `finish_reason` is `content_filter`, which the host reads as an
+ * `error` stop with `Provider finish_reason: content_filter`
+ * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag), a content
+ * filter to `classifyProviderTurn`. */
+function filteredChat(id: string, text: string): Response {
+  const chunk = (delta: object, finishReason: string | null): string =>
+    `data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created: 0,
+      model: "strong-model",
+      choices: [{ index: 0, delta, finish_reason: finishReason }],
+    })}\n\n`;
+  const streamed = chunk({ role: "assistant", content: text }, null);
+  const body = `${streamed}${chunk({}, "content_filter")}data: [DONE]\n\n`;
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
 
 /** How many requests the host sends the model a classifier refused before any output, before its
  * router serves the turn on the chain's next route: the refused one and the
@@ -239,6 +259,10 @@ async function fallbackPane(options: {
   readonly answer: (model: string, nth: number, request: Request) => Response;
   /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
   readonly chains?: readonly string[];
+  /** The providers of the pane's profile; `PROVIDERS` by default. */
+  readonly providers?: readonly StandinProvider[];
+  /** Words on omp's command line in the pane's first life (`LegionPaneOptions.args`). */
+  readonly args?: readonly string[];
   readonly whileUp?: (life: IdleLife) => Promise<void>;
 }): Promise<FallbackPane> {
   const { binary, nats } = setup();
@@ -291,7 +315,8 @@ async function fallbackPane(options: {
       nats,
       prompt: options.prompt,
       config: overlay(options.chains ?? ONE_STEP),
-      providers: PROVIDERS,
+      providers: options.providers ?? PROVIDERS,
+      ...(options.args === undefined ? {} : { args: options.args }),
       prepare: async (paths) => {
         workspace = paths.workspace;
       },
@@ -302,7 +327,12 @@ async function fallbackPane(options: {
         ? {}
         : { whileUp: async (rpc: Rpc) => await whileUp(idleLife(rpc)) }),
       answer: (url, body) => {
-        if (url.pathname !== "/anthropic/v1/messages") return undefined;
+        // A turn of the pane: Anthropic Messages, or OpenAI Chat Completions for a provider of
+        // the OpenAI API (`StandinProvider.api`).
+        const { pathname } = url;
+        if (pathname !== "/anthropic/v1/messages" && pathname !== "/openai/chat/completions") {
+          return undefined;
+        }
         const model = String(body.model ?? "");
         served.push({ model, messages: JSON.stringify(body.messages ?? null) });
         return options.answer(model, served.length, { path: url.pathname, body });
@@ -330,7 +360,7 @@ async function fallbackPane(options: {
   };
 }
 
-test.skipIf(skipCase)(
+test.skipIf(skip)(
   "a refusal before any output is Oh My Pi's own: it serves the turn again on the chain's next model, and the plugin records nothing",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
@@ -356,8 +386,8 @@ test.skipIf(skipCase)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skipCase)(
-  "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the router passes over that route at its next walk",
+test.skipIf(skip)(
+  "a refusal of the fallback route after Oh My Pi's own walk is recorded with Oh My Pi, and the next assignment goes to the one route that is not cooling",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await fallbackPane({
@@ -379,13 +409,12 @@ test.skipIf(skipCase)(
       ...refusedSends("strong-model"),
       "middle-model",
     ]);
-    // The second assignment starts on the session's own model again (a classifier refusal the
-    // host walked for cools nothing), which refuses before any output, and the walk passes over
-    // the middle model the plugin recorded: it goes to the weaker one.
+    // The second assignment: a classifier refusal the router walked for cools its route for a
+    // fixed 5 minutes (`ModelRouter.recordFailure`, cause `refusal`), so the stronger model is
+    // still cooling, and the middle one cools from the plugin's record. The router serves the run
+    // on the weaker one, the one route of the chain that is not cooling, and sends nothing else.
     const second = models.slice(REFUSED_SENDS + 1);
-    expect(second.length).toBeGreaterThan(1);
-    expect(second.slice(0, -1)).toEqual(Array<string>(second.length - 1).fill("strong-model"));
-    expect(second.at(-1)).toBe("weak-model");
+    expect(second).toEqual(["weak-model"]);
     expect(userText(pane.turns().at(-1) as Request)).toContain("Carry on.");
     expect(await pane.failures()).toEqual([MIDDLE]);
     expect(await pane.modelTimeline()).toEqual([STRONG]);
@@ -394,7 +423,7 @@ test.skipIf(skipCase)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skipCase)(
+test.skipIf(skip)(
   "a refusal after streamed text, which the host leaves where it is, is recorded with Oh My Pi, and the next turn goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
@@ -418,7 +447,7 @@ test.skipIf(skipCase)(
   COLD_PANE_GUARD_MS
 );
 
-test.skipIf(skipCase)(
+test.skipIf(skip)(
   "a refusal after streamed text that ends a turn waiting on a background job is recorded before the job's result starts its run, which goes to the chain's next model",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
@@ -470,6 +499,35 @@ test.skipIf(skipCase)(
     expect(pane.models()).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
     expect(pane.served[first]?.messages).toContain("released");
     expect(await pane.failures()).toEqual([STRONG]);
+    expect(await pane.records()).toEqual([]);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// Sol's blocking finding on cybermonklabs/legion#6963 at caa2282a
+// (dispatch://LINUX-2309/comment/3905b34d-00b5-4fe0-80fe-7972e8144ff5): the plugin must record the
+// whole route of the run that produced the refused reply, its `@upstream` included, or the route
+// that refused stays open and serves the next assignment again.
+test.skipIf(skip)(
+  "a refusal after streamed text on an @upstream route is recorded against that whole route, and the next assignment goes to the chain's next model",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const pane = await fallbackPane({
+      providers: ROUTED_PROVIDERS,
+      args: ["--model", ROUTED],
+      chains: ROUTED_STEP,
+      prompt: ["Start FALL-1.", "Carry on."],
+      answer: (model, nth) =>
+        model === "strong-model"
+          ? filteredChat(`chatcmpl_${nth}`, "Looking at it.")
+          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+    });
+
+    // The first assignment on the routed model, refused after text; the second on the chain's
+    // next model, since the routed route cools from the plugin's record.
+    expect(pane.models()).toEqual(["strong-model", "weak-model"]);
+    expect(pane.served[1]?.messages).toContain("Carry on.");
+    expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
   },
   COLD_PANE_GUARD_MS

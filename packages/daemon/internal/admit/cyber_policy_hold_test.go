@@ -39,7 +39,7 @@ func failWorkerClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Ro
 // for a provider error that cannot clear: one rule holds for every fallback
 // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98), and no hold is left in
 // the daemon. The row carries held_for `cyber_policy`, as a release before migration
-// 20261202200423_release_cyber_policy_holds wrote it after a rollback past that migration; this
+// 20261205174728_release_cyber_policy_holds wrote it after a rollback past that migration; this
 // release reads no held_for. The control is the same fixture with held_for empty.
 func TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	const root, member = "LEGION-240", "LEGION-241"

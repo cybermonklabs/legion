@@ -2358,8 +2358,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // After the deferred `session_stop` pass of a run that waited on a background job, a wake that
     // came during the pass makes the pinned host publish no end for that run, and the wake starts
-    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7310-7356` at the
-    // pinned tag). The mark that pass left is its own run's, so the next run's end does not take
+    // the next run (`AgentSession.#maybeFinishDeferredAgentEnd`). The mark that pass left is its
+    // own run's, so the next run's end does not take
     // it for a pass's report, and the next turn the host closes with no pass is reported at its
     // end, once. Red when a mark is the session's rather than its run's: that turn then sends no
     // report.
@@ -2412,8 +2412,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     };
 
     // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
-    // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336` at the pinned
-    // tag), and the host then publishes the run's end while the pass still awaits. Here the pass
+    // its timeout (`raceHandlerWithTimeout` in `extensibility/extensions/runner.ts`), and the host
+    // then publishes the run's end while the pass still awaits. Here the pass
     // awaits the publish of the transcript its subagent check asks for. The end reports the turn,
     // once; the pass, its await returned after the abort, reports nothing and leaves no mark; and
     // the next turn the host closes with no pass is reported, once. Red when the pass marks and
@@ -2781,8 +2781,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // On a route that refuses continuations (`successful-yield` here; `STOP_CONTINUATION` at
-    // `session/agent-session.ts:886-897` at the pinned tag), the host runs the stop pass, takes
-    // no continuation (`:7401-7404`) and publishes the run's end once, with no `willContinue`.
+    // `agent-session.ts`), the host runs the stop pass and takes no continuation
+    // (`#emitSessionStopEvent`). It publishes the run's end once, with no `willContinue`.
     test("a phase reminder continuation the host refuses arms one timer and reports its wake", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -2820,8 +2820,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The host starts a run before that run's messages (`agent_start`,
-    // `packages/agent/src/agent-loop.ts:683, 747-756` at the pinned tag), and the start clears the
-    // end it saved for the run it continues (`session/agent-session.ts:5774-5777`), so the hidden
+    // `packages/agent/src/agent-loop.ts:693-695, 760-771`). The start clears the end it saved for
+    // the run it continues (`AgentSession`, `agent-session.ts:6721-6724`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -9119,19 +9119,37 @@ describe("the model fallback", () => {
   /** Anthropic's refusal text, as the provider ends a turn with it. */
   const REFUSAL_TEXT = "Refusal (reasoning_extraction): no";
   /** A settled turn a content filter ended after the model sent text, which Oh My Pi leaves where
-   * it is; a new reply object each time, as each run's own reply is. */
-  const refused = () => ({
-    messages: [
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "Looking at it." }],
-        stopReason: "error",
-        errorMessage: REFUSAL_TEXT,
-      },
-    ],
-  });
+   * it is; a new reply object each time, as each run's own reply is. The reply names the route
+   * that produced it (`provider` and `model`), as Oh My Pi's `AssistantMessage` does. */
+  const refused = (route = OPUS) => {
+    const served = hostModel(route);
+    return {
+      messages: [
+        {
+          role: "assistant",
+          provider: served.provider,
+          model: served.id,
+          content: [{ type: "text", text: "Looking at it." }],
+          stopReason: "error",
+          errorMessage: REFUSAL_TEXT,
+        },
+      ],
+    };
+  };
   /** The one failure the router is given for a refusal of `route`. */
   const failureOf = (route: string) => ({ model: route, failure: { reason: REFUSAL_TEXT } });
+  /** A run `route` served that a content filter ended: the host's `assistant_message` of the
+   * refused reply, which the agent loop awaits while that run still runs on its route, and then
+   * the run's `agent_end`. */
+  const refusedRun = async (
+    pane: { readonly handlers: Map<string, Handler> },
+    context: SessionContext,
+    route = OPUS
+  ): Promise<void> => {
+    const end = refused(route);
+    await hook(pane.handlers, "assistant_message")({ message: end.messages[0] }, context);
+    await hook(pane.handlers, "agent_end")(end, context);
+  };
   const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
     pane.entries.filter((saved) => saved.customType === EARLIER_RECORD);
   /** Every hook of the entry that an earlier build made its return from, run once. */
@@ -9148,7 +9166,7 @@ describe("the model fallback", () => {
   test("an architect's settled refusal is one failure recorded with Oh My Pi, and the entry sets no model and writes nothing", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42" });
 
-    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await refusedRun(pane, pane.context);
     await runHooks(pane, pane.context);
 
     expect(pane.models.failures).toEqual([failureOf(OPUS)]);
@@ -9160,7 +9178,7 @@ describe("the model fallback", () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
     pane.models.current = SONNET;
 
-    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await refusedRun(pane, pane.context, SONNET);
     await hook(pane.handlers, "agent_end")(
       { messages: [{ role: "assistant", stopReason: "stop" }] },
       pane.context
@@ -9188,7 +9206,7 @@ describe("the model fallback", () => {
     await runHooks(pane, pane.context);
     expect(pane.models.set).toEqual([]);
 
-    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await refusedRun(pane, pane.context, SONNET);
     expect(pane.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(pane)).toEqual([]);
   });
@@ -9224,7 +9242,7 @@ describe("the model fallback", () => {
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
     await runHooks(pane, landed);
-    await hook(pane.handlers, "agent_end")(refused(), landed);
+    await refusedRun(pane, landed, SONNET);
 
     expect(pane.models.set).toEqual([]);
     expect(pane.models.failures).toEqual([failureOf(SONNET)]);
@@ -9233,13 +9251,13 @@ describe("the model fallback", () => {
 
   test("a session that holds no Legion claim records nothing, and a claimed one records its refusal", async () => {
     const unclaimed = await claimPane({ role: "implementer", issue: "REPO-43" });
-    await hook(unclaimed.handlers, "agent_end")(refused(), unclaimed.context);
+    await refusedRun(unclaimed, unclaimed.context);
     expect(unclaimed.models.failures).toEqual([]);
     expect(unclaimed.models.set).toEqual([]);
     expect(unclaimed.entries).toEqual([]);
 
     const claimed = await bootPane({ role: "implementer", issue: "REPO-44" });
-    await hook(claimed.handlers, "agent_end")(refused(), claimed.context);
+    await refusedRun(claimed, claimed.context);
     expect(claimed.models.failures).toEqual([failureOf(OPUS)]);
   });
 
@@ -9259,7 +9277,7 @@ describe("the model fallback", () => {
 
     expect(await runStartCommand(controller, session)).toEqual([]);
     await runHooks(controller, session);
-    await hook(controller.handlers, "agent_end")(refused(), session);
+    await refusedRun(controller, session, SONNET);
 
     expect(controller.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(controller)).toEqual([]);
@@ -9386,7 +9404,7 @@ describe("the stall watch the plugin's entry arms", () => {
     // its own, empty arguments — a handler that awaited anything first would lose both, and this
     // call would never be judged at all.
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "eval", toolCallId: stuckCall.toolCallId, input: {} },
+      { toolName: "eval", toolCallId: stuckCall.toolCallId, args: {} },
       pane.context
     );
     // Nothing is blocked and no arguments are revised: the handler answers the host nothing.
@@ -9533,7 +9551,7 @@ describe("the stall watch the plugin's entry arms", () => {
       pane.context
     );
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "task", toolCallId: "toolu_task", input: {} },
+      { toolName: "task", toolCallId: "toolu_task", args: {} },
       pane.context
     );
     await hook(pane.handlers, "turn_end")(

@@ -21,7 +21,7 @@ import (
 
 // implementTokens is the harness's ProvisionTokens: the implement App's installation token on
 // the owner of the repository it is minted for, narrowed to reading, from the token command the
-// script hands the harness (resolveApp), so the harness holds no App key. repos are the run's
+// caller hands the harness (resolveApp), so the harness holds no App key. repos are the run's
 // repositories, the first the run's own. installed and left are the two records the bundles
 // write and the directory set reads — the owners each App's last bundle read installed, and
 // what those mints find GitHub refuses — as the daemon's three share one pair
@@ -46,8 +46,7 @@ func (t implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (str
 // every lease minted as that App, the one the harness holds — at most one directory per owner, each
 // holding that owner's lease at the App's permissions cut to its grant (INFRA-2543). Every role is
 // rendered as the implementer's, so Stage 4a proves the files reach each role, follow the lease
-// and pick the directory a command names, not which App a role writes as; Stage 4b's daemon
-// hands each role its own.
+// and pick the directory a command names, not which App a role writes as.
 func (t implementTokens) Credential(ctx context.Context, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	return appauth.GitHubCredential(implementApp{t.apps}, servesOneOf(t.repositories), ghrepo.Renames{},
 		t.installed, t.left, nil, slog.Default())(ctx, claim.RoleImplementer, repo)
@@ -91,13 +90,13 @@ func (t implementTokens) ProjectDirs(repo ghrepo.Repository, roles []appauth.App
 // servesRepository).
 func (t implementTokens) repositories() []ghrepo.Repository { return t.repos }
 
-// resolveApp mints the implement App's tokens through the token command the script hands the
+// resolveApp mints the implement App's tokens through the token command the caller hands the
 // harness (LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND): lib/github-apps.sh's own app_token_command,
 // which asks the secrets broker's github-app secret for a release of installation tokens, so the
-// broker client's argv lives in the lib alone, as real_github_test.go's liveProofImplementApp runs the same
-// lib's output. The token manager runs it in token mode (appauth's TokenCommand) for each of the
-// run's two repositories' owners, and with those tokens reads each repository's default branch as
-// GitHub names it, the base every launch on it provisions at. No key reaches the harness.
+// broker client's argv lives in the lib alone. The token manager runs it in token mode
+// (appauth's TokenCommand) for each of the run's two repositories' owners, and with those tokens
+// reads each repository's default branch as GitHub names it, the base every launch on it
+// provisions at. No key reaches the harness.
 func (r *liveRig) resolveApp() (err error) {
 	apps := appauth.New(config.GitHubApps{Implement: config.GitHubApp{AppID: r.env.appID, TokenCommand: r.env.appTokenCommand}}, appauth.Options{})
 	// The rig owns the manager once it is stored in r.tokens, and closes it in close; until then a

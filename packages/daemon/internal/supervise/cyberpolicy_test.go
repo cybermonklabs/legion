@@ -100,7 +100,7 @@ const heldForCyberPolicyFailure = "a provider error that cannot clear ended a tu
 // daemon start over it. The failure itself is a 400 that cannot clear, so the process goes as a
 // failure lets it go. cause is CauseCyberPolicy, the word that daemon held the claim under, or
 // CauseProviderError, the word the claim store reads once migration
-// 20261202200423_release_cyber_policy_holds has cleared claims.held_for.
+// 20261205174728_release_cyber_policy_holds has cleared claims.held_for.
 func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 	h.t.Helper()
 	h.pluginTurn(1, true, 400)

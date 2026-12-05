@@ -980,8 +980,8 @@
   - TestNoMergeStateIsReadWithoutAnApprovalStanding  # 0.3 s
   - TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay  # 1.4 s
   - TestNoOutboxFinishWritesTheRecordsDispatchStatus  # 0.1 s
-  - TestNoPhaseButTheMergeWaitsForDispatch  # 11.5 s
   - TestOnlyADeliveredStartHoldsTheDecisionsItNamed  # 0.2 s
+  - TestOnlyTheSignOffAndTheMergeWaitForDispatch  # 11.5 s
   - TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers  # 0.1 s
   - TestOutboxGateSeedAppliesAChangesRequestWithItsMark  # 0.1 s
   - TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch  # 11.5 s

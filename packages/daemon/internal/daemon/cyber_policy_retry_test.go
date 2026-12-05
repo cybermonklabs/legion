@@ -24,7 +24,7 @@ import (
 
 // releasedCauses are the two causes such a claim carries here: `cyber_policy`, the word the daemon
 // before held it under, and `provider_error`, the word the claim store reads for it once migration
-// 20261202200423_release_cyber_policy_holds has cleared claims.held_for.
+// 20261205174728_release_cyber_policy_holds has cleared claims.held_for.
 var releasedCauses = []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError}
 
 // heldForCyberPolicy is the stored claim of a role that daemon failed on OpenAI's cyber-policy
@@ -149,7 +149,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 // beside claims.held_for `cyber_policy`, and wrote the held phase's retry, a start someone decided,
 // with the outbox key `decided`. This release's record.SuperviseRequest has no field for that key,
 // and the outbox decodes a row strictly, so the row is refused and kept to run again while it
-// carries the key: the control. Migration 20261202200423_release_cyber_policy_holds clears held_for
+// carries the key: the control. Migration 20261205174728_release_cyber_policy_holds clears held_for
 // and takes the key off every supervise row. The daemon booted on the migrated store then reads the
 // claim back failed under `provider_error` with its session, and the start runs at its next attempt
 // and retries the claim, resuming that session.
@@ -236,12 +236,12 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	}
 	var release string
 	for _, migration := range all {
-		if migration.Name == "20261202200423_release_cyber_policy_holds.up.sql" {
+		if migration.Name == "20261205174728_release_cyber_policy_holds.up.sql" {
 			release = migration.SQL
 		}
 	}
 	if release == "" {
-		t.Fatal("no embedded migration 20261202200423_release_cyber_policy_holds")
+		t.Fatal("no embedded migration 20261205174728_release_cyber_policy_holds")
 	}
 	if _, err := pool.Exec(ctx, release); err != nil {
 		t.Fatalf("run the migration over the stored rows: %v", err)

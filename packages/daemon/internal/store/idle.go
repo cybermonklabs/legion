@@ -64,7 +64,8 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits because the pod was built before its role (pods.StartWaitsForPodSQL, which
+// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
+// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
 // tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
 // waits for, and only its update round or its release lets it start; the view's
 // StartsWaitingForPod lists the roles of such starts (readIdleView). The pod
@@ -893,10 +894,12 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 }
 
 // IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
-// gives each of claims, the claims of issue's pod while issue stands at at, what the workflow's
-// record holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
+// gives each of claims, the claims of issue's pod while issue stands where standing says (the
+// issue's phase and its running steps, pods.IdleView's StepStanding), what the workflow's record
+// holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
 // MergedInMerging), in a fixed number of statements per issue and never one per claim. Its one
-// implementation is record.FillIdleClaims.
+// implementation is record.FillIdleClaims. The running steps name the worker a merge forward holds
+// at step (record.MergeForwardHolds), which the phase alone cannot.
 //
 // The store reads none of it itself. The rules those four fields are written by are record's
 // (record.PhaseRow.Completed, record.MergeForwardHolds, record.MergedInMerging), as are the reads
@@ -904,7 +907,7 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // record: record's own tests import this package. So the daemon hands the reader in
 // (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a
 // status out of the workflow (record.OutOfWorkflow).
-type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error
+type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error
 
 // ReadIdleRecordsWith hands the idle view the record's half of it (IdleRecords): from this call
 // on, each view ReleaseIdleIssue reads gives its claims what the record holds of their roles,
@@ -925,9 +928,11 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
-// idleIssueSQL is readIdleView's read of the issue and its tree root.
+// idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
+// reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
+// a root's next change raises the root's own generation and ends no member's pod.
 var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
-		root.phase, root.status, root.generation, root.linger_until,
+		root.phase, root.status, root.tree_generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + retroHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`
 
@@ -945,12 +950,15 @@ var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status,
 // which this project's outbox never runs (record's DueRows), under a mark that would never
 // clear. The root is read through the issue's own tree and needs no check of its own: a record
 // takes its root's project when the workflow writes it, so the root of a record of this project
-// is this project's too. Whether a retro after a close holds the pod (pods.IdleView.RetroHolds) is
-// read in the same statement (retroHoldsPod, idleIssueSQL), and so are the view's running steps,
-// the read record.issueColumns makes of them (pods.RunningColumn), beside the phase its hold is
-// from, so the workflow reads them as the issue's own record reads them (record.IssueStanding).
-// The issue's phases rows are read beside its claims (phasesOf), so a reader of the view reads the
-// claim that works each role's step as the record gives it (pods.IdleView.Phases).
+// is this project's too. The root's generation the view carries is the tree's run (its
+// tree_generation), which fences the release and the close it decides: a root's next change raises
+// the root's own generation and ends no member's pod. Whether a retro after a close holds the pod
+// (pods.IdleView.RetroHolds) is read in the same statement (retroHoldsPod, idleIssueSQL), and so are
+// the view's running steps, the read record.issueColumns makes of them (pods.RunningColumn), beside
+// the phase its hold is from, so the workflow reads them as the issue's own record reads them
+// (record.IssueStanding). The issue's phases rows are read beside its claims (phasesOf), so a
+// reader of the view reads the claim that works each role's step as the record gives it
+// (pods.IdleView.Phases).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
@@ -1030,7 +1038,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		}
 	}
 	if records != nil {
-		if err := records(ctx, tx, issue, view.Phase, view.Claims); err != nil {
+		if err := records(ctx, tx, issue, view.StepStanding, view.Claims); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the record of %s's roles for its idle view: %w", issue, err)
 		}
 	}
@@ -1066,6 +1074,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 			view.StartsWaitingForPod = append(view.StartsWaitingForPod, claim.Role(role))
 		}
 	}
+	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
+		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,
+		project, issue).Scan(&view.HeldFor); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read the running hold streak of %s: %w", issue, err)
+	}
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
 		project, issue).Scan(&view.Releasing); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether %s is being released: %w", issue, err)
@@ -1077,20 +1090,28 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
 	}
-	// The pause's three facts, read by the view's project token as readOpenPauseByToken reads a
-	// pause (which says why): whether the project is paused, whether a hold stands on the pod, and
-	// whether the pod is unused (unusedPausePod). project_pauses and the pod holds carry the
-	// pause's Dispatch key, which project, the token (claim.ProjectToken), lowercases for every key
-	// project_pauses admits.
+	// The pause's facts, read by the view's project token as readOpenPauseByToken reads a
+	// pause (which says why): whether the project is paused, whether a hold stands on the pod,
+	// whether the pod is unused (unusedPausePod), and, where a standing hold is needed only by
+	// roles without a recorded process (pausePodNeededOnlyByRoles), which roles those are
+	// (pausePodRolesNeeded). project_pauses and the pod holds carry the pause's Dispatch key,
+	// which project, the token (claim.ProjectToken), lowercases for every key project_pauses
+	// admits.
 	// The view is read under treelifecycle.Serialize, which the pause's own transaction takes
 	// too, so a release is marked either before a pause or not at all (ReleaseIdleIssue,
 	// decision 12 of dispatch://INFRA-3759).
+	var pauseRolesOnly []string
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),
 		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null),
-		`+unusedPausePod("$1", "$2")+``,
-		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused); err != nil {
+		`+unusedPausePod("$1", "$2")+`,
+		case when `+pausePodNeededOnlyByRoles("$1", "$2")+`
+			then `+pausePodRolesNeeded("$1", "$2")+` else '{}'::text[] end`,
+		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused, &pauseRolesOnly); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether a pause holds %s: %w", issue, err)
+	}
+	if view.PauseHeld && !view.PauseUnused && len(pauseRolesOnly) > 0 {
+		view.PauseRolesOnly = claimRoles(pauseRolesOnly)
 	}
 	holding, err := openPodHold(ctx, tx, project, issue)
 	if err != nil {

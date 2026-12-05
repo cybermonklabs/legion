@@ -50,7 +50,7 @@ const (
 	// notice at providerErrorRunTold says which refusal the run is made of.
 	//
 	// A daemon before this one failed the claim under CauseCyberPolicy instead and held it for a
-	// decision. Migration 20261202200423_release_cyber_policy_holds released every claim so held:
+	// decision. Migration 20261205174728_release_cyber_policy_holds released every claim so held:
 	// each is a claim failed under CauseProviderError, as the column already said, retried as any
 	// other.
 	codeCyberPolicy = claim.TurnCodeCyberPolicy

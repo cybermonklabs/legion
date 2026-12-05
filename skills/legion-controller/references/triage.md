@@ -5,8 +5,8 @@ Read this on a `triage` wake, at every start, and when a person hands you an iss
 ## At every start
 
 1. List the triage issues handed to Legion: `dispatch issues --project <PROJECT> --status triage --label legion --all`.
-2. `dispatch read` each and follow `Links:` up through each `child_of` parent (a `parent of` under `Referenced by:`, or a `child_of` there in an older `dispatch`, names a child, not the parent).
-3. Leave a row whose `issues.<KEY>.tree`, or an ancestor, is the root of a live tree (`skill://legion-controller/references/admission.md`): that tree's architect owns it.
+2. `dispatch read` each and follow `Links:` up through each `child_of` parent, and stop before the first parent of another project (a `parent of` under `Referenced by:`, or a `child_of` there in an older `dispatch`, names a child, not the parent).
+3. Leave a row only when its `issues.<KEY>.tree`, or an ancestor read in step 2, is the root of a live tree (`skill://legion-controller/references/admission.md`): that tree's architect owns it.
 4. Every other row with no `issues.<KEY>` in `read_state` is a root: [triage it](#triage-a-root). A root a person labelled is queued by the daemon and needs nothing from you.
 5. A root `read_state` records that is back in `triage` was pulled back by a person. Re-admit nothing; ask in your summary: "<KEY> was pulled back to triage; what do you want?".
 
@@ -31,6 +31,6 @@ dispatch issue-update --issue <KEY> --label '<each current label>' --label legio
 
 A label holding a `'` or a line break cannot be quoted and never goes in a command: tell the person (`<KEY>: label <label> cannot be quoted`), so they hand it over from the issue header.
 
-The daemon queues nothing for a label a session set, so admit a `triage` root in the same turn, from step 3. Read the issue for its `sequence` after the label write, because the label write moves the sequence (`skill://legion-controller/references/session.md#sequence`). In any other status, `set_status` it to `todo`, at that `sequence`, only when the person asked Legion to start it now. When you file or admit an issue, name each priority it advances (`--advance <id>`; `dispatch priorities` lists them). An issue in flight that advances none is named on the priorities page, in its `Active under no priority` tab (`/priorities?tab=none`), and by `dispatch priorities`. A child needs no label: it runs in its tree.
+The daemon queues nothing for a label a session set, so admit a `triage` root in the same turn, from step 3. Read the issue for its `sequence` after the label write, because the label write moves the sequence (`skill://legion-controller/references/session.md#sequence`). In any other status, `set_status` it to `todo`, at that `sequence`, only when the person asked Legion to start it now. When you file or admit an issue, name each priority it advances (`--advance <id>`; `dispatch priorities` lists them). An issue in flight that advances none is named on the priorities page, in its `Active under no priority` tab (`/priorities?tab=none`), and by `dispatch priorities`. A child under a parent of its own project needs no label: it runs in its tree. An issue under a parent of another project is the top of a tree of its own, and runs only with its own `legion` label, in its own project.
 
 Work that must start at a commit other than its base branch's head needs `legion/<KEY>` there before Legion starts the issue: a root before admission, a child before its first phase. You push nothing, so whoever gives you the root, or the architect that owns a child's parent, runs `gh api -X POST repos/<owner>/<name>/git/refs -f ref=refs/heads/legion/<KEY> -f sha=<commit>`. Read it back before `set_status` to `todo`: `gh api repos/<owner>/<name>/git/ref/heads/legion/<KEY>`.

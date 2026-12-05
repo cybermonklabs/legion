@@ -249,8 +249,9 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261201-121057, `.omp-pin`) answers undefined only before its runner is
- * initialised, and `contextWindow: 0` for a model with no window or for no model at all.
+ * build (18.18.6-sami.20261204-164134, `.omp-pin`) returns undefined before the runner binds
+ * the host's context actions. After binding, `SessionStats.getContextUsage` returns
+ * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
  * `{tokens: 0, contextWindow, percent: null}`: a reader of these figures handles a host that
  * reports a window and no percentage.
@@ -313,11 +314,17 @@ export interface ToolResultEvent {
 /** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
+  /** The provider and the model id of the request an assistant reply answers
+   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1483-1484` at the pinned
+   * tag): the route that produced the reply, whichever route the session serves on by the time an
+   * `agent_end` handler reads it. */
+  readonly provider?: string;
+  readonly model?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;
   /** What the provider said about an `error` stop, when it said anything: Oh My Pi carries
-   * Anthropic's `stop_details` on its `AssistantMessage` (`packages/ai/src/types.ts:1520-1528`,
+   * Anthropic's `stop_details` on `AssistantMessage.stopDetails` (`packages/ai/src/types.ts`,
    * `StopDetails` at `packages/ai/src/providers/anthropic-wire.ts:481-487`, at the pinned tag). */
   readonly stopDetails?: {
     readonly type?: string | null;
@@ -325,16 +332,34 @@ export interface AgentEndMessage {
     readonly explanation?: string | null;
   } | null;
   /** The error text of an `error` stop, which each provider writes its own way (`AssistantMessage`,
-   * `packages/ai/src/types.ts:1520-1528` at the pinned tag). `classifyProviderTurn`
+   * `packages/ai/src/types.ts:1531-1537` at the pinned tag). `classifyProviderTurn`
    * (`./provider-refusal`) reads it to tell a content filter from any other provider failure. */
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1545-1546` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261201-121057`). The host copies this
-   * field into its `prompt_result`'s `httpStatus`
-   * (`packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:236` at that tag), and the
-   * turn-outcome report carries it as its own `httpStatus` (`packages/pi-legion/src/turn-outcome.ts`). */
+   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1554-1555` of
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261204-164134`). The host copies it
+   * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
+   * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
+  /** When the host made the reply (`AssistantMessage.timestamp`, epoch ms,
+   * `packages/ai/src/types.ts:1583` at the pinned tag). With `provider` and `model` it names one
+   * reply, in the `assistant_message` event that finalizes it and in the run's `agent_end`. */
+  readonly timestamp?: number;
+}
+
+/**
+ * One assistant reply the provider's stream ended, a reply that ended in an `error` stop
+ * included, before it reaches the agent's context, the transcript or `message_end`
+ * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1340-1359` at the pinned
+ * tag). The agent loop awaits every handler while the run that produced the reply still runs
+ * (`packages/agent/src/agent-loop.ts:3179-3217`, `sdk.ts:5397-5411`,
+ * `extensibility/extensions/runner.ts:2290-2331` at that tag), and a run keeps one route from its
+ * start to its end (`agent-loop.ts:1644-1648`), so `ctx.models.current()` in such a handler is the
+ * route that produced the reply. `message` is a copy; a handler may return replacement text, which
+ * no handler of this package does.
+ */
+export interface AssistantMessageEvent {
+  readonly message: AgentEndMessage;
 }
 
 /**
@@ -452,20 +477,23 @@ export interface ToolCallEventResult {
 /**
  * A tool's execution began: the moment the host hands the call to the tool, after the queue and
  * after the approval gate, which is where the stall watch starts a call's clock
- * (`src/stall-watchdog.ts`). Measured on omp/18.16.0 in `--mode rpc` on 2026-11-07: the handler's
- * payload names the call and its tool, and the stdout frame beside it carries the arguments under
- * `args` where this in-process event, like `tool_call` and `tool_result`, carries them under
- * `input`. The watch reads a call's arguments from `tool_call` rather than from here, because
- * that is the one event the host fires before the call can run at all.
+ * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
+ * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
+ * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
+ * `v18.18.6-sami.20261204-164134`, and the same at `v18.18.6-sami.20261203-095017`). The host
+ * types them `unknown`. The watch reads a call's arguments from `tool_call` rather than from
+ * here, because that is the one event the host fires before the call can run at all; a start
+ * whose `tool_call` it never saw opens the call from these.
  *
  * A call the host fails closed — a `tool_call` handler that throws, and one that outruns the
- * host's 30 s `extensionHandlers.toolCallTimeoutMs`, both measured that day — still gets this
- * event with its arguments, and then an error `tool_execution_end` one millisecond later.
+ * host's 30 s `extensionHandlers.toolCallTimeoutMs`, both measured on omp/18.16.0 on 2026-11-07
+ * — still gets this event with its arguments, and then an error `tool_execution_end` one
+ * millisecond later.
  */
 export interface ToolExecutionStartEvent {
   readonly toolCallId: string;
   readonly toolName: string;
-  readonly input: Record<string, unknown>;
+  readonly args: unknown;
 }
 
 /** A tool's execution ended, whatever its result; AskGate abandons a gate still waiting on it. */
@@ -545,6 +573,8 @@ export interface PiEventContract {
   /** Every run the host starts, the user's prompt or not; it carries nothing an extension reads. */
   readonly agent_start: { readonly event: unknown; readonly result: undefined };
   readonly agent_end: { readonly event: AgentEndEvent; readonly result: undefined };
+  /** Each assistant reply the provider's stream ended, awaited before the reply goes on. */
+  readonly assistant_message: { readonly event: AssistantMessageEvent; readonly result: undefined };
   readonly message_start: { readonly event: MessageStartEvent; readonly result: undefined };
   readonly message_update: { readonly event: MessageStartEvent; readonly result: undefined };
   readonly message_end: { readonly event: MessageStartEvent; readonly result: undefined };
@@ -739,6 +769,14 @@ export interface HostSlashCommand {
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
+  /**
+   * Sends one custom message into the session. Oh My Pi returns a promise that resolves once the
+   * message is delivered and, for a turn this call starts, once that turn ends, and rejects when
+   * the send fails, which the host also reports itself (`extensibility/extensions/types.ts:2270-2289`
+   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261204-164134`). So a caller
+   * that awaits it waits for the whole turn; one that only sends does not await it. A host or a
+   * test stand-in that delivers at once returns nothing.
+   */
   readonly sendMessage: (
     message:
       | {
@@ -758,7 +796,7 @@ export interface PiApi {
        *  stays; a host without the option ignores it. */
       readonly origin?: "outside" | "inside";
     }
-  ) => void;
+  ) => void | Promise<void>;
   /**
    * Sends a user prompt, exactly as Enter at the terminal does: idle, it starts a turn; streaming,
    * it steers. `deliverAs: "aside"` lands it at the next step without interrupting the running

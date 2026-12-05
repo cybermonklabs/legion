@@ -1,7 +1,7 @@
 kind: Removed
 body: |-
     The daemon no longer holds a claim an earlier daemon failed under OpenAI's `cyber_policy`
-    refusal. Store migration 20261202200423_release_cyber_policy_holds clears `claims.held_for`,
+    refusal. Store migration 20261205174728_release_cyber_policy_holds clears `claims.held_for`,
     so each such claim reads as failed under `provider_error`, with its session and its failure
     sentence, and every start retries it on that session, as for any provider error that cannot
     clear: a role's next phase start, a re-admission, a production check's look, the architect's

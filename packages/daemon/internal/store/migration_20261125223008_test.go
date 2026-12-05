@@ -19,8 +19,8 @@ func storedCauses(t *testing.T, store *Store, token string) []string {
 // 20261125223008 moves `cyber_policy` out of the two cause columns: each becomes `provider_error`,
 // a word the release before knows, and that row's held_for holds `cyber_policy`. A row with any
 // other cause, provider_error itself and none at all among them, keeps its causes and an empty
-// held_for. Migration 20261202200423_release_cyber_policy_holds, above it, clears held_for again
-// (migration_20261202200423_test.go), so this test migrates through this version alone.
+// held_for. Migration 20261205174728_release_cyber_policy_holds, above it, clears held_for again
+// (migration_20261205174728_test.go), so this test migrates through this version alone.
 func TestTheHeldForMigrationMovesCyberPolicyOutOfTheCauseColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

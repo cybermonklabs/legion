@@ -127,7 +127,7 @@ const (
 	// next model of the chain and only the refused model's cooldown, which no prompt ends, decides
 	// when the session goes back to it. A daemon before this one failed claims under it and stored
 	// them as `provider_error` with claims.held_for beside it; migration
-	// 20261202200423_release_cyber_policy_holds released them, and each reads back as failed under
+	// 20261205174728_release_cyber_policy_holds released them, and each reads back as failed under
 	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
 	// 20261125174608, cyber-policy), which plugins of that contract read.
 	CauseCyberPolicy FailureCause = "cyber_policy"

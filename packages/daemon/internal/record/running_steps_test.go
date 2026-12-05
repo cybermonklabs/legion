@@ -18,7 +18,7 @@ import (
 // stand for every step phase a task walks: the planner, the implementer, the tester, the reviewer,
 // checker (a role the deployment defines, which runs as step) and the owner's acceptance, each
 // agent named for its role as NameAgents names a plan's first agents, and none for the owner's
-// step, whose agent is the tree's architect.
+// step, whose agent is the issue's own architect (OwnerClaim).
 func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
