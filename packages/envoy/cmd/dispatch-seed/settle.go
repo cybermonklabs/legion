@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // settleOwedWork leaves the database in the state a settled system is in: nothing a Dispatch
@@ -30,7 +32,10 @@ import (
 // boot found an asks or ask_followers row naming no node would state every such row on its ask's
 // node before it served (checkNoAsksOwed), and one whose boot found a closed issue holding an open
 // ask, or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the
-// issue and leave it, before it served (checkNoIssueAsksOwed).
+// issue and leave it, before it served (checkNoIssueAsksOwed). And a server whose keyword fill
+// found its cursor before the newest event would write the keyword table over the seeded log from
+// its boot (checkKeywordFillCaughtUp); settleKeywordFill, the step before this one, leaves the
+// cursor at the newest event.
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
 	// (`#b-`), which the seed has already indexed: the grammar sweep would find nothing to
@@ -67,7 +72,94 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.checkNoAsksOwed(ctx); err != nil {
 		return err
 	}
-	return r.checkNoIssueAsksOwed(ctx)
+	if err := r.checkNoIssueAsksOwed(ctx); err != nil {
+		return err
+	}
+	return r.checkKeywordFillCaughtUp(ctx)
+}
+
+// settleKeywordFill runs the server's own keyword fill (textversions.FillToHorizon) over the
+// seeded log once, to its safe horizon, from the empty cursor the migrations leave
+// (20261120021308), so search_text_versions holds the rows a server's fill writes of each seeded
+// event and the fill's cursor (search_text_versions_fill) stands at the newest one, where a
+// running server keeps it. A server runs this fill on its own from its boot (textversions.Run),
+// over every event above the cursor: on a seeded database with no cursor row it read the whole
+// log, about 1.34 million events at --scale 1, and wrote about 103,500 rows in its first 5
+// minutes, so a measurement taken then read a database the server was still writing. It is a step
+// of its own, after every step that writes an event and before the settle step's checks, so that
+// settleOwedWork's check (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than
+// fill it again. A schema that holds no search_text_versions_fill (keywordFillTable) owes no fill.
+func (r *seedRun) settleKeywordFill(ctx context.Context) error {
+	present, err := r.schemaCarriesKeywordFill(ctx)
+	if err != nil {
+		return err
+	}
+	if !present {
+		fmt.Fprintln(r.out, "  keyword fill: the schema holds no search_text_versions_fill, so no fill is owed")
+		return nil
+	}
+	started := time.Now()
+	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+		return fmt.Errorf("run the keyword fill: %w", err)
+	}
+	cursor, newest, err := r.keywordFillStanding(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(r.out, "  keyword fill cursor at event %d of %d in %s\n", cursor, newest, time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
+// keywordFillTable answers whether the schema carries search_text_versions_fill (20261120021308),
+// read from the catalogue as searchItemsQueueTable is: a database migrated from a release before
+// that migration has neither the keyword table nor its cursor, so no fill is owed there.
+const keywordFillTable = `select to_regclass('search_text_versions_fill') is not null`
+
+// schemaCarriesKeywordFill answers keywordFillTable.
+func (r *seedRun) schemaCarriesKeywordFill(ctx context.Context) (bool, error) {
+	var present bool
+	if err := r.database.Pool.QueryRow(ctx, keywordFillTable).Scan(&present); err != nil {
+		return false, fmt.Errorf("look for the keyword fill's cursor table: %w", err)
+	}
+	return present, nil
+}
+
+// keywordFillCursorAndNewest is where the keyword fill stands, in one statement: its cursor, 0
+// where search_text_versions_fill holds no row, as the fill's tests read it
+// (textversionstest.Cursor), and the newest event's id, 0 where the log holds none.
+const keywordFillCursorAndNewest = `
+	select coalesce((select event_id from search_text_versions_fill where id = 1), 0),
+	       coalesce((select max(id) from events), 0)`
+
+// keywordFillStanding answers keywordFillCursorAndNewest.
+func (r *seedRun) keywordFillStanding(ctx context.Context) (cursor, newest int64, err error) {
+	if err := r.database.Pool.QueryRow(ctx, keywordFillCursorAndNewest).Scan(&cursor, &newest); err != nil {
+		return 0, 0, fmt.Errorf("read the keyword fill's cursor and the newest event: %w", err)
+	}
+	return cursor, newest, nil
+}
+
+// checkKeywordFillCaughtUp refuses a data set whose keyword fill cursor (search_text_versions_fill)
+// stands before the newest event (keywordFillCursorAndNewest). A server runs the fill from its
+// boot (textversions.Run) over every event above the cursor, and so would write the keyword table
+// over the seeded log while a measurement read it. settleKeywordFill runs the fill to the newest
+// event before this step, so a step of the seed that wrote an event after it, or a fill that
+// stopped short, fails here, by the table's name, rather than in a measurement. A schema that
+// holds no such table (keywordFillTable) owes no fill.
+func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
+	present, err := r.schemaCarriesKeywordFill(ctx)
+	if err != nil || !present {
+		return err
+	}
+	cursor, newest, err := r.keywordFillStanding(ctx)
+	if err != nil {
+		return err
+	}
+	if cursor < newest {
+		return fmt.Errorf("the keyword fill is behind: search_text_versions_fill's cursor stands at event %d and the newest event is %d, so a server would fill the keyword table over the seeded log after its boot (checkKeywordFillCaughtUp)",
+			cursor, newest)
+	}
+	return nil
 }
 
 // checkNoAsksOwed refuses a data set on which a server's boot would run the decisions step's first

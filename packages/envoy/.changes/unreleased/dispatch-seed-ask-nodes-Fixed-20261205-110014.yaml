@@ -12,7 +12,10 @@ body: |-
   withdrawn, as a close withdraws it, and its settle step refuses a data set holding an issue
   whose asks `api.RepairIssueAsks` would withdraw or restore. Each seeded ask's facts, and each
   seeded answer and decline, are stated under the event that recorded them, so a server's
-  decisions step catches up nothing and moves no seeded ask.
+  decisions step catches up nothing and moves no seeded ask. The seed runs the keyword fill
+  (`textversions.FillToHorizon`) to the newest event it wrote, so a Dispatch server on a seeded
+  database makes no keyword fill pass over the seeded log, and its settle step refuses a data set
+  whose fill cursor (`search_text_versions_fill`) stands before the newest event.
 time: 2026-12-05T11:00:14Z
 custom:
     Issue: dispatch-seed-ask-nodes
