@@ -18,9 +18,15 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { landingReadOf, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
-import { useLiveViews } from "./features/agent-view/live-views";
+import {
+  type AgentWorkspace,
+  hasPaneFocus,
+  useAgentWorkspace,
+} from "./features/agent-view/agent-workspace";
+import { liveViewsOf } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
-import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
+import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
+import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
@@ -49,13 +55,13 @@ import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
   buildPersonPath,
   buildProjectPath,
   type IssueRoute,
   type IssueTab,
   issueTabForRoute,
-  liveViewSessionOf,
   PERSON_PATH,
   parseIssuePath,
   parseProjectPath,
@@ -68,6 +74,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
+import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
@@ -135,6 +142,9 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railText,
+  shellLeftRailInset,
+  shellMainInset,
+  shellRightRailInset,
   skeletonBg,
   statusConnecting,
   textMutedOnSurface,
@@ -388,35 +398,16 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 /**
- * The Inbox page, in two named groups in this order:
- *
- * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
- *   the link moves whole to a line of its own under the title; the title never shortens. A
- *   phone draws no heading: the Inbox's own bar names the page and holds the link (`Inbox`).
- * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
- *   width. From the reading column's width, and below it while the reader has a row open, it
- *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
- *   scrolls as one document.
+ * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
+ * From the reading column's width, and below it while the reader has a row open, it fills the
+ * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
  */
 function InboxPage(): ReactNode {
   useDocumentTitle("Inbox · Dispatch");
-  // From the reading pane's width, and below it while a row's reading view is open, the page
-  // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
-  // heading; otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
-      {phone ? null : (
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
-          <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
-            Answered by you
-          </Link>
-        </div>
-      )}
-      <Inbox />
+      <Inbox header={{ kind: "page" }} />
     </section>
   );
 }
@@ -625,11 +616,13 @@ function NavigationContents({
  * under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
  */
 function ShellProviders({
+  agentWorkspace,
   children,
   drawer,
   navigation,
   openHelp,
 }: {
+  agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
   drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
@@ -640,7 +633,11 @@ function ShellProviders({
       <ReferenceNamesProvider>
         <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
           <ShellNavigationContext.Provider value={navigation}>
-            <ShortcutHelpOpener.Provider value={openHelp}>{children}</ShortcutHelpOpener.Provider>
+            <ShortcutHelpOpener.Provider value={openHelp}>
+              <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
+                {children}
+              </AgentWorkspaceNavigation.Provider>
+            </ShortcutHelpOpener.Provider>
           </ShellNavigationContext.Provider>
         </MarginSlotProvider>
       </ReferenceNamesProvider>
@@ -705,6 +702,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     },
     String
   );
+  // Column width and collapse are local to this shell. The tab remembers its list and panes.
+  const [agentColumnHidden, setAgentColumnHidden] = useState(false);
+  const [agentColumnWidth, setAgentColumnWidth] = useState<number>(DEFAULT_COLUMN_WIDTH);
+  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
+  const workspace = useAgentWorkspace(user.login, isCompactViewport);
+  useWorkspaceDocumentLinks(workspace.navigation);
+  const [agentSheetOpen, setAgentSheetOpen] = useState(false);
+  const agentSheetTrigger = useRef<HTMLButtonElement>(null);
+  if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
   // The new issue page's frame (R1, R14), computed here once: an issue's
   // address, for a reader who chose the new page. In it an icon rail of 56 px stands where the
@@ -748,17 +754,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // side - on a route with no margin, a hidden sidebar is enough.
   const hasMargin = routeHasMargin(location.pathname, location.search);
   const marginRailShown = hasMargin && marginHidden;
+  const agentColumnShown = workspace.shown && !agentColumnHidden;
+  const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
   const marginColumnShown = hasMargin && !marginHidden;
-  const fullWidth = sidebarHidden && !marginColumnShown;
+  const fullWidth = sidebarHidden && !marginColumnShown && !agentColumnShown;
   const mainLayoutClass =
-    sidebarHidden && marginRailShown
-      ? "xl:w-full xl:pl-20 xl:pr-20"
-      : sidebarHidden && !hasMargin
-        ? "xl:w-full xl:pl-20"
+    sidebarHidden && rightRailShown
+      ? `xl:w-full ${shellLeftRailInset} ${shellRightRailInset}`
+      : sidebarHidden && !hasMargin && !agentColumnShown
+        ? `xl:w-full ${shellLeftRailInset}`
         : sidebarHidden
-          ? "xl:pl-20"
-          : marginRailShown
-            ? "xl:pr-20"
+          ? shellLeftRailInset
+          : rightRailShown
+            ? shellRightRailInset
             : "";
   // A page that scrolls inside itself gets a viewport-tall shell (dynamic viewport units where
   // the browser has them, so a phone's collapsing toolbar is accounted for), with `<main>` a
@@ -790,20 +798,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? "px-5 pb-3"
       : "px-5 pb-32"
     : fillsViewport
-      ? "p-6"
-      : "p-6 pb-32 xl:pb-6";
-  // The session whose live view the address names, or `null` on every other page. The shell
-  // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
-  // is the one thing about the live view the router still decides.
-  const frontLiveView = liveViewSessionOf(location.pathname) ?? null;
-  // The person's pins, which the shell owns rather than the rail: the registry keeps a sleeping
-  // pinned view and discards a sleeping unpinned one (`live-views.ts`, D8), and the rail is not
-  // on the page while the sidebar is collapsed or its sheet is closed.
-  const liveViews = useLiveViews();
-  const pinnedAgents = usePinnedAgents();
-  useEffect(() => {
-    liveViews.setPinned(pinnedAgents);
-  }, [liveViews, pinnedAgents]);
+      ? shellMainInset
+      : `${shellMainInset} pb-32 xl:pb-6`;
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
@@ -848,7 +844,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   const isFirstRender = useRef(true);
-  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -1066,7 +1061,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
-    location.pathname;
+    (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
   useEffect(() => {
@@ -1074,6 +1069,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       isFirstRender.current = false;
       return;
     }
+    if (workspace.shown && hasPaneFocus()) return;
     mainRef.current?.focus();
   }, [pageIdentity]);
 
@@ -1132,7 +1128,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   }`;
 
   return (
-    <ShellProviders drawer={detailsDrawer} navigation={shellNavigation} openHelp={openHelp}>
+    <ShellProviders
+      agentWorkspace={workspace.navigation}
+      drawer={detailsDrawer}
+      navigation={shellNavigation}
+      openHelp={openHelp}
+    >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
         data-testid="app-shell"
@@ -1221,15 +1222,29 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 )}
               </span>
             </div>
-            <button
-              aria-expanded={navigationOpen}
-              aria-label="Open navigation"
-              className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-              onClick={() => setNavigationOpen(true)}
-              type="button"
-            >
-              Menu
-            </button>
+            <div className="flex shrink-0 items-center">
+              {workspace.shown ? (
+                <button
+                  aria-expanded={agentSheetOpen}
+                  aria-label="Open agents"
+                  className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
+                  onClick={() => setAgentSheetOpen(true)}
+                  ref={agentSheetTrigger}
+                  type="button"
+                >
+                  <span aria-hidden="true">▤</span>
+                </button>
+              ) : null}
+              <button
+                aria-expanded={navigationOpen}
+                aria-label="Open navigation"
+                className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
+                onClick={() => setNavigationOpen(true)}
+                type="button"
+              >
+                Menu
+              </button>
+            </div>
           </header>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
@@ -1265,7 +1280,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           // width, and `<main>` is laid out at the width it keeps rather than across the
           // sidebar's column. A collapsed sidebar's gutter is `<main>`'s own padding.
           sidebarHidden ? null : (
-            <div aria-hidden="true" className="hidden order-1 w-80 xl:block" />
+            <div
+              aria-hidden="true"
+              className={`hidden order-1 w-80 xl:block ${workspace.shown ? "box-content border-r" : ""}`}
+            />
           )
         ) : sidebarHidden ? (
           <aside
@@ -1290,7 +1308,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           // longer shifts what they are looking at.
           <aside
             aria-label="Navigation"
-            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${railBorder} ${railBg} ${railText}`}
+            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the
@@ -1336,6 +1354,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
                 <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
                 <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
+                <Route element={<LiveViewRoute />} path={AGENT_WORKSPACE_PATH} />
                 <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
                 <Route element={<MachinesPage />} path="/machines" />
                 <Route element={<MachinePage />} path="/machines/:machine" />
@@ -1362,7 +1381,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               under them: a view outlives the address that opened it, so neither leaving the
               live route, nor another page's throw, nor a lazy page suspending may unmount it.
               The live route's own element renders nothing. */}
-          <MountedLiveViews front={frontLiveView} />
+          <MountedLiveViews
+            collapsed={agentColumnHidden}
+            compact={isCompactViewport}
+            onCollapsedChange={setAgentColumnHidden}
+            onSheetClose={() => setAgentSheetOpen(false)}
+            onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
+            sheetOpen={agentSheetOpen}
+            sheetTriggerRef={agentSheetTrigger}
+            width={agentColumnWidth}
+            workspace={workspace}
+          />
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
           <MarginColumn
@@ -1505,7 +1534,11 @@ export function AuthGate(): ReactNode {
   // shell goes among them (`DraftStore.signedOut`). It listens before the effect below tells the
   // write store who is signed in, since a lapse that effect tells of can land a sign-out.
   useEffect(
-    () => writesOf(queryClient).onSignedOut((person) => draftStoresSignedOut(queryClient, person)),
+    () =>
+      writesOf(queryClient).onSignedOut((person) => {
+        draftStoresSignedOut(queryClient, person);
+        liveViewsOf(queryClient).signOut(person);
+      }),
     [queryClient]
   );
   // A write belongs to the person who pressed it: once someone else is signed in here - in place,

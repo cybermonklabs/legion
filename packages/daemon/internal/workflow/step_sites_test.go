@@ -124,7 +124,11 @@ func move(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger 
 		}
 		// A move no completion records (a backward move) says why, as the engine
 		// requires of its notice; the other moves carry the reason unread.
-		return engine.transition(ctx, tx, issue, trigger, target, handoff, pr, "the step test's move")
+		s, err := firstScope(ctx, tx, engine, issue)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, trigger, target, handoff, pr, "the step test's move")
 	})
 }
 
@@ -347,10 +351,11 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	engine := stepEngine(nil)
 	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
 	endTwice := func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := firstScope(ctx, tx, engine, issue)
 		if err != nil {
 			return err
 		}
+		w := s.walk
 		if err := engine.endStep(ctx, tx, issue, w, stepStopped); err != nil {
 			return err
 		}
@@ -796,10 +801,11 @@ func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := engine.walk(ctx, tx, root)
+		s, err := firstScope(ctx, tx, engine, root)
 		if err != nil {
 			return err
 		}
+		w := s.walk
 		if err := engine.endStep(ctx, tx, root, w, stepStopped); err != nil {
 			return err
 		}

@@ -89,6 +89,7 @@ function landedSelection(
       const [shut, setShut] = useState(folded);
       const presented = useRef<readonly PlacedRow[]>([]);
       const listRef = useRef<HTMLElement>(null);
+      const region = useRef<HTMLElement>(null);
       const candidates = inboxCandidates(
         route,
         { asks: entry.asks, threads: entry.threads.map((thread) => ({ kind: "thread", thread })) },
@@ -97,7 +98,7 @@ function landedSelection(
       const shown = inboxShown(candidates, route, entry.viewer);
       const bands = inboxBands(shown, route, entry.viewer, now);
       const selection = usePaneSelection({
-        bulkSnoozing: 0,
+        bulkSnoozing: NO_WRITES,
         candidates,
         columns: true,
         filter: route,
@@ -108,7 +109,9 @@ function landedSelection(
           setShut((current) => new Set([...current].filter((key) => key !== LATER_GROUP_KEY))),
         pane: true,
         presented,
+        region,
         rowsReady: true,
+        snoozeRefused: () => false,
         snoozing: NO_WRITES,
       });
       // Every row the bands hold, each under its band and in its turn band, and of them the rows

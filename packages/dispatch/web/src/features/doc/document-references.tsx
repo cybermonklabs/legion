@@ -14,6 +14,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -25,6 +26,7 @@ import type { DisplayTree } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import {
   fetchReferenceHref,
   needsSpecSlug,
@@ -42,6 +44,7 @@ import {
 import { readTextReferences, type TextSource } from "../refs/text-references";
 import { CODE_BLOCKS, CODE_MARK, treeMarks, treePiece } from "../refs/tree-fragment";
 import { useTextReferences } from "../refs/useTextReferences";
+import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import type { EditorHandle } from "./editor";
 
 /**
@@ -436,22 +439,20 @@ function dispatchHrefOf(anchor: Element): string | null {
 export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      // A modifier click (open in new tab/window) or a drag-selection that happens to end
-      // on the link should reach the browser/editor's own handling, not steal the click.
-      const modified = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
-      if (event.button !== 0 || modified) {
-        return;
-      }
+      // Leave modified clicks and clicks that end a text selection to the browser or editor.
+      if (!isPlainClick(event.nativeEvent)) return;
       const selection = window.getSelection();
       if (selection !== null && !selection.isCollapsed) {
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
+      if (anchor === null || !opensInThisTab(anchor)) return;
       // The link's target is a node its author named, and opening it is a read, so it is read
       // as a node's reference, whatever the length of its name.
-      const target = anchor === null ? null : dispatchHrefOf(anchor);
+      const target = dispatchHrefOf(anchor);
       const route = target === null ? undefined : parseNodeReference(target);
       if (route === undefined) {
         return;
@@ -470,10 +471,11 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
         return;
       }
       const href = referenceHref(route);
-      if (href !== undefined) {
-        navigate(href);
-      }
+      if (href === undefined) return;
+      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, anchor, href))
+        return;
+      navigate(href);
     },
-    [navigate, queryClient]
+    [navigate, queryClient, workspace]
   );
 }

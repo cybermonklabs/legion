@@ -157,7 +157,7 @@ func raisedRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, ac
 func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (engineRow, routeRow record.PhaseRow) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		w, err := engine.walk(ctx, tx, issue)
+		s, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
@@ -165,7 +165,7 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 		if err != nil {
 			return err
 		}
-		engineRow = phaseRowIn(rows, issue, w, role)
+		engineRow = phaseRowIn(rows, s.issue, s.walk, role)
 		stored, err := engine.store.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
 			return err
@@ -174,7 +174,8 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 		if err != nil {
 			return err
 		}
-		routeRow = record.PhaseRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], record.StandsAt(issue))
+		merging, ok := stored.MergingTask()
+		routeRow = record.PhaseRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
 		return nil
 	})
 	return engineRow, routeRow
@@ -243,7 +244,11 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		})
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the tester's promotion", func() {
 			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				_, err := engine.StartPromotedWorker(ctx, tx, issue, claim.RoleTester, false)
+				s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false)
 				return err
 			})
 		})
@@ -315,7 +320,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			var before record.PhaseRow
 			raised := raisedRow(t, pool, root.Key, claim.RoleTester, func() {
 				onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					w, err := engine.walk(ctx, tx, issue)
+					s, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
@@ -323,8 +328,8 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					before = phaseRowIn(rows, issue, w, claim.RoleTester)
-					_, _, err = engine.enter(ctx, tx, issue, &w, claim.RoleTester, "Test the widget.", "", false, nil)
+					before = phaseRowIn(rows, s.issue, s.walk, claim.RoleTester)
+					_, _, err = engine.enter(ctx, tx, &s, claim.RoleTester, "Test the widget.", "", false, nil)
 					return err
 				})
 			})
@@ -369,11 +374,11 @@ func TestTheClearOfAHandoffAnswersTheRowItLeaves(t *testing.T) {
 	} {
 		var left record.PhaseRow
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			w, err := engine.walk(ctx, tx, issue)
+			s, err := engine.standingScope(ctx, tx, issue)
 			if err != nil {
 				return err
 			}
-			left, err = engine.clearHandoff(ctx, tx, issue, w, tc.role)
+			left, err = engine.clearHandoff(ctx, tx, s.issue, s.walk, tc.role)
 			return err
 		})
 		if want := tc.want(); !reflect.DeepEqual(left, want) || left.Completed() {
