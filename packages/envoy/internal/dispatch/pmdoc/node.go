@@ -239,6 +239,10 @@ func validateNode(n *Node, depth int) error {
 		if !childrenAre(n.Children, "paragraph") || len(n.Children) != 1 {
 			return fmt.Errorf("%w: %s requires one paragraph", ErrSchema, n.Type)
 		}
+	case "math_inline", "math_block":
+		if !childrenAre(n.Children, "text") {
+			return fmt.Errorf("%w: math requires text children", ErrSchema)
+		}
 	case "frontmatter":
 		if !childrenAre(n.Children, "text") {
 			return fmt.Errorf("%w: frontmatter requires text children", ErrSchema)
@@ -644,7 +648,7 @@ func misplacedBlock(children []*Node) error {
 
 func isInlineNodeType(typeName string) bool {
 	switch typeName {
-	case "text", "hardbreak", "image", "html", "footnote_reference":
+	case "text", "hardbreak", "image", "html", "footnote_reference", "math_inline":
 		return true
 	default:
 		return false

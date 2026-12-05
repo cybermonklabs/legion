@@ -79,6 +79,15 @@ const paintOneLine: PaintMarkdown = (element, parsed, serializer) => {
       plain += " ";
     }
     first = false;
+    if (node.type.name === "math_block") {
+      putThePlainWordsIn();
+      const block = serializer.serializeNode(node);
+      const inline = document.createElement("span");
+      inline.dataset.math = "inline";
+      inline.append(...Array.from(block.childNodes));
+      element.appendChild(inline);
+      return false;
+    }
     const isCode = node.type.spec.code === true;
     const words = isCode ? undefined : unmarkedText(node);
     if (words !== undefined) {

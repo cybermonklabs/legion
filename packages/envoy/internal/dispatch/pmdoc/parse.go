@@ -76,7 +76,7 @@ func blockParsers() []util.PrioritizedValue {
 			parsers[index].Value = tabIndented{block, nil}
 		}
 	}
-	return parsers
+	return append(parsers, util.Prioritized(mathBlockParser{}, 650))
 }
 
 func Parse(markdown string) (*Node, error) {
@@ -944,6 +944,8 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return nil, err
 	}
 	switch current := node.(type) {
+	case *mathBlock:
+		return &Node{Type: "math_block", Children: mathText(strings.TrimSuffix(segmentsText(current.Lines(), source), "\n"))}, nil
 	case *ast.Document:
 		children, err := parseBlocks(current, source, footnotes, depth)
 		if err != nil {
@@ -980,6 +982,9 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
+		if language == "math" {
+			return &Node{Type: "math_block", Children: fencedCodeText(current, source)}, nil
+		}
 		var value any
 		if language != "" {
 			value = language
@@ -1026,6 +1031,8 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 // never reads that name, since refuseBlocks refuses such a block before the conversion starts.
 func blockType(block ast.Node) string {
 	switch current := block.(type) {
+	case *mathBlock:
+		return "math_block"
 	case *ast.Document:
 		return "doc"
 	case *ast.Paragraph, *ast.TextBlock:
@@ -1305,6 +1312,8 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 	}
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		switch current := child.(type) {
+		case *mathInline:
+			children = append(children, &Node{Type: "math_inline", Children: mathText(current.value)})
 		case *ast.Text:
 			// Goldmark's text stops before its line's ending, so only what the break trims is taken
 			// off, and off the text as written: a reference to a line feed or a space before the

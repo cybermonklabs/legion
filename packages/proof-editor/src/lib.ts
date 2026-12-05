@@ -93,6 +93,8 @@ import { arrowCommentPlugin } from 'proof-sdk-upstream/src/editor/plugins/arrow-
 import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find-highlights';
 import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
 import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
+import { mathRemarkPlugin, mathSchemas } from './math';
+import { mathViewPlugin } from './math-view';
 import type { MermaidDrawer } from './mermaid-svg';
 import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
 import { tableKeyboardPlugin } from 'proof-sdk-upstream/src/editor/plugins/table-keyboard';
@@ -643,6 +645,8 @@ async function theConstruction(
     // `use` flattens its argument twice, so an array of composed schemas — each of them a pair
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
+    .use(mathSchemas as unknown as MilkdownPlugin[])
+    .use(mathRemarkPlugin)
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
     .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
@@ -690,6 +694,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(mathViewPlugin)
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)

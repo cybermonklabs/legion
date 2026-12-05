@@ -601,6 +601,8 @@ func displayChildTypes(directive *typedDirective) []string {
 
 func displayNodeType(block ast.Node) string {
 	switch current := block.(type) {
+	case *mathBlock:
+		return "math_block"
 	case *ast.Paragraph, *ast.TextBlock, *displayText, *displayHTML:
 		return "paragraph"
 	case *ast.Heading:

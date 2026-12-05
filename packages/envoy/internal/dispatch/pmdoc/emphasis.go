@@ -33,7 +33,7 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 			parsers[index].Value = inlineRawHTMLParser{prioritized.Value.(parser.InlineParser)}
 		}
 	}
-	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500))
+	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500), util.Prioritized(mathInlineParser{}, 150))
 }
 
 type delimiterRules uint8

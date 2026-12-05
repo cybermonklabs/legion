@@ -233,6 +233,9 @@ export default defineConfig({
       "@legion/proof-editor/mermaid-render": fileURLToPath(
         new URL("../../proof-editor/src/mermaid-render.ts", import.meta.url)
       ),
+      "@legion/proof-editor/math": fileURLToPath(
+        new URL("../../proof-editor/src/math-dom.ts", import.meta.url)
+      ),
       "@legion/proof-editor/style.css": fileURLToPath(
         new URL("../../proof-editor/src/lib.css", import.meta.url)
       ),

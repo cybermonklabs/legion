@@ -82,6 +82,8 @@ type escapeContext struct {
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
+	case '$':
+		return true
 	case '\\':
 		// Before whitespace written as a reference, a backslash would escape its `&`; before a
 		// line ending it would be a hard break.

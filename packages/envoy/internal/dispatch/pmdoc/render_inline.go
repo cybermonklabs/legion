@@ -448,6 +448,11 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.endLine(true)
 			r.writeSyntax("\n" + prefix)
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
+		case "math_inline":
+			r.closeMarks(active, escapePipes)
+			active = nil
+			r.writeSyntax("$" + mathSource(n) + "$")
+			position.atLineStart, position.atTextStart = false, false
 		case "image":
 			r.closeMarks(active, escapePipes)
 			active = nil
@@ -695,7 +700,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		flank := byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast
+		flank := byteOffset == 0 && (context.flankFirst || r.endsWith('$') && char >= '0' && char <= '9') || byteOffset+width == len(value) && context.flankLast
 		if flank {
 			// A character reference is punctuation to the flanking rules, where the letter or
 			// digit it stands for keeps the delimiter run beside it from opening or closing. A

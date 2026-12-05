@@ -28,7 +28,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 4
+const RendererVersion = 5
 
 type renderer struct {
 	b                bytes.Buffer
@@ -383,6 +383,13 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.leave()
 	case "bullet_list", "ordered_list":
 		r.list(n, prefix)
+	case "math_block":
+		// A code fence can carry any source, even a line containing a display fence.
+		source := mathSource(n)
+		fence := strings.Repeat("`", max(3, longestRun(source, '`')+1))
+		r.writeSyntax(fence + "math\n" + prefix)
+		r.writeText(strings.ReplaceAll(source, "\n", "\n"+prefix))
+		r.writeSyntax("\n" + prefix + fence)
 	case "code_block":
 		language, _ := n.Attrs["language"].(string)
 		fence := codeBlockFence(n)
@@ -1103,7 +1110,7 @@ func renderedMarks(marks []Mark) ([]Mark, bool) {
 // and a U+FFFD stay two runs.
 func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
-	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
+	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block" && node.Type != "math_block" && node.Type != "math_inline"
 	children := node.Children
 	// out is nil while the children written so far are node's own; merged is whether its last
 	// node is a merge of runs this pass made, whose text a later run may extend.

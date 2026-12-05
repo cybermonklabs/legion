@@ -121,6 +121,7 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 // parseTable converts. blockRefusal refuses every other block, a link reference definition among
 // them, so a block conversion meets outside this set is this package's bug (parseBlock).
 var convertedBlocks = map[ast.NodeKind]bool{
+	kindMathBlock:                true,
 	ast.KindDocument:             true,
 	ast.KindParagraph:            true,
 	ast.KindTextBlock:            true,

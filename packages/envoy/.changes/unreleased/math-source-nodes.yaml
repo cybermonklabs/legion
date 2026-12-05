@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  Add inline and block math nodes that keep LaTeX source, with shared browser parse cases.
+  Creation remains staged for a later compatible release.
