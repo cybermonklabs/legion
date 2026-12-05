@@ -122,8 +122,8 @@ export function modelNotSet(
  * given, and a name can hold these words and line breaks, so the line counts only where Claude
  * Code itself writes it: first, or second behind its own notice that it put another model in force
  * (`CLAUDE_MODEL_SUBSTITUTED`). What follows it is Claude Code's too: a line naming a settings file
- * that pins another model, the `ANTHROPIC_MODEL` or organization default that applies on restart,
- * and a `PreModelSwitch` hook's messages (2.1.310 builds the answer as that notice, this line and
+ * that pins another model, or the organization default that applies on restart, and a
+ * `PreModelSwitch` hook's messages (2.1.310 builds the answer as that notice, this line and
  * those, read from its binary). The words are the constant both 2.1.310 and 2.1.311 build the line
  * from.
  */
