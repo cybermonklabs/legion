@@ -237,6 +237,13 @@ export function landOnGroup(group: HTMLElement): boolean {
  * groups above this one may still grow until then. The reader's first act since they followed the
  * address ends the landing (`acts`), as it ends a node's: a reader who acted keeps the page where
  * they put it.
+ *
+ * A following that lands on no group - the view's own address, or an entry whose recorded row the
+ * view lands on instead - is kept as taken too, with no group, so a group is landed on again when
+ * the reader comes back to its entry: Back and Forward come back to the entry the press wrote
+ * under the following it had then (`useFollowing` reads the entry's key), and a landing keyed on
+ * that following alone would find it taken and leave the focus on the row Back gave the reader
+ * (rows B4 and B5 of `c-contents-back`).
  */
 export function useGroupLanding({
   acts,
@@ -256,7 +263,10 @@ export function useGroupLanding({
   const following = useFollowing();
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (id === undefined || drawn === "") return;
+    if (id === undefined || drawn === "") {
+      if (taken.current?.startsWith(`${following}:`) !== true) taken.current = `${following}:`;
+      return;
+    }
     const landingKey = `${following}:${id}`;
     if (taken.current === landingKey) return;
     const group = tree.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(id)}"]`);
