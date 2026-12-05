@@ -70,6 +70,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
+  // jscpd:ignore-start: a copy of today's failed states in `issue/IssuePage.tsx`, kept because R33 of INFRA-1196 changes today's page by additions alone; it goes when that page is removed.
   if (issue.isError) {
     const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
@@ -95,6 +96,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       </section>
     );
   }
+  // jscpd:ignore-end
   if (issue.data === undefined) {
     return <p className={`pt-2 ${framePageInset} ${textMutedOnCanvas}`}>Loading issue…</p>;
   }

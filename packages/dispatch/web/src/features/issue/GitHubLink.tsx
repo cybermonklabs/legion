@@ -7,7 +7,7 @@ import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { GITHUB_REFERENCE, safeExternalHref } from "../../lib/external-href";
+import { safeExternalHref } from "../../lib/external-href";
 import { badgeLow, pageLabelChip } from "../../theme/classes";
 import {
   linkHoverText,

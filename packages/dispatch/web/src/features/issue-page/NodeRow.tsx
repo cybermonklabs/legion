@@ -319,19 +319,7 @@ export function NodeRow({
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
-      {/* One faint guide per level above the row, each at the middle of that level's bullet
-          (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
-          wide on a phone). The rows stand one under another, so a level's guides join into one
-          line down its whole branch. */}
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] @max-[761px]/frame:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      <LevelGuides depth={depth} />
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
           collapsed={collapsed}
@@ -464,6 +452,23 @@ export function NodeRow({
       </div>
     </div>
   );
+}
+
+/** One faint guide per level above a row, each at the middle of that level's bullet (the
+ *  prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px wide on a
+ *  phone). The rows stand one under another, so a level's guides join into one line down its
+ *  whole branch. A node's row and the row a deeper branch folds to (`TreeRows.tsx`) both draw
+ *  them, in a box that is `relative`. */
+export function LevelGuides({ depth }: { depth: number }): ReactNode {
+  return Array.from({ length: depth }, (_unused, guide) => (
+    <span
+      aria-hidden="true"
+      className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] @max-[761px]/frame:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+      // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
+      key={guide}
+      style={{ "--guide": guide } as CSSProperties}
+    />
+  ));
 }
 
 /** The bullet's box, as every row draws it: 24 px tall, its dot centred in it. */

@@ -11,6 +11,7 @@
  *  `e2e/__tests__/layout-routes.test.ts` reads the route definitions without a browser or test
  *  harness. This module imports Playwright and route helpers, but it starts no server
  *  and does not import `./psql`. */
+import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
 import type { RecordResponse } from "../web/src/api/types";
@@ -21,7 +22,6 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { REF_PREVIEW_CARD_ID } from "../web/src/features/refs/ref-preview-card";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
-import { GITHUB_REFERENCE } from "../web/src/lib/external-href";
 import { expectTimeout } from "./expect-timeout";
 import { openDisplayMenu } from "./filters";
 import { showPhoneOptions } from "./inbox-filter";
@@ -457,31 +457,28 @@ const STATE_WAIT = { timeout: expectTimeout };
  *  the pull request, then its check runs, then its workflow runs), and on a page whose main thread
  *  is busy the next read of the chain can start well after the last one ended: a reading taken
  *  before then measures Details half drawn, and a recording row that leaves the document then
- *  keeps the chain's last read with no body. */
+ *  keeps the chain's last read with no body. The page hands over every link's address and text,
+ *  and which address is a pull request's is `parseGitHubAddress`'s answer, read here. */
 export async function openNewIssueDetails(page: Page): Promise<void> {
   await page.getByTestId("issue-details-control").click(STATE_WAIT);
   const details = page.locator('[data-testid="desktop-margin-shell"][data-details]');
   await details.waitFor(STATE_WAIT);
+  const checks = `${CONTROL_LABELS.github_checks}:`;
+  const unreadable = STATE_LINES.github_unreadable;
   await expect
     .poll(
-      () =>
-        details.evaluate(
-          (box, { checks, source, unreadable }) => {
-            const reference = new RegExp(source);
-            return [...box.querySelectorAll("a[href]")]
-              .filter((link) => reference.exec(link.getAttribute("href") ?? "")?.[3] === "pull")
-              .filter((link) => {
-                const text = link.textContent ?? "";
-                return !text.includes(checks) && !text.includes(unreadable);
-              })
-              .map((link) => link.getAttribute("href"));
-          },
-          {
-            checks: `${CONTROL_LABELS.github_checks}:`,
-            source: GITHUB_REFERENCE.source,
-            unreadable: STATE_LINES.github_unreadable,
-          }
-        ),
+      async () =>
+        (
+          await details.evaluate((box) =>
+            [...box.querySelectorAll("a[href]")].map((link) => ({
+              href: link.getAttribute("href") ?? "",
+              text: link.textContent ?? "",
+            }))
+          )
+        )
+          .filter(({ href }) => parseGitHubAddress(href)?.kind === "pull")
+          .filter(({ text }) => !text.includes(checks) && !text.includes(unreadable))
+          .map(({ href }) => href),
       {
         message: "every pull request Details draws has drawn its checks",
         timeout: expectTimeout,

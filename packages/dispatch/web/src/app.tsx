@@ -279,6 +279,7 @@ function IssueFrameBoundary({
   );
 }
 
+// jscpd:ignore-start: the new page's fallback repeats today's `IssuePageFallback` rows, kept because R33 of INFRA-1196 changes today's page by additions alone; it goes when that page is removed.
 /**
  * What the new issue page's frame holds while the page's code loads (R10):
  * the header's two lines, the view row's five controls and the first rows, as boxes with no word
@@ -309,6 +310,7 @@ function IssueFrameFallback(): ReactNode {
     </div>
   );
 }
+// jscpd:ignore-end
 
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
   return (
