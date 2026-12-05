@@ -9,6 +9,8 @@ DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
 DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
+    # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
+    (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, test, census:tests, build, check:classes and check:asset-sizes in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it; packages/dispatch's census:tests, which {at('dispatch-ui', 'Test dispatch dashboard')} runs, reads its test files"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
@@ -26,6 +28,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/ci-gates/dispatch-references.py", f"`packages/dispatch/web/src/features/refs/surface-lists.test.ts#referenceFilter` reads the dispatch_references filter's hand-kept patterns out of it, at the path `packages/dispatch/web/src/features/refs/surface-lists.test.ts#REFERENCE_GATE` names, patterns every covered box's file must match, and {at('dispatch-ui', 'Test dispatch dashboard')} runs it"),
     (f"{FIX}/live/**", "`packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts#fixtures/live/` and `packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#fixtures/live/` import the frames under it"),
     (f"{FIX}/decision-blocks/**", "`packages/dispatch/web/src/features/doc/decision-blocks.test.ts#fixture` and `packages/dispatch/web/src/features/inbox/AskCard.test.tsx#decisionBlockFixture` read the fixtures under it"),
+    (f"{FIX}/agent-stream-stop.json",
+     f"{DISPATCH_UI_TYPECHECK} reads the shared Stop stream fixture through `packages/dispatch/web/src/features/agent-view/conversation.test.ts#stop`"),
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/**", "`packages/dispatch/web/src/features/doc/schema.ts#manifest`, `packages/dispatch/web/src/features/refs/markdown-engine.test.ts#manifest` and `packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx#manifest` import blocks.json, and `packages/proof-editor/tests/manifest-schema.test.ts#manifest`, `packages/proof-editor/tests/block-schema-fixture.ts#serverBlockSchema` and `packages/proof-editor/tests/nested-directive.test.ts#serverBlockSchema` read it; `packages/proof-editor/tests/ask-concurrent-edit.test.ts#serverBlockNodeTypes` reads block-node-types.json of the same directory"),
     (f"{ENVOY}/internal/dispatch/pmdoc/testdata/fixtures.json", "read by `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#pmdocFixtures` and `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#TABLE_PATH`, the second the new URL of its path, for the three suites this job runs over the one table: features/refs/fixture-table-readings.test.ts, markdown-engine.test.ts and markdown-surfaces.test.tsx"),
     (f"{FIX}/short-thumbprint.json", f"`packages/dispatch/web/src/features/credentials/logic/signins.test.ts#fixturePath` reads the key labels shared with the CLI, and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),

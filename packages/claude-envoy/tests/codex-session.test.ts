@@ -70,7 +70,6 @@ describe("the Codex session record", () => {
     expect(record.codex_started).not.toBeNull()
     expect(recordOfProcess(record, process.pid)).toBe(true)
     expect(recordOfProcess({ ...record, codex_started: "1" }, process.pid)).toBe(false)
-    // A record whose start was not read, or a process whose start cannot be read, is not taken.
     expect(recordOfProcess({ ...record, codex_started: null }, process.pid)).toBe(false)
     const exited = Bun.spawnSync(["true"]).pid
     expect(recordOfProcess(record, exited)).toBe(false)
@@ -168,11 +167,8 @@ describe("the Codex session record", () => {
   })
 })
 
-/** Whether this machine lists its processes under /proc, as Linux does. */
 const HAS_PROC = existsSync("/proc/self/cmdline")
 
-/** Whether the machine lists process `pid` as running `argv`: exactly, from /proc/<pid>/cmdline,
- *  or where there is no /proc, from the space-separated list `ps` prints. */
 function listedAs(pid: number, argv: readonly string[]): boolean {
   if (HAS_PROC) {
     try {
@@ -204,8 +200,6 @@ async function untilListedAs(child: Subprocess, argv: readonly string[]): Promis
   }
 }
 
-/** A connection that records what is published, the subjects subscribed and given up, and hands
- *  control messages to the stream. `closeForGood` closes it as nats.js closes one for good. */
 function fakeConnection() {
   const published: { subject: string; payload: unknown }[] = []
   const queues: { push(message: { data: Uint8Array; reply?: string }): void }[] = []
@@ -367,7 +361,6 @@ describe("the Codex live view", () => {
       connection,
       sessionId: "s3",
     })
-    // The first subject goes through the gate too, which answers an id already admitted at once.
     await turn()
     expect([...subscribed]).toEqual([agentStreamControlSubject("s3")])
     stream.rebind("s4")
@@ -399,8 +392,6 @@ describe("the Codex live view", () => {
   })
 
   test("an admission that lands for an id the session has left takes nothing", async () => {
-    // An `admitted` that settles every wait it handed out, the stale one included: the stream
-    // takes only the id it is on now.
     const { connection, subscribed } = fakeConnection()
     const waits = new Map<string, PromiseWithResolvers<void>>()
     const stream = startCodexAgentStream({
@@ -484,7 +475,6 @@ describe("the Codex live view", () => {
       })
       expect(takes(subject)).toBe(1)
 
-      // Ended on a live connection: taken again a second later, and not a millisecond before.
       nats.failSubscription(subject, refusal)
       await turn()
       jest.advanceTimersByTime(999)
@@ -493,7 +483,6 @@ describe("the Codex live view", () => {
       expect(takes(subject)).toBe(2)
       expect(nats.liveSubscriptions(subject)).toBe(1)
 
-      // Ended again, and a `/new` lands while the retake waits: the old id is not taken again.
       nats.failSubscription(subject, refusal)
       await turn()
       jest.advanceTimersByTime(100)
@@ -504,7 +493,6 @@ describe("the Codex live view", () => {
       expect(takes(subject)).toBe(2)
       expect(takes(renewed)).toBe(1)
 
-      // Ended again, and the view stops while the retake waits: nothing is taken again.
       nats.failSubscription(renewed, refusal)
       await turn()
       jest.advanceTimersByTime(100)
@@ -595,7 +583,26 @@ describe("the Codex router of a person's messages", () => {
         warned.resolve()
       },
     })
-    return { asked, delivered, expected, replies, router, warned: warned.promise, warnings }
+    return {
+      asked,
+      delivered,
+      expected,
+      replies,
+      router: {
+        async route(rendered: RenderInboundResult) {
+          const write = await router.prepare(
+            rendered,
+            () => undefined,
+            () => undefined,
+          )
+          if (write === undefined) return false
+          await write.handoff()
+          return true
+        },
+      },
+      warned: warned.promise,
+      warnings,
+    }
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {

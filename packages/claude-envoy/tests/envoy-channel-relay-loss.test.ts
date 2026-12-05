@@ -46,7 +46,6 @@ function serverRefusal(code: string, text: string): Error {
   return Object.assign(new Error(text), { name: "NatsError", code })
 }
 
-/** The notices the server wrote for itself under `heading`: the one write that names no event. */
 function notices(notifier: FakeNotifier, heading: string): string[] {
   return notifier.notifications
     .filter((written) => written.eventId === undefined && written.content.includes(heading))
@@ -60,7 +59,6 @@ test("a relay subscription the server ends with an error is told as an outage na
   const notifier = new FakeNotifier()
   const relaySubscribes = (): number =>
     nats.calls.filter((call) => call === `nats.subscribe ${RELAY}`).length
-  /** Each registration the listener saw, with how many times the relay had been subscribed. */
   const registrations: { readonly input: SubscribeInput; readonly relaySubscribes: number }[] = []
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
@@ -95,15 +93,12 @@ test("a relay subscription the server ends with an error is told as an outage na
     expect(told[0]).toContain(
       "because its relay subject could not be opened: the server refused a permission (its text is withheld)",
     )
-    // Taken again, once, on the same connection, and registered at a new epoch.
     expect(relaySubscribes()).toBe(2)
     expect(nats.liveSubscriptions(RELAY)).toBe(1)
     const after = registrations.slice(failedAt)
     expect(after.length).toBeGreaterThan(0)
-    // No registration asked the listener to relay to the subscription that had ended.
     for (const registration of after) expect(registration.relaySubscribes).toBe(2)
     expect(after[0]?.input.delivery?.epoch).not.toBe(firstEpoch)
-    // A frame on the subject taken again reaches the session.
     nats.emitRelay(SESSION, {
       subject: `notifications.agent.${SESSION}`,
       seq: 4,
@@ -168,7 +163,6 @@ for (const lost of [
       "PERMISSIONS_VIOLATION",
       `Permissions Violation for Subscription to "${RELAY}"`,
     )
-    /** Registrations before the outage was told: every one after it asked for the relay. */
     let sentAt = registrations.length
     const counts = () => ({
       restored: notices(notifier, "Envoy inbound restored").length,
@@ -177,8 +171,6 @@ for (const lost of [
     })
     try {
       const firstEpoch = registrations.at(-1)?.delivery?.epoch
-      // The server refuses the subject from now on, and the connection redials: no flush comes
-      // back until the test says so.
       nats.refuse(RELAY, refusal)
       if (lost.flushTimeoutMs === undefined) nats.failFlushes = Number.POSITIVE_INFINITY
       else nats.stallFlush = true
@@ -188,15 +180,12 @@ for (const lost of [
         "the outage told",
       )
       sentAt = registrations.length
-      // Heartbeats take the subject again behind flushes that never come back.
       const lostAt = relaySubscribes()
       await waitFor(
         async () => relaySubscribes() >= lostAt + 3 || counts().sentWhileRefused > 0,
         "three attempts behind flushes that never came back",
         () => JSON.stringify(counts()),
       )
-      // The connection is back: its flushes are answered, and the server's refusal of the
-      // subscription it held reaches it; heartbeats take the subject again, and are refused.
       nats.failFlushes = 0
       nats.stallFlush = false
       nats.deliverRefusals()
@@ -212,8 +201,6 @@ for (const lost of [
       // the relay's next one would be one more beside it.
       expect(nats.liveSubscriptions(RELAY)).toBe(0)
 
-      // The server takes the subject again: the next heartbeat's flush confirms it, a new epoch
-      // is registered, and the end of the outage is told once.
       nats.refuse(RELAY, undefined)
       await waitFor(
         async () => notices(notifier, "Envoy inbound restored").length === 1,
@@ -239,7 +226,6 @@ test("a connection closed for good between a /clear's deregistration and its reg
   const first = new FakeNats()
   const second = new FakeNats()
   const notifier = new FakeNotifier()
-  /** Which connection each credential move ran on. */
   const moves: string[] = []
   const follow = (connection: FakeNats, name: string) => async (): Promise<void> => {
     moves.push(name)
@@ -266,7 +252,6 @@ test("a connection closed for good between a /clear's deregistration and its reg
           return noInterest(input.sessionID)
         },
         unregisterSession: async ({ sessionID }) => {
-          // The hub closes the connection as the old id leaves, before the new id registers.
           if (sessionID === SESSION) {
             await first.closeForGood(
               serverRefusal("AUTHORIZATION_VIOLATION", "'Authorization Violation'"),
@@ -341,8 +326,6 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
   const rowEnds = performance.now() + WINDOW_ROW_MS - 5_000
   const report = `envoy: session id changed ${session} -> ${next}; re-registered`
   const written: string[] = []
-  /** At each write of the report: was the new id registered, and its relay subscribed on the
-   *  replacement connection? */
   const atReport: { readonly registered: boolean; readonly relay: boolean }[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     const text = String(chunk)
@@ -359,8 +342,6 @@ function windowRow(session: string, next: string, second: FakeNats, registered: 
     atReport,
     stderr,
     untilRowEnds: (): number => Math.max(0, rowEnds - performance.now()),
-    /** Waits until the `/clear` has completed: the new id registered, its relay subscribed on the
-     *  replacement connection, and a report written. */
     completed: async (untilRowEnds: () => number): Promise<void> => {
       await waitFor(
         async () =>
@@ -393,7 +374,6 @@ test(
     /** Each extra heartbeat a failed heartbeat armed, for the row to run when it chooses. */
     const retries: (() => void)[] = []
     const registered: string[] = []
-    /** How many registrations the listener had when the replacement was let connect. */
     let registeredAtReopen: number | undefined
     /** Handoff reads that found the `/clear` after the replacement had connected and before its
      *  set-up registered anything: reads made in the window. */
@@ -506,7 +486,6 @@ test(
     const registered: string[] = []
     const row = windowRow(SESSION, NEXT, second, registered)
     let armed = false
-    /** Handoff reads that the close for good and the replacement's connect spanned. */
     let spanned = 0
     const readHandoff = sessionIdentity.readSessionHandoff
     const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
@@ -580,8 +559,6 @@ test("a registration queued behind a held listener call as the session shuts dow
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const calls: string[] = []
-  // The start's registration is answered at once; the first heartbeat's is held until the test
-  // answers it, after the DELETE.
   const held = Promise.withResolvers<void>()
   const heldAsked = Promise.withResolvers<void>()
   let registrations = 0

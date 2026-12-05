@@ -85,6 +85,7 @@ export type DispatchReadingSurface =
   | "margin-thread-preview"
   | "anchor-quote"
   | "kept-draft"
+  | "compose-earlier-send"
   | "document-body"
   | "document-version-body"
   | "document-open-decision"
@@ -1077,6 +1078,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "kept-draft",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/inbox/ComposeDialog.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx",
+      test: "two stopped issue comments at one address show their own text beside the current refusal",
+    },
+    reach: "/inbox, New message, an earlier unconfirmed send below the editor",
+    reason:
+      "The dialog shows the text it kept from the editor, not a record read from Dispatch. It preserves the exact characters, including Markdown and delivery commands, so the reader can send the same text again.",
+    record: false,
+    rendered: false,
+    surface: "compose-earlier-send",
   },
   {
     files: [

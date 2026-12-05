@@ -24,6 +24,8 @@ export interface StoredMessage {
     readonly state: string;
     readonly error: string | null;
     readonly accepted_as: string | null;
+    readonly session_id: string;
+    readonly withdrawn_at?: string | null;
   }[];
 }
 export interface StoredRead {
@@ -31,9 +33,14 @@ export interface StoredRead {
   readonly replies: readonly StoredMessage[];
 }
 
+type ServicesRig = Pick<
+  Rig,
+  "dispatchTokenFile" | "dispatchUrl" | "envoyTokenFile" | "envoyUrl" | "natsUrl" | "work"
+>;
+
 export class Services {
-  readonly #rig: Rig;
-  constructor(rig: Rig) {
+  readonly #rig: ServicesRig;
+  constructor(rig: ServicesRig) {
     this.#rig = rig;
   }
 

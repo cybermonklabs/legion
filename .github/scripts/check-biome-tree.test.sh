@@ -177,8 +177,6 @@ stand_in() {
   chmod +x "$1/node_modules/.bin/biome"
 }
 
-# ts <file> <bytes>: a formatted TypeScript file of exactly that many bytes (at least 40): export
-# lines, and a comment line that makes up the rest.
 ts() {
   mkdir -p "$(dirname "$1")"
   awk -v n="$2" 'BEGIN {
