@@ -393,16 +393,16 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): where claims go by task, the phase the
-	// copy of its step's task stands in and the reviewer's row where that task stands
-	// (taskReviewer), since the issue stands at the phase of whichever running task comes first in
-	// today's order; otherwise the phase the issue stands in, as the record holds it, and the
-	// reviewer's row.
+	// it from a read of its own (queuedRow, ReviewerTask): the reviewer's row where the copy of its
+	// step's task stands, the row read above (phaseRowIn on scope's walk, as taskReviewer reads it),
+	// and the phase that copy stands in where claims go by task, since the issue stands at the phase
+	// of whichever running task comes first in today's order; otherwise the phase the issue stands
+	// in, as the record holds it. Only the phase depends on whether claims go by task.
 	named := role == claim.RoleReviewer
 	if named {
 		at := stood
 		if record.ClaimsByTask(stored) {
-			at, row = taskReviewer(scope, workers.rows)
+			at = issue.Phase
 		}
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, at, row)
 	}
