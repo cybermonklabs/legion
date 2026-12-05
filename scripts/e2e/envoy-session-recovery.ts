@@ -724,6 +724,73 @@ try {
         await waitFor("the Send published while stopped", () => counts(stoppedToken).users >= 1);
       }
     }
+    if (host === "pi" && mode === "head") {
+      const token = `recovery-${crypto.randomUUID()}`;
+      const id = await send(`/unknown-${token}. Reply ok.`);
+      await once(id, token);
+      await waitFor("the unknown slash prompt's completed native assistant turn", () =>
+        transcriptFiles().some((file) => {
+          const entries = readFileSync(file, "utf8")
+            .split("\n")
+            .slice(0, -1)
+            .map((line) => JSON.parse(line));
+          const user = entries.findIndex(
+            (row) =>
+              row.type === "message" && row.message?.role === "user" && row.message.tag === id
+          );
+          return (
+            user >= 0 &&
+            entries
+              .slice(user + 1)
+              .some(
+                (row) =>
+                  row.type === "message" &&
+                  row.message?.role === "assistant" &&
+                  row.message.stopReason === "stop"
+              )
+          );
+        })
+      );
+      const lastSeen = async (): Promise<number> => {
+        const answer = await fetch(`${configs[host].envoy.url}/v1/registry/${session}`);
+        requireCondition(answer.ok, "Pi's heartbeat registry read failed");
+        const row = await answer.json();
+        requireCondition(
+          row.state === "live" && Number.isFinite(row.last_seen),
+          "Pi's heartbeat registry read has no live registration time"
+        );
+        return row.last_seen;
+      };
+      const completedAtRegistration = await lastSeen();
+      await waitFor(
+        "Pi's heartbeat recovery after the unknown slash completed",
+        async () => (await lastSeen()) > completedAtRegistration
+      );
+      const receipt = await latest(id);
+      const thread = await getThread(id);
+      requireCondition(
+        receipt.write_receipt === "written" && !!receipt.written_at,
+        "the completed unknown slash lost its native written receipt"
+      );
+      requireCondition(
+        !receipt.reply_id && thread.replies.length === 0,
+        "the completed unknown slash acquired a false interruption reply"
+      );
+      const native = counts(token);
+      requireCondition(
+        native.users === 1 && native.cards === 0,
+        "the unknown slash prompt did not remain exactly one native user row"
+      );
+      emit({
+        kind: "scenario-complete",
+        host,
+        scenario: "slash-prompt",
+        id,
+        mode,
+        ...native,
+        receipt,
+      });
+    }
     for (const scenario of [
       "accept-never",
       "slash-never",

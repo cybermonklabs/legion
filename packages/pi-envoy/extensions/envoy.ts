@@ -1320,6 +1320,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     handledDispatchAttempts = handledAttempts(entries);
     writeReservations = requestedWriteReceipts(entries);
     dispatchCommands = commandReceipts(entries, sessionID);
+    // A command can finish after opening another session, leaving its final marker in private
+    // state rather than this transcript. Its spent marker must not override that completion.
+    for (const [key, command] of dispatchCommands) {
+      if (command.state === "answered") continue;
+      const late = readLateCommandReceipt(process.env, command);
+      if (late !== undefined) dispatchCommands.set(key, late);
+    }
     for (const { messageId, attempt } of writtenUserTurnAttempts(entries)) {
       const key = handledAttemptKey(messageId, attempt);
       nativeWrittenAttempts.add(key);
@@ -2303,6 +2310,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
     const noted = sessionID;
+    const key = handledAttemptKey(delivery.id, delivery.attempt);
+    // Keep the original command across session changes, which replace dispatchCommands.
+    const command = dispatchCommands.get(key);
     if (images.length > 0) {
       typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
@@ -2339,31 +2349,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            return typedInputReply(turn.body, result);
+            return { reply: typedInputReply(turn.body, result), submitted };
           },
           (error: unknown) => {
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
-            return typedInputReply(turn.body, { error: messageFor(error) });
+            return {
+              reply: typedInputReply(turn.body, { error: messageFor(error) }),
+              submitted: false,
+            };
           }
         )
-        .then(async (reply) => {
+        .then(async ({ reply, submitted }) => {
           // A `/model` or `/effort` has run by now: the viewer's header shows its result before
           // the reply that names it reaches the page.
           refreshAgentStreamSettings(hostSessionID());
-          if (reply === undefined) return;
-          await postTypedInputReply(delivery, replySessionID, reply);
-          const key = handledAttemptKey(delivery.id, delivery.attempt);
-          if (dispatchCommands.has(key))
-            markCommand(
-              {
-                session_id: replySessionID,
-                message_id: delivery.id,
-                attempt: delivery.attempt,
-              },
-              "answered"
-            );
+          if (reply !== undefined) await postTypedInputReply(delivery, replySessionID, reply);
+          // "answered" also records successful inputs with nothing to reply. Do not settle a
+          // failed reply post, or mistake host completion for a native tagged transcript write.
+          if (command !== undefined) markCommand(command, "answered");
+          if (!submitted) nativeReceipts.delete(key);
         })
         .catch((error: unknown) => {
           logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
@@ -2372,7 +2378,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             messageID: delivery.id,
           });
         })
-        .finally(() => ownedCommandKeys.delete(handledAttemptKey(delivery.id, delivery.attempt)))
+        .finally(() => ownedCommandKeys.delete(key))
     );
   };
 

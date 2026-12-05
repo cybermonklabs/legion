@@ -301,6 +301,12 @@ A restart also retries a missing slash-command reply without running the slash c
 It reports an unknown result when the process stopped after handoff.
 Dispatch returns an existing stored reply instead of posting a second one.
 
+A successful slash prompt, skill or local command with no output records a completed command receipt without posting a reply.
+That completion survives heartbeat recovery, restart and a command changing sessions; only the original session owns its receipt.
+It does not confirm a native write: prompt and skill trackers remain until the tagged row is written.
+A non-prompt input releases its native tracker only after its reply is stored, or after a successful completion with no reply to post.
+A failed reply post keeps the command recoverable.
+
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
 shows an untagged turn twice: once from the stream and once as the message Dispatch stored. A

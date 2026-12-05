@@ -91,6 +91,8 @@ import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
+  handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   WRITE_RESERVATION_ENTRY,
@@ -129,7 +131,11 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
   type: "json",
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
-import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  commandReceipts,
+  readLateCommandReceipt,
+} from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { SHELL_COMMAND_LATE_REPLY, SHELL_OUTPUT_MAX } from "../src/typed-shell";
@@ -596,9 +602,11 @@ async function bootDirectSession(
   });
   const prior = options.entries ?? [];
   const base = sessionContext("ses_delivery");
+  const intervals: (() => void)[] = [];
   const context = withSessionAbort(
     {
       ...base,
+      setInterval: (callback) => intervals.push(callback),
       ...(options.idle !== undefined && { isIdle: options.idle }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
@@ -641,6 +649,10 @@ async function bootDirectSession(
     context,
     delivered,
     fixture,
+    heartbeat: async () => {
+      for (const tick of intervals) tick();
+      await settle();
+    },
     inputs,
     posts,
     recordedWhenDelivered,
@@ -16290,6 +16302,69 @@ console.log(JSON.stringify(args));
       expect(inputs).toEqual([]);
     });
 
+    test("recovers a genuinely interrupted slash handoff even with a native tagged row", async () => {
+      const body = "/force:read example";
+      const restored = await bootDirectSession("interrupted-slash-native-row", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: DIRECT_MESSAGE_ID, attempt: 1, requested: true },
+          },
+          {
+            type: "custom",
+            customType: COMMAND_RECEIPT_ENTRY,
+            data: {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+              state: "spent",
+            },
+          },
+          {
+            type: "message",
+            message: {
+              role: "user",
+              tag: DIRECT_MESSAGE_ID,
+              timestamp: 10,
+              content: [{ type: "text", text: body }],
+            },
+          },
+        ],
+        dispatch: (url, init) =>
+          url.searchParams.get("write_receipt") === "written"
+            ? Response.json(
+                { ...storedAttempt(1, "steer"), body, write_receipt: "written" },
+                {
+                  headers: {
+                    "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                  },
+                }
+              )
+            : undefined,
+        sendUserInput: async () => {
+          throw new Error("an interrupted slash handoff ran again");
+        },
+      });
+      await restored.replied(1);
+      await settle();
+      await restored.heartbeat();
+      expect(restored.replies.map(({ body }) => body)).toEqual([
+        {
+          actor: { kind: "session", id: "ses_delivery" },
+          attempt: 1,
+          body: INTERRUPTED_COMMAND_REPLY,
+        },
+      ]);
+      expect(restored.inputs).toEqual([]);
+      expect(restored.sends).toEqual([]);
+    });
+
     // Send is Enter at the terminal (no deliverAs); Aside lands at the next step. The frame's
     // mode and text are what any publisher wrote, so Dispatch's answer decides both. Either is the
     // person's own turn, whatever the frame says, sent with no `origin`, so it ends no cooldown.
@@ -17045,6 +17120,185 @@ console.log(JSON.stringify(args));
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
+        });
+      }
+
+      for (const handled of ["prompt", "skill"] as const) {
+        test(`keeps a successful no-output slash ${handled} settled through heartbeat and restore`, async () => {
+          const slug = `slash-no-output-${handled}-recovery`;
+          const body = handled === "prompt" ? "/unknown-prompt" : "/skill:example";
+          const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+          const completion = Promise.withResolvers<UserInputResult>();
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: () => completion.promise,
+          });
+          original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await original.delivered(1);
+          // The live handoff still owns its spent marker until the host finishes.
+          await original.heartbeat();
+          expect(original.replies).toEqual([]);
+          completion.resolve({ handled, ...(handled === "skill" && { output: " \n" }) });
+          await until(
+            "Pi to persist the successful no-reply completion",
+            () =>
+              commandReceipts(original.fixture.entries, "ses_delivery").get(key)?.state ===
+              "answered"
+          );
+          await settle();
+          await original.heartbeat();
+          expect(original.replies).toEqual([]);
+
+          const restored = await bootDirectSession(`${slug}-restored`, {
+            entries: original.context.sessionManager.getEntries(),
+            sendUserInput: async () => {
+              throw new Error("a completed slash input ran again");
+            },
+          });
+          await restored.heartbeat();
+          expect(restored.replies).toEqual([]);
+          expect(restored.inputs).toEqual([]);
+          expect(restored.sends).toEqual([]);
+        });
+      }
+
+      for (const [name, result] of [
+        ["no-output", { handled: "prompt" }],
+        ["replied", { handled: "terminal-only" }],
+      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+        test(`records a ${name} slash completion for its original session after a switch`, async () => {
+          const slug = `slash-${name}-completion-moved`;
+          const body = "/new";
+          const address = { session_id: "ses_delivery", message_id: DIRECT_MESSAGE_ID, attempt: 1 };
+          const completion = Promise.withResolvers<UserInputResult>();
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: () => completion.promise,
+          });
+          original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+          await original.delivered(1);
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            sessionContext("ses_after_completion")
+          );
+          const beforeCompletion = original.fixture.entries.length;
+          completion.resolve(result);
+          await until(
+            "the original session's private completion receipt",
+            () => readLateCommandReceipt(process.env, address)?.state === "answered"
+          );
+          await settle();
+          expect(
+            original.fixture.entries
+              .slice(beforeCompletion)
+              .filter(({ customType }) => customType === COMMAND_RECEIPT_ENTRY)
+          ).toEqual([]);
+          expect(original.replies.map(({ body }) => body)).toEqual(
+            name === "replied"
+              ? [
+                  expect.objectContaining({
+                    actor: { kind: "session", id: "ses_delivery" },
+                    attempt: 1,
+                    body: expect.not.stringContaining(INTERRUPTED_COMMAND_REPLY),
+                  }),
+                ]
+              : []
+          );
+          await original.fixture.handlers.get("session_switch")?.(
+            { reason: "resume" },
+            original.context
+          );
+          await original.heartbeat();
+          expect(original.replies).toHaveLength(name === "replied" ? 1 : 0);
+
+          // The old transcript still says spent; the final private receipt takes precedence.
+          const restored = await bootDirectSession(`${slug}-restored`, {
+            entries: original.context.sessionManager.getEntries(),
+            sendUserInput: async () => {
+              throw new Error("a completed moved command ran again");
+            },
+          });
+          await restored.heartbeat();
+          expect(restored.replies).toEqual([]);
+          expect(restored.inputs).toEqual([]);
+          expect(restored.sends).toEqual([]);
+        });
+      }
+
+      for (const [name, result] of [
+        ["refusal", { handled: "terminal-only" }],
+        ["output", { handled: "prompt", output: "Prompt submitted." }],
+      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+        test(`recovers a slash ${name} after its reply post fails without rerunning the input`, async () => {
+          const slug = `slash-${name}-failed-post`;
+          const body = "/example";
+          const key = handledAttemptKey(DIRECT_MESSAGE_ID, 1);
+          const failed = Promise.withResolvers<void>();
+          const original = await bootDirectSession(slug, {
+            accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
+            sendUserInput: async () => result,
+          });
+          const dispatchFetch = rowFetch();
+          let rejectReplies = true;
+          globalThis.fetch = standInFetch((input, init) => {
+            const url = new URL(input.toString());
+            if (rejectReplies && url.pathname.endsWith("/reply")) {
+              return Response.json(
+                { code: "INVALID_REPLY", error: "the reply was not stored" },
+                {
+                  status: 400,
+                  headers: {
+                    "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "",
+                  },
+                }
+              );
+            }
+            return dispatchFetch(input, init);
+          });
+          const stopSink = logger.registerLogSink((entry) => {
+            if (
+              entry.message === "envoy: the reply to a person's typed input did not reach Dispatch"
+            )
+              failed.resolve();
+          });
+          try {
+            original.agent.push(directDispatchEnvelope("steer", slug, { body }));
+            await original.delivered(1);
+            await settled("the typed reply post to fail", failed.promise);
+            await settle();
+            expect(commandReceipts(original.fixture.entries, "ses_delivery").get(key)?.state).toBe(
+              "spent"
+            );
+            expect(original.replies).toEqual([]);
+            rejectReplies = false;
+            const recovered =
+              name === "refusal"
+                ? await bootDirectSession(`${slug}-restored`, {
+                    entries: original.context.sessionManager.getEntries(),
+                    sendUserInput: async () => {
+                      throw new Error("a failed-post command ran again");
+                    },
+                  })
+                : original;
+            await recovered.heartbeat();
+            await recovered.replied(1);
+            await settle();
+            await recovered.heartbeat();
+            expect(recovered.replies.map(({ body }) => body)).toEqual([
+              {
+                actor: { kind: "session", id: "ses_delivery" },
+                attempt: 1,
+                body: INTERRUPTED_COMMAND_REPLY,
+              },
+            ]);
+            if (name === "refusal") {
+              expect(recovered.inputs).toEqual([]);
+              expect(recovered.sends).toEqual([]);
+            }
+            expect(original.inputs).toHaveLength(1);
+          } finally {
+            stopSink();
+          }
         });
       }
 

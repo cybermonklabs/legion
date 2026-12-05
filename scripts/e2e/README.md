@@ -4766,6 +4766,9 @@ Both no-resume cases must persist as unconfirmed and show the live-view not-deli
 The accept-death case sends the same synthetic text as a new stored message to a genuinely new session, not a same-message Retry.
 The driver also resumes each host before and after the bound, checking one native row, no card, real write receipts, the live-view transition and drained session-consumer acknowledgements.
 A DOM observer rejects any not-delivered transition in the before-bound case.
+On the head only, a fresh unknown Oh My Pi slash is also sent as a positive prompt case.
+It must finish with one native user row, no card and a written receipt.
+After the native assistant turn finishes, the driver waits for the listener's `last_seen` to advance through a real heartbeat and rejects any stored reply to that slash.
 
 Run these two commands separately from the authoritative checkout; the pod already supplies `TMPDIR`, `LEGION_TEST_PG_DSN` and the model gateway's `ANTHROPIC_BASE_URL` and key file.
 No copy of a sessions database is needed.
@@ -4804,7 +4807,10 @@ A fresh Claude session gets an initial prompt so it can register.
 A fresh Oh My Pi session gets a separate `recovery-bootstrap-<uuid>` native prompt before any tested Send, because Pi does not persist an empty session.
 The driver waits for that bootstrap's terminal `agent_end` and its real session file containing the bootstrap user message followed by a successfully finished assistant message.
 Only then does it open the live-view composer and begin the accept-in-flight stop/resume case; the tested Send is not the bootstrap.
-`SESSION_DELIVERY_OMP` may select another absolute real executable, and `SESSION_RECOVERY_CHROMIUM` may select another Chromium executable (default `/usr/local/bin/chromium`).
+`SESSION_DELIVERY_OMP` selects an absolute real Oh My Pi executable, and `SESSION_RECOVERY_CHROMIUM` may select another Chromium executable (default `/usr/local/bin/chromium`).
+If the worker image's `/opt/omp/bin/omp` predates `.omp-pin`, install the exact `.omp-pin` revision under `TMPDIR` and pass its real absolute executable as `SESSION_DELIVERY_OMP` for both invocations.
+Use the installed executable, not a mise shim: the harness isolates each host's home and configuration.
+This override changes no global tool path, authentication or shared configuration.
 
 The driver sets the existing local test inputs to live window `10s`, gone horizon `30s`, listener reap interval `1s`, and host heartbeat `1000ms`.
 The harness passes the first two through `isolated_exec` to **both** listeners and Dispatch, and the reap interval to both listeners.
