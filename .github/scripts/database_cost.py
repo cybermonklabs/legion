@@ -1,0 +1,2796 @@
+#!/usr/bin/env python3
+"""Read what the databases of the Go tests cost in one CI run, write it as database-cost.md, and hold
+that document to the run's artifacts.
+
+    database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>]
+    database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>]
+        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--dispositions <file>]
+        [--carried <file>] > database-cost.md
+    database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>]
+    database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
+
+It is the reader of the db-cost task of INFRA-7830 (its plan, S4). Its tests are in
+database_cost.test.sh, beside it.
+
+`collect` reads run <id>'s attempt <n> of cybermonklabs/legion through gh and writes into <dir>:
+the run, which `gh api repos/cybermonklabs/legion/actions/runs/<id>/attempts/<n>` gives, cut to
+its id, name, event, head_sha, head_branch, run_attempt, status, conclusion and times, as
+run.json; each page of 30
+of its jobs as jobs-page-<p>.json (`.../runs/<id>/attempts/<n>/jobs?per_page=30&page=<p>`, as
+GitHub sends it, until the pages hold the attempt's total_count), each job's go test events
+artifact into go-test-events-<job id>/ (`gh run download <id> -R cybermonklabs/legion -n
+go-test-events-<job id> -D <dir>/go-test-events-<job id>`), the bun test report of each job of
+ci.yaml's pi-legion job into bun-test-reports-<job id>/ (artifact bun-test-reports-<job id>),
+and the log of each job whose workflow runs packages/envoy/scripts/database-skips.test.sh as
+job-<job id>.log, read with go_cpu_record.py's read_log (`gh api --allow-escape-sequences
+.../actions/jobs/<job id>/logs`; gh refuses a log that holds escape sequences without the flag,
+and the skip counter's does). A skipped job is asked for nothing. What it got for each job goes
+in collected.json: `downloaded`, or `none: <why>` for a job with no such artifact or log. A gh
+answer that says a rate limit was hit makes it wait until the x-ratelimit-reset that `gh api
+--include rate_limit` gives (60 s when that time has passed, as a secondary limit asks), then
+ask again, ten times at most. It writes nothing else, and is the one subcommand that calls gh.
+
+The jobs of a run and their workflow steps are matched through the workflows of the checkout at
+--repo (default: the current directory): a job the jobs API names `<caller> / <name>` is the job
+of the workflow that ci.yaml's job <caller> calls whose `name:` (each ${{ }} read as any text) or
+id gives <name>; a job named without a slash is ci.yaml's own. A suite is a ci.yaml job id; a
+leg is one job of it, as the jobs API names it.
+
+`report` reads such a directory, written by collect or put together by hand in the same layout,
+and prints the document. Without collected.json the jobs read are those whose artifact
+directory the tree holds, and a job without one is listed as not collected. Its sources:
+
+  * the go test events: every *.jsonl at an artifact's top level, and each control case's under
+    controls/<harness>/<case>/;
+  * the rows .github/scripts/go-cpu-exec.py wrote in the artifact's cpu/ (read with
+    go-cpu-runner.py's read_rows, through go_cpu_record.py), each with the binary's window and
+    the Postgres checkpoint counters it read before and after the binary (`postgres`);
+  * the span lines packages/envoy/testdbcost wrote in each database-cost/ under the artifact;
+  * users.txt, the output of .github/scripts/database-users.sh, with --rule for the rule that
+    lists each package (`deps`, `name` or both); a line with no rule asks for no span file;
+  * the bun test report of the pi-legion job and the log of the skip counter's job.
+
+The join. A binary is one row of class `test` (or `outside`, a test binary of a copy of the
+tree, whose package is the path after the copy's packages/ or tools/). go test writes a
+package's start event before it starts the binary and its terminal event after the binary ends,
+so the row's window lies inside the package execution: the row's events are those of the one
+execution of its package (its cwd mapped to an import path by the go.mod above it at --repo),
+in the job's event files, whose start is at or before the row's start and whose terminal event
+(no Test; pass, fail or skip, with Elapsed) is at or after the row's end, within 1 ms. An
+execution is a start event and the terminal event after it, each with its Time; one with no
+terminal is a binary with no end. A row whose args hold -test.list lists tests and runs none: it
+is no execution; a row with a parent (a wrapper below a test binary) is counted in its parent.
+A copy of a test binary that a test starts inherits GO_CPU_PARENT, so its spans carry its
+parent's exec_row and a pid of its own, and count once, in the parent's execution, between the
+parent's readings. The spans of a wrapped execution are the lines whose exec_row is the row's
+id; in a job that runs no wrapper (no cpu/ in its artifact, as text-checks) they are the lines
+of that package whose start lies inside the execution's start and end. A control case is an
+execution of its own when its events hold one; one whose events hold none (a stand-in go writes
+no start) is report-only. A package that did not build is a failed execution, not a zero.
+
+What counts as what, from the span kinds:
+  clone        a `create` of database=test, from=template or from=empty
+  template     a `create` of database=template (made; one with reused=true waited for another
+               binary's and is no template made, its seconds still template seconds), the
+               `prepare` span of storetest.OpenFrom's callback, and a `rename`
+  seed         a `seed` span (a shared helper's fixture), and, in a test that migrated its own
+               database, the seconds from the end of that database's create to the start of
+               its first migration on it (a store run or a helper's migrate span, whichever
+               comes first, so no second is both)
+  migration    a `migrate` span: a store run (key store, which the migrationtime observer
+               writes for every migration a store or pgmigrate applies, whoever calls it), a
+               helper's span, or testdbcost.Migration's (key direct)
+  drop         a `drop`; background=true ones apart from those on a test's path
+A span inside another span of the same process, and of the same test and key or of the same
+database, counts in its own kind and is taken out of the outer one (so a store run inside a
+helper's migrate span counts once, and a store run inside a prepare span moves from the
+template's seconds to migrations). A store run names no test: it is the test's whose create
+made its database. A row that a test, or a helper of its own package, writes is that test's own
+time. A migration that a Dispatch or daemon process started by a test runs is that process's,
+and is in the test's time only.
+
+Checkpoints requested: two for each create that copies a database (every create of the helpers
+is strategy file_copy; one with reused=true or that failed copies none), and one for each
+database lifetime's drop that succeeds. A lifetime runs from a create of a name to the next
+drop of it that succeeds, kept per server across every binary of the job, a rename carrying it
+to its new name; PostgreSQL requests no checkpoint for a drop that fails or for `drop database
+if exists` of a database already gone. A span's server is its own `server` attribute (a server
+the test started itself, own:<instance id>), else, for a span of a test that read an own
+server's counters, that server where the span starts inside its two readings, else the server
+of the row's postgres entry. The server checkpoints during a binary are the deltas of its row's
+readings (num_done, num_requested, write and sync milliseconds) and of the readings each own
+server's test took (testdbcost.ServerReading), beside the number of other binaries of the job
+on the same server whose windows overlap its own; binaries that overlap share those deltas, so
+no total sums them, while totals do sum the checkpoints requested.
+
+The wall share of an execution's database work: its serial tests' database seconds (a test
+with no pause event, and work no test owns), plus its parallel tests' database seconds times its
+parallel phase (the first cont event to the last final event of a test that paused) over the
+sum of the parallel tests' elapsed. Database seconds are clone, template, seed, migration and
+on-path drop seconds.
+
+The document, in this order: Method and sources (the run, attempt, event, head, each read job's
+checkout where its log shows it, the sources and what counts as what, daemon-go's pull-request
+workload, the recorder's own cost, the database users only build-tagged files make); the table
+(three phase rows first, then one row per package of users.txt and ci.yaml job that ran its
+binary, its legs summed, then the total); the phase rows in detail; Executions (one line per
+job, leg and binary) and their servers; what the artifacts lack; the suites over 8 minutes and
+each database cost on their jobs over the bar, with the tests whose spans explain less than half
+their elapsed; the cuts; the carried costs. A completed observation of no work is 0; missing
+evidence is `not read: <reason>`, never 0.
+
+The three phase rows: (1) the parallel phase of internal/dispatch/api in envoy-go-race-api; (2)
+the seed spans of the tests of internal/dispatch/legionfacts's plans_test.go that call its seed
+helper (read from that file at --repo), with each test's own figure; (3) the top-level tests of
+internal/dispatch/store that migrated a database they created, each test once and each second
+once, serial and parallel apart, in each leg.
+
+The suites: a suite's work path is its longest chain of job run times (a job's start to the end
+of its last step) through the needs: of ci.yaml at --repo and of the workflow it calls, with
+`changes` left out; a suite whose path passes 480 s is over the bar, and so is each of its jobs
+whose own chain does. Each database cost on a job over the bar (a package's clones, templates,
+seeds, migrations or drops in that job, with its wall share) is listed largest first with its
+disposition, TBD unless --dispositions (lines `<package dir>\\t<job>\\t<cost>\\t<disposition>`)
+gives it; a cost with a disposition is taken. For each such job the document gives the time
+that decides whether to go on: the job's after time at the last kept cut on it, else its time
+in this run; while that passes 480 s and a cost is not taken, the next one is named, and when
+every cost is taken it says the rest is not database work. Then, for every job of such a suite,
+the tests whose clone, seed, migration and drop spans explain less than half their elapsed,
+longest first (each of 1 s or more, the rest counted).
+
+A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-th cut taking
+the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
+two of them (the run and its re-run). A side's time is the slower of its runs, for the package's
+binary elapsed in that job and for the job's run time; the four package times are listed, and a
+cut whose after time is not lower is `saves nothing`. --carried takes lines `<cost>\\t<carrier
+pull request>\\t<issue>\\t<state>`.
+
+`check` builds the document again from --into and exits 1 naming: each package of users.txt
+with no row, or that no job read ran; each figure that differs, and each row of a table the
+document holds that the artifacts do not give, or lacks, or holds in another order (the
+dispositions and the cuts and carried costs, which come from elsewhere, are not compared); and
+each lack of evidence: a binary with no end; a line of an event file that is no event (a
+truncated file); a row no execution encloses (a binary with no events); in a job that runs the
+wrapper, an execution that ran a test binary with no row; each file or package execution a
+job's own steps that ran name and its artifact lacks (each `gotestsum --jsonfile
+"$RUNNER_TEMP/go-test-events/<name>.jsonl" ... -- go test -json ... <packages>` line, and each
+run of a script of SCRIPT_TABLE, read from the workflow at --repo and the step conclusions of
+the jobs page; a step fed its packages by xargs names its file alone); each script a workflow
+step runs that writes into go-test-events and that SCRIPT_TABLE lacks; each execution of a
+deps-rule package with no span file; each `child` line whose copy left no file; each own
+server lacking one before or one after reading; each test of plans_test.go's seed that ran with
+no seed span; a pi-legion job that ran with no bun report, or with no execution of each package
+that .github/ci-gates/pi-legion.py's mode="test" row names, or, for each row of RIG_BATCHES its
+report shows ran, a batch with no execution of one of them; each batch-scored call of rig.test.ts
+that RIG_BATCHES does not name; and a skip counter job with no log, or whose log's line
+`...: case <name> go real packages <dir>...` (as database-skips.test.sh prints it), for a case
+whose lines show the counter ran go test (its `go_test_exit=`, which database-skips.sh prints
+only then), names a package the case's controls hold no execution of. Each named job the
+document names that the artifacts lack fails as a row the artifacts do not give.
+
+`kept` reads one package (an import path or a directory) in one job (a jobs API name or a
+suite) at two collected runs: each executed top-level test and subtest and its result. It prints
+each test that ran before and not after, each new skip and each result that changed, and exits 1
+on any, 0 on none; 2 when either side holds no execution of the package in that job.
+
+Exit 2 is a usage error, an unreadable input or a gh call that failed outright, with the reason
+on stderr. Standard library only, and gh.
+"""
+
+import argparse
+import calendar
+import json
+import os
+import posixpath
+import re
+import shlex
+import sys
+import time
+import xml.etree.ElementTree as ElementTree
+from collections import defaultdict
+from pathlib import Path
+
+# No __pycache__ beside the scripts this one loads: it writes nothing but collect's files.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import go_cpu_record  # noqa: E402
+
+REPO = go_cpu_record.REPO
+JOBS_PAGE = go_cpu_record.JOBS_PAGE
+# The bar a suite's work path and a job's chain are held to, in seconds.
+BAR_S = 480.0
+# A row's window and its execution's events are compared within this, in seconds.
+EPS = 0.001
+# The S8 list names each test of at least this many seconds, and counts the rest.
+LISTED_TEST_S = 1.0
+# How many times collect waits on a rate limit for one call before it gives up.
+RATE_LIMIT_TRIES = 10
+DB_VARS = ("DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN", "DISPATCH_BENCH_DATABASE_URL")
+RUN_FIELDS = ("id", "name", "event", "head_sha", "head_branch", "run_attempt", "status", "conclusion",
+              "created_at", "run_started_at", "updated_at")
+NOT_COLLECTED = "not collected"
+SKIP_HARNESS = "database-skips.test.sh"
+SKIP_HARNESS_PATH = "packages/envoy/scripts/database-skips.test.sh"
+PI_LEGION_SUITE = "pi-legion"
+PI_LEGION_GATE = ".github/ci-gates/pi-legion.py"
+GATE_CONSTANTS = ".github/scripts/ci_job_reads.py"
+RIG_TEST = "packages/pi-legion/scripts/skill-scenarios/rig.test.ts"
+PLANS_TEST = "packages/envoy/internal/dispatch/legionfacts/plans_test.go"
+API_PACKAGE_DIR = "packages/envoy/internal/dispatch/api"
+STORE_PACKAGE_DIR = "packages/envoy/internal/dispatch/store"
+LEGIONFACTS_DIR = "packages/envoy/internal/dispatch/legionfacts"
+RACE_API_SUITE = "envoy-go-race-api"
+
+# The scripts that a workflow step runs and that write under $RUNNER_TEMP/go-test-events: each
+# that writes go test events itself, with the prefix of its file there, the module its package
+# arguments are read in (a directory, `-C` for the directory its -C names, else that one, or
+# `step` for the step's working directory), and which of its arguments are packages (`before --`:
+# the ./ arguments before its --; `arguments`: each ./ argument); and each that writes something
+# else there, with what.
+SCRIPT_TABLE = {
+    "packages/envoy/scripts/backend-count.sh": {"writes": "events", "prefix": "backend-count-",
+                                                "module": "packages/envoy", "packages": "before --"},
+    "packages/envoy/scripts/database-skips.sh": {"writes": "events", "prefix": "database-skips-",
+                                                 "module": "packages/envoy", "packages": "arguments"},
+    "packages/envoy/scripts/forced-order.sh": {"writes": "events", "prefix": "forced-order-",
+                                               "module": "-C packages/envoy", "packages": "arguments"},
+    ".github/scripts/race_memory.py": {"writes": "events", "prefix": "race-memory-",
+                                       "module": "step", "packages": "arguments"},
+    SKIP_HARNESS_PATH: {"writes": "control cases under controls/, which the job's log names"},
+    ".github/scripts/go-cpu-runner.py": {"writes": "the runner's facts under cpu/runner/, no events"},
+    ".github/scripts/go-cpu-exec.py": {"writes": "rows under cpu/, no events"},
+    # Harnesses that name go-test-events: each runs its subject under a RUNNER_TEMP of its own, or
+    # holds the name as text, and writes nothing into the job's.
+    ".github/scripts/check-ci-filters.test.sh": {"writes": "nothing there: the name is fixture text"},
+    ".github/scripts/go-cpu.test.sh": {"writes": "rows under a RUNNER_TEMP of its own"},
+    ".github/scripts/go-test-step-expansion.test.sh": {"writes": "nothing there: the name is fixture text"},
+    ".github/scripts/go_cpu_record.test.sh": {"writes": "nothing there: it reads artifacts a stand-in gh serves"},
+    ".github/scripts/race_memory.test.sh": {"writes": "events under a RUNNER_TEMP of its own"},
+    ".github/scripts/database_cost.test.sh": {"writes": "nothing there: it reads artifacts a stand-in gh serves"},
+    "packages/envoy/scripts/forced-order.test.sh": {"writes": "events under a RUNNER_TEMP of its own"},
+}
+
+# The rows of rig.test.ts that run batch-scored, each with the helper whose body holds its calls
+# (or None where the test's own body does), how many calls that body holds, and the batches it
+# starts in order, each with how its label is told: the control batch's label holds "control"
+# (rig.test.ts names it notice-control-<suffix>), the positive one's does not.
+RIG_BATCHES = (
+    {"test": "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, "
+             "and one kept for another role does not",
+     "helper": "keptNotice", "calls": 2,
+     "batches": (("positive", r"^(?!.*control)"), ("control", r"control"))},
+)
+
+COLUMNS = (
+    "tests passed", "tests failed", "tests skipped", "subtests",
+    "clones from template", "clones from empty", "clone s",
+    "templates made", "template s", "largest template bytes",
+    "seed s", "migration s", "tests that migrated their own database",
+    "drops on a test's path", "drop s", "background drops", "background drop s",
+    "checkpoints requested", "servers", "server num_done delta", "server num_requested delta",
+    "server write ms", "server sync ms", "other binaries on the server",
+    "elapsed s", "database wall s",
+)
+COUNT_COLUMNS = {"tests passed", "tests failed", "tests skipped", "subtests", "clones from template",
+                 "clones from empty", "templates made", "tests that migrated their own database",
+                 "drops on a test's path", "background drops", "checkpoints requested"}
+SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "templates made", "template s",
+                "largest template bytes", "seed s", "migration s", "tests that migrated their own database",
+                "drops on a test's path", "drop s", "background drops", "background drop s",
+                "checkpoints requested")
+SERVER_COLUMNS = ("server num_done delta", "server num_requested delta", "server write ms", "server sync ms")
+COST_KINDS = (("clones", "clone s"), ("templates", "template s"), ("seeds", "seed s"),
+              ("migrations", "migration s"), ("drops", "drop s"), ("background drops", "background drop s"))
+
+TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$")
+LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
+CASE_LINE = re.compile(r"database-skips\.test\.sh: case (\S+) go (real|stand-in) packages(?: (.*))?$")
+GOTESTSUM = re.compile(
+    r'(?<![^ \t\n|])gotestsum[ \t]+--jsonfile[ \t]+"\$RUNNER_TEMP/go-test-events/([A-Za-z0-9._-]+\.jsonl)"'
+    r'[ \t]+--format[ \t]+standard-(?:quiet|verbose)[ \t]+--raw-command[ \t]+--'
+    r'[ \t]+go[ \t]+test[ \t]+-json(?=[ \t\n]|$)')
+SCRIPT_PATH = re.compile(r"^(?:\.github/scripts/[^/]+|packages/[^/]+/scripts/(?:[^/]+/)*[^/]+)$")
+RIG_CALLS = (re.compile(r'\bstep\(\s*\[\s*"batch-scored"'),
+             re.compile(r'Bun\.spawn(?:Sync)?\(\s*\[\s*"bash"\s*,\s*rigSh\s*,\s*"batch-scored"'))
+
+
+class Failure(Exception):
+    """A usage error, an input that cannot be read, or a gh call that failed outright: exit 2."""
+
+
+# ------------------------------------------------------------------------------- small readers
+
+
+def parse_time(text: object) -> float | None:
+    """An RFC 3339 time, nanoseconds and all, in Unix seconds; None for anything else."""
+    if not isinstance(text, str):
+        return None
+    found = TIME.match(text)
+    if not found:
+        return None
+    year, month, day, hour, minute, second = (int(found.group(i)) for i in range(1, 7))
+    seconds = calendar.timegm((year, month, day, hour, minute, second))
+    if found.group(7):
+        seconds += float("0" + found.group(7))
+    zone = found.group(8)
+    if zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        seconds -= sign * (int(zone[1:3]) * 3600 + int(zone[4:6]) * 60)
+    return seconds
+
+
+def number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def read_json(path: Path) -> object:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError) as error:
+        raise Failure(f"{path} is no JSON file: {error}") from error
+
+
+def top_test(name: str) -> str:
+    return name.split("/", 1)[0]
+
+
+def union_length(intervals: list[tuple[float, float]]) -> float:
+    total, end = 0.0, None
+    for a, b in sorted(intervals):
+        if end is None or a > end:
+            total += b - a
+            end = b
+        elif b > end:
+            total += b - end
+            end = b
+    return total
+
+
+# ------------------------------------------------------------------------- a subset of YAML
+
+
+class Yaml:
+    """The YAML the workflows of this repository use: block mappings and sequences, block
+    scalars, one-line flow sequences and mappings, quoted and plain scalars, comments."""
+
+    KEY = re.compile(r"""^("[^"]*"|'[^']*'|[^\s"'#][^:]*?)\s*:(?:\s+(.*))?$""")
+
+    def __init__(self, text: str):
+        self.lines = text.split("\n")
+        self.i = 0
+
+    @staticmethod
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    @staticmethod
+    def uncomment(text: str) -> str:
+        quote = None
+        for index, char in enumerate(text):
+            if quote:
+                if char == quote:
+                    quote = None
+            elif char in "\"'" and (index == 0 or text[index - 1] in " \t[,{:"):
+                quote = char
+            elif char == "#" and (index == 0 or text[index - 1] in " \t"):
+                return text[:index].rstrip()
+        return text.rstrip()
+
+    def skip(self) -> None:
+        while self.i < len(self.lines):
+            text = self.lines[self.i].strip()
+            if text in ("", "---") or text.startswith("#"):
+                self.i += 1
+                continue
+            break
+
+    def load(self) -> object:
+        self.skip()
+        if self.i >= len(self.lines):
+            return None
+        return self.node(self.indent(self.lines[self.i]))
+
+    def node(self, ind: int) -> object:
+        self.skip()
+        content = self.lines[self.i][ind:]
+        if content.startswith("- ") or content == "-":
+            return self.sequence(ind)
+        return self.mapping(ind)
+
+    def mapping(self, ind: int) -> dict:
+        out: dict = {}
+        while True:
+            self.skip()
+            if self.i >= len(self.lines):
+                return out
+            line = self.lines[self.i]
+            here = self.indent(line)
+            content = line[here:]
+            if here != ind or content.startswith("- ") or content == "-":
+                return out
+            found = self.KEY.match(self.uncomment(content))
+            if not found:
+                raise Failure(f"no YAML mapping key in line {self.i + 1}: {content[:80]}")
+            key = found.group(1).strip("\"'")
+            self.i += 1
+            out[key] = self.value(found.group(2) or "", ind)
+
+    def value(self, rest: str, ind: int) -> object:
+        rest = self.uncomment(rest).strip()
+        if rest == "":
+            self.skip()
+            if self.i < len(self.lines):
+                line = self.lines[self.i]
+                here = self.indent(line)
+                if here > ind or (here == ind and line[here:].startswith("- ")):
+                    return self.node(here)
+            return None
+        if rest[0] in "|>":
+            return self.block(rest, ind)
+        if rest.startswith("["):
+            return [self.scalar_text(part) for part in self.split_flow(rest[1:rest.rindex("]")])]
+        if rest.startswith("{"):
+            out = {}
+            for part in self.split_flow(rest[1:rest.rindex("}")]):
+                key, _, item = part.partition(":")
+                out[key.strip().strip("\"'")] = self.scalar_text(item)
+            return out
+        text = rest
+        while True:
+            if self.i >= len(self.lines) or rest[0] in "\"'":
+                break
+            line = self.lines[self.i]
+            if line.strip() == "" or self.indent(line) <= ind or line.strip().startswith("#"):
+                break
+            text += " " + self.uncomment(line.strip())
+            self.i += 1
+        return self.scalar_text(text)
+
+    @staticmethod
+    def split_flow(text: str) -> list[str]:
+        parts, current, quote = [], "", None
+        for char in text:
+            if quote:
+                current += char
+                if char == quote:
+                    quote = None
+            elif char in "\"'":
+                quote = char
+                current += char
+            elif char == ",":
+                parts.append(current)
+                current = ""
+            else:
+                current += char
+        if current.strip():
+            parts.append(current)
+        return [part.strip() for part in parts if part.strip()]
+
+    @staticmethod
+    def scalar_text(text: str) -> object:
+        text = text.strip()
+        if len(text) >= 2 and text[0] == text[-1] == "'":
+            return text[1:-1].replace("''", "'")
+        if len(text) >= 2 and text[0] == text[-1] == '"':
+            return text[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        return text
+
+    def block(self, indicator: str, ind: int) -> str:
+        lines = []
+        block_indent = None
+        while self.i < len(self.lines):
+            line = self.lines[self.i]
+            if line.strip() == "":
+                lines.append("")
+                self.i += 1
+                continue
+            here = self.indent(line)
+            if here <= ind:
+                break
+            if block_indent is None:
+                block_indent = here
+            lines.append(line[block_indent:] if here >= block_indent else line.strip())
+            self.i += 1
+        while lines and lines[-1] == "":
+            lines.pop()
+        if indicator.startswith(">"):
+            return " ".join(line for line in lines if line) + ("" if "-" in indicator else "\n")
+        return "\n".join(lines) + ("" if "-" in indicator else "\n")
+
+    def sequence(self, ind: int) -> list:
+        out: list = []
+        while True:
+            self.skip()
+            if self.i >= len(self.lines):
+                return out
+            line = self.lines[self.i]
+            here = self.indent(line)
+            content = line[here:]
+            if here != ind or not (content.startswith("- ") or content == "-"):
+                return out
+            item = content[2:] if content.startswith("- ") else ""
+            if self.uncomment(item).strip() == "":
+                self.i += 1
+                out.append(self.value("", ind))
+            elif self.KEY.match(self.uncomment(item)) and not item.lstrip().startswith(("'", '"')):
+                self.lines[self.i] = " " * (ind + 2) + item
+                out.append(self.mapping(ind + 2))
+            else:
+                self.i += 1
+                out.append(self.value(item, ind))
+
+
+def load_yaml(path: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise Failure(f"cannot read {path}: {error}") from error
+    loaded = Yaml(text).load()
+    return loaded if isinstance(loaded, dict) else {}
+
+
+# ---------------------------------------------------------------------------- the repository
+
+
+class Repo:
+    """What the reader reads in the checkout at --repo: modules, workflows and the tables it
+    holds to the tree."""
+
+    def __init__(self, root: str):
+        self.root = Path(root).resolve()
+        self._modules: dict[str, tuple[str, str] | None] = {}
+        self._workflows: dict[str, dict] = {}
+        self._texts: dict[str, str | None] = {}
+
+    def text(self, rel: str) -> str | None:
+        if rel not in self._texts:
+            try:
+                self._texts[rel] = (self.root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                self._texts[rel] = None
+        return self._texts[rel]
+
+    def module(self, rel_dir: str) -> tuple[str, str] | None:
+        """The module directory (repository-relative) and module path of the go.mod at or above
+        rel_dir."""
+        rel_dir = posixpath.normpath(rel_dir.strip("/")) if rel_dir.strip("/") else "."
+        if rel_dir in self._modules:
+            return self._modules[rel_dir]
+        found = None
+        text = self.text(posixpath.join(rel_dir, "go.mod") if rel_dir != "." else "go.mod")
+        if text is not None:
+            path = go_cpu_record.GO_MODULE.search(text)
+            if path:
+                found = (rel_dir, path.group(1))
+        if found is None and rel_dir not in (".", ""):
+            found = self.module(posixpath.dirname(rel_dir) or ".")
+        self._modules[rel_dir] = found
+        return found
+
+    def import_path(self, rel_dir: str) -> str | None:
+        found = self.module(rel_dir)
+        if found is None:
+            return None
+        module_dir, module_path = found
+        rel_dir = posixpath.normpath(rel_dir)
+        if rel_dir == module_dir:
+            return module_path
+        return f"{module_path}/{posixpath.relpath(rel_dir, module_dir)}"
+
+    def workflow(self, rel: str) -> dict:
+        if rel not in self._workflows:
+            path = self.root / rel
+            self._workflows[rel] = load_yaml(path) if path.is_file() else {}
+        return self._workflows[rel]
+
+    def ci(self) -> dict:
+        ci = self.workflow(".github/workflows/ci.yaml")
+        if not ci.get("jobs"):
+            raise Failure(f"{self.root}/.github/workflows/ci.yaml holds no jobs: --repo names no checkout")
+        return ci
+
+    def workflow_jobs(self) -> list[tuple[str, str, dict]]:
+        """Every (workflow path, job id, job) of ci.yaml and of each workflow a job of it calls."""
+        out, seen = [], set()
+        for job_id, job in (self.ci().get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            uses = job.get("uses")
+            if isinstance(uses, str) and uses.startswith("./"):
+                rel = uses[2:]
+                if rel not in seen:
+                    seen.add(rel)
+                    for inner_id, inner in (self.workflow(rel).get("jobs") or {}).items():
+                        if isinstance(inner, dict):
+                            out.append((rel, inner_id, inner))
+            else:
+                out.append((".github/workflows/ci.yaml", job_id, job))
+        return out
+
+
+def display_pattern(template: str) -> re.Pattern:
+    parts = re.split(r"\$\{\{.*?\}\}", template)
+    return re.compile("^" + ".+?".join(re.escape(part) for part in parts) + "$")
+
+
+class JobPlan:
+    """Where a job of the run comes from: its suite, its workflow and the workflow's job."""
+
+    def __init__(self, repo: Repo, name: str):
+        self.name = name
+        self.workflow, self.job_id, self.job = None, None, {}
+        ci_jobs = repo.ci().get("jobs") or {}
+        caller, sep, callee = name.partition(" / ")
+        if not sep:
+            self.suite = name
+            if isinstance(ci_jobs.get(name), dict):
+                self.workflow, self.job_id, self.job = ".github/workflows/ci.yaml", name, ci_jobs[name]
+            return
+        self.suite = caller
+        for job_id, job in ci_jobs.items():
+            if isinstance(job, dict) and caller in (job_id, job.get("name")):
+                self.suite = job_id
+                uses = job.get("uses")
+                if isinstance(uses, str) and uses.startswith("./"):
+                    self.workflow = uses[2:]
+                break
+        if self.workflow is None:
+            return
+        for job_id, job in (repo.workflow(self.workflow).get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            template = str(job.get("name") or job_id)
+            if display_pattern(template).match(callee) or (not job.get("name") and callee.startswith(job_id + " (")):
+                self.job_id, self.job = job_id, job
+                break
+
+    def steps(self) -> list[dict]:
+        return [step for step in (self.job.get("steps") or []) if isinstance(step, dict)]
+
+    def working_directory(self, repo: Repo, step: dict) -> str:
+        for holder in (step, ((self.job.get("defaults") or {}).get("run") or {}),
+                       (((repo.workflow(self.workflow or "").get("defaults") or {}).get("run")) or {})):
+            directory = holder.get("working-directory") if isinstance(holder, dict) else None
+            if isinstance(directory, str) and directory:
+                return posixpath.normpath(directory)
+        return "."
+
+    def has_server(self) -> bool:
+        """Whether the job gives its tests a Postgres server: a service, or one of DB_VARS in
+        its environment or its steps."""
+        if self.job.get("services"):
+            return True
+        return any(var in json.dumps(self.job) for var in DB_VARS)
+
+
+def step_ran(job_steps: list[dict], step: dict) -> bool:
+    """Whether the jobs API shows the workflow step ran (success or failure)."""
+    name = step.get("name")
+    run = step.get("run")
+    for api_step in job_steps:
+        api_name = str(api_step.get("name") or "")
+        if isinstance(name, str) and name:
+            matched = display_pattern(name).match(api_name)
+        elif isinstance(run, str):
+            first = run.strip().split("\n", 1)[0].strip()
+            matched = api_name.startswith("Run ") and first.startswith(api_name[4:].rstrip(". ")[:60])
+        else:
+            matched = False
+        if matched:
+            return api_step.get("conclusion") in ("success", "failure")
+    return False
+
+
+def logical_lines(script: str) -> list[str]:
+    lines, current = [], ""
+    for raw in script.split("\n"):
+        stripped = raw.strip()
+        if stripped.endswith("\\"):
+            current += stripped[:-1] + " "
+            continue
+        current += stripped
+        if current and not current.startswith("#"):
+            lines.append(current)
+        current = ""
+    if current:
+        lines.append(current)
+    return lines
+
+
+def words(text: str) -> list[str]:
+    try:
+        return shlex.split(text, comments=True)
+    except ValueError:
+        return text.split()
+
+
+def package_args(args: list[str]) -> list[str] | None:
+    """The ./ package arguments of a command, or None where one of them is a shell variable."""
+    found = []
+    for arg in args:
+        if arg.startswith("./") or arg == ".":
+            if "$" in arg:
+                return None
+            found.append(arg)
+    return found
+
+
+class Expected:
+    """One file and the package executions a step that ran says it must hold."""
+
+    def __init__(self, step: str, what: str, file: str, prefix: bool, module_dir: str | None,
+                 packages: list[str] | None):
+        self.step, self.what, self.file, self.prefix = step, what, file, prefix
+        self.module_dir, self.packages = module_dir, packages
+
+
+def step_expectations(repo: Repo, plan: JobPlan, step: dict) -> list[Expected]:
+    run = step.get("run")
+    if not isinstance(run, str):
+        return []
+    workdir = plan.working_directory(repo, step)
+    name = str(step.get("name") or run.strip().split("\n", 1)[0])
+    out = []
+    for line in logical_lines(run):
+        found = GOTESTSUM.search(line)
+        if found:
+            fed = "xargs" in line[:found.start()]
+            packages = None if fed else package_args(words(line[found.end():]))
+            module = repo.module(workdir)
+            what = f"gotestsum {found.group(1)}" + (f" of {' '.join(packages)}" if packages else "")
+            out.append(Expected(name, what, found.group(1), False, module[0] if module else workdir, packages))
+            continue
+        tokens = words(line)
+        for index, token in enumerate(tokens):
+            rel = script_rel(workdir, token)
+            entry = SCRIPT_TABLE.get(rel) if rel else None
+            if not entry or entry.get("writes") != "events":
+                continue
+            args = tokens[index + 1:]
+            fed = "xargs" in tokens[:index]
+            if entry["packages"] == "before --":
+                packages = package_args(args[:args.index("--")] if "--" in args else args)
+            else:
+                packages = package_args(args)
+            module_dir = entry["module"]
+            if module_dir == "step":
+                found_module = repo.module(workdir)
+                module_dir = found_module[0] if found_module else workdir
+            elif module_dir.startswith("-C "):
+                module_dir = posixpath.normpath(args[args.index("-C") + 1]) if "-C" in args[:-1] else module_dir[3:]
+            shown = " ".join([posixpath.basename(rel)] + (packages or []))
+            out.append(Expected(name, shown, entry["prefix"], True, module_dir, None if fed else packages))
+            break
+    return out
+
+
+def script_rel(workdir: str, token: str) -> str | None:
+    if "/" not in token or token.startswith(("-", "$", "http")):
+        return None
+    rel = posixpath.normpath(posixpath.join(workdir, token)) if not token.startswith("/") else None
+    if rel is None:
+        return None
+    return rel if SCRIPT_PATH.match(rel) else None
+
+
+def unlisted_scripts(repo: Repo) -> list[str]:
+    """Each script a workflow step runs that writes into go-test-events and that SCRIPT_TABLE
+    does not hold, with the workflow that runs it."""
+    problems = []
+    seen = set()
+    for workflow, job_id, job in repo.workflow_jobs():
+        plan = JobPlan.__new__(JobPlan)
+        plan.workflow, plan.job_id, plan.job, plan.suite, plan.name = workflow, job_id, job, job_id, job_id
+        for step in plan.steps():
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue
+            workdir = plan.working_directory(repo, step)
+            for line in logical_lines(run):
+                for token in words(line):
+                    rel = script_rel(workdir, token)
+                    if not rel or rel in SCRIPT_TABLE or (rel, workflow) in seen:
+                        continue
+                    text = repo.text(rel)
+                    if text is not None and "go-test-events" in text:
+                        seen.add((rel, workflow))
+                        problems.append(f"{rel}, which a step of {workflow} job {job_id} runs, writes into "
+                                        f"go-test-events and the reader's SCRIPT_TABLE has no entry for it")
+    return problems
+
+
+def pi_legion_packages(repo: Repo) -> list[str]:
+    """The import paths of the packages the mode="test" row of the pi-legion gate names."""
+    text = repo.text(PI_LEGION_GATE) or ""
+    found = re.search(r'(\w+),\s*\[([^\]]*)\],\s*mode="test"', text)
+    if not found:
+        raise Failure(f"{PI_LEGION_GATE} holds no row with mode=\"test\"")
+    constants = dict(re.findall(r'^(\w+) = "([^"]+)"', repo.text(GATE_CONSTANTS) or "", re.M))
+    module_dir = constants.get(found.group(1))
+    if module_dir is None:
+        raise Failure(f"{GATE_CONSTANTS} does not define {found.group(1)}, which {PI_LEGION_GATE} names")
+    out = []
+    for package in re.findall(r'"([^"]+)"', found.group(2)):
+        path = repo.import_path(posixpath.normpath(posixpath.join(module_dir, package)))
+        if path:
+            out.append(path)
+    return out
+
+
+def rig_problems(repo: Repo) -> list[str]:
+    """Each batch-scored call of rig.test.ts that RIG_BATCHES does not name, and each helper
+    whose calls it counts otherwise."""
+    text = repo.text(RIG_TEST)
+    if text is None:
+        return [f"{RIG_TEST} cannot be read, so the rig rows that start batches are not known"]
+    lines = text.split("\n")
+    helpers = {row["helper"]: row for row in RIG_BATCHES if row["helper"]}
+    tests = {row["test"]: row for row in RIG_BATCHES if not row["helper"]}
+    calls: dict[str, int] = defaultdict(int)
+    problems = []
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line) + 1)
+    for pattern in RIG_CALLS:
+        for found in pattern.finditer(text):
+            index = next(i for i in range(len(lines)) if offsets[i + 1] > found.start())
+            unit = enclosing_unit(lines, index)
+            if unit is None:
+                problems.append(f"{RIG_TEST}: a batch-scored call outside any test or function")
+            elif unit[0] == "helper" and unit[1] in helpers:
+                calls[unit[1]] += 1
+            elif unit[0] == "test" and unit[1] in tests:
+                calls[unit[1]] += 1
+            else:
+                problems.append(f"{RIG_TEST}: the {unit[0]} \"{unit[1]}\" runs batch-scored and the reader's "
+                                f"RIG_BATCHES does not name it")
+    for row in RIG_BATCHES:
+        key = row["helper"] or row["test"]
+        if calls.get(key, 0) != row["calls"]:
+            problems.append(f"{RIG_TEST}: {key} holds {calls.get(key, 0)} batch-scored calls and the reader's "
+                            f"RIG_BATCHES counts {row['calls']}")
+        if row["test"] not in text:
+            problems.append(f"{RIG_TEST} holds no test \"{row['test']}\", which RIG_BATCHES names")
+    return problems
+
+
+def enclosing_unit(lines: list[str], index: int) -> tuple[str, str] | None:
+    level = len(lines[index]) - len(lines[index].lstrip())
+    for i in range(index - 1, -1, -1):
+        line = lines[i]
+        if not line.strip():
+            continue
+        here = len(line) - len(line.lstrip())
+        # A line that closes a bracket (the `) {` after a function's parameters) is no unit.
+        if here >= level or line.lstrip().startswith((")", "]", "}")):
+            continue
+        level = here
+        function = re.match(r"\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(", line)
+        if function:
+            return ("helper", function.group(1))
+        if re.match(r"\s*(?:test|it)(?:\.\w+(?:\([^()]*(?:\([^()]*\))?[^()]*\))?)*\(", line):
+            rest = "\n".join(lines[i:i + 4])
+            name = re.search(r"\(\s*([\"'`])(.*?)\1", rest[rest.index("("):], re.S)
+            return ("test", name.group(2) if name else line.strip())
+    return None
+
+
+def plans_seed_tests(repo: Repo) -> list[str]:
+    """The Test functions of plans_test.go that call a function of the file that starts a seed
+    span, or start one themselves."""
+    text = repo.text(PLANS_TEST)
+    if text is None:
+        return []
+    functions = {}
+    for found in re.finditer(r"^func (\w+)\(.*?\n}\n", text, re.M | re.S):
+        functions[found.group(1)] = found.group(0)
+    seeders = {name for name, body in functions.items()
+               if re.search(r'testdbcost\.Start\(\s*t\s*,\s*"seed"', body) and not name.startswith("Test")}
+    out = []
+    for name, body in functions.items():
+        if not name.startswith("Test"):
+            continue
+        if re.search(r'testdbcost\.Start\(\s*t\s*,\s*"seed"', body) or any(
+                re.search(r"\b" + seeder + r"\(", body) for seeder in seeders):
+            out.append(name)
+    return out
+
+
+# ------------------------------------------------------------------------------- the run's data
+
+
+class Job:
+    def __init__(self, raw: dict, plan: JobPlan):
+        self.id = raw.get("id")
+        self.name = str(raw.get("name"))
+        self.plan = plan
+        self.suite = plan.suite
+        self.conclusion = raw.get("conclusion")
+        self.steps = [step for step in (raw.get("steps") or []) if isinstance(step, dict)]
+        self.started = parse_time(raw.get("started_at"))
+        ends = [parse_time(step.get("completed_at")) for step in self.steps]
+        ends = [end for end in ends if end is not None]
+        self.ended = max(ends) if ends else parse_time(raw.get("completed_at"))
+        self.ran = self.conclusion not in ("skipped", None) and self.started is not None
+        self.artifact: Path | None = None
+        self.events_status = NOT_COLLECTED
+        self.bun: Path | None = None
+        self.log: Path | None = None
+        self.head_sha = raw.get("head_sha")
+
+    @property
+    def runtime(self) -> float:
+        if not self.ran or self.started is None or self.ended is None:
+            return 0.0
+        return max(0.0, float(self.ended - self.started))
+
+
+class Execution:
+    def __init__(self, job: Job, file: str, package: str, start: float, case: str | None):
+        self.job, self.file, self.package, self.start, self.case = job, file, package, start, case
+        self.end: float | None = None
+        self.result: str | None = None
+        self.elapsed: float | None = None
+        self.failed_build = False
+        self.no_tests = False
+        self.cached = False
+        self.tests: dict[str, dict] = {}
+        self.first_cont: float | None = None
+        self.row: dict | None = None
+        self.spans: list[dict] = []
+        self.span_file = False
+        self.missing_files: list[str] = []
+        self.servers: list[dict] = []
+        self.figures: dict = {}
+        self.test_db: dict[str, float] = defaultdict(float)
+        self.test_spans: dict[str, float] = defaultdict(float)
+        self.migrated_tests: dict[str, dict] = {}
+        self.binary_db: float = 0.0
+        self.costs: dict[str, dict] = {}
+
+    @property
+    def ran_binary(self) -> bool:
+        return not (self.failed_build or self.no_tests or self.cached)
+
+    @property
+    def label(self) -> str:
+        if self.row:
+            return f"row {self.row['id']}"
+        return f"{self.file} at {self.start:.3f}"
+
+
+def read_event_file(job: Job, path: Path, rel: str, case: str | None) -> tuple[list[Execution], list[str]]:
+    """The executions an event file holds, and what it lacks."""
+    executions, problems = [], []
+    open_ones: dict[str, Execution] = {}
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        return [], [f"{job.name}: {rel} cannot be read: {error}"]
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    elif lines:
+        problems.append(f"{job.name}: {rel} ends inside a line: a truncated event file")
+    for number_, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            problems.append(f"{job.name}: {rel} holds text that is no event, at its record {number_}: a truncated event file")
+            continue
+        if not isinstance(event, dict):
+            continue
+        package = event.get("Package")
+        if not isinstance(package, str):
+            continue
+        action, test = event.get("Action"), event.get("Test")
+        moment = parse_time(event.get("Time"))
+        if action == "start" and not test:
+            if moment is None:
+                continue
+            if package in open_ones:
+                executions.append(open_ones.pop(package))
+            open_ones[package] = Execution(job, rel, package, moment, case)
+            continue
+        execution = open_ones.get(package)
+        if execution is None:
+            continue
+        if event.get("FailedBuild"):
+            execution.failed_build = True
+        if test:
+            entry = execution.tests.setdefault(test, {"ran": False, "paused": False, "result": None,
+                                                      "elapsed": None, "end": None})
+            if action == "run":
+                entry["ran"] = True
+            elif action == "pause":
+                entry["paused"] = True
+            elif action == "cont":
+                if execution.first_cont is None and moment is not None:
+                    execution.first_cont = moment
+            elif action in ("pass", "fail", "skip"):
+                entry["result"], entry["end"] = action, moment
+                entry["elapsed"] = event.get("Elapsed") if number(event.get("Elapsed")) else None
+            continue
+        output = event.get("Output")
+        if isinstance(output, str):
+            if "[no test files]" in output:
+                execution.no_tests = True
+            if "[build failed]" in output or "[setup failed]" in output:
+                execution.failed_build = True
+            if output.startswith("ok") and "(cached)" in output:
+                execution.cached = True
+        if action in ("pass", "fail", "skip") and moment is not None:
+            execution.end, execution.result = moment, action
+            execution.elapsed = event.get("Elapsed") if number(event.get("Elapsed")) else moment - execution.start
+            executions.append(open_ones.pop(package))
+    for execution in open_ones.values():
+        executions.append(execution)
+    return executions, problems
+
+
+def read_spans(directory: Path, base: Path) -> tuple[list[dict], set[str], list[str]]:
+    """Every span line of every database-cost/ under the directory, each with its file, the
+    names of the files, and the lines that are no span."""
+    spans, files, problems = [], set(), []
+    for path in sorted(directory.rglob("database-cost/*.jsonl")):
+        rel = path.relative_to(base).as_posix()
+        files.add(path.name)
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for number_, line in enumerate(text.split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                span = json.loads(line)
+            except ValueError:
+                problems.append(f"{rel} holds text that is no span, at its record {number_}")
+                continue
+            if isinstance(span, dict) and number(span.get("start")):
+                span["_file"] = path.name
+                span["_index"] = len(spans)
+                span.setdefault("seconds", 0)
+                spans.append(span)
+    return spans, files, problems
+
+
+class Run:
+    """One collected run: its jobs, their executions and everything joined to them."""
+
+    def __init__(self, into: str, repo: Repo, users: dict[str, dict] | None):
+        self.into = Path(into)
+        if not self.into.is_dir():
+            raise Failure(f"--into {into} is no directory")
+        self.repo = repo
+        self.users = users or {}
+        self.problems: list[str] = []
+        self.meta = read_json(self.into / "run.json") if (self.into / "run.json").is_file() else {}
+        self.collected = read_json(self.into / "collected.json") if (self.into / "collected.json").is_file() else None
+        pages = sorted(self.into.glob("jobs-page-*.json"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
+        if not pages:
+            raise Failure(f"{into} holds no jobs-page-*.json")
+        raw_jobs, total = [], None
+        for page in pages:
+            payload = read_json(page)
+            if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+                raise Failure(f"{page} holds no jobs list")
+            total = payload.get("total_count", total)
+            raw_jobs.extend(job for job in payload["jobs"] if isinstance(job, dict))
+        self.total_jobs = total if isinstance(total, int) else len(raw_jobs)
+        self.jobs = [Job(raw, JobPlan(repo, str(raw.get("name")))) for raw in raw_jobs]
+        self.run_id = self.meta.get("id") or next((raw.get("run_id") for raw in raw_jobs if raw.get("run_id")), None)
+        self.attempt = self.meta.get("run_attempt") or next(
+            (raw.get("run_attempt") for raw in raw_jobs if raw.get("run_attempt")), None)
+        self.executions: list[Execution] = []
+        self.rows: dict[int, list[tuple[str, dict]]] = {}
+        self.spans: dict[int, list[dict]] = {}
+        self.cases: dict[int, dict[str, list[Execution]]] = {}
+        self.case_dirs: dict[int, set[str]] = {}
+        self.recorder = {"readings": 0, "read_s": 0.0, "span_lines": 0}
+        for job in self.jobs:
+            self.load_job(job)
+        self.join()
+
+    def load_job(self, job: Job) -> None:
+        record = ((self.collected or {}).get("jobs") or {}).get(str(job.id), {})
+        directory = self.into / f"go-test-events-{job.id}"
+        if directory.is_dir():
+            job.artifact, job.events_status = directory, "downloaded"
+        elif self.collected is not None:
+            status = record.get("events")
+            job.events_status = status if isinstance(status, str) else NOT_COLLECTED
+            if status == "downloaded":
+                self.problems.append(f"{job.name}: collected.json says its artifact was downloaded and "
+                                     f"go-test-events-{job.id}/ is not there")
+        bun = self.into / f"bun-test-reports-{job.id}"
+        job.bun = bun if bun.is_dir() else None
+        log = self.into / f"job-{job.id}.log"
+        job.log = log if log.is_file() else None
+        if job.artifact is None:
+            return
+        rows, _ = go_cpu_record.read_rows(str(job.artifact / "cpu"))
+        self.rows[job.id] = rows
+        spans, _, span_problems = read_spans(job.artifact, job.artifact)
+        self.spans[job.id] = spans
+        self.problems.extend(f"{job.name}: {problem}" for problem in span_problems)
+        self.recorder["span_lines"] += len(spans)
+        for _, row in rows:
+            for entry in row.get("postgres") or []:
+                if isinstance(entry, dict) and number(entry.get("read_s")):
+                    self.recorder["readings"] += 1
+                    self.recorder["read_s"] += entry["read_s"]
+        files = sorted(path for path in job.artifact.glob("*.jsonl") if path.is_file())
+        for path in files:
+            executions, problems = read_event_file(job, path, path.name, None)
+            self.executions.extend(executions)
+            self.problems.extend(problems)
+        cases: dict[str, list[Execution]] = {}
+        dirs: set[str] = set()
+        for case_dir in sorted(job.artifact.glob("controls/*/*")):
+            if not case_dir.is_dir():
+                continue
+            dirs.add(case_dir.name)
+            found: list[Execution] = []
+            for path in sorted(case_dir.glob("*.jsonl")):
+                rel = path.relative_to(job.artifact).as_posix()
+                executions, problems = read_event_file(job, path, rel, case_dir.name)
+                found.extend(executions)
+                self.problems.extend(problems)
+            cases[case_dir.name] = found
+            self.executions.extend(found)
+        self.cases[job.id] = cases
+        self.case_dirs[job.id] = dirs
+
+    # ------------------------------------------------------------------------------- the join
+
+    def package_of_cwd(self, cwd: str) -> str | None:
+        if os.path.isabs(cwd):
+            cut = max(cwd.rfind("/packages/"), cwd.rfind("/tools/"))
+            if cut < 0:
+                return None
+            cwd = cwd[cut + 1:]
+        return self.repo.import_path(cwd)
+
+    def wrapped(self, job: Job) -> bool:
+        return job.artifact is not None and (job.artifact / "cpu").is_dir()
+
+    def join(self) -> None:
+        by_job: dict[int, list[Execution]] = defaultdict(list)
+        for execution in self.executions:
+            by_job[execution.job.id].append(execution)
+            if execution.end is None:
+                self.problems.append(f"{execution.job.name}: {execution.package} in {execution.file}: a binary with "
+                                     f"no end (a start event and no terminal event)")
+        for job in self.jobs:
+            if job.artifact is None:
+                continue
+            executions = by_job.get(job.id, [])
+            for kind, row in self.rows.get(job.id, []):
+                # An outside row is a copy's; one that lists its tests runs none, as a list row.
+                if kind not in ("test", "outside") or any(arg == "-test.list" or arg.startswith("-test.list=")
+                                                         for arg in row["args"]):
+                    continue
+                package = self.package_of_cwd(row["cwd"])
+                start, end = row.get("start"), None
+                if number(start):
+                    end = start + row["wall_s"]
+                matches = [ex for ex in executions if ex.package == package and number(start)
+                           and ex.start <= start + EPS and ex.end is not None and ex.end >= end - EPS]
+                if not matches:
+                    open_ended = [ex for ex in executions if ex.package == package and number(start)
+                                  and ex.start <= start + EPS and ex.end is None]
+                    if open_ended:
+                        open_ended[-1].row = open_ended[-1].row or row
+                        continue
+                    self.problems.append(f"{job.name}: row {row.get('id')} ({package or row['cwd']}, "
+                                         f"{row.get('binary')}): a binary with no events (no package execution "
+                                         f"encloses its window)")
+                    continue
+                chosen = max(matches, key=lambda ex: ex.start)
+                if chosen.row is not None:
+                    self.problems.append(f"{job.name}: rows {chosen.row.get('id')} and {row.get('id')} both lie in the "
+                                         f"execution of {package} in {chosen.file}")
+                    continue
+                chosen.row = row
+            if self.wrapped(job):
+                for execution in executions:
+                    if execution.row is None and execution.end is not None and execution.ran_binary:
+                        where = f"case {execution.case} " if execution.case else ""
+                        self.problems.append(f"{job.name}: {where}{execution.package} in {execution.file} ran a test "
+                                             f"binary and has no row (a package execution with no row)")
+        for execution in self.executions:
+            self.attach_spans(execution)
+
+    def attach_spans(self, execution: Execution) -> None:
+        job = execution.job
+        spans = self.spans.get(job.id, [])
+        if execution.row is not None:
+            row_id = execution.row.get("id")
+            execution.spans = [span for span in spans if span.get("exec_row") == row_id]
+            pid = execution.row.get("pid")
+            files = {span["_file"] for span in execution.spans}
+            if isinstance(pid, int):
+                execution.span_file = f"{row_id}-{pid}.jsonl" in files
+            else:
+                execution.span_file = bool(files)
+            for span in execution.spans:
+                if span.get("kind") == "child":
+                    child = (span.get("attrs") or {}).get("child_pid")
+                    if f"{row_id}-{child}.jsonl" not in files:
+                        execution.missing_files.append(f"{row_id}-{child}.jsonl")
+        elif execution.end is not None and not self.wrapped(job):
+            execution.spans = [span for span in spans if span.get("exec_row") in ("none", None)
+                               and span.get("package") == execution.package
+                               and execution.start - EPS <= span["start"] <= execution.end + EPS]
+            execution.span_file = bool(execution.spans)
+
+
+# ------------------------------------------------------------------------------------- figures
+
+
+class Users:
+    def __init__(self, path: str, repo: Repo):
+        try:
+            lines = Path(path).read_text(encoding="utf-8").split("\n")
+        except OSError as error:
+            raise Failure(f"--users {path} cannot be read: {error}") from error
+        self.dirs: list[str] = []
+        self.rule: dict[str, str | None] = {}
+        self.path_of: dict[str, str] = {}
+        self.dir_of: dict[str, str] = {}
+        for line in lines:
+            parts = line.split()
+            if not parts:
+                continue
+            directory = parts[0].strip("/")
+            self.dirs.append(directory)
+            self.rule[directory] = parts[1] if len(parts) > 1 else None
+            path_ = repo.import_path(directory)
+            if path_:
+                self.path_of[directory] = path_
+                self.dir_of[path_] = directory
+        if not self.dirs:
+            raise Failure(f"--users {path} names no package")
+        self.dirs = sorted(set(self.dirs))
+
+    def wants_spans(self, package: str) -> bool:
+        return self.rule.get(self.dir_of.get(package, ""), None) in ("deps", "both")
+
+
+def span_end(span: dict) -> float:
+    return span["start"] + (span.get("seconds") or 0)
+
+
+def self_seconds(spans: list[dict]) -> dict[int, float]:
+    """Rule 4: each span's seconds less the union of the spans inside it of the same process
+    and of the same test and key or of the same database."""
+    timed = [span for span in spans if span.get("kind") not in ("open", "child", "server_reading")]
+    by_pid: dict[object, list[dict]] = defaultdict(list)
+    for span in timed:
+        by_pid[span.get("pid")].append(span)
+    out = {}
+    for group in by_pid.values():
+        group.sort(key=lambda span: (span["start"], -(span.get("seconds") or 0)))
+        for outer in group:
+            a, b = outer["start"], span_end(outer)
+            database = (outer.get("attrs") or {}).get("db")
+            inner = []
+            for other in group:
+                if other is outer:
+                    continue
+                if other["start"] < a - 1e-6 or span_end(other) > b + 1e-6:
+                    continue
+                if (other.get("seconds") or 0) == (outer.get("seconds") or 0) and other["_index"] < outer["_index"]:
+                    continue
+                same = (other.get("test") == outer.get("test") and other.get("key") == outer.get("key")) or (
+                    database and (other.get("attrs") or {}).get("db") == database)
+                if same:
+                    inner.append((other["start"], span_end(other)))
+            out[outer["_index"]] = max(0.0, (outer.get("seconds") or 0) - union_length(inner))
+    return out
+
+
+def server_of_spans(execution: Execution) -> dict[int, str]:
+    """Each span's server key, as the header says."""
+    windows: dict[str, list] = defaultdict(list)
+    readings = [span for span in execution.spans if span.get("kind") == "server_reading"]
+    for span in readings:
+        attrs = span.get("attrs") or {}
+        windows[str(attrs.get("server"))].append((attrs.get("phase"), span["start"], top_test(span.get("test") or "")))
+    own = {}
+    for server, marks in windows.items():
+        befores = [mark for mark in marks if mark[0] == "before"]
+        afters = [mark for mark in marks if mark[0] == "after"]
+        if len(befores) == 1 and len(afters) == 1:
+            own[server] = (befores[0][1], afters[0][1], befores[0][2])
+    service = row_service(execution.row)
+    out = {}
+    for span in execution.spans:
+        attrs = span.get("attrs") or {}
+        if attrs.get("server"):
+            out[span["_index"]] = str(attrs["server"])
+            continue
+        test = top_test(span.get("test") or "")
+        if test:
+            found = [server for server, (a, b, owner) in own.items() if owner == test and a <= span["start"] <= b]
+        else:
+            found = [server for server, (a, b, owner) in own.items() if a <= span["start"] <= b]
+        out[span["_index"]] = found[0] if len(found) == 1 else service
+    return out
+
+
+def row_service(row: dict | None) -> str:
+    for entry in (row or {}).get("postgres") or []:
+        if isinstance(entry, dict) and entry.get("instance_id"):
+            return f"service:{entry['instance_id']}"
+    return "service"
+
+
+def compute_job_lifetimes(executions: list[Execution]) -> None:
+    """The checkpoints each execution's drops request, by the lifetimes of the job's databases,
+    each counted on the server whose lifetime it ends. A rename or a drop whose server holds no
+    lifetime of its name ends the one lifetime of that name on another server, if there is one."""
+    events = []
+    for execution in executions:
+        servers = server_of_spans(execution)
+        execution.figures["_servers_of_spans"] = servers
+        execution.figures["_drop_checkpoints"] = 0
+        execution.figures["_drops_by_server"] = defaultdict(int)
+        for span in execution.spans:
+            if span.get("kind") in ("create", "drop", "rename") and not span.get("error"):
+                events.append((span_end(span), span["_index"], execution, span, servers.get(span["_index"], "service")))
+    events.sort(key=lambda item: (item[0], item[1]))
+    open_lifetimes: set[tuple[str, str]] = set()
+
+    def lifetime(server: str, name: object) -> tuple[str, str] | None:
+        if (server, name) in open_lifetimes:
+            return (server, name)
+        others = [key for key in open_lifetimes if key[1] == name]
+        return others[0] if len(others) == 1 else None
+
+    for _, _, execution, span, server in events:
+        attrs = span.get("attrs") or {}
+        kind = span.get("kind")
+        if kind == "create":
+            if attrs.get("reused") or not attrs.get("db"):
+                continue
+            open_lifetimes.add((server, attrs["db"]))
+        elif kind == "rename":
+            key = lifetime(server, attrs.get("old_db"))
+            if key:
+                open_lifetimes.discard(key)
+                open_lifetimes.add((key[0], attrs.get("new_db")))
+        elif kind == "drop":
+            key = lifetime(server, attrs.get("db"))
+            if key:
+                open_lifetimes.discard(key)
+                execution.figures["_drop_checkpoints"] += 1
+                execution.figures["_drops_by_server"][key[0]] += 1
+
+
+def compute_figures(execution: Execution, users: Users, has_server: bool) -> None:
+    """The figures of one execution, as COLUMNS names them."""
+    figures = execution.figures
+    tests = execution.tests
+    tops = {name: entry for name, entry in tests.items() if "/" not in name}
+    figures["tests passed"] = sum(1 for entry in tops.values() if entry["result"] == "pass")
+    figures["tests failed"] = sum(1 for entry in tops.values() if entry["result"] == "fail")
+    figures["tests skipped"] = sum(1 for entry in tops.values() if entry["result"] == "skip")
+    figures["subtests"] = sum(1 for name, entry in tests.items() if "/" in name and entry["result"])
+    figures["elapsed s"] = execution.elapsed if execution.elapsed is not None else f"not read: {execution.package} has no end"
+    wants = users.wants_spans(execution.package)
+    if not execution.span_file and execution.spans == [] and wants:
+        why = "not read: no span file" if execution.end is not None else "not read: no end"
+        for column in SPAN_COLUMNS:
+            figures[column] = why
+        figures["database wall s"] = why
+    else:
+        span_figures(execution)
+    server_figures(execution, has_server)
+
+
+def span_figures(execution: Execution) -> None:
+    figures = execution.figures
+    spans = execution.spans
+    selfs = self_seconds(spans)
+    for column in SPAN_COLUMNS:
+        figures[column] = 0
+    creator: dict[str, str] = {}
+    create_end: dict[str, float] = {}
+    for span in spans:
+        attrs = span.get("attrs") or {}
+        if span.get("kind") == "create" and attrs.get("database") == "test" and attrs.get("db"):
+            creator[attrs["db"]] = top_test(span.get("test") or "")
+            create_end[attrs["db"]] = span_end(span)
+    first_migration: dict[str, float] = {}
+    migrated: dict[str, dict] = {}
+    test_db: dict[str, float] = defaultdict(float)
+    test_spans: dict[str, float] = defaultdict(float)
+    costs: dict[str, dict] = defaultdict(lambda: {"serial": 0.0, "parallel": 0.0, "seconds": 0.0})
+    paused = {name for name, entry in execution.tests.items() if "/" not in name and entry["paused"]}
+    binary_db = 0.0
+    largest = 0
+
+    def owner(span: dict) -> str:
+        test = top_test(span.get("test") or "")
+        if test:
+            return test
+        return creator.get((span.get("attrs") or {}).get("db") or "", "")
+
+    def add(kind: str, column: str, span: dict, seconds: float, on_path: bool = True) -> None:
+        nonlocal binary_db
+        figures[column] += seconds
+        test = owner(span)
+        if test:
+            test_spans[test] += seconds
+        if not on_path:
+            return
+        if test:
+            test_db[test] += seconds
+        else:
+            binary_db += seconds
+        costs[kind]["seconds"] += seconds
+        costs[kind]["parallel" if test in paused else "serial"] += seconds
+
+    for span in spans:
+        kind = span.get("kind")
+        attrs = span.get("attrs") or {}
+        seconds = selfs.get(span["_index"], 0.0)
+        if kind == "create":
+            if attrs.get("database") == "template":
+                if not attrs.get("reused") and not span.get("error"):
+                    figures["templates made"] += 1
+                    if number(attrs.get("bytes")):
+                        largest = max(largest, int(attrs["bytes"]))
+                add("templates", "template s", span, seconds)
+            else:
+                if attrs.get("from") == "empty":
+                    figures["clones from empty"] += 1
+                else:
+                    figures["clones from template"] += 1
+                add("clones", "clone s", span, seconds)
+            if not attrs.get("reused") and not span.get("error"):
+                figures["checkpoints requested"] += 2
+        elif kind in ("prepare", "rename"):
+            add("templates", "template s", span, seconds)
+        elif kind == "seed":
+            add("seeds", "seed s", span, seconds)
+        elif kind == "migrate":
+            add("migrations", "migration s", span, seconds)
+            database = attrs.get("db")
+            if database in creator:
+                first_migration[database] = min(first_migration.get(database, span["start"]), span["start"])
+                test = creator[database]
+                entry = migrated.setdefault(test, {"seed": 0.0, "migration": 0.0})
+                entry["migration"] += seconds
+        elif kind == "drop":
+            if attrs.get("background"):
+                figures["background drops"] += 1
+                add("background drops", "background drop s", span, seconds, on_path=False)
+            else:
+                figures["drops on a test's path"] += 1
+                add("drops", "drop s", span, seconds)
+    for database, start in first_migration.items():
+        gap = start - create_end.get(database, start)
+        if gap > 0:
+            test = creator[database]
+            figures["seed s"] += gap
+            test_db[test] += gap
+            test_spans[test] += gap
+            migrated[test]["seed"] += gap
+            costs["seeds"]["seconds"] += gap
+            costs["seeds"]["parallel" if test in paused else "serial"] += gap
+    figures["largest template bytes"] = largest
+    figures["tests that migrated their own database"] = len([test for test in migrated if test])
+    figures["checkpoints requested"] += figures.get("_drop_checkpoints", 0)
+    execution.test_db, execution.test_spans = test_db, test_spans
+    execution.migrated_tests = migrated
+    execution.binary_db = binary_db
+    phase, parallel_elapsed = parallel_phase(execution)
+    factor = phase / parallel_elapsed if parallel_elapsed > 0 else 0.0
+    serial = binary_db + sum(seconds for test, seconds in test_db.items() if test not in paused)
+    parallel = sum(seconds for test, seconds in test_db.items() if test in paused)
+    figures["database wall s"] = serial + parallel * factor
+    execution.costs = {kind: {"seconds": cost["seconds"], "wall": cost["serial"] + cost["parallel"] * factor}
+                       for kind, cost in costs.items()}
+
+
+def parallel_phase(execution: Execution) -> tuple[float, float]:
+    """The parallel phase (first cont to the last final event of a test that paused) and the
+    summed elapsed of the tests that paused."""
+    paused = [entry for name, entry in execution.tests.items() if "/" not in name and entry["paused"]]
+    ends = [entry["end"] for entry in paused if entry["end"] is not None]
+    if not paused or execution.first_cont is None or not ends:
+        return 0.0, 0.0
+    return max(0.0, max(ends) - execution.first_cont), sum(entry["elapsed"] or 0.0 for entry in paused)
+
+
+def server_figures(execution: Execution, has_server: bool) -> None:
+    figures = execution.figures
+    servers = []
+    row = execution.row
+    if row is not None:
+        if "pid" not in row and "postgres" not in row:
+            servers.append({"server": "not read: a row written before the checkpoint reader", "missing": True})
+        for entry in row.get("postgres") or []:
+            if not isinstance(entry, dict):
+                continue
+            label = f"service {entry.get('var')} {entry.get('instance_id') or entry.get('server') or ''}".strip()
+            if entry.get("unread") or not (isinstance(entry.get("before"), dict) and isinstance(entry.get("after"), dict)):
+                servers.append({"server": label, "missing": True,
+                                "why": f"not read: {entry.get('unread') or 'no before and after reading'}"})
+                continue
+            servers.append({"server": label, "key": f"service:{entry.get('instance_id')}",
+                            "before": entry["before"], "after": entry["after"],
+                            "source": entry.get("source"), "missing": False})
+    readings: dict[str, dict[str, list]] = defaultdict(lambda: {"before": [], "after": []})
+    for span in execution.spans:
+        attrs = span.get("attrs") or {}
+        if span.get("kind") == "server_reading" and attrs.get("phase") in ("before", "after"):
+            readings[str(attrs.get("server"))][attrs["phase"]].append(span)
+        elif attrs.get("server"):
+            readings[str(attrs["server"])]
+    for server in sorted(readings):
+        marks = readings[server]
+        good = {phase: [span for span in marks[phase] if not span.get("error")] for phase in ("before", "after")}
+        if len(good["before"]) == 1 and len(good["after"]) == 1:
+            before = (good["before"][0].get("attrs") or {}).get("reading") or {}
+            after = (good["after"][0].get("attrs") or {}).get("reading") or {}
+            servers.append({"server": server, "key": server, "before": before, "after": after,
+                            "source": before.get("source"), "missing": False, "own": True})
+        else:
+            lacks = []
+            for phase in ("before", "after"):
+                if len(good[phase]) != 1:
+                    lacks.append(f"{len(good[phase])} {phase} readings")
+            servers.append({"server": server, "key": server, "missing": True, "own": True,
+                            "why": f"not read: {server} has {' and '.join(lacks)}"})
+    if not servers:
+        if row is None and has_server:
+            servers.append({"server": "not read: the job runs no wrapper", "missing": True})
+        else:
+            servers.append({"server": "observed, no server", "none": True, "missing": False})
+    execution.servers = servers
+    requested_on: dict[str, int] = defaultdict(int, execution.figures.get("_drops_by_server") or {})
+    keys = execution.figures.get("_servers_of_spans", {})
+    for span in execution.spans:
+        attrs = span.get("attrs") or {}
+        if span.get("kind") == "create" and not attrs.get("reused") and not span.get("error"):
+            requested_on[keys.get(span["_index"], "service")] += 2
+    for server in servers:
+        server["requested"] = requested_on.get(server.get("key", ""), 0)
+    missing = [server for server in servers if server.get("missing")]
+    figures["servers"] = "; ".join(server.get("why", server["server"]) if server.get("missing") and server.get("why")
+                                   else server["server"] for server in servers)
+    if missing:
+        why = missing[0].get("why") or missing[0]["server"]
+        for column in SERVER_COLUMNS:
+            figures[column] = why
+        return
+    totals = {"server num_done delta": 0, "server num_requested delta": 0, "server write ms": 0.0, "server sync ms": 0.0}
+    done_unread = False
+    for server in servers:
+        if server.get("none"):
+            continue
+        before, after = server["before"], server["after"]
+        server["deltas"] = deltas(before, after)
+        if server["deltas"]["done"] is None:
+            done_unread = True
+        else:
+            totals["server num_done delta"] += server["deltas"]["done"]
+        totals["server num_requested delta"] += server["deltas"]["requested"] or 0
+        totals["server write ms"] += server["deltas"]["write"] or 0
+        totals["server sync ms"] += server["deltas"]["sync"] or 0
+    figures.update(totals)
+    if done_unread:
+        figures["server num_done delta"] = "not read: no num_done before PostgreSQL 18"
+
+
+def deltas(before: dict, after: dict) -> dict:
+    def delta(name: str):
+        a, b = before.get(name), after.get(name)
+        return b - a if number(a) and number(b) else None
+    return {"done": delta("num_done"), "requested": delta("num_requested"),
+            "write": delta("write_time"), "sync": delta("sync_time")}
+
+
+def overlaps(run: Run) -> None:
+    """For each execution, the other binaries of its job on one of its servers whose windows
+    overlap its own."""
+    by_job: dict[int, list[Execution]] = defaultdict(list)
+    for execution in run.executions:
+        if execution.row is not None and number(execution.row.get("start")):
+            by_job[execution.job.id].append(execution)
+    for execution in run.executions:
+        if execution.row is None or not number(execution.row.get("start")):
+            execution.figures["other binaries on the server"] = (
+                execution.figures["servers"] if execution.figures.get("servers") == "observed, no server"
+                else "not read: no row")
+            continue
+        mine = {server.get("key") for server in execution.servers if server.get("key")}
+        if not mine:
+            execution.figures["other binaries on the server"] = 0
+            continue
+        a = execution.row["start"]
+        b = a + execution.row["wall_s"]
+        count = 0
+        for other in by_job[execution.job.id]:
+            if other is execution:
+                continue
+            theirs = {server.get("key") for server in other.servers if server.get("key")}
+            oa = other.row["start"]
+            ob = oa + other.row["wall_s"]
+            if mine & theirs and oa < b and ob > a:
+                count += 1
+        execution.figures["other binaries on the server"] = count
+        for server in execution.servers:
+            server["others"] = count
+
+
+class Model:
+    """Everything the document says, computed from one collected run."""
+
+    def __init__(self, run: Run, users: Users, repo: Repo):
+        self.run, self.users, self.repo = run, users, repo
+        self.problems = list(run.problems)
+        by_job: dict[int, list[Execution]] = defaultdict(list)
+        for execution in run.executions:
+            by_job[execution.job.id].append(execution)
+        for job in run.jobs:
+            compute_job_lifetimes(by_job.get(job.id, []))
+        for execution in run.executions:
+            compute_figures(execution, users, execution.job.plan.has_server())
+        overlaps(run)
+        self.user_executions = [ex for ex in run.executions if ex.package in users.dir_of and ex.end is not None]
+        self.evidence()
+
+    def evidence(self) -> None:
+        run, users, repo = self.run, self.users, self.repo
+        for execution in run.executions:
+            if execution.end is None or not execution.ran_binary:
+                continue
+            where = f"{execution.job.name}: {('case ' + execution.case + ' ') if execution.case else ''}"
+            if users.wants_spans(execution.package) and not execution.span_file:
+                self.problems.append(f"{where}{users.dir_of[execution.package]} ({execution.label}): an execution of "
+                                     f"a deps-rule package with no span file")
+            for name in execution.missing_files:
+                self.problems.append(f"{where}{execution.package} ({execution.label}): a child line names a copy "
+                                     f"of the test binary whose span file {name} is missing")
+            for server in execution.servers:
+                if server.get("own") and server.get("missing"):
+                    self.problems.append(f"{where}{execution.package} ({execution.label}): {server['why'][10:]}")
+        self.plans_seeds = plans_seed_tests(repo)
+        legionfacts = users.path_of.get(LEGIONFACTS_DIR) or repo.import_path(LEGIONFACTS_DIR)
+        for execution in run.executions:
+            if execution.package != legionfacts or execution.end is None:
+                continue
+            seeded = {top_test(span.get("test") or "") for span in execution.spans if span.get("kind") == "seed"}
+            for test in self.plans_seeds:
+                if execution.tests.get(test, {}).get("ran") and test not in seeded:
+                    self.problems.append(f"{execution.job.name}: {test} of plans_test.go ran with no seed span")
+        for job in run.jobs:
+            if not job.ran:
+                continue
+            self.job_evidence(job)
+        self.problems.extend(unlisted_scripts(repo))
+        self.problems.extend(rig_problems(repo))
+
+    def job_evidence(self, job: Job) -> None:
+        run, repo = self.run, self.repo
+        plan = job.plan
+        ran_steps = [step for step in plan.steps() if step_ran(job.steps, step)]
+        runs_skips = any(SKIP_HARNESS in str(step.get("run") or "") for step in ran_steps)
+        if job.suite == PI_LEGION_SUITE and any("bun_test_run" in str(step.get("run") or "") or
+                                                "pi-legion" in str(step.get("name") or "") for step in ran_steps):
+            self.pi_legion_evidence(job)
+        if runs_skips:
+            self.skip_counter_evidence(job)
+        if job.artifact is None:
+            return
+        executions = [ex for ex in run.executions if ex.job is job and ex.case is None and ex.end is not None]
+        for step in ran_steps:
+            for expected in step_expectations(repo, plan, step):
+                if expected.prefix:
+                    files = [path.name for path in job.artifact.glob(expected.file + "*.jsonl")]
+                else:
+                    files = [expected.file] if (job.artifact / expected.file).is_file() else []
+                if not files:
+                    self.problems.append(f"{job.name}: step \"{expected.step}\" runs {expected.what} and the artifact "
+                                         f"holds no {expected.file}{'*.jsonl' if expected.prefix else ''}")
+                    continue
+                held = [ex for ex in executions if ex.file in files]
+                if expected.packages is None:
+                    continue
+                for package in expected.packages:
+                    if package.endswith("/...") or package in (".", "./..."):
+                        if not held:
+                            self.problems.append(f"{job.name}: step \"{expected.step}\" runs {expected.what} and "
+                                                 f"{', '.join(files)} holds no package execution")
+                        continue
+                    path_ = repo.import_path(posixpath.normpath(posixpath.join(expected.module_dir or ".", package)))
+                    if not any(ex.package == path_ for ex in held):
+                        self.problems.append(f"{job.name}: step \"{expected.step}\" runs {expected.what} and "
+                                             f"{', '.join(files)} holds no execution of {package}")
+
+    def pi_legion_evidence(self, job: Job) -> None:
+        if job.bun is None:
+            self.problems.append(f"{job.name}: the pi-legion job ran and the run holds no bun test report of it")
+            return
+        packages = pi_legion_packages(self.repo)
+        executions = [ex for ex in self.run.executions if ex.job is job and ex.end is not None]
+        for package in packages:
+            if not any(ex.package == package for ex in executions):
+                self.problems.append(f"{job.name}: the pi-legion job ran and its artifact holds no execution of "
+                                     f"{package}")
+        ran = rig_rows_ran(job.bun)
+        shorts = {package.rsplit("/", 1)[-1]: package for package in packages}
+        file_name = re.compile(r"^pi-legion-(.+)-(" + "|".join(map(re.escape, shorts)) + r")-(Test\w*)-(\d+)-(\d+)\.jsonl$")
+        by_label: dict[str, set[str]] = defaultdict(set)
+        for ex in executions:
+            found = file_name.match(ex.file)
+            if found:
+                by_label[found.group(1)].add(ex.package)
+        for row in RIG_BATCHES:
+            if row["test"] not in ran:
+                continue
+            for batch, pattern in row["batches"]:
+                labels = [label for label in by_label if re.search(pattern, label)]
+                held = set().union(*(by_label[label] for label in labels)) if labels else set()
+                for package in packages:
+                    if package not in held:
+                        self.problems.append(f"{job.name}: the {batch} batch of the rig row \"{row['test'][:60]}...\" "
+                                             f"has no execution of {package}")
+
+    def skip_counter_evidence(self, job: Job) -> None:
+        if job.log is None:
+            self.problems.append(f"{job.name}: the job runs {SKIP_HARNESS} and the run holds no log of it")
+            return
+        cases = parse_case_lines(job.log)
+        held_cases = self.run.cases.get(job.id, {})
+        dirs = self.run.case_dirs.get(job.id, set())
+        envoy = "packages/envoy"
+        for name, go, packages, ran_go in cases:
+            if go != "real" or not ran_go:
+                continue
+            if name not in dirs:
+                self.problems.append(f"{job.name}: case {name} ran the real go and controls/{SKIP_HARNESS}/{name}/ "
+                                     f"is not in the artifact")
+                continue
+            executions = [ex for ex in held_cases.get(name, []) if ex.end is not None]
+            for package in packages:
+                path_ = self.repo.import_path(posixpath.normpath(posixpath.join(envoy, package)))
+                if not any(ex.package == path_ for ex in executions):
+                    self.problems.append(f"{job.name}: case {name} {package}: the case ran the real go on it and its "
+                                         f"controls hold no execution of it")
+
+
+def parse_case_lines(log: Path) -> list[tuple[str, str, list[str], bool]]:
+    """Each case line of a skip counter log: its name, real or stand-in, its packages, and
+    whether the lines up to the next case line show the counter ran go test."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    cases: list[list] = []
+    for raw in text.split("\n"):
+        line = LOG_STAMP.sub("", raw.replace("\x1b", "")).rstrip("\r")
+        found = CASE_LINE.search(line)
+        if found:
+            cases.append([found.group(1), found.group(2), (found.group(3) or "").split(), False])
+        elif cases and "go_test_exit=" in line:
+            cases[-1][3] = True
+    return [tuple(case) for case in cases]
+
+
+def rig_rows_ran(bun: Path) -> set[str]:
+    ran = set()
+    for path in sorted(bun.rglob("*.xml")):
+        try:
+            root = ElementTree.parse(path).getroot()
+        except (ElementTree.ParseError, OSError):
+            continue
+        for case in root.iter("testcase"):
+            if str(case.get("file") or "").endswith("rig.test.ts") and case.find("skipped") is None:
+                ran.add(str(case.get("name")))
+    return ran
+
+
+# ------------------------------------------------------------------------------------- tables
+
+
+class Table:
+    """One table of the document: its title, its columns, how many of them key a row, which it
+    takes from elsewhere (not compared by check), and its rows."""
+
+    def __init__(self, title: str, columns: list[str], key: int, rows: list[list[str]], human: tuple = ()):
+        self.title, self.columns, self.key, self.rows, self.human = title, columns, key, rows, human
+
+    def render(self) -> list[str]:
+        out = [f"### {self.title}", "", "| " + " | ".join(self.columns) + " |",
+               "| " + " | ".join("---" for _ in self.columns) + " |"]
+        if not self.rows:
+            out.append("| " + " | ".join(["none"] + [""] * (len(self.columns) - 1)) + " |")
+        for row in self.rows:
+            out.append("| " + " | ".join(cell.replace("|", "\\|") for cell in row) + " |")
+        out.append("")
+        return out
+
+
+def shown(value: object, column: str = "") -> str:
+    """A figure as the document spells it: a count whole, any other number to two decimals."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "not read"
+    if column in COUNT_COLUMNS or column in ("largest template bytes", "server num_done delta",
+                                             "server num_requested delta", "other binaries on the server"):
+        return str(int(value))
+    return f"{float(value):.2f}"
+
+
+def summed(executions: list[Execution]) -> dict:
+    out: dict = {}
+    for column in COLUMNS:
+        values = [ex.figures.get(column) for ex in executions]
+        if column == "servers":
+            seen = []
+            for value in values:
+                for part in str(value).split("; "):
+                    if part not in seen:
+                        seen.append(part)
+            out[column] = "; ".join(seen)
+            continue
+        missing = [value for value in values if isinstance(value, str) or value is None]
+        if missing:
+            out[column] = missing[0] if missing[0] is not None else "not read"
+        elif column in ("largest template bytes", "other binaries on the server"):
+            out[column] = max(values) if values else 0
+        else:
+            out[column] = sum(values)
+    return out
+
+
+def short_leg(job: Job) -> str:
+    return job.name.split(" / ", 1)[1] if " / " in job.name else job.name
+
+
+class Document:
+    def __init__(self, model: Model, args: argparse.Namespace):
+        self.model, self.args = model, args
+        self.run, self.users, self.repo = model.run, model.users, model.repo
+        self.tables: list[Table] = []
+        self.lines: list[str] = []
+
+    def build(self) -> None:
+        run = self.run
+        self.lines += [f"# Database cost of run {run.run_id}, attempt {run.attempt}", ""]
+        self.method()
+        self.package_table()
+        self.phase_details()
+        self.executions()
+        self.lacks()
+        self.suites()
+        self.cuts()
+        self.carried()
+
+    def section(self, title: str, prose: list[str] | None = None) -> None:
+        self.lines += [f"## {title}", ""] + (prose or [])
+
+    def add(self, table: Table, note: list[str] | None = None) -> None:
+        self.tables.append(table)
+        self.lines += table.render() + (note or [])
+
+    def method(self) -> None:
+        run = self.run
+        meta = run.meta
+        read = [job for job in run.jobs if job.artifact is not None]
+        heads = sorted({job.head_sha for job in run.jobs if job.head_sha})
+        facts = [
+            ["run", str(run.run_id)],
+            ["attempt", str(run.attempt)],
+            ["event", str(meta.get("event")) if meta.get("event") else "not read: no run.json"],
+            ["head SHA", ", ".join(heads) if heads else "not read"],
+            ["jobs in the attempt", str(run.total_jobs)],
+            ["jobs whose go test events were read", str(len(read))],
+            ["jobs that ran with no events read", str(sum(1 for job in run.jobs if job.ran and job.artifact is None))],
+            ["the wrapper's checkpoint readings", str(run.recorder["readings"])],
+            ["the wrapper's seconds reading them", f"{run.recorder['read_s']:.2f}"],
+            ["span lines", str(run.recorder["span_lines"])],
+        ]
+        self.section("Method and sources", [
+            "This document is written by `.github/scripts/database_cost.py report`, and "
+            "`database_cost.py check` holds it to the same artifacts. Its header says how each figure is read.",
+            "",
+        ])
+        self.add(Table("The run", ["fact", "value"], 1, facts))
+        checkouts = []
+        for job in run.jobs:
+            if job.log is None:
+                continue
+            checkout, parent = read_checkout(job.log)
+            checkouts.append([job.name, checkout or "not read: the log shows no checkout",
+                              parent or "not read: the checkout is no merge commit"])
+        self.add(Table("The commit each job checked out", ["job", "commit", "first parent"], 1, checkouts),
+                 ["A job whose log the run does not hold is not listed: collect reads only the skip counter's log.", ""])
+        jobs = []
+        for job in run.jobs:
+            if not job.ran:
+                continue
+            jobs.append([job.name, job.suite, job.events_status if job.artifact is None else "downloaded",
+                         "yes" if job.bun else "no", "yes" if job.log else "no"])
+        self.add(Table("The jobs read", ["job", "suite", "go test events", "bun report", "log"], 1, jobs))
+        self.lines += [
+            "Sources: the go test events of each job; the row `.github/scripts/go-cpu-exec.py` writes for each test "
+            "binary, with the Postgres checkpoint counters it read before and after the binary; the span lines "
+            "`packages/envoy/testdbcost` writes for each create, drop, migration, seed, template preparation and "
+            "rename a test helper makes, and for each migration a store or pgmigrate applies; and the readings a "
+            "test takes of a server it starts itself. A reading is of a test binary's execution: the go test run "
+            "of a package's binary with every copy of itself it starts.",
+            "",
+            "A clone is a create of a database one test uses, from a template or from an empty one; a template is "
+            "one made once and copied, with its preparation. A seed is a fixture a shared helper writes, timed by a "
+            "span in that helper, and, in a test that migrated its own database, the time from that database's create "
+            "to its first migration. A row that a test, or a helper of its own package, writes is that test's own "
+            "time, so the seed column of a package such as packages/daemon/internal/admit holds only its shared "
+            "fixtures. A migration is every migration a test binary applies, whoever calls it; one that a Dispatch "
+            "or daemon process started by a test runs is that process's, and is in the test's time only.",
+            "",
+            "Both sides of a cut are pull-request runs. On a pull request daemon-go runs 8 kept-property seeds and "
+            "2,000 fuzz iterations, against 30 seeds and the full fuzz run in a merge group (its workflow, "
+            ".github/workflows/ci-job-daemon-go.yaml).",
+            "",
+            "The recorder's own cost: the wrapper's readings and their seconds are above; each span is one append of "
+            "one line, and sends no statement to any server.",
+            "",
+            "Database users that only build-tagged test files make, and so have no row: packages/envoy/infra/core, "
+            "whose dispatch_permissions_live_test.go is tagged natslive and runs in envoy-infra-go against a Postgres "
+            "container that test starts itself, which no reader here reads (the method of R1 counts the default "
+            "build alone).",
+            "",
+            "Evidence that is missing is `not read: <reason>`, never 0. #7108's head is not read here: the document "
+            "names its state under the carried costs.",
+            "",
+        ]
+
+    def package_rows(self) -> tuple[list[list[str]], dict[tuple[str, str], list[Execution]]]:
+        groups: dict[tuple[str, str], list[Execution]] = defaultdict(list)
+        for ex in self.model.user_executions:
+            if ex.case is not None:
+                continue
+            groups[(self.users.dir_of[ex.package], ex.job.suite)].append(ex)
+        rows = []
+        for directory in self.users.dirs:
+            suites = sorted(suite for (d, suite) in groups if d == directory)
+            if not suites:
+                rows.append([directory, "not read: no job read ran it", ""] +
+                            ["not read: no job read ran it"] * len(COLUMNS))
+                continue
+            for suite in suites:
+                executions = groups[(directory, suite)]
+                legs = ", ".join(sorted({short_leg(ex.job) for ex in executions}))
+                figures = summed(executions)
+                rows.append([directory, suite, legs] + [shown(figures[column], column) for column in COLUMNS])
+        return rows, groups
+
+    def package_table(self) -> None:
+        self.section("The table", [
+            "The first three rows are the phases R2 names, counted in no package total; then one row for each package "
+            "of users.txt and each ci.yaml job that ran its binary, its legs summed; then the total of the package "
+            "rows, which sums checkpoints requested and not the servers' deltas, since binaries that overlap share "
+            "them.",
+            "",
+        ])
+        phases = self.phase_rows()
+        rows, groups = self.package_rows()
+        total_execs = [ex for executions in groups.values() for ex in executions]
+        total = summed(total_execs) if total_execs else {column: 0 for column in COLUMNS}
+        total_row = ["total", "", ""] + [shown(total[column], column) for column in COLUMNS]
+        for index, column in enumerate(COLUMNS):
+            if column in SERVER_COLUMNS or column in ("servers", "other binaries on the server"):
+                total_row[3 + index] = "not summed"
+        self.add(Table("Database cost by package and job", ["package", "job", "legs"] + list(COLUMNS), 2,
+                       phases + rows + [total_row]))
+
+    def phase_rows(self) -> list[list[str]]:
+        model = self.model
+        api = self.users.path_of.get(API_PACKAGE_DIR) or self.repo.import_path(API_PACKAGE_DIR)
+        store = self.users.path_of.get(STORE_PACKAGE_DIR) or self.repo.import_path(STORE_PACKAGE_DIR)
+        legionfacts = self.users.path_of.get(LEGIONFACTS_DIR) or self.repo.import_path(LEGIONFACTS_DIR)
+        rows = []
+        api_execs = [ex for ex in model.run.executions if ex.package == api and ex.job.suite == RACE_API_SUITE
+                     and ex.end is not None and any(e["paused"] for n, e in ex.tests.items() if "/" not in n)]
+        rows.append(self.phase_row("phase 1: the API's parallel phase", api_execs, "parallel"))
+        facts_execs = [ex for ex in model.run.executions if ex.package == legionfacts and ex.end is not None
+                       and ex.case is None]
+        rows.append(self.phase_row("phase 2: the legionfacts seed", facts_execs, "plans"))
+        store_execs = [ex for ex in model.run.executions if ex.package == store and ex.end is not None and ex.case is None]
+        rows.append(self.phase_row("phase 3: the dispatch/store migration tests", store_execs, "migrated"))
+        return rows
+
+    def phase_tests(self, ex: Execution, which: str) -> set[str]:
+        tops = {name for name in ex.tests if "/" not in name}
+        if which == "parallel":
+            return {name for name in tops if ex.tests[name]["paused"]}
+        if which == "plans":
+            return {name for name in tops if name in self.model.plans_seeds}
+        return {name for name in ex.migrated_tests if name}
+
+    def phase_row(self, label: str, executions: list[Execution], which: str) -> list[str]:
+        if not executions:
+            return [label, "not read: no job read ran it", ""] + ["not read: no job read ran it"] * len(COLUMNS)
+        figures: dict = {column: 0 for column in COLUMNS}
+        missing = None
+        for ex in executions:
+            tests = self.phase_tests(ex, which)
+            if isinstance(ex.figures.get("clone s"), str):
+                missing = ex.figures["clone s"]
+            sub = phase_figures(ex, tests, which)
+            for column, value in sub.items():
+                if isinstance(value, str):
+                    figures[column] = value
+                elif not isinstance(figures[column], str):
+                    figures[column] = max(figures[column], value) if column == "largest template bytes" else figures[column] + value
+        if missing:
+            # Phase 3's tests are those the spans show migrating their own database, so without the
+            # spans not even its tests are known.
+            columns = COLUMNS if which == "migrated" else SPAN_COLUMNS + ("database wall s",)
+            for column in columns:
+                if column != "servers":
+                    figures[column] = missing
+        suites = sorted({ex.job.suite for ex in executions})
+        legs = ", ".join(sorted({short_leg(ex.job) for ex in executions}))
+        return [label, ", ".join(suites), legs] + [shown(figures[column], column) for column in COLUMNS]
+
+    def phase_details(self) -> None:
+        model = self.model
+        self.section("The phase rows in detail")
+        legionfacts = self.users.path_of.get(LEGIONFACTS_DIR) or self.repo.import_path(LEGIONFACTS_DIR)
+        rows = []
+        for ex in model.run.executions:
+            if ex.package != legionfacts or ex.end is None or ex.case is not None:
+                continue
+            for test in model.plans_seeds:
+                entry = ex.tests.get(test)
+                if not entry or not entry["ran"]:
+                    rows.append([ex.job.name, test, "did not run", "", ""])
+                    continue
+                seeds = [span for span in ex.spans if span.get("kind") == "seed" and top_test(span.get("test") or "") == test]
+                selfs = self_seconds(ex.spans) if seeds else {}
+                rows.append([ex.job.name, test, shown(entry["elapsed"]),
+                             str(len(seeds)), shown(sum(selfs.get(span["_index"], 0.0) for span in seeds))
+                             if seeds else "not read: no seed span"])
+        self.add(Table("Phase 2: the seeds of plans_test.go's tests", ["job", "test", "elapsed s", "seed spans", "seed s"],
+                       2, rows))
+        store = self.users.path_of.get(STORE_PACKAGE_DIR) or self.repo.import_path(STORE_PACKAGE_DIR)
+        rows = []
+        for ex in model.run.executions:
+            if ex.package != store or ex.end is None or ex.case is not None:
+                continue
+            for test in sorted(name for name in ex.migrated_tests if name):
+                entry = ex.tests.get(test, {})
+                migrated = ex.migrated_tests[test]
+                rows.append([ex.job.name, test, "parallel" if entry.get("paused") else "serial",
+                             shown(entry.get("elapsed")), shown(migrated["seed"]), shown(migrated["migration"])])
+        self.add(Table("Phase 3: the dispatch/store tests that migrated their own database",
+                       ["job", "test", "mode", "elapsed s", "seed s", "migration s"], 2, rows))
+        modes = defaultdict(lambda: [0, 0.0, 0.0, 0.0])
+        for row in rows:
+            entry = modes[(row[0], row[2])]
+            entry[0] += 1
+            for index, cell in enumerate(row[3:6]):
+                entry[index + 1] += float(cell) if re.match(r"^-?\d+(\.\d+)?$", cell) else 0.0
+        self.add(Table("Phase 3 by leg and mode", ["job", "mode", "tests", "elapsed s", "seed s", "migration s"], 2,
+                       [[job, mode, str(v[0]), shown(v[1]), shown(v[2]), shown(v[3])]
+                        for (job, mode), v in sorted(modes.items())]))
+
+    def executions(self) -> None:
+        self.section("Executions", ["One line per job, leg and binary, with the same figures, so no leg is lost in a sum.", ""])
+        rows, servers = [], []
+        for ex in sorted(self.model.user_executions, key=lambda ex: (ex.job.name, ex.case or "", self.users.dir_of[ex.package], ex.start)):
+            binary = ex.row["id"] if ex.row else f"{ex.file} {ex.start:.3f}"
+            job = ex.job.name + (f" case {ex.case}" if ex.case else "")
+            rows.append([job, self.users.dir_of[ex.package], str(binary)] + [shown(ex.figures.get(column), column) for column in COLUMNS])
+            for server in ex.servers:
+                d = server.get("deltas") or {}
+                servers.append([job, self.users.dir_of[ex.package], str(binary), server.get("why", server["server"])
+                                if server.get("missing") and server.get("why") else server["server"],
+                                str(server.get("source") or ""),
+                                shown(d.get("done"), "server num_done delta") if "deltas" in server and d.get("done") is not None else ("" if server.get("none") else ("not read" if server.get("missing") else "not read: no num_done")),
+                                shown(d.get("requested"), "server num_requested delta") if "deltas" in server else "",
+                                shown(d.get("write")) if "deltas" in server else "",
+                                shown(d.get("sync")) if "deltas" in server else "",
+                                str(server.get("requested", 0)),
+                                shown(server.get("others", ex.figures.get("other binaries on the server")), "other binaries on the server")])
+        self.add(Table("Each binary", ["job", "package", "binary"] + list(COLUMNS), 3, rows))
+        self.add(Table("Each binary's servers", ["job", "package", "binary", "server", "source", "num_done delta",
+                                                 "num_requested delta", "write ms", "sync ms", "checkpoints requested",
+                                                 "other binaries on it"], 4, servers))
+
+    def lacks(self) -> None:
+        self.section("What the artifacts lack", [
+            "Each lack `database_cost.py check` names; while any is here, check exits 1.", ""])
+        self.add(Table("Lacks", ["lack"], 1, [[problem] for problem in sorted(set(self.model.problems))]))
+
+    def suites(self) -> None:
+        self.section("Suites over 8 minutes and each cost on them", [
+            "A suite is a ci.yaml job; its work path is its longest chain of job run times through needs:, with "
+            "changes left out. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.", ""])
+        chains, paths = suite_paths(self.run, self.repo)
+        rows = []
+        over = []
+        for suite in sorted(paths, key=lambda s: -paths[s]):
+            jobs = [job for job in self.run.jobs if job.suite == suite and job.ran]
+            above = [job for job in jobs if chains[job.id] > BAR_S]
+            rows.append([suite, shown(paths[suite]), ", ".join(f"{short_leg(job)} ({chains[job.id]:.0f} s)" for job in above)
+                         if paths[suite] > BAR_S else "", "yes" if paths[suite] > BAR_S else "no"])
+            if paths[suite] > BAR_S:
+                over.append((suite, jobs, above))
+        self.add(Table("Suites", ["suite", "work path s", "jobs over the bar", "over the bar"], 1, rows))
+        dispositions = read_dispositions(self.args.dispositions)
+        kept_after = kept_cut_times(self.cut_results())
+        for suite, jobs, above in over:
+            db_jobs = [job for job in jobs if self.database_job(job)]
+            for job in above:
+                if job not in db_jobs:
+                    continue
+                costs = []
+                if job.artifact is None:
+                    costs.append(["not read: the run holds no go test events of this job", "", "", "", "TBD"])
+                summed_costs: dict[tuple[str, str], list[float]] = {}
+                unread_packages: dict[str, str] = {}
+                for ex in self.model.user_executions:
+                    if ex.job is not job or ex.case is not None:
+                        continue
+                    directory = self.users.dir_of[ex.package]
+                    if isinstance(ex.figures.get("clone s"), str):
+                        unread_packages.setdefault(directory, ex.figures["clone s"])
+                        continue
+                    for kind, _ in COST_KINDS:
+                        cost = ex.costs.get(kind)
+                        if cost and cost["seconds"] > 0:
+                            entry = summed_costs.setdefault((directory, kind), [0.0, 0.0])
+                            entry[0] += cost["seconds"]
+                            entry[1] += cost["wall"]
+                for directory, why in unread_packages.items():
+                    costs.append([directory, why, "", "", "TBD"])
+                for (directory, kind), (seconds, wall) in summed_costs.items():
+                    costs.append([directory, kind, shown(seconds), shown(wall),
+                                  dispositions.get((directory, job.name, kind), "TBD")])
+                costs.sort(key=lambda row: (row[3] == "", -(float(row[3]) if row[3] else 0.0),
+                                            -(float(row[2]) if row[2] else 0.0), row[0], row[1]))
+                note = self.decision(job, chains[job.id], costs, kept_after)
+                self.add(Table(f"Database costs on {job.name}", ["package", "cost", "seconds", "wall share s", "disposition"],
+                               2, costs, human=("disposition",)), note)
+            if not db_jobs:
+                continue
+            listed, unread, rest_count, rest_s = [], [], 0, 0.0
+            for job in db_jobs:
+                if job.artifact is None:
+                    unread.append([job.name, "not read: the run holds no go test events of this job", "", "", "", ""])
+                for ex in self.model.user_executions:
+                    if ex.job is not job or ex.case is not None:
+                        continue
+                    for test, entry in ex.tests.items():
+                        if "/" in test or not entry["result"] or entry["elapsed"] is None:
+                            continue
+                        spans_s = ex.test_spans.get(test, 0.0) if not isinstance(ex.figures.get("clone s"), str) else None
+                        if spans_s is not None and spans_s >= entry["elapsed"] / 2:
+                            continue
+                        if entry["elapsed"] < LISTED_TEST_S:
+                            rest_count += 1
+                            rest_s += entry["elapsed"]
+                            continue
+                        binary = ex.row["id"] if ex.row else f"{ex.file} {ex.start:.3f}"
+                        listed.append([job.name, self.users.dir_of[ex.package], str(binary), test, shown(entry["elapsed"]),
+                                       shown(spans_s) if spans_s is not None else "not read: no span file"])
+            listed.sort(key=lambda row: (-float(row[4]), row[0], row[2], row[3]))
+            self.add(Table(f"Tests on {suite} whose spans explain less than half their elapsed",
+                           ["job", "package", "binary", "test", "elapsed s", "span s"], 4, listed + unread),
+                     [f"And {rest_count} more such tests under {LISTED_TEST_S:.0f} s each, {rest_s:.2f} s in all.", ""])
+
+    def database_job(self, job: Job) -> bool:
+        """Whether a job can hold a database cost: its workflow gives it a server, or it ran a
+        package of users.txt."""
+        return job.plan.has_server() or any(ex.job is job for ex in self.model.user_executions)
+
+    def decision(self, job: Job, chain: float, costs: list[list[str]], kept_after: dict[str, float]) -> list[str]:
+        measured = kept_after.get(job.name)
+        basis = f"its after time at the last kept cut, {measured:.2f} s" if measured is not None else f"its chain in this run, {chain:.2f} s"
+        time_ = measured if measured is not None else chain
+        walls = [float(row[3]) for row in costs if row[3]]
+        unread = [row for row in costs if not row[3]]
+        untaken = [row for row in costs if row[4] == "TBD" and row[3]]
+        out = [f"{job.name}: the time that decides is {basis}."]
+        if time_ <= BAR_S:
+            out.append(f"It is within {BAR_S:.0f} s.")
+        elif untaken:
+            out.append(f"It passes {BAR_S:.0f} s, so the next cost to take is {untaken[0][0]} {untaken[0][1]} "
+                       f"({untaken[0][3]} s of wall).")
+        elif unread:
+            out.append(f"It passes {BAR_S:.0f} s, and its database costs are not read, so what remains is not known.")
+        else:
+            out.append(f"It passes {BAR_S:.0f} s with every database cost on it taken: the rest of its time is not "
+                       f"database work.")
+        rest = chain - sum(walls)
+        if rest > BAR_S and not unread:
+            out.append(f"Without all {sum(walls):.2f} s of its database wall share it would still take {rest:.2f} s, over "
+                       f"{BAR_S:.0f} s: the rest is not database work.")
+        return [" ".join(out), ""]
+
+    def cut_results(self) -> list[dict]:
+        if not hasattr(self, "_cuts"):
+            self._cuts = measure_cuts(self.args, self.repo, self.users)
+        return self._cuts
+
+    def cuts(self) -> None:
+        self.section("Cuts", ["Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing.", ""])
+        rows = []
+        for cut in self.cut_results():
+            times = [shown(value) for value in cut["before"]] + [""] * (2 - len(cut["before"]))
+            times += [shown(value) for value in cut["after"]] + [""] * (2 - len(cut["after"]))
+            rows.append([cut["name"], cut["package"], cut["job"]] + times +
+                        [shown(cut["before_s"]), shown(cut["after_s"]), shown(cut["job_before_s"]),
+                         shown(cut["job_after_s"]), cut["verdict"]])
+        self.add(Table("Cuts", ["cut", "package", "job", "before run 1 s", "before run 2 s", "after run 1 s",
+                                "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
+                       1, rows, human=tuple(["before run 1 s", "before run 2 s", "after run 1 s", "after run 2 s",
+                                             "before s", "after s", "job before s", "job after s", "verdict",
+                                             "package", "job"])))
+
+    def carried(self) -> None:
+        self.section("Carried costs")
+        rows = []
+        if self.args.carried:
+            try:
+                lines = Path(self.args.carried).read_text(encoding="utf-8").split("\n")
+            except OSError as error:
+                raise Failure(f"--carried {self.args.carried} cannot be read: {error}") from error
+            for line in lines:
+                if line.strip():
+                    parts = line.split("\t") + [""] * 4
+                    rows.append(parts[:4])
+        self.add(Table("Carried costs", ["cost", "carrier", "issue", "state"], 1, rows,
+                       human=("carrier", "issue", "state")))
+
+    def text(self) -> str:
+        return "\n".join(self.lines).rstrip("\n") + "\n"
+
+
+def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
+    """The COLUMNS of the given tests of one execution, for a phase row."""
+    out: dict = {column: 0 for column in COLUMNS}
+    for name in tests:
+        entry = ex.tests.get(name, {})
+        if entry.get("result") == "pass":
+            out["tests passed"] += 1
+        elif entry.get("result") == "fail":
+            out["tests failed"] += 1
+        elif entry.get("result") == "skip":
+            out["tests skipped"] += 1
+    out["subtests"] = sum(1 for name, entry in ex.tests.items() if "/" in name and top_test(name) in tests and entry["result"])
+    selfs = self_seconds(ex.spans)
+    creator = {}
+    for span in ex.spans:
+        attrs = span.get("attrs") or {}
+        if span.get("kind") == "create" and attrs.get("database") == "test" and attrs.get("db"):
+            creator[attrs["db"]] = top_test(span.get("test") or "")
+    for span in ex.spans:
+        attrs = span.get("attrs") or {}
+        test = top_test(span.get("test") or "") or creator.get(attrs.get("db") or "", "")
+        if test not in tests:
+            continue
+        if which == "plans" and span.get("kind") != "seed":
+            continue
+        seconds = selfs.get(span["_index"], 0.0)
+        kind = span.get("kind")
+        if kind == "create":
+            if attrs.get("database") == "template":
+                out["template s"] += seconds
+                if not attrs.get("reused") and not span.get("error"):
+                    out["templates made"] += 1
+                    if number(attrs.get("bytes")):
+                        out["largest template bytes"] = max(out["largest template bytes"], int(attrs["bytes"]))
+            else:
+                out["clones from empty" if attrs.get("from") == "empty" else "clones from template"] += 1
+                out["clone s"] += seconds
+            if not attrs.get("reused") and not span.get("error"):
+                out["checkpoints requested"] += 2
+        elif kind in ("prepare", "rename"):
+            out["template s"] += seconds
+        elif kind == "seed":
+            out["seed s"] += seconds
+        elif kind == "migrate" and which != "plans":
+            out["migration s"] += seconds
+        elif kind == "drop":
+            if attrs.get("background"):
+                out["background drops"] += 1
+                out["background drop s"] += seconds
+            else:
+                out["drops on a test's path"] += 1
+                out["drop s"] += seconds
+    for test in tests:
+        migrated = ex.migrated_tests.get(test)
+        if migrated and which != "plans":
+            out["seed s"] += migrated["seed"]
+    out["tests that migrated their own database"] = len([t for t in tests if t in ex.migrated_tests])
+    elapsed = [ex.tests[t]["elapsed"] or 0.0 for t in tests if t in ex.tests]
+    if which == "parallel":
+        phase, parallel_elapsed = parallel_phase(ex)
+        out["elapsed s"] = phase
+        db = sum(ex.test_db.get(t, 0.0) for t in tests)
+        out["database wall s"] = db * phase / parallel_elapsed if parallel_elapsed > 0 else 0.0
+    else:
+        out["elapsed s"] = sum(elapsed)
+        out["database wall s"] = sum(ex.test_db.get(t, 0.0) for t in tests)
+    for column in SERVER_COLUMNS:
+        out[column] = "not read: a phase holds no binary of its own"
+    out["servers"] = ex.figures.get("servers", "")
+    out["other binaries on the server"] = "not read: a phase holds no binary of its own"
+    return out
+
+
+def read_checkout(log: Path) -> tuple[str | None, str | None]:
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, None
+    lines = [LOG_STAMP.sub("", line.replace("\x1b", "")) for line in text.split("\n")]
+    commit = parent = None
+    for index, line in enumerate(lines):
+        if "git log -1 --format=%H" in line and index + 1 < len(lines):
+            candidate = lines[index + 1].strip()
+            if re.fullmatch(r"[0-9a-f]{40}", candidate):
+                commit = candidate
+        merge = re.search(r"Merge ([0-9a-f]{40}) into ([0-9a-f]{40})", line)
+        if merge and parent is None:
+            parent = merge.group(2)
+    return commit, parent
+
+
+def suite_paths(run: Run, repo: Repo) -> tuple[dict[int, float], dict[str, float]]:
+    ci_jobs = repo.ci().get("jobs") or {}
+    by_suite: dict[str, list[Job]] = defaultdict(list)
+    for job in run.jobs:
+        if job.ran:
+            by_suite[job.suite].append(job)
+
+    def needs_of(holder: dict) -> list[str]:
+        needs = holder.get("needs") if isinstance(holder, dict) else None
+        if isinstance(needs, str):
+            return [needs]
+        return [str(need) for need in needs] if isinstance(needs, list) else []
+
+    chains: dict[int, float] = {}
+    suite_chain: dict[str, float] = {}
+
+    def chain(job: Job, seen: frozenset) -> float:
+        if job.id in chains:
+            return chains[job.id]
+        before = 0.0
+        for need in needs_of(job.plan.job):
+            for other in by_suite.get(job.suite, []):
+                if other.plan.job_id == need and other.id not in seen:
+                    before = max(before, chain(other, seen | {job.id}))
+        for need in needs_of(ci_jobs.get(job.suite) or {}):
+            if need == "changes" or need == job.suite:
+                continue
+            before = max(before, suite_path(need, seen | {job.id}))
+        chains[job.id] = job.runtime + before
+        return chains[job.id]
+
+    def suite_path(suite: str, seen: frozenset) -> float:
+        if suite not in suite_chain:
+            suite_chain[suite] = max([chain(job, seen) for job in by_suite.get(suite, []) if job.id not in seen] or [0.0])
+        return suite_chain[suite]
+
+    paths = {}
+    for suite in by_suite:
+        if suite == "changes":
+            continue
+        paths[suite] = suite_path(suite, frozenset())
+    for job in run.jobs:
+        if job.ran and job.id not in chains:
+            chain(job, frozenset())
+        chains.setdefault(job.id, 0.0)
+    return chains, paths
+
+
+def read_dispositions(path: str | None) -> dict[tuple[str, str, str], str]:
+    out = {}
+    if not path:
+        return out
+    try:
+        lines = Path(path).read_text(encoding="utf-8").split("\n")
+    except OSError as error:
+        raise Failure(f"--dispositions {path} cannot be read: {error}") from error
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) >= 4 and parts[0].strip():
+            out[(parts[0].strip(), parts[1].strip(), parts[2].strip())] = parts[3].strip()
+    return out
+
+
+def run_dirs(path: str) -> list[Path]:
+    base = Path(path)
+    if (base / "jobs-page-1.json").is_file():
+        return [base]
+    found = sorted(child for child in base.iterdir() if (child / "jobs-page-1.json").is_file()) if base.is_dir() else []
+    if not found or len(found) > 2:
+        raise Failure(f"{path} holds no collected run, or more than two")
+    return found
+
+
+def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dict]:
+    cuts = args.cut or []
+    befores, afters = args.before or [], args.after or []
+    if not (len(cuts) == len(befores) == len(afters)):
+        raise Failure("each --cut takes one --before and one --after, in order")
+    out = []
+    for (name, package_dir, job_name), before, after in zip(cuts, befores, afters, strict=True):
+        package = users.path_of.get(package_dir.strip("/")) or repo.import_path(package_dir.strip("/"))
+        sides = {}
+        for side, path in (("before", before), ("after", after)):
+            times, job_times = [], []
+            for directory in run_dirs(path):
+                run = Run(str(directory), repo, None)
+                job = next((job for job in run.jobs if job.name == job_name), None)
+                if job is None:
+                    raise Failure(f"{directory} holds no job named {job_name}")
+                executions = [ex for ex in run.executions if ex.job is job and ex.package == package and ex.case is None]
+                if not executions or any(ex.elapsed is None for ex in executions):
+                    raise Failure(f"{directory}: job {job_name} holds no whole execution of {package_dir}")
+                times.append(sum(ex.elapsed for ex in executions))
+                job_times.append(job.runtime)
+            sides[side] = (times, job_times)
+        before_s, after_s = max(sides["before"][0]), max(sides["after"][0])
+        verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
+        out.append({"name": name, "package": package_dir, "job": job_name, "before": sides["before"][0],
+                    "after": sides["after"][0], "before_s": before_s, "after_s": after_s,
+                    "job_before_s": max(sides["before"][1]), "job_after_s": max(sides["after"][1]),
+                    "verdict": verdict})
+    return out
+
+
+def kept_cut_times(cuts: list[dict]) -> dict[str, float]:
+    out = {}
+    for cut in cuts:
+        if cut["verdict"].startswith("kept"):
+            out[cut["job"]] = cut["job_after_s"]
+    return out
+
+
+# ----------------------------------------------------------------------------------- commands
+
+
+def build_document(args: argparse.Namespace) -> tuple[Document, Model]:
+    repo = Repo(args.repo)
+    users = Users(args.users, repo)
+    run = Run(args.into, repo, None)
+    model = Model(run, users, repo)
+    document = Document(model, args)
+    document.build()
+    return document, model
+
+
+def report_command(args: argparse.Namespace) -> int:
+    document, model = build_document(args)
+    if model.run.run_id is not None and str(model.run.run_id) != str(args.run):
+        raise Failure(f"--run {args.run} is not the run {args.into} holds ({model.run.run_id})")
+    sys.stdout.write(document.text())
+    return 0
+
+
+def parse_tables(text: str) -> dict[str, tuple[list[str], list[list[str]]]]:
+    tables, title, lines = {}, None, text.split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("### "):
+            title = line[4:].strip()
+        elif line.startswith("| ") and title is not None and index + 1 < len(lines) and lines[index + 1].startswith("| ---"):
+            columns = split_row(line)
+            rows = []
+            index += 2
+            while index < len(lines) and lines[index].startswith("|"):
+                rows.append(split_row(lines[index]))
+                index += 1
+            if len(rows) == 1 and rows[0][0] == "none" and all(cell == "" for cell in rows[0][1:]):
+                rows = []
+            tables[title] = (columns, rows)
+            title = None
+            continue
+        index += 1
+    return tables
+
+
+def split_row(line: str) -> list[str]:
+    cells = re.split(r"(?<!\\)\|", line.strip())[1:-1]
+    return [cell.strip().replace("\\|", "|") for cell in cells]
+
+
+def check_command(args: argparse.Namespace) -> int:
+    try:
+        text = Path(args.doc).read_text(encoding="utf-8")
+    except OSError as error:
+        raise Failure(f"--doc {args.doc} cannot be read: {error}") from error
+    args.cut, args.before, args.after, args.dispositions, args.carried = None, None, None, None, None
+    document, model = build_document(args)
+    failures = []
+    found = parse_tables(text)
+    for table in document.tables:
+        if table.title in ("Cuts", "Carried costs"):
+            continue
+        if table.title not in found:
+            failures.append(f"the document has no table \"{table.title}\"")
+            continue
+        columns, rows = found[table.title]
+        if columns != table.columns:
+            failures.append(f"table \"{table.title}\": its columns are not {', '.join(table.columns)}")
+            continue
+        expected = {tuple(row[:table.key]): row for row in table.rows}
+        held = {}
+        for row in rows:
+            if len(row) != len(table.columns):
+                failures.append(f"table \"{table.title}\": the row {' / '.join(row[:table.key])} has {len(row)} cells")
+                continue
+            held[tuple(row[:table.key])] = row
+        for key, row in held.items():
+            if key not in expected:
+                failures.append(f"table \"{table.title}\": the document's row {' / '.join(key)} is one the artifacts do "
+                                f"not give{named_job_note(table, key, model)}")
+                continue
+            for index, column in enumerate(table.columns):
+                if column in table.human:
+                    continue
+                if row[index] != expected[key][index]:
+                    failures.append(f"table \"{table.title}\", row {' / '.join(key)}: {column} is {row[index]!r} in the "
+                                    f"document and {expected[key][index]!r} from the artifacts")
+        for key in expected:
+            if key not in held:
+                failures.append(f"table \"{table.title}\": the document has no row {' / '.join(key)}")
+        order = [tuple(row[:table.key]) for row in rows if tuple(row[:table.key]) in expected]
+        want = [key for key in (tuple(row[:table.key]) for row in table.rows) if key in held]
+        if len(order) != len(set(order)):
+            failures.append(f"table \"{table.title}\": the document holds a row twice")
+        elif order != want:
+            first = next(i for i, (a, b) in enumerate(zip(order, want, strict=True)) if a != b)
+            failures.append(f"table \"{table.title}\": its rows are out of order from {' / '.join(order[first])}, where "
+                            f"the artifacts put {' / '.join(want[first])}")
+    table_rows = found.get("Database cost by package and job", ([], []))[1]
+    named = {row[0] for row in table_rows}
+    ran = {model.users.dir_of[ex.package] for ex in model.user_executions if ex.case is None}
+    for directory in model.users.dirs:
+        if directory not in named:
+            failures.append(f"package {directory} of {args.users} has no row in the table")
+        if directory not in ran:
+            failures.append(f"package {directory} of {args.users}: no job read ran it")
+    failures.extend(sorted(set(model.problems)))
+    for failure in failures:
+        print(f"check: {failure}")
+    if failures:
+        print(f"check: {len(failures)} failures")
+        return 1
+    print(f"check: {args.doc} holds every figure of {args.into}, and the artifacts lack nothing it needs")
+    return 0
+
+
+def named_job_note(table: Table, key: tuple, model: Model) -> str:
+    """Where a row the artifacts do not give names a job, whether the artifacts hold that job."""
+    if "job" not in table.columns[:table.key]:
+        return ""
+    cell = key[table.columns.index("job")].split(" case ", 1)[0]
+    names = {job.name for job in model.run.jobs} | {job.suite for job in model.run.jobs}
+    return f" (the artifacts hold no job {cell})" if cell and not cell.startswith("not read") and cell not in names else ""
+
+
+def kept_command(args: argparse.Namespace) -> int:
+    repo = Repo(args.repo)
+    target = args.package.strip("/")
+    package = target if "." in target.split("/", 1)[0] else repo.import_path(target)
+    sides = []
+    for side, path in (("before", args.before), ("after", args.after)):
+        results: dict[str, set[str]] = defaultdict(set)
+        found = False
+        for directory in run_dirs(path):
+            run = Run(str(directory), repo, None)
+            for ex in run.executions:
+                if ex.package != package or ex.case is not None or args.job not in (ex.job.name, ex.job.suite):
+                    continue
+                found = True
+                for test, entry in ex.tests.items():
+                    if entry["result"]:
+                        results[test].add(entry["result"])
+        if not found:
+            raise Failure(f"{side} side {path} holds no execution of {args.package} in {args.job}")
+        sides.append(results)
+    before, after = sides
+    lines = []
+    for test in sorted(before):
+        if test not in after:
+            lines.append(f"ran before and not after: {test}")
+        elif "skip" in after[test] and "skip" not in before[test]:
+            lines.append(f"a new skip: {test}")
+        elif before[test] != after[test]:
+            lines.append(f"its result changed: {test}: {', '.join(sorted(before[test]))} before, "
+                         f"{', '.join(sorted(after[test]))} after")
+    for test in sorted(after):
+        if test not in before and "skip" in after[test]:
+            lines.append(f"a new skip: {test}")
+    for line in lines:
+        print(f"kept: {line}")
+    if lines:
+        return 1
+    print(f"kept: {len(before)} tests and subtests of {args.package} in {args.job} ran with the same results at both runs")
+    return 0
+
+
+# ------------------------------------------------------------------------------------- collect
+
+
+def rate_limited(text: str) -> bool:
+    return bool(re.search(r"rate limit|HTTP 429", text, re.I))
+
+
+def wait_for_reset() -> None:
+    code, out, _ = go_cpu_record.gh(["api", "--include", "rate_limit"])
+    reset = None
+    if code == 0:
+        found = re.search(rb"^x-ratelimit-reset:\s*(\d+)", out, re.I | re.M)
+        if found:
+            reset = int(found.group(1))
+    now = time.time()
+    time.sleep(reset - now + 1 if reset and reset > now else 60)
+
+
+def gh_call(args: list[str]) -> tuple[int, bytes, str]:
+    for _ in range(RATE_LIMIT_TRIES):
+        code, out, err = go_cpu_record.gh(args)
+        if code == 0 or not rate_limited(err):
+            return code, out, err
+        wait_for_reset()
+    return code, out, err
+
+
+def gh_api_json(endpoint: str) -> object:
+    code, out, err = gh_call(["api", endpoint])
+    if code != 0:
+        raise Failure(f"gh api {endpoint} exited {code}: {go_cpu_record.last_line(err)}")
+    try:
+        return json.loads(out)
+    except ValueError as error:
+        raise Failure(f"gh api {endpoint} printed no JSON: {error}") from error
+
+
+def collect_command(args: argparse.Namespace) -> int:
+    repo = Repo(args.repo)
+    into = Path(args.into)
+    into.mkdir(parents=True, exist_ok=True)
+    base = f"repos/{REPO}/actions/runs/{args.run}/attempts/{args.attempt}"
+    meta = gh_api_json(base)
+    if not isinstance(meta, dict):
+        raise Failure(f"gh api {base} gave no run")
+    (into / "run.json").write_text(json.dumps({field: meta.get(field) for field in RUN_FIELDS}) + "\n", encoding="utf-8")
+    jobs, page = [], 1
+    while True:
+        endpoint = f"{base}/jobs?per_page={JOBS_PAGE}&page={page}"
+        code, out, err = gh_call(["api", endpoint])
+        if code != 0:
+            raise Failure(f"gh api {endpoint} exited {code}: {go_cpu_record.last_line(err)}")
+        try:
+            payload = json.loads(out)
+        except ValueError as error:
+            raise Failure(f"gh api {endpoint} printed no JSON: {error}") from error
+        batch = payload.get("jobs") if isinstance(payload, dict) else None
+        total = payload.get("total_count") if isinstance(payload, dict) else None
+        if not isinstance(batch, list) or not isinstance(total, int):
+            raise Failure(f"gh api {endpoint} gave no jobs list and total_count")
+        (into / f"jobs-page-{page}.json").write_bytes(out)
+        jobs.extend(job for job in batch if isinstance(job, dict))
+        if len(jobs) >= total:
+            break
+        if not batch:
+            raise Failure(f"gh api {endpoint} gave no jobs, with {len(jobs)} of the attempt's {total} read")
+        page += 1
+    record: dict = {"run": args.run, "attempt": args.attempt, "jobs": {}}
+    for raw in jobs:
+        job_id, name = raw.get("id"), str(raw.get("name"))
+        entry: dict = {}
+        record["jobs"][str(job_id)] = entry
+        if raw.get("conclusion") == "skipped":
+            entry["events"] = "none: the job was skipped"
+            continue
+        plan = JobPlan(repo, name)
+        entry["events"] = download(args.run, f"go-test-events-{job_id}", into / f"go-test-events-{job_id}")
+        if plan.suite == PI_LEGION_SUITE:
+            entry["bun"] = download(args.run, f"bun-test-reports-{job_id}", into / f"bun-test-reports-{job_id}")
+        if any(SKIP_HARNESS in str(step.get("run") or "") for step in plan.steps()):
+            log, why = read_log_waiting(job_id)
+            if log is None:
+                entry["log"] = f"none: {why}"
+            else:
+                (into / f"job-{job_id}.log").write_text(log, encoding="utf-8")
+                entry["log"] = "downloaded"
+    (into / "collected.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    fetched = sum(1 for entry in record["jobs"].values() if entry.get("events") == "downloaded")
+    print(f"collect: run {args.run} attempt {args.attempt}: {len(jobs)} jobs, {fetched} go test events artifacts, "
+          f"into {into}")
+    return 0
+
+
+def download(run: int, name: str, into: Path) -> str:
+    code, _, err = gh_call(["run", "download", str(run), "-R", REPO, "-n", name, "-D", str(into)])
+    if code == 0:
+        return "downloaded"
+    if go_cpu_record.NO_ARTIFACT in err:
+        return f"none: no artifact {name}"
+    raise Failure(f"gh run download {run} -R {REPO} -n {name} exited {code}: {go_cpu_record.last_line(err)}")
+
+
+def read_log_waiting(job_id: int) -> tuple[str | None, str | None]:
+    for _ in range(RATE_LIMIT_TRIES):
+        log, why = go_cpu_record.read_log(job_id)
+        if log is not None or not rate_limited(why or ""):
+            return log, why
+        wait_for_reset()
+    return log, why
+
+
+# ------------------------------------------------------------------------------------------ CLI
+
+
+def positive(text: str) -> int:
+    if not text.isdigit() or int(text) <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is no positive number")
+    return int(text)
+
+
+def parse(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="database_cost.py", description="Read what the Go tests' databases cost in one CI run.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    collect = sub.add_parser("collect")
+    collect.add_argument("--run", type=positive, required=True)
+    collect.add_argument("--attempt", type=positive, required=True)
+    collect.add_argument("--into", required=True)
+    collect.add_argument("--repo", default=".")
+    report = sub.add_parser("report")
+    report.add_argument("--into", required=True)
+    report.add_argument("--users", required=True)
+    report.add_argument("--run", type=positive, required=True)
+    report.add_argument("--repo", default=".")
+    report.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
+    report.add_argument("--before", action="append")
+    report.add_argument("--after", action="append")
+    report.add_argument("--dispositions")
+    report.add_argument("--carried")
+    check = sub.add_parser("check")
+    check.add_argument("--doc", required=True)
+    check.add_argument("--users", required=True)
+    check.add_argument("--into", required=True)
+    check.add_argument("--repo", default=".")
+    kept = sub.add_parser("kept")
+    kept.add_argument("--before", required=True)
+    kept.add_argument("--after", required=True)
+    kept.add_argument("--package", required=True)
+    kept.add_argument("--job", required=True)
+    kept.add_argument("--repo", default=".")
+    return parser.parse_args(argv)
+
+
+COMMANDS = {"collect": collect_command, "report": report_command, "check": check_command, "kept": kept_command}
+
+
+def main(argv: list[str]) -> int:
+    args = parse(argv)
+    try:
+        return COMMANDS[args.command](args)
+    except (Failure, go_cpu_record.Failure) as error:
+        print(f"database_cost.py {args.command}: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
