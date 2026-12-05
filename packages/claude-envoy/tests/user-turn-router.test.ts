@@ -892,27 +892,34 @@ test("a pane's pick Claude Code set, a listed model or a full id, is answered na
 // Claude Code's success line can have lines of its own beside it, read from the 2.1.310 binary:
 // before it, that an organization's restriction put another model in force than the one asked for
 // (no stack here carries such a restriction); after it, that a settings file pins another model
-// (run on the local stack against 2.1.310, with `.claude/settings.json` pinning sonnet). Either way
-// the pick is set, and the reply is Claude Code's own words, which name the model in force.
+// (run on the local stack against 2.1.310, with `.claude/settings.json` pinning sonnet: these are
+// the lines `/model haiku` printed). Either way the pick is set, and the reply is Claude Code's own
+// words, which name the model in force.
 test("a pane's pick Claude Code set and said more of is answered with its own words", async () => {
-  for (const printed of [
+  for (const [name, printed] of [
     [
-      `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
-      "Set model to `Sonnet 5.5` for this session only",
-    ].join("\n"),
+      "opus",
+      [
+        `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
+        "Set model to `Sonnet 5.5` for this session only",
+      ].join("\n"),
+    ],
     [
-      "Set model to `Haiku 5.5` for this session only",
-      "     .claude/settings.json pins Sonnet 5.5 — that applies on restart",
-    ].join("\n"),
-  ]) {
+      "haiku",
+      [
+        "Set model to `Haiku 5.5` for this session only",
+        "     .claude/settings.json pins `Sonnet 5.5` — that applies on restart",
+      ].join("\n"),
+    ],
+  ] as const) {
     const mod = fakeMod({ "command.run": () => ({ text: printed }) })
     const session = await harness({
       link: mod.link,
-      accept: () => accepted("/model opus"),
+      accept: () => accepted(`/model ${name}`),
       inbox: async () => undefined,
     })
     try {
-      await session.router.route(frame(personSends("/model opus")))
+      await session.router.route(frame(personSends(`/model ${name}`)))
       await waitFor(async () => session.replies.length === 1, "the pick's reply")
 
       expect(session.order).toEqual(["refresh", `reply:${printed}`])
