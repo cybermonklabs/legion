@@ -1557,7 +1557,8 @@ type SuperviseRequest struct {
 	// architect's run for a start of the architect, which is the tree's run on a tree root, and the
 	// issue's own generation for every other request. A request of another generation than the
 	// record holds for it finishes without acting: it must never suspend, stop, or start the next
-	// generation's worker.
+	// generation's worker. A start of a claim the project release stopped may still start that claim
+	// with no task, at the generation the record holds, in its place (ReleaseStoppedStart).
 	// Three requests are not held to it. A production check's look start (CheckLook) is fenced on
 	// its check instead (the daemon outbox's checkLookHolds). A tree close of the issue's own tree
 	// whose cleanup is reserved still retires its claim and drives that cleanup, however stale its
@@ -1879,15 +1880,24 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // workflow that the boot starts gets the start of the look, the retro or the retro's wake it was
 // in (workflow.OutOfWorkflowStartOf) instead, and one that is both the look's role and the
 // retro's agent gets both starts.
-// The boot writes no start for a phase owner a queued start already covers (workflow's
+// The boot writes no start for a claim a queued start already covers (workflow's
 // startReleaseStopped), so a queued start may be that claim's one start, and ended unrun it would
-// leave the claim suspended with every delivery for it waiting (the daemon's bootStartComing). So
-// each place that would end a start of such a claim unrun puts this start in its place: the
-// outbox's phase and entry fences, for a start they would finish other than one queued for news
-// alone (SuperviseRequest.News), which is never the claim's start (the daemon's
-// releaseStoppedStart, workflow.StartsWork); Store.EnqueueStart, for a start of another claim (by
-// role and named claim) that it takes out; and admission's repair, for a held start whose phase
-// alone the issue has left (admit's finishFencedStarts).
+// leave the claim suspended with every delivery for it waiting (the daemon's bootStartComing). A
+// next change raises the issue's generation and deletes no queued row, so such a start may also
+// serve a generation, or a look, the issue has left. So each of six places that would end a start
+// of such a claim unrun puts this start in its place, at the generation a start of its role serves
+// then (Issue.GenerationOf):
+//
+//   - the outbox's phase fence and its entry fence, for a start they would finish other than one
+//     queued for news alone (SuperviseRequest.News), which is never the claim's start (the
+//     daemon's releaseStoppedStart, workflow.StartsWork);
+//   - the outbox's generation fence and its look fence, for such a start of an issue in the
+//     workflow whose tree runs, the claims the boot starts (the daemon's releaseStoppedInRun);
+//   - Store.EnqueueStart, for a start of another claim (by role and named claim) that it takes
+//     out, whatever its generation;
+//   - and admission's repair, for a held start whose phase alone the issue has left, or of
+//     another generation of an issue in the workflow whose tree runs (admit's
+//     finishFencedStarts).
 func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, generation uint64) SuperviseRequest {
 	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, RuleResume: true}
 }

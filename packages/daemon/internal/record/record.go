@@ -4426,9 +4426,9 @@ type Store interface {
 	// is what a claim's record of the rows it has taken a task from rests on. A row a lane holds
 	// now is not touched, including one it takes while the call waits on its row lock, and the
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
-	// other. A row taken out of another role, at the generation a start of its own role serves
-	// (Issue.GenerationOf), whose role holds a claim the project release stopped leaves that role
-	// that claim's start in its place (ReleaseStoppedStart).
+	// other. A row taken out of another claim, of any generation, whose claim the project release
+	// stopped leaves that claim its start in its place (ReleaseStoppedStart), at the generation a
+	// start of its role serves now (Issue.GenerationOf).
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among

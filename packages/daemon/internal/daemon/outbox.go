@@ -3634,8 +3634,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	retroStart := payload.RetroRun > 0 || payload.RetroWake
 	switch {
 	case payload.CheckLook > 0:
-		if check, err = r.checkLookHolds(ctx, row, payload, issue); err != nil || check == nil {
+		// A look start that no longer holds may still be the one start of a claim the project
+		// release stopped: a next change of an issue in verifying closes its check as not run. It
+		// then starts that claim with no task where the boot would start it (releaseStoppedInRun).
+		var why string
+		if check, why, err = r.checkLookHolds(ctx, row, payload, issue); err != nil {
 			return err
+		}
+		if check == nil {
+			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "production check start finishes without acting",
+				"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
+			if err != nil || !run {
+				return err
+			}
+			payload = started
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -3649,10 +3661,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start of a tree root's architect runs on the tree's generation, which a next change of
 		// the root leaves; every other row serves the issue's own (record.Issue.GenerationOf).
 		current := issue.GenerationOf(payload.Op, payload.Role)
+		// A start of an earlier generation may still be the one start of a claim the project
+		// release stopped: a next change raises the issue's generation. It then starts that claim
+		// with no task where the boot would start it (releaseStoppedInRun).
 		if payload.Generation != current {
-			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
-				"generation", payload.Generation, "current", current, "op", payload.Op, "role", payload.Role)
-			return nil
+			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
+				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
+				"role", payload.Role)
+			if err != nil || !run {
+				return err
+			}
+			payload = started
 		}
 		// A task's retirement names the phase that was stopped, which the issue has left by
 		// design — it waits in awaiting_children, or has come back to that phase on an entry of
@@ -3672,7 +3691,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// alone (record.SuperviseRequest.News), which the fence finishes without acting for that
 		// claim too.
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
-			started, run := r.releaseStoppedStart(token, payload, "serves a phase the issue has left",
+			started, run := r.releaseStoppedStart(token, payload, issue, "serves a phase the issue has left",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			if !run {
 				return nil
@@ -3700,7 +3719,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if payload.Entry < roleRow.Entry {
-				started, run := r.releaseStoppedStart(token, payload, "serves an entry its role has left",
+				started, run := r.releaseStoppedStart(token, payload, issue, "serves an entry its role has left",
 					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
 				if !run {
 					return nil
@@ -5903,29 +5922,73 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 	return snapshot.closed, err
 }
 
-// releaseStoppedStart is what the phase or entry fence (supervise) does with a row it would
-// finish, a row that serves what serves names ("serves a phase the issue has left", "serves an
-// entry its role has left"), of the claim token supervise read once
-// (record.SuperviseRequest.ClaimOf): for a start of a claim stored suspended by the project
-// release (supervise.Claim.ProjectReleased) it answers that claim's start
-// (record.ReleaseStoppedStart) and true, and for every other row the row's own payload and
-// false, which the fence finishes without acting. A start queued for news alone
-// (record.SuperviseRequest.News) is such another row: it never counts as the claim's start
-// (workflow.StartsWork, which the boot's StartFor reads as well), so the boot writes the released
-// claim's own start beside it, and answering it here would start that claim a second time. It
-// logs which of the two it answered at Info, with fields.
-func (r *outbox) releaseStoppedStart(token claim.Token, payload record.SuperviseRequest, serves string, fields ...any) (record.SuperviseRequest, bool) {
-	stopped := false
-	if workflow.StartsWork(payload) {
-		machine, found := r.supervisor.Machine(token)
-		stopped = found && machine.Claim().ProjectReleased()
-	}
-	if !stopped {
+// releaseStoppedStart is what a fence of supervise does with a start row it would finish, a row
+// that serves what serves names ("serves a phase the issue has left", "serves an entry its role
+// has left", "serves an earlier generation", "serves a look that does not hold"), of the claim
+// token supervise read once (record.SuperviseRequest.ClaimOf): for a start of a claim stored
+// suspended by the project release (startsReleaseStopped) it answers that claim's start
+// (record.ReleaseStoppedStart) and true, and for every other row the row's own payload and false,
+// which the fence finishes without acting. It logs which of the two it answered at Info, with
+// fields. The start it answers names issue's tree and the generation a start of the role serves
+// now (record.Issue.GenerationOf), not the row's: the generation fence and the look fence hand it a
+// row of a run the issue has left. The phase and the entry fences call it for every row they would
+// finish; the generation and the look fences call it through releaseStoppedInRun.
+func (r *outbox) releaseStoppedStart(token claim.Token, payload record.SuperviseRequest, issue record.Issue, serves string,
+	fields ...any) (record.SuperviseRequest, bool) {
+	if !r.startsReleaseStopped(token, payload) {
 		r.log.Info("outbox start "+serves+"; finished without acting", fields...)
 		return payload, false
 	}
 	r.log.Info("outbox start "+serves+"; it starts the claim the project release stopped with no task", fields...)
-	return record.ReleaseStoppedStart(payload.Tree, payload.Role, payload.Claim, payload.Generation), true
+	return record.ReleaseStoppedStart(issue.Tree, payload.Role, payload.Claim, issue.GenerationOf("start", payload.Role)), true
+}
+
+// startsReleaseStopped is whether payload, a row of token's claim, starts work of a claim stored
+// suspended by the project release (supervise.Claim.ProjectReleased). A start queued for news alone
+// (record.SuperviseRequest.News) does not: it never counts as the claim's start (workflow.StartsWork,
+// which the boot's StartFor reads as well), so the boot writes the released claim's own start
+// beside it, and a start in its place would start that claim a second time.
+func (r *outbox) startsReleaseStopped(token claim.Token, payload record.SuperviseRequest) bool {
+	if !workflow.StartsWork(payload) {
+		return false
+	}
+	machine, found := r.supervisor.Machine(token)
+	return found && machine.Claim().ProjectReleased()
+}
+
+// releaseStoppedInRun is releaseStoppedStart for the generation fence and the look fence
+// (supervise), whose row may serve a run or a look the issue has left: a next change of an issue in
+// verifying raises its generation and closes its production check as not run. It hands the row on
+// only where the daemon's boot would start the claim, by the boot's own rule (workflow's
+// startReleaseStopped): the row starts work of a claim the project release stopped
+// (startsReleaseStopped), of an issue in the workflow (record.InWorkflow) whose tree runs
+// (record.TreeRunning, which reads record.TreeRuns for one root). The boot leaves a claim of a tree
+// that lingers or waits in the line to its re-admission or its promotion, and so does this. A claim
+// of an issue out of the workflow is left too: the boot gives such a claim only a start of what
+// that issue still runs (workflow.OutOfWorkflowStartOf), and a look that has ended runs nothing.
+// For every other row it logs finished at Info, with fields, and answers false, and the fence
+// finishes the row without acting.
+func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, payload record.SuperviseRequest, issue record.Issue,
+	finished, serves string, fields ...any) (record.SuperviseRequest, bool, error) {
+	runs := false
+	if r.startsReleaseStopped(token, payload) && record.InWorkflow(issue) {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			root, err := r.records.Issue(ctx, tx, issue.Tree)
+			if err != nil || root == nil {
+				return err
+			}
+			runs, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
+			return err
+		}); err != nil {
+			return payload, false, fmt.Errorf("read whether the tree of %s runs for outbox start of its %s: %w", issue.Key, payload.Role, err)
+		}
+	}
+	if !runs {
+		r.log.Info(finished, fields...)
+		return payload, false, nil
+	}
+	started, run := r.releaseStoppedStart(token, payload, issue, serves, fields...)
+	return started, run, nil
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes
@@ -6407,22 +6470,21 @@ func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.Super
 // look would resume the check's own role and relaunch the Sandbox under the run; the look ends at
 // its own bound) leave the row nothing to start, and so does a row with no look id (an older
 // daemon queued it, and its task gives no id) or with an id that is not the look's own (the check
-// holds none for this look, or another start of the look took its place): it finishes without
-// acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects it for).
-// The line names the look by its number, and never the id or the task (R3 of
-// dispatch://INFRA-3518).
-func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
+// holds none for this look, or another start of the look took its place). For such a row it also
+// answers why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects it for), which the
+// look fence (supervise) logs as it finishes the row without acting, unless releaseStoppedInRun
+// starts the claim in its place. The line names the look by its number, and never the id or the
+// task (R3 of dispatch://INFRA-3518).
+func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, string, error) {
 	check, err := r.productionCheck(ctx, row.Issue)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
-	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
-	if why == "" {
-		return check, nil
+	if why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID); why != "" {
+		return nil, why, nil
 	}
-	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
-	return nil, nil
+	return check, "", nil
 }
 
 // retroHolds is whether a start of the retro Legion runs after a close (record.SuperviseRequest.

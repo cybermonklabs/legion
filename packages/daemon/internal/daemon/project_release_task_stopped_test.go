@@ -234,20 +234,8 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	if result, err := intake.ApplyFact(ctx, rig.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("the boot = %+v, %v; want it taken", result.Refusal, err)
 	}
-	rows, err := rig.pool.Query(ctx, `select payload from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issue.Key)
-	if err != nil {
-		t.Fatalf("list the boot's starts: %v", err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
-	if err != nil {
-		t.Fatalf("read the boot's starts: %v", err)
-	}
 	var starts []record.SuperviseRequest
-	for _, payload := range payloads {
-		var start record.SuperviseRequest
-		if err := json.Unmarshal(payload, &start); err != nil {
-			t.Fatalf("decode a start %s: %v", payload, err)
-		}
+	for _, start := range startRequestsOf(t, rig.pool, issue.Key) {
 		if of, err := start.ClaimOf("legion", issue.Key); err == nil && of == architect.Token {
 			starts = append(starts, start)
 		}

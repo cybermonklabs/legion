@@ -246,9 +246,9 @@ func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t 
 // A root's architect the project release stopped after the root's next change is started at the
 // tree's run, the generation a start of the tree's architect serves (record.Issue.GenerationOf),
 // and not at the root's own generation, which the next change raised: the outbox's generation
-// fence holds the architect's start to the tree's run and would finish a start at the root's own
-// generation without acting, leaving the claim the release stopped with no start. The root here
-// stands at generation 2 on its tree's run 1.
+// fence holds the architect's start to the tree's run, and the claim's run (record.RunKey), which
+// reads whether a queued start already covers the claim (StartFor), reads its starts there. The
+// root here stands at generation 2 on its tree's run 1.
 func TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

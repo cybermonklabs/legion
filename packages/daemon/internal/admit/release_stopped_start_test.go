@@ -77,17 +77,20 @@ func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.Supe
 	return starts
 }
 
-// A start the project release held for a stopped claim can outlive its phase with no later start
-// taking it out: a hold moves a tester's issue into held before a lane runs the tester's start,
-// which then waits for a slot it is never given. Admission's repair ends such a row
+// A start the project release held for a stopped claim can outlive its phase or its generation
+// with no later start taking it out: a hold moves a tester's issue into held before a lane runs
+// the tester's start, which then waits for a slot it is never given, and a next change raises the
+// issue's generation and deletes no queued row. Admission's repair ends such a row
 // (finishFencedStarts), and the row may be the stopped tester's one start, since the daemon's boot
-// writes none for a phase owner a queued start already covers (workflow's startReleaseStopped). So
-// where the outbox's phase fence would have started that claim — the issue in the workflow, its
-// tree running, at the row's generation, and the claim stored suspended by the project release —
-// the repair writes that start in the row's place: resumed by rule and naming no phase, task,
-// entry or slot mark, so a lane runs it at once. Every other row it ends alone: one whose claim
-// the daemon suspended, one whose root lingers, one whose issue left the workflow and one of an
-// earlier generation.
+// writes none for a claim a queued start already covers (workflow's startReleaseStopped). So where
+// the outbox would have started that claim, the repair writes that start in the row's place:
+// resumed by rule and naming no phase, task, entry or slot mark, at the generation a start of the
+// tester serves now, so a lane runs it at once. The outbox starts it for a row whose phase alone
+// the issue left (its phase fence: the issue in the workflow, its tree running, at the row's
+// generation) and for a row of an earlier generation of an issue in the workflow whose tree runs
+// (its generation fence), each with the claim stored suspended by the project release. Every
+// other row the repair ends alone: one whose claim the daemon suspended, one whose root lingers
+// and one whose issue left the workflow, whatever the row's generation.
 func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	rows := []releaseFenceRow{
 		{name: "a tester the project release stopped", root: "LEGION-910", key: "LEGION-911", generation: 1,
@@ -103,8 +106,14 @@ func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseSto
 			by:  supervise.SuspendedByProjectRelease,
 			why: "this row changes the member's status alone: the boot leaves the claims of an issue out of the workflow to its close, and the outbox starts nothing for such an issue"},
 		{name: "a tester's start of an earlier generation", root: "LEGION-950", key: "LEGION-951", generation: 2,
-			by:  supervise.SuspendedByProjectRelease,
-			why: "this row changes the member's generation alone: the outbox's generation fence finishes a start of an earlier generation without acting, and that run's claim is its re-admission's to start"},
+			by: supervise.SuspendedByProjectRelease, started: true,
+			why: "this row changes the member's generation alone: a next change left the stopped tester's start of the generation before it its one start, which the outbox's generation fence would have run as a start with no task"},
+		{name: "a tester's start of an earlier generation, of a tree that lingers", root: "LEGION-980", key: "LEGION-981", generation: 2,
+			lingers: true, by: supervise.SuspendedByProjectRelease,
+			why: "this row changes the root's own record alone, to the one a park left: the boot leaves a lingering tree's claims to its re-admission, whatever the row's generation"},
+		{name: "a tester's start of an earlier generation, whose claim the daemon suspended", root: "LEGION-990", key: "LEGION-991",
+			generation: 2, by: supervise.SuspendedByDaemon,
+			why: "this row changes the claim's source alone: the outbox's generation fence finishes the start of a claim no project release stopped"},
 	}
 	pool := migratedPool(t)
 	// One slot, taken, so the pass promotes none of these issues.
@@ -126,7 +135,7 @@ func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseSto
 				}
 				return
 			}
-			want := record.ReleaseStoppedStart(row.root, claim.RoleTester, "", 1)
+			want := record.ReleaseStoppedStart(row.root, claim.RoleTester, "", row.generation)
 			if len(starts) != 1 || !reflect.DeepEqual(starts[0], want) {
 				t.Fatalf("the starts of %s after the pass = %+v, want the one start %+v, resumed by rule and naming no phase, task, entry or slot mark: %s",
 					row.key, starts, want, row.why)

@@ -5046,23 +5046,23 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
 // waits.
 //
-// A row taken out of another claim than row's (by role and named claim), at the generation a
-// start of its own role serves, whose claim holds a record stored suspended by the project
-// release (claims.state `suspended`, claims.suspended_by `project_release`, matched by
-// claims.token: the claim the taken row names, else its role's own token,
-// `legion-<project>-<issue, lower case>-<role>` as claim.NewToken spells it from the claim's own
-// project), leaves that claim, in the same statement, the start of a claim the project release
-// stopped (ReleaseStoppedStart) with the taken row's tree, role, named claim (omitted when absent)
-// and generation, due at once. A taken row that names no claim stands for its role's own token
+// A row taken out of another claim than row's (by role and named claim), whatever its generation,
+// whose claim holds a record stored suspended by the project release (claims.state `suspended`,
+// claims.suspended_by `project_release`, matched by claims.token: the claim the taken row names,
+// else its role's own token, `legion-<project>-<issue, lower case>-<role>` as claim.NewToken
+// spells it from the claim's own project), leaves that claim, in the same statement, the start of
+// a claim the project release stopped (ReleaseStoppedStart), due at once. That start names the
+// issue's tree, the taken row's role and named claim (omitted when absent), and the generation a
+// start of that role serves now (claim.StartGeneration, which the statement states again in SQL),
+// whatever generation the taken row served: a next change raises the issue's generation and
+// deletes no queued row, so the start of the generation before it may be the claim's one start.
+// The outbox's generation fence starts such a claim only where the issue is in the workflow and
+// its tree runs (the daemon's releaseStoppedInRun). The statement reads no tree, so it cannot ask
+// that, and it does not need to: its caller writes a phase start of this issue, and that start is
+// the evidence that the issue runs. A taken row that names no claim stands for its role's own token
 // alone (SuperviseRequest.ClaimOf), so it leaves no start to a keyed agent stopped on that role,
 // whose start would name no claim and reach the role's own token. A row of row's own claim leaves
-// none, since row starts that claim itself, and neither does a row of an earlier generation than
-// its role's start serves, which the outbox's generation fence would finish without acting. The
-// generation the taken row is held to is its own role's (Issue.GenerationOf, read from the issue's
-// row as claim.StartGeneration reads it: the tree's run, issues.tree_generation, for a tree root's
-// architect, and the issue's own generation for every other role), not row's: on a tree root after
-// its next change the two differ, and a start of the root's architect, at the tree's run, and a
-// start of another of the root's roles, at the root's own generation, can each take out the other.
+// none, since row starts that claim itself.
 //
 // Where the replaced row starts its working copy (SuperviseRequest.StartAt) rides over too, onto
 // a row of the same generation whose payload names no place, so the place stays on the row that
@@ -5101,18 +5101,17 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 			select 'supervise', $1,
-					jsonb_build_object('op', 'start', 'tree', owed.payload->'tree', 'role', owed.payload->'role',
-						'generation', owed.payload->'generation', 'ruleResume', true)
+					jsonb_build_object('op', 'start', 'tree', issues.tree, 'role', owed.payload->'role',
+						'generation', case
+							when owed.payload->>'role' = $8 and issues.key = issues.tree and issues.tree_generation <> 0
+								then issues.tree_generation
+							else issues.generation end,
+						'ruleResume', true)
 						|| case when owed.payload ? 'claim' then jsonb_build_object('claim', owed.payload->'claim') else '{}'::jsonb end,
 					0, $3, '', '', null
-			from owed
+			from owed join issues on issues.key = $1
 			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
 					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
-				and exists (select 1 from issues where issues.key = $1
-					and (owed.payload->>'generation')::bigint = case
-						when owed.payload->>'role' = $8 and issues.key = issues.tree and issues.tree_generation <> 0
-							then issues.tree_generation
-						else issues.generation end)
 				and exists (select 1 from claims where claims.issue = $1
 					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
 						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end

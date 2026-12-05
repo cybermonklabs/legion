@@ -147,8 +147,8 @@ type releaseStopped struct {
 // suspension but one that holds (supervise.SuspendSource.Holds; the daemon's controllerKeeper).
 // It reads them by their source, with a read of its own (record.Store.SuspendedClaims): the claims
 // of an issue in the workflow whose tree runs (record.RunningRoots, the rule the resume by rule
-// reads), whose run it reads at the generation the issue holds, which is the run the start it
-// writes serves; and, of an issue the workflow has taken out, the claims that issue still runs
+// reads), whose run it reads as the issue's record stands (record.RunKey); and, of an issue the
+// workflow has taken out, the claims that issue still runs
 // (OutOfWorkflowStartOf): the role that works an open look of its production check
 // (record.ProductionCheck.Role), which the release stopped mid-look, the agent of its open retro
 // after its close, and the architect of its tree's root while that tree takes a retro's wake.
@@ -166,15 +166,15 @@ type releaseStopped struct {
 // the release held in the outbox; and for one of an issue taken out a start of the same look, of
 // the same retro, or of a retro's wake of the architect (retroWakeQueued), which the release held.
 // Whichever start a claim of an issue in the workflow has, the claim is still started once the
-// issue has left the phase or the entry that start names, by the start put in that start's place
-// (record.ReleaseStoppedStart). A claim that is both a look's role and a retro's agent (a check
-// whose role is the implementer, which only a check opened before its role was recorded holds,
-// since `production_check` takes only `off` or `tester`) gets the look's start and the retro's,
-// each unless a start of its own is queued: with the look's alone the claim would stay stopped
-// where the look ends before that start runs, since the outbox then finishes it unrun (its
-// checkLookHolds) and nothing else starts the retro's agent. The boot's own starts carry no task,
-// so one of them that runs second finds the claim no longer stopped and gives it nothing, while
-// the claim's resume sends the task it kept; a start the release held keeps its own task and
+// issue has left the phase, the entry, the run or the look that start names, by the start put in
+// that start's place (record.ReleaseStoppedStart). A claim that is both a look's role and a
+// retro's agent (a check whose role is the implementer, which only a check opened before its role
+// was recorded holds, since `production_check` takes only `off` or `tester`) gets the look's start
+// and the retro's, each unless a start of its own is queued: with the look's alone the claim would
+// stay stopped where the look ends before that start runs, since the outbox then finishes it unrun
+// (its checkLookHolds) and nothing else starts the retro's agent. The boot's own starts carry no
+// task, so one of them that runs second finds the claim no longer stopped and gives it nothing,
+// while the claim's resume sends the task it kept; a start the release held keeps its own task and
 // delivers it when it runs, first or second. What a start carries is the work the record owes the
 // role, and nothing else:
 //
@@ -531,9 +531,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project strin
 			"phase", stepIssue.Phase, "ownsPhase", true)
 		return nil
 	}
-	// A start of the role is written and weighed at the generation it serves
-	// (record.Issue.GenerationOf): the tree's run for a root's architect, which the outbox's fence
-	// holds that start to, and the issue's own generation for every other role.
+	// The outbox's fence holds a start of the role to record.Issue.GenerationOf.
 	generation := issue.GenerationOf("start", role)
 	if !StartFor(run, root, generation, "") || !StartFor(run, root, generation, issue.Phase) {
 		return nil

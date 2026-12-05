@@ -4859,10 +4859,16 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // own token (record.SuperviseRequest.ClaimOf), the claim the outbox's phase fence would have
 // started with no task (the daemon's releaseStoppedStart), is stored suspended by the project
 // release is finished with that claim's start written in its place (record.ReleaseStoppedStart),
-// which is due at once and stands in no part of the waiting line. A row of an issue out of the
-// workflow, of a tree that lingers or has left, or of another generation is finished alone,
-// whatever its claim: the boot leaves such a claim to the close, the re-admission or the
-// promotion, and so does this.
+// which is due at once and stands in no part of the waiting line. So is a row of another
+// generation than a start of its role serves now whose own claim the project release stopped,
+// where the boot would start that claim: its issue is in the workflow and its tree runs
+// (record.TreeRuns, read through record.RunningRoots as the boot reads it), the claims the
+// outbox's generation fence starts (the daemon's releaseStoppedInRun). A next change raises the
+// issue's generation and deletes no queued row, so such a row may be the claim's one start. Either
+// start is written at the generation a start of its role serves now (record.Issue.GenerationOf).
+// A row of an issue out of the workflow, or of a tree that lingers, waits in the line or has
+// left, is finished alone, whatever its claim: the boot leaves such a claim to the close, the
+// re-admission or the promotion, and so does this.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -4878,8 +4884,8 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // the stopped worker again the moment a slot came (stopOutlivedStart). The claim a kept row would
 // start is the claim of its role's worker (record.WorkerClaimOf). The second read is one batched
 // PhaseEntries call over the rows the fences kept and one batched RoleClaims call over those rows
-// and the rows whose phase alone the issue left, and no read at all when there are none: the rule
-// reads nothing of the queued rows beside those claims.
+// and the rows whose phase alone, or whose generation, the issue left, and no read at all when
+// there are none: the rule reads nothing of the queued rows beside those claims.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
@@ -4923,6 +4929,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		})
 		return nil
 	}
+	running := record.RunningRoots(issues, facts)
 	kept := make([]owedRow, 0, len(facts.OwedRows))
 	var moved []owedRow
 	for _, owed := range facts.OwedRows {
@@ -4935,6 +4942,14 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			continue
 		}
 		if runs && owed.Phase != "" {
+			moved = append(moved, owedRow{owed: owed})
+			continue
+		}
+		// A row of another generation than a start of its role serves now is weighed as one whose
+		// phase the issue left where the boot would start its claim: the issue is in the workflow
+		// and its tree runs (record.TreeRuns, read through record.RunningRoots as the boot reads it).
+		if _, treeRuns := running[issue.Tree]; recorded && treeRuns && record.InWorkflow(issue) &&
+			owed.Generation != issue.GenerationOf("start", owed.Role) {
 			moved = append(moved, owedRow{owed: owed})
 			continue
 		}
@@ -5007,7 +5022,8 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		if err := finishOwed(owed); err != nil {
 			return finished, err
 		}
-		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(byKey[owed.Issue].Tree, owed.Role, owed.Claim, owed.Generation), a.now()); err != nil {
+		issue := byKey[owed.Issue]
+		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(issue.Tree, owed.Role, owed.Claim, issue.GenerationOf("start", owed.Role)), a.now()); err != nil {
 			return finished, err
 		}
 		store.OnCommit(ctx, func() {
