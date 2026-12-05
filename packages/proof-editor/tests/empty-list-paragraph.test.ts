@@ -153,18 +153,9 @@ test("an ordered sublist starting past 1 reads back under its parent's words", a
   const read = engine.parseMarkdown("- Parent\n\n  2. Child\n");
   const doc = engine.schema.nodeFromJSON(tight(read.toJSON() as Json));
   const reopened = engine.parseMarkdown(engine.serializeMarkdown(doc));
-  expect(reopened.childCount).toBe(1);
-  expect(reopened.firstChild?.type.name).toBe("bullet_list");
-  expect(reopened.firstChild?.childCount).toBe(1);
-  const parent = reopened.firstChild?.firstChild;
-  expect(parent?.childCount).toBe(2);
-  expect(parent?.firstChild?.type.name).toBe("paragraph");
-  expect(parent?.firstChild?.textContent).toBe("Parent");
-  const sublist = parent?.lastChild;
-  expect(sublist?.type.name).toBe("ordered_list");
-  expect(sublist?.attrs.order).toBe(2);
-  expect(sublist?.childCount).toBe(1);
-  expect(sublist?.firstChild?.textContent).toBe("Child");
+  expect(itemTree(reopened)).toEqual(itemTree(doc));
+  // The one fact `itemTree` leaves out: the sublist keeps its start number.
+  expect(reopened.firstChild?.firstChild?.lastChild?.attrs.order).toBe(2);
 });
 
 // When Tab moves an item into an empty sub-item of an item with words, the sub-item holds an empty
@@ -202,10 +193,9 @@ for (const [markdown, emptied] of emptySubItemRows) {
     // The headless engine's writer, then the live editor's.
     expect(itemTree(engine.parseMarkdown(engine.serializeMarkdown(doc)))).toEqual(items);
     await withMarksEditor(
-      markdown,
-      ({ handle, view }) => {
-        const live = view.state.schema.nodeFromJSON(doc.toJSON());
-        view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, live.content));
+      "",
+      ({ handle }) => {
+        handle.setDocumentJSON(doc.toJSON());
         expect(itemTree(engine.parseMarkdown(handle.getMarkdown()))).toEqual(items);
       },
       { proofMarks: false }
@@ -254,15 +244,8 @@ for (const markdown of [
   });
 }
 
-test("authored HTML inside a list is not stripped by the empty-item serializer", async () => {
+test("authored HTML inside a list is not stripped", async () => {
   await withMarksEditor("- Authored <br /> text\n- Target\n", ({ handle }) => {
     expect(handle.getMarkdown()).toContain("Authored <br /> text");
-  });
-});
-
-test("an intentional empty paragraph outside a list keeps the preset's preserved line", async () => {
-  await withMarksEditor("After\n", ({ handle, view }) => {
-    view.dispatch(view.state.tr.insert(0, view.state.schema.nodes.paragraph.create()));
-    expect(handle.getMarkdown()).toMatch(/^<br \/>/);
   });
 });

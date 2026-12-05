@@ -192,7 +192,8 @@ export async function createHeadlessProof(
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
       },
-      // A sublist that cannot interrupt a paragraph is written after a blank line (./empty-list-paragraph.ts).
+      // A blank line goes between an item's paragraph holding text and a sublist right after it
+      // that cannot interrupt it (./empty-list-paragraph.ts).
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written

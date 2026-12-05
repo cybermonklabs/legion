@@ -1,31 +1,12 @@
-import { paragraphSchema } from "@milkdown/preset-commonmark";
 import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
-/** Empty list paragraphs serialize as markers, not the preset's preserved-line HTML. */
-export const emptyListParagraphSchema = paragraphSchema.extendSchema((previous) => (ctx) => {
-  const spec = withBlockIdSpec(previous(ctx));
-  return {
-    ...spec,
-    toMarkdown: {
-      ...spec.toMarkdown,
-      runner(state, node) {
-        if (node.content.size === 0 && state.top()?.type === "listItem") {
-          state.openNode("paragraph");
-          state.closeNode();
-          return;
-        }
-        spec.toMarkdown.runner(state, node);
-      },
-    },
-  };
-});
-
-/** Whether `item` opens with a paragraph that holds nothing, which `emptyListParagraphSchema`
- *  writes as nothing. */
+/** Whether `item` opens with a paragraph that holds nothing, which the preset's paragraph writer
+ *  writes as nothing: the live editor leaves out the preset's preserved-line plugin
+ *  (`PRESET_REMARK_PLUGINS` in ./lib.ts), and the headless engine registers none. */
 function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
   const first = item.firstChild;
   return first?.type.name === "paragraph" && first.content.size === 0;
@@ -95,7 +76,8 @@ function firstLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
  * The browser and the Go reader both read an item that opens with a list as holding an empty
  * paragraph first, so the item reads back as it was.
  * It keeps block ids, as `blockIdSchemas` does for every other block.
- * `./lib` and `./lib-headless` install it right after `emptyListParagraphSchema`.
+ * `./lib` installs it right after the block-id plugins, and `./proof-schema`, which builds
+ * `./lib-headless`'s schema, right after the block-id schemas.
  */
 export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchema(
   (previous) => (ctx) => {
@@ -120,22 +102,28 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
 );
 
 /**
- * remark-stringify `join` rule: one blank line between a list item's paragraph and a list after
- * it, when the paragraph holds text and the list cannot interrupt a paragraph.
+ * remark-stringify `join` rule: one blank line between a list item's paragraph that holds text and
+ * the list right after it, when that list cannot interrupt a paragraph.
  * A tight item writes its blocks on consecutive lines.
  * A paragraph holding text takes the next line as more of its text, unless that line opens a
  * block that can interrupt a paragraph.
  * An empty paragraph takes no lazy line, so a list after it opens on the next line.
  * An empty item may begin with only one blank line, so a blank line after its empty paragraph
  * would end the item and move the list out of it.
- * An ordered list that starts at a number other than 1 interrupts no paragraph.
- * A bare marker interrupts no paragraph either, so a list whose first line is a bare marker
- * cannot.
+ * The rule acts before two kinds of list alone, the two that cannot interrupt a paragraph.
+ * One is an ordered list that starts at a number other than 1.
+ * The other is a list whose first item still opens with an empty paragraph, followed by nothing
+ * or by a list: that item's first line is a bare marker, and a bare marker interrupts no
+ * paragraph. An item `sublistOnMarkerLineSchema` writes on its marker's line reaches remark
+ * without its empty paragraph, so it opens with its list and is not of this kind.
  * On the line after the paragraph's text, such a list would read back as more of that text, or
  * with `-` as a setext underline that makes the paragraph a heading.
  * The blank line keeps the list a list, and the item then reads back spread.
- * It copies `itemBlocks` in the Go renderer (packages/envoy/internal/dispatch/pmdoc/render.go),
- * with `blockEndsInParagraph` and `opensAfterParagraphAlone` from render_list_spacing.go.
+ * It copies part of `itemBlocks` in the Go renderer
+ * (packages/envoy/internal/dispatch/pmdoc/render.go), with `opensAfterParagraphAlone` from
+ * render_list_spacing.go for its two lists. The block before the list must be the paragraph
+ * itself: Go's `blockEndsInParagraph` also takes a list or a quote that ends in a paragraph, and
+ * this rule does not.
  * `./lib` and `./lib-headless` install it.
  */
 export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["join"]>[number] = (
@@ -147,9 +135,9 @@ export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["joi
   // Milkdown's serializer leaves `children` off a paragraph it closed with nothing in it.
   if (!left.children?.length) return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
-  // The first item's first line is a bare marker when it opens with an empty paragraph and holds
-  // nothing else, or a list next. Go's `holdsOnlyAnEmptyParagraph` tests the first case alone,
-  // since the Go renderer writes every list after an empty paragraph on the marker's line.
+  // The first item's first line is a bare marker when it still opens with an empty paragraph,
+  // followed by nothing or by a list. Go's `holdsOnlyAnEmptyParagraph` tests the first case
+  // alone, since the Go renderer writes every list after an empty paragraph on the marker's line.
   // `sublistOnMarkerLineSchema` hands remark such an item without its empty paragraph, so it
   // opens with its list here and takes no blank line. An item that still opens with an empty
   // paragraph before a list keeps a bare marker line. An empty paragraph before a code block or

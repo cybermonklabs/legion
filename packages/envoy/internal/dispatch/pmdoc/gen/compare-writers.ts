@@ -11,33 +11,50 @@
 // each entry's pm_json is put in a document of its own, and each of those documents, and each
 // entry's whole document, is written by three writers, once with the base checkout's code and once
 // with the head's:
-//   go        pmdoc.Render, through gen/render-blocks, which runs with `go run` in the checkout's
-//             packages/envoy;
+//   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
+//             `go test` in the checkout's pmdoc;
 //   headless  the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts), which
 //             gen.ts writes the fixtures' rendered_by_milkdown with;
 //   live      the Proof editor's live editor (createProofEditor, src/lib.ts), whose getMarkdown is
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. A block whose writing differs between base and head is, for each writer:
-//   r5           when the block holds, anywhere inside it, the shape R5 changes - a list item, not
-//                a task, whose first child is an empty paragraph and whose second is a bullet or
-//                ordered list (the shape Tab makes when it moves an item into an empty sub-item) -
-//                and nothing else in it changed: a copy of the block with that shape taken out,
-//                each such item's empty first paragraph given the word R5 (neutralized), is written
-//                alike at base and head, or but for the bare-marker edit and the blank lines the
-//                word itself makes (withoutNeutralJoins);
-//   bare-marker  when it is the one other edit R5 names: an empty list item written as its bare
-//                marker in place of the HTML line break the base wrote after it (bareMarkerEdit);
-//   other        for anything else, which is what the comparison is there to catch.
+// How it classifies. The head may make the edits LINUX-2760's R5 names and no other. A block whose
+// writing differs between base and head is, for each writer:
+//   r5                    when the block holds, anywhere inside it, the shape R5 changes - a list
+//                         item whose first child is an empty paragraph and whose second is a
+//                         bullet or ordered list (the shape Tab makes when it moves an item into an
+//                         empty sub-item) - and nothing else in it changed: a copy of the block
+//                         with each such item's empty first paragraph given the word R5
+//                         (neutralized) is written alike at base and head, or but for the blank
+//                         lines of the next two classes;
+//   ordered-blank         when the head adds a blank line between an item's words and an ordered
+//                         sublist that starts at a number other than 1, which interrupts no
+//                         paragraph: the ordered branch of the join rule
+//                         (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts);
+//   empty-sub-item-blank  when the head adds a blank line between an item's words and a sub-item
+//                         written as a bare marker that holds nothing else, which interrupts no
+//                         paragraph either: the join rule's empty-sub-item branch;
+//   other                 for anything else, which is what the comparison is there to catch.
+// An added blank line counts only before a line deeper than the nearest list marker line above it,
+// so a list merely made loose is other (addedBlankKind). A block with blank lines of both kinds
+// counts under the first.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
-// compared too: an entry whose whole writing differs while none of its blocks' does is listed as
-// block "whole", class other.
+// compared too, by the same rules, through a neutralized copy of the whole document when it holds
+// R5's shape: a whole writing that fails them is listed as block "whole", class other.
 //
 // It prints one line per differing block, then a count per writer and class, and exits 1 when
 // any block is other, naming each.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type * as Live from "@legion/proof-editor";
 import type * as DocumentJSONModule from "@legion/proof-editor/document-json";
@@ -62,9 +79,10 @@ const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
-type Class = "r5" | "bare-marker" | "other";
+type BlankClass = "ordered-blank" | "empty-sub-item-blank";
+type Class = "r5" | BlankClass | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = ["r5", "bare-marker", "other"];
+const classes: Class[] = ["r5", "ordered-blank", "empty-sub-item-blank", "other"];
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -85,52 +103,66 @@ async function renderEach(
   return renderings;
 }
 
-// The Go writer. gen/render-blocks is this script's companion, and a checkout older than the
-// script does not have it: that checkout runs this script's copy, put at the same path so that it
-// compiles against that checkout's own pmdoc, and removed again however the run ends.
-const renderProgram = join("internal", "dispatch", "pmdoc", "gen", "render-blocks");
-const ownRenderProgram = join(import.meta.dir, "render-blocks", "main.go");
+// The Go writer: TestRenderBlocks in pmdoc's render_blocks_test.go, this script's companion, run
+// the way differential.sh runs differential_test.go. A checkout older than the script does not
+// have it: that checkout runs this script's copy, put in its pmdoc so that it compiles against
+// that checkout's own pmdoc, and removed again however the run ends.
+const renderTest = "render_blocks_test.go";
+const ownRenderTest = join(import.meta.dir, "..", renderTest);
 
 async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
-  const envoy = join(checkout, "packages", "envoy");
-  const directory = join(envoy, renderProgram);
-  const program = join(directory, "main.go");
-  let removeCopy = () => {};
-  if (!existsSync(program)) {
-    const madeDirectory = !existsSync(directory);
-    mkdirSync(directory, { recursive: true });
-    copyFileSync(ownRenderProgram, program);
-    console.error(`copied ${ownRenderProgram} to ${program} for this run`);
-    removeCopy = () => {
-      removeCopy = () => {};
-      rmSync(program, { force: true });
-      if (madeDirectory) rmdirSync(directory);
-      console.error(`removed ${program}`);
-    };
-  }
-  // A signal ends the process without running `finally`, so an interrupted run removes it here.
+  const pmdoc = pmdocPath(checkout);
+  const test = join(pmdoc, renderTest);
+  const scratch = mkdtempSync(join(tmpdir(), "compare-writers-"));
+  let copied = false;
+  const cleanUp = () => {
+    if (copied) {
+      copied = false;
+      rmSync(test, { force: true });
+      console.error(`removed ${test}`);
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  };
+  // A signal ends the process without running `finally`, so an interrupted run cleans up here.
   const interrupted = () => {
-    removeCopy();
+    cleanUp();
     process.exit(130);
   };
   process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
   try {
-    const run = Bun.spawn(["go", "run", `./${renderProgram}`], {
-      cwd: envoy,
-      env: { ...process.env, GOFLAGS: "-p=2", GOMAXPROCS: "2" },
-      stdin: new Blob([JSON.stringify(documents)]),
+    if (!existsSync(test)) {
+      copyFileSync(ownRenderTest, test);
+      copied = true;
+      console.error(`copied ${ownRenderTest} to ${test} for this run`);
+    }
+    const input = join(scratch, "documents.json");
+    const output = join(scratch, "renderings.json");
+    writeFileSync(input, JSON.stringify(documents));
+    // -count=1: a cached pass would run no test and write no renderings.
+    const run = Bun.spawn(["go", "test", "-count=1", "-run", "^TestRenderBlocks$", "."], {
+      cwd: pmdoc,
+      env: {
+        ...process.env,
+        GOFLAGS: "-p=2",
+        GOMAXPROCS: "2",
+        PMDOC_RENDER_BLOCKS_IN: input,
+        PMDOC_RENDER_BLOCKS_OUT: output,
+      },
       stdout: "pipe",
       stderr: "inherit",
     });
-    const [output, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
-    if (status !== 0) throw new Error(`go run ./${renderProgram} in ${envoy} exited ${status}`);
-    const results: { markdown: string; error?: string }[] = JSON.parse(output);
+    const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
+    if (status !== 0)
+      throw new Error(`go test -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`);
+    const results: { markdown: string; error?: string }[] = JSON.parse(
+      readFileSync(output, "utf8")
+    );
     return results.map((result) =>
       result.error === undefined ? { markdown: result.markdown } : { error: result.error }
     );
   } finally {
     process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
-    removeCopy();
+    cleanUp();
   }
 }
 
@@ -200,13 +232,13 @@ async function proofWriters(checkout: string, window: Window) {
   };
 }
 
-/** Whether `node` is an item of R5's shape: a list item, not a task (whose `checked` is set),
- *  whose first child is an empty paragraph and whose second is a bullet or ordered list. */
+/** Whether `node` is an item of R5's shape: a list item whose first child is an empty paragraph
+ *  and whose second is a bullet or ordered list. A task is one too: the head writes an empty task
+ *  that holds more than its paragraph as a plain item, its sublist on the marker's line. */
 function isR5Item(node: DocumentJSON): boolean {
   const [first, second] = node.content ?? [];
   return (
     node.type === "list_item" &&
-    node.attrs?.checked == null &&
     first?.type === "paragraph" &&
     !first.content?.length &&
     (second?.type === "bullet_list" || second?.type === "ordered_list")
@@ -217,81 +249,91 @@ function holdsR5Shape(node: DocumentJSON): boolean {
   return isR5Item(node) || (node.content ?? []).some(holdsR5Shape);
 }
 
-const neutralWord = "R5";
-
 /**
- * `node` with R5's shape taken out: each item of that shape has `neutralWord` in its first
+ * `node` with R5's shape taken out: each item of that shape has the word R5 in its first
  * paragraph. R5 changes how those items are written and nothing else, so the rest of the block,
  * written in this copy, must not change: a block whose copy changes is other, though it holds the
- * shape.
+ * shape. With words, such an item takes the blank line the join rule puts between words and a
+ * sublist that interrupts no paragraph, which the classes of an added blank line allow.
  */
 function neutralized(node: DocumentJSON): DocumentJSON {
   if (node.content === undefined) return node;
   const content = node.content.map(neutralized);
-  if (isR5Item(node))
-    content[0] = { ...content[0], content: [{ type: "text", text: neutralWord }] };
+  if (isR5Item(node)) content[0] = { ...content[0], content: [{ type: "text", text: "R5" }] };
   return { ...node, content };
 }
 
-// An empty list item as main's live editor writes it, measured at d679cfeb: its marker, one space
-// and `<br />` - `* <br />`, `1. <br />`, `7. <br />` - and in a task item the box between them -
-// `* [ ] <br />`, `* [x] <br />`, `1. [ ] <br />`. The line may open with the containers around
-// the list: an indent, a blockquote's `>`, a footnote definition's label (`[^a]: * <br />`). The
-// head writes the marker alone (`*`, `1.`), and an empty task item's box goes with the `<br />`:
-// no markdown reads an empty task back as a task, as the Go renderer's list writer says where it
-// writes a task holding only an empty paragraph as a plain empty item (`emptyTask`, render.go).
+// A line may open with the containers around a list: an indent, a blockquote's `>`, a footnote
+// definition's label (`[^a]: * a`).
 const containers = String.raw`(?:[>\s]|\[\^[^\]]+\]:)*`;
 const marker = String.raw`(?:[*+-]|\d{1,9}[.)])`;
-const emptyItemBreak = new RegExp(String.raw`^(${containers}${marker})(?: \[[ xX]\])? <br />$`);
 const bareMarkerLine = new RegExp(`^${containers}${marker}$`);
 const listMarkerLine = new RegExp(`^${containers}${marker}(?: |$)`);
+const orderedMarkerLine = new RegExp(String.raw`^${containers}(\d{1,9})[.)](?: |$)`);
 const leadingContainers = new RegExp(`^${containers}`);
 const blankLine = /^[>\s]*$/;
-const neutralItemLine = new RegExp(`^${containers}${marker} ${neutralWord}$`);
 
 /** How far in a line's own content starts: the width of the containers and indent before it. */
 const depth = (line: string) => leadingContainers.exec(line)?.[0].length ?? 0;
 
 /**
  * Whether the bare-marker sub-item on `lines[at]` holds nothing after its empty paragraph: the
- * next line that is not blank stands no deeper than its marker, or there is none. It may also open
- * a list deeper in, where the sub-item holds R5's shape.
+ * next line that is not blank stands no deeper than its marker, or there is none.
  */
 function holdsNothingElse(lines: string[], at: number): boolean {
   const next = lines.slice(at + 1).find((line) => !blankLine.test(line));
-  return next === undefined || depth(next) <= depth(lines[at]) || listMarkerLine.test(next);
+  return next === undefined || depth(next) <= depth(lines[at]);
 }
 
 /**
- * Whether `head` is `base` with each empty list item's `<br />` taken out, its marker kept. The
- * head may also add one blank line between an item's words and a sub-item written as a bare marker
- * that holds nothing else, as the join rule adds it (`nonInterruptingSublistJoin`,
- * src/empty-list-paragraph.ts): a bare marker cannot interrupt a paragraph, so without it the
- * sub-item would read back as more of the item's words.
+ * The class of the blank line `lines[at]`, when the head's join rule adds it
+ * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
+ * words, and the line after it is deeper than the nearest list marker line above it, so it opens
+ * that item's sublist. A sublist that interrupts no paragraph would read back as more of the
+ * words without it: one that starts at a number other than 1 (ordered-blank), or one whose first
+ * line is a bare marker that holds nothing else (empty-sub-item-blank). Undefined for any other
+ * line.
  */
-function bareMarkerEdit(base: string, head: string): boolean {
-  const want = base.split("\n").map((line) => line.replace(emptyItemBreak, "$1"));
-  const got = head.split("\n");
+function addedBlankKind(lines: string[], at: number): BlankClass | undefined {
+  const before = lines[at - 1];
+  const after = lines[at + 1];
+  if (
+    !blankLine.test(lines[at]) ||
+    before === undefined ||
+    blankLine.test(before) ||
+    bareMarkerLine.test(before) ||
+    after === undefined
+  )
+    return undefined;
+  let item = at - 1;
+  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
+  if (item < 0 || depth(after) <= depth(lines[item])) return undefined;
+  const start = orderedMarkerLine.exec(after)?.[1];
+  if (start !== undefined && Number(start) !== 1) return "ordered-blank";
+  if (bareMarkerLine.test(after) && holdsNothingElse(lines, at + 1)) return "empty-sub-item-blank";
+  return undefined;
+}
+
+/**
+ * The class of the blank lines head's writing adds to base's - the class of the first, each of
+ * them one that addedBlankKind allows - or undefined when it is not base's with such lines added.
+ */
+function addedBlanks(base: Rendering, head: Rendering): BlankClass | undefined {
+  if (!("markdown" in base && "markdown" in head)) return undefined;
+  const want = base.markdown.split("\n");
+  const got = head.markdown.split("\n");
+  let first: BlankClass | undefined;
   let next = 0;
   for (let index = 0; index < got.length; index++) {
     if (got[index] === want[next]) {
       next++;
       continue;
     }
-    const before = got[index - 1];
-    const after = got[index + 1];
-    const addedBlank =
-      blankLine.test(got[index]) &&
-      before !== undefined &&
-      !blankLine.test(before) &&
-      !bareMarkerLine.test(before) &&
-      after !== undefined &&
-      bareMarkerLine.test(after) &&
-      after === want[next] &&
-      holdsNothingElse(got, index + 1);
-    if (!addedBlank) return false;
+    const kind = addedBlankKind(got, index);
+    if (kind === undefined || got[index + 1] !== want[next]) return undefined;
+    first ??= kind;
   }
-  return next === want.length;
+  return next === want.length ? first : undefined;
 }
 
 const show = (rendering: Rendering) =>
@@ -299,33 +341,20 @@ const show = (rendering: Rendering) =>
     ? `error ${JSON.stringify(rendering.error)}`
     : JSON.stringify(rendering.markdown);
 
-/** Whether head writes what base wrote, or the same but for the bare-marker edit. */
-const alikeButBareMarkers = (base: Rendering, head: Rendering) =>
-  show(base) === show(head) ||
-  ("markdown" in base && "markdown" in head && bareMarkerEdit(base.markdown, head.markdown));
-
 /**
- * A neutralized copy's writing without the blank lines its own word makes. The word gives words to
- * an item that had none, and the join rule puts a blank line between an item's words and a sublist
- * that cannot interrupt them (an ordered list that starts past 1, as well as a bare marker): the
- * block itself has no such line, since its item has no words for the rule to act on.
+ * The class of a writing that differs between base and head, given the writings of its
+ * neutralized copy where it holds R5's shape.
  */
-function withoutNeutralJoins(rendering: Rendering): Rendering {
-  if ("error" in rendering) return rendering;
-  const lines = rendering.markdown.split("\n");
-  const kept = lines.filter((line, index) => {
-    const before = lines[index - 1];
-    const after = lines[index + 1];
-    return !(
-      blankLine.test(line) &&
-      before !== undefined &&
-      neutralItemLine.test(before) &&
-      after !== undefined &&
-      listMarkerLine.test(after) &&
-      depth(after) > depth(before)
-    );
-  });
-  return { markdown: kept.join("\n") };
+function classify(
+  base: Rendering,
+  head: Rendering,
+  neutral: { base: Rendering; head: Rendering } | undefined
+): Class {
+  if (neutral === undefined) return addedBlanks(base, head) ?? "other";
+  const alike =
+    show(neutral.base) === show(neutral.head) ||
+    addedBlanks(neutral.base, neutral.head) !== undefined;
+  return alike ? "r5" : "other";
 }
 
 const fixturesPath = values.fixtures
@@ -334,11 +363,11 @@ const fixturesPath = values.fixtures
 type Fixture = { name: string; pm_json: DocumentJSON };
 const fixtures: Fixture[] = JSON.parse(readFileSync(fixturesPath, "utf8"));
 // Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, and after them all the neutralized copy of each block holding R5's
-// shape (`neutral`, its index in that list). Every block of every entry is written, not only the
-// blocks of an entry whose whole writing differs: with main at d679cfeb as the base, a run took
-// 39 s, of which each checkout's live editor took 17 s for its 2,172 documents (a fresh editor for
-// each).
+// each of its blocks alone, and after them all the neutralized copy of each whole document and
+// each block holding R5's shape (`neutral`, its index in that list). Every block of every entry is
+// written, not only the blocks of an entry whose whole writing differs: with main at 08971c64 as
+// the base, a run took 39 s for 2,218 documents, of which each checkout's live editor took 16 s (a
+// fresh editor for each) and each checkout's `go test` 1.5 s with its build cached (9 s without).
 type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
 const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
   { entry: name, block: "whole" as const, doc: pm_json },
@@ -350,8 +379,7 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) => [
 ]);
 const documents = units.map((unit) => unit.doc);
 for (const unit of units) {
-  if (unit.block !== "whole" && holdsR5Shape(unit.doc))
-    unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+  if (holdsR5Shape(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
@@ -385,34 +413,27 @@ const counts = Object.fromEntries(
 // Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
 const failures: string[] = [];
+// Each writer's blocks are listed first, then its whole documents, as their units stand in order.
+const blocksFirst = [...units.entries()].sort(
+  ([, left], [, right]) => Number(left.block === "whole") - Number(right.block === "whole")
+);
 for (const writer of writers) {
   const { base, head } = renderings[writer];
-  const entriesWithDifferingBlocks = new Set<string>();
-  const differingWholes: number[] = [];
-  units.forEach((unit, index) => {
+  for (const [index, unit] of blocksFirst) {
     if (show(base[index]) === show(head[index])) {
       if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
-      return;
+      continue;
     }
-    if (unit.block === "whole") {
-      differingWholes.push(index);
-      return;
-    }
-    entriesWithDifferingBlocks.add(unit.entry);
     const { neutral } = unit;
-    const kind: Class =
-      neutral !== undefined
-        ? alikeButBareMarkers(
-            withoutNeutralJoins(base[neutral]),
-            withoutNeutralJoins(head[neutral])
-          )
-          ? "r5"
-          : "other"
-        : alikeButBareMarkers(base[index], head[index])
-          ? "bare-marker"
-          : "other";
+    const kind = classify(
+      base[index],
+      head[index],
+      neutral === undefined ? undefined : { base: base[neutral], head: head[neutral] }
+    );
+    // A whole document is listed only when it fails: each of its blocks that changed is listed.
+    if (unit.block === "whole" && kind !== "other") continue;
     counts[writer][kind]++;
-    // A block of R5's shape whose neutralized copy changed shows that copy's writing too.
+    // A writing of R5's shape whose neutralized copy changed shows that copy's writing too.
     const neutralChange =
       neutral !== undefined && kind === "other"
         ? ` neutralized base ${show(base[neutral])} head ${show(head[neutral])}`
@@ -421,22 +442,13 @@ for (const writer of writers) {
       `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${neutralChange}`
     );
     if (kind === "other") failures.push(`${unit.entry} block ${unit.block} (${writer})`);
-  });
-  for (const index of differingWholes) {
-    const { entry } = units[index];
-    if (entriesWithDifferingBlocks.has(entry)) continue;
-    counts[writer].other++;
-    console.log(
-      `${entry} block whole ${writer} other base ${show(base[index])} head ${show(head[index])}`
-    );
-    failures.push(`${entry} block whole (${writer})`);
   }
 }
 
 const blocks = units.length - fixtures.length;
-const neutralCopies = documents.length - units.length;
+const r5Blocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
 console.log(
-  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${neutralCopies} of them of R5's shape`
+  `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${r5Blocks.length} of them of R5's shape`
 );
 console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
 for (const writer of writers) {
@@ -444,9 +456,11 @@ for (const writer of writers) {
   console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
 }
 if (failures.length > 0) {
-  console.log(`\nFAIL: ${failures.length} changed outside R5's shape and the bare-marker edit:`);
+  console.log(`\nFAIL: ${failures.length} changed outside the edits R5 names:`);
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
-console.log("\nOK: every change is in a block of R5's shape or is the bare-marker edit");
+console.log(
+  "\nOK: every change is in a block of R5's shape or is a blank line R5 names before a sublist"
+);
 process.exit(0);

@@ -302,8 +302,9 @@ for (const [kind, description] of [
     expect((await listItems(editor)).map((item) => item.slice(0, 2))).toEqual(moved);
     await editor.blur();
     const stored = () => storedDescription(priority.id);
-    await expect.poll(stored).not.toBe(description);
-    expect(markdownItems(await stored())).toEqual(moved);
+    // The description also saves 500 ms after typing stops, so its stored Markdown may hold an
+    // earlier step first; once it has saved, it reads back as the same items.
+    await expect.poll(async () => markdownItems(await stored())).toEqual(moved);
     await page.reload();
     await expect(editor).toContainText("B");
     expect((await listItems(editor)).map((item) => item.slice(0, 2))).toEqual(moved);

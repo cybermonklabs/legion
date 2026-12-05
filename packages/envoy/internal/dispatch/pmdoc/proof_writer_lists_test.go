@@ -10,17 +10,19 @@ import (
 
 // The Proof editor writes each list item where the tree has it: Go and the browser editor's engine
 // both read what it writes back as the tree it wrote, each empty item an empty item at its level,
-// each sublist under its item and each item's words unchanged. The rows are the shape of R5 (an
-// item with words whose first sub-item holds an empty paragraph and then a sublist), under an item
-// with words and under an empty item, and the bare markers an empty item is written as: at the
-// first level after an item with words, as the last item, and as the first sub-item of an item
-// with words; each in a bullet, an ordered, a task and a quoted list. The tree is written by the
-// live editor (`createProofEditor`, gen.ts's `serialize`), the serializer a person's browser runs,
-// because the headless engine's writer has written an empty list item apart from it. Every list is
-// made tight, as the editor's Enter and Tab make it: a tight list writes no blank line between an
-// item's blocks, which is where a written marker can read back as words, a heading underline or a
-// rule.
+// each sublist under its item with its start number and each item's words unchanged. The rows are
+// the shape of R5 (an item with words whose first sub-item holds an empty paragraph and then a
+// sublist), under an item with words and under an empty item, and the bare markers an empty item is
+// written as: at the first level after an item with words, as the last item, and as the first
+// sub-item of an item with words; each in a bullet, an ordered, a task and a quoted list. The last
+// row is an item with words that holds an ordered sublist starting at 2, which interrupts no
+// paragraph either. The tree is written by the live editor (`createProofEditor`, gen.ts's
+// `serialize`), the serializer a person's browser runs, because the headless engine's writer has
+// written an empty list item apart from it. Every list is made tight, as the editor's Enter and Tab
+// make it: a tight list writes no blank line between an item's blocks, which is where a written
+// marker can read back as words, a heading underline or a rule.
 func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
+	t.Parallel()
 	rows := []struct{ name, markdown string }{
 		{"R5 under an item with words, bullet", "- P\n  - - B\n"},
 		{"R5 under an item with words, ordered", "1. P\n   1. 1. B\n"},
@@ -42,14 +44,14 @@ func TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt(t *testing.T) {
 		{"empty first sub-item under an item with words, ordered", "1. A\n\n   1.\n"},
 		{"empty first sub-item under an item with words, task", "- [ ] A\n\n  -\n"},
 		{"empty first sub-item under an item with words, quoted", "> - A\n>\n>   -\n"},
+		{"ordered sublist starting at 2 under an item with words", "- P\n\n  2. B\n"},
 	}
 	trees := make([]itemTree, len(rows))
 	docs := make([]string, len(rows))
 	for index, row := range rows {
-		installCounterBlockIDs(t)
-		doc, err := Parse(row.markdown)
+		doc, err := ParseWithBlockIDs(row.markdown, counterBlockIDs())
 		if err != nil {
-			t.Fatalf("%s: Parse(%q): %v", row.name, row.markdown, err)
+			t.Fatalf("%s: ParseWithBlockIDs(%q): %v", row.name, row.markdown, err)
 		}
 		Walk(doc, func(node *Node) bool {
 			switch node.Type {
@@ -102,19 +104,24 @@ func proofEditorWritings(t *testing.T, docs []string) []string {
 }
 
 // itemTree is a node as the Proof writer's list test compares it: its type, which is a list's kind,
-// a list item's checked attribute, a text node's text, and its children. Spread, a list's start,
-// block ids and every other attribute are left out.
+// a list item's checked attribute, an ordered list's start number, a text node's text, and its
+// children. Spread, block ids and every other attribute are left out.
 type itemTree struct {
 	kind     string
 	checked  any
+	order    int
 	text     string
 	children []itemTree
 }
 
 func itemTreeOf(node *Node) itemTree {
 	tree := itemTree{kind: node.Type, text: node.Text}
-	if node.Type == "list_item" {
+	switch node.Type {
+	case "list_item":
 		tree.checked = node.Attrs["checked"]
+	case "ordered_list":
+		// Go's reader holds the start as an int, the engine's JSON as a float64.
+		tree.order = int(num(node.Attrs["order"], 1))
 	}
 	for _, child := range node.Children {
 		tree.children = append(tree.children, itemTreeOf(child))
@@ -123,13 +130,17 @@ func itemTreeOf(node *Node) itemTree {
 }
 
 // String writes the tree on one line: a text node as its quoted text, any other node as its type,
-// a checked attribute that is set in brackets, and its children in parentheses.
+// an ordered list's start and a checked attribute that is set in brackets, and its children in
+// parentheses.
 func (tree itemTree) String() string {
 	if tree.kind == "text" {
 		return fmt.Sprintf("%q", tree.text)
 	}
 	var out strings.Builder
 	out.WriteString(tree.kind)
+	if tree.kind == "ordered_list" {
+		fmt.Fprintf(&out, "[order=%d]", tree.order)
+	}
 	if tree.checked != nil {
 		fmt.Fprintf(&out, "[checked=%v]", tree.checked)
 	}

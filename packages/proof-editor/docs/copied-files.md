@@ -194,14 +194,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
-34. `src/lib.ts` and `src/lib-headless.ts` install `emptyListParagraphSchema` from `./empty-list-paragraph` after the block-id schemas, and that module's `sublistOnMarkerLineSchema` right after it.
-    `emptyListParagraphSchema` keeps block ids and writes an empty paragraph directly inside a list item as an empty paragraph, without the preset's preserved-line `<br />`.
-    Authored HTML and empty paragraphs outside list items keep the preset's serializer.
+34. `src/lib.ts` installs `sublistOnMarkerLineSchema` from `./empty-list-paragraph` right after the block-id plugins, and `src/lib-headless.ts` gets it right after the block-id schemas through `createProofSchema` (`./proof-schema.ts`).
     `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a sublist next without that paragraph, so the sublist's first line goes on the item's marker line, as the Go renderer writes it.
     It does so only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
     It writes an empty task that holds more than its paragraph as a plain item, which that rule then takes as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes an empty task as a plain empty item and refuses one that holds more.
     Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    It writes one blank line between a list item's paragraph holding text and a sublist that cannot interrupt a paragraph (an ordered one starting at a number other than 1, or one whose first item opens with an empty paragraph and holds nothing else or a list next), so the sublist reads back as a list and not as more of the paragraph.
+    It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing or by a list (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
+    The block before the list must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
+    The blank line makes the sublist read back as a list and not as more of the paragraph.
 
 ## The two micromark copies
 
