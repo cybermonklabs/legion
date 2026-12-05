@@ -39,10 +39,12 @@ interface AnswerFormFocusOptions {
 
 /**
  * Where the focus goes as the answer form of the ask body changes under it: the form, and the
- * form's callback ref, which the body puts on its `<form>`. An own Inbox Send that landed places
- * its own focus (`useSendFormRef`); the focus leaves any other vanishing form for the nearest
- * focusable ancestor, leaves a control that disables itself under it the same way, and comes back
- * to the pressed control after a refusal of the form.
+ * form's callback ref, which the body puts on its `<form>`. A form that leaves after the reader's
+ * own Inbox Send landed hands nothing to its ancestor (`useSendFormRef`): one in a list's row
+ * lands the focus where its row stood, and one in the reading column places no focus itself,
+ * since the column's own hand-off (`Inbox.tsx`) places it. The focus leaves any other
+ * vanishing form for the nearest focusable ancestor, leaves a control that disables itself under
+ * it the same way, and comes back to the pressed control after a refusal of the form.
  */
 export function useAnswerFormFocus({
   formRefusal,
@@ -53,14 +55,15 @@ export function useAnswerFormFocus({
 }: AnswerFormFocusOptions): AnswerForm {
   // The form's callback ref (`useSendFormRef`). When the form leaves while a control inside it
   // has focus - the body swapping to its record once the ask is answered, or resolved elsewhere -
-  // its cleanup runs without any event: after the reader's own Inbox send landed it places the
-  // focus that send owes (`own-send-landing.ts`); any other removal runs the hand-off, which
-  // moves the focus to the form's nearest focusable ancestor, the list layout's row or the
-  // reading column's focus stop, with no scroll (`handOffFocus`). React detaches a ref before
-  // removing its node, so the form is still in the document when this cleanup runs. The form is
-  // also kept in `formRef` for the disabled-control hand-off below. The callback is stable across
-  // renders: React re-runs a changed callback ref's cleanup on every commit, and that cleanup can
-  // move focus.
+  // its cleanup runs without any event: after the reader's own Inbox send landed, a form in a
+  // list's row lands the focus where its row stood (`own-send-landing.ts`), and a form in the
+  // reading column leaves the focus to the column's own hand-off (`Inbox.tsx`); any other
+  // removal runs the hand-off, which moves the focus to the form's nearest focusable ancestor,
+  // the list layout's row or the reading column's focus stop, with no scroll (`handOffFocus`).
+  // React detaches a ref before removing its node, so the form is still in the document when this
+  // cleanup runs. The form is also kept in `formRef` for the disabled-control hand-off below. The
+  // callback is stable across renders: React re-runs a changed callback ref's cleanup on every
+  // commit, and that cleanup can move focus.
   // A control that disables itself under the reader's focus - Ask back once its text is sent and
   // the form no longer refuses - would have the browser drop focus to the document body (in the
   // Inbox, out of the row, which then lets the row go) with nothing the body could act on

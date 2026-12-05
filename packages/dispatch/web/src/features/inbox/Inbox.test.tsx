@@ -12022,4 +12022,137 @@ describe("the Dismissed window", () => {
       view.close();
     }
   });
+
+  // The selection bar's hand-off reads every row the Dismissed view holds, the rows its window has
+  // not drawn included, as its selection covers them (`MarkedList`'s `order`), and the window draws
+  // the row marked last where it has not (`drawRow`). So the focus lands on that row's mark, out of
+  // sight or not, where a hand-off that read only the drawn rows would land on another row's mark.
+  test("Clear selection, with the row marked last scrolled out of the window, has the window draw that row and lands the focus on its mark", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)]);
+    const user = userEvent.setup();
+    try {
+      const marked = dismissedId(5);
+      await waitFor(() => expect(rowIds()).toContain(marked));
+      await user.click(markOf(marked));
+      await screen.findByText("1 selected");
+      const box = view.box();
+      const away = 40 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(box, away);
+      expect(rowIds()).not.toContain(marked);
+
+      await user.click(screen.getByRole("button", { name: "Clear selection" }));
+      // The landing waits for the foot's own pass, then asks the window to draw the row.
+      await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
+      // happy-dom does not deliver the scroll event for the window's scroll request.
+      await scrollDismissed(box, box.scrollTop);
+      await waitFor(() => expect(markOf(marked)).toHaveFocus());
+      const mark = markOf(marked).getBoundingClientRect();
+      expect(mark.top).toBeGreaterThanOrEqual(0);
+      expect(mark.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  // Move to Inbox takes the rows marked now. The row marked last can stay: the reader unticked it,
+  // and another mark kept the bar. Out of the window, it is still a row the list holds, so the focus
+  // lands on its mark once the press has taken the other row away.
+  test("Move to Inbox, with the row marked last unticked and scrolled out of the window, has the window draw that row and lands the focus on its mark", async () => {
+    let held = dismissedThreads(60);
+    const view = openDismissed(() => [held]);
+    answerInboxDismisses().mockImplementation(async (body) => {
+      const named = new Set(body.threads);
+      held = held.filter((thread) => !named.has(`reply:${thread.thread_id}`));
+      return { dismissed: named.size };
+    });
+    const user = userEvent.setup();
+    try {
+      const moved = dismissedId(8);
+      const last = dismissedId(5);
+      await waitFor(() => expect(rowIds()).toContain(moved));
+      await user.click(markOf(moved));
+      await user.click(markOf(last));
+      await screen.findByText("2 selected");
+      await user.click(markOf(last));
+      await screen.findByText("1 selected");
+      const box = view.box();
+      const away = 40 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(box, away);
+      expect(rowIds()).not.toContain(last);
+
+      await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+      await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
+      // happy-dom does not deliver the scroll event for the window's scroll request.
+      await scrollDismissed(box, box.scrollTop);
+      await waitFor(() => expect(markOf(last)).toHaveFocus());
+      expect(rowIds()).not.toContain(moved);
+    } finally {
+      view.close();
+    }
+  });
+
+  // A Move to Inbox names its row until the list no longer holds it, drawn or not (`forgetDismissed`
+  // reads the loaded rows here). The pointer travels over the list from before the press until
+  // after Dispatch takes it, so the motion hold keeps the read from before the press, which still
+  // holds the row marked last, out of the window. The hand-off keeps the focus parked on the list's
+  // own stop meanwhile: a name ended there would have it draw that row and land on a mark that is
+  // going. Once the pointer rests, the row goes, and the focus lands on the nearest row after its
+  // place that stands in sight, with no scroll.
+  test("Move to Inbox of the row marked last, out of the window, waits while the list still holds it after Dispatch took it, and then lands at its place", async () => {
+    let held = dismissedThreads(60);
+    const view = openDismissed(() => [held]);
+    const answer = Promise.withResolvers<{ dismissed: number }>();
+    const moved = answerInboxDismisses().mockImplementation(async (body) => {
+      const taken = await answer.promise;
+      const named = new Set(body.threads);
+      held = held.filter((thread) => !named.has(`reply:${thread.thread_id}`));
+      return taken;
+    });
+    const user = userEvent.setup();
+    try {
+      const marked = dismissedId(5);
+      await waitFor(() => expect(rowIds()).toContain(marked));
+      await user.click(markOf(marked));
+      await screen.findByText("1 selected");
+      const box = view.box();
+      const away = 40 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(box, away);
+      expect(rowIds()).not.toContain(marked);
+      const loaded = () => document.querySelector("[data-inbox-row]")?.getAttribute("aria-setsize");
+      expect(loaded()).toBe("60");
+
+      travel();
+      // A move every 50 ms, well inside the motion hold's settle time however long a render
+      // between two of them takes: the earlier timer runs first once that render ends.
+      const travelling = setInterval(travel, 50);
+      try {
+        const move = screen.getByRole("button", { name: "Move to Inbox selected threads" });
+        act(() => move.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
+        const stop = screen.getByTestId("inbox-list");
+        await waitFor(() => expect(stop).toHaveFocus());
+        await act(async () => {
+          answer.resolve({ dismissed: 1 });
+          await answer.promise;
+        });
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        // Dispatch took the move, and the read the hold keeps still holds the row.
+        expect(loaded()).toBe("60");
+        expect(stop).toHaveFocus();
+        expect(box.scrollTop).toBe(away);
+      } finally {
+        clearInterval(travelling);
+      }
+
+      rest();
+      await waitFor(() => expect(loaded()).toBe("59"));
+      // The row at the window's top once the row marked last has gone from above it.
+      await waitFor(() => expect(markOf(dismissedId(42))).toHaveFocus());
+      expect(box.scrollTop).toBe(away);
+    } finally {
+      view.close();
+    }
+  });
 });

@@ -55,7 +55,8 @@ export interface PaneSelectionOptions {
   /** Below the column's width, the row with this id, which the reading view showed, left the list
    *  without the reader's own write, and the list is back at that place. */
   onOpenRowLeft: (id: string) => void;
-  /** An own Send landed; don't keep its departed ask for a draft or an outstanding answer. */
+  /** Whether the reader's own Send on the row with this id has landed: the column keeps its
+   *  departed question for no unsent answer any more, and the row leaves the selection. */
   ownSendLanded: (id: string) => boolean;
   /** Only the matching local send keeps a selected row through its early removal. */
   ownSendHeld: (row: InboxListRow) => boolean;

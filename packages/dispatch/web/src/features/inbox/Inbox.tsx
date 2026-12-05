@@ -28,7 +28,7 @@ import { type ControlSize, controlPadding } from "../../components/control-names
 import { DisplayMenu, type DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import { type FilterChip, filterChips } from "../../components/filter-chips";
-import { focusLost } from "../../components/focus-place";
+import { focusLost, landNearest } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -1808,9 +1808,12 @@ function InboxBody({
   // the column for the column's own hand-off (`paneFocus`), and forgets it wherever the focus
   // lands outside a column still drawn. While the column is being let go, `paneRef` is already
   // null: React detaches the wrapper's ref before the cleanups of the refs inside it, and the
-  // card's form hands the focus to the column's stop from its own (`AskCard`'s `handOffFocus`),
-  // a stop that goes with the column. That focus is no reader leaving the column, so the note
-  // stands for the column drawn next to hand the focus to its own stop.
+  // card's form hands the focus to the column's stop from its own (`useAnswerFormFocus`'s
+  // `handOffFocus`), a stop that goes with the column. That focus is no reader leaving the
+  // column, so the note stands for the column drawn next to hand the focus to its own stop. A
+  // form whose own Send from the reader has landed hands off nothing (`useSendFormRef`): the
+  // focus falls to the body, which raises no `focusin`, so the note stands the same way, and the
+  // column's hand-off below places the focus.
   //
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
@@ -2362,15 +2365,17 @@ function InboxBody({
    *  own. Written by the names' effect (below), before the names read it. */
   const readsDrawn = useRef(0);
   // The bar's hand-off (`useLastMarkedPlace`): the mark of the row the reader marked last while
-  // the list holds it, out of sight or not. After a press that took that row away: a row the
-  // reader can see at its place, else before it, else after it. With no row marked: the first row
-  // the reader can see below whatever the page draws over the list. Each is shown whole at its
-  // nearest edge. Else the list's own stop, with no scroll (`barStop`). While a press is taking a
-  // listed row off this view (`leavingNow`), the landing is owed and made by the commit that takes
-  // those rows away: a Dismiss's or a Move to Inbox's rows (`dismissedHere`), and a Snooze's, the
-  // bar's and a row's own (`snoozedHere`). The list keeps a snoozed row in its band only until
-  // the write lands, and its move into a folded Later then is no press's doing, so a focus put on
-  // it falls to the page's body in WebKit. So the name stands until the read that places the row.
+  // the list holds it, out of sight or not; in the Dismissed view the list holds every loaded row,
+  // and its window draws that row first where it has not (`drawDismissedRow`). After a press that
+  // took that row away: a row the reader can see at its place, else before it, else after it.
+  // With no row marked: the first row the reader can see below whatever the page draws over the
+  // list. Each is shown whole at its nearest edge. Else the list's own stop, with no scroll
+  // (`barStop`). While a press is taking a listed row off this view (`leavingNow`), the landing is
+  // owed and made by the commit that takes those rows away: a Dismiss's or a Move to Inbox's rows
+  // (`dismissedHere`), and a Snooze's, the bar's and a row's own (`snoozedHere`). The list keeps a
+  // snoozed row in its band only until the write lands, and its move into a folded Later then is
+  // no press's doing, so a focus put on it falls to the page's body in WebKit. So the name stands
+  // until the read that places the row.
   /** Whether a press of the reader's is taking this row off the view: a Dismiss's or a Move to
    *  Inbox's (`dismissedHere`), and a Snooze's, the bar's or a row's own, from the pick until the
    *  list draws the first read answered after its write (`snoozedHere`). The answer the bar's
@@ -2420,6 +2425,9 @@ function InboxBody({
   //
   // A Dismiss's name ends once the page no longer draws its row after Dispatch took it
   // (`forgetDismissed`), and not before: a read that has not dropped the row yet still draws it.
+  // The Dismissed view draws a window of the rows it holds, and its hand-off reads every one of
+  // them (`order`, below), so there the name ends once the list no longer holds the row, drawn or
+  // not.
   //
   // A Snooze's name is made while its write is out, with the reads the list draws then, and ends
   // in the first commit that draws a read Dispatch answered after that write (`useInboxReads`). It
@@ -2449,7 +2457,8 @@ function InboxBody({
     // below can end.
     const named = open !== undefined && leavingNow(open);
     const drawn = new Set(rows().map((row) => row.dataset.inboxRow ?? ""));
-    forgetDismissed((id) => drawn.has(id));
+    const held = showDismissed ? new Set(presented.current.map(({ row }) => rowId(row))) : drawn;
+    forgetDismissed((id) => held.has(id));
     // A landed review from the column's head names its row until the page no longer draws it, as
     // a Dismiss Dispatch took does (`reviewedHere`): a read that has not dropped the row yet still
     // draws it. The list's anchor reads this name, the hand-off does not.
@@ -2485,6 +2494,18 @@ function InboxBody({
    *  in it, else the list column. */
   const barStop = (): HTMLElement | null =>
     barOpenRow === undefined ? listScroller.current : paneScroller();
+  /** In the Dismissed view, which draws a window of its loaded rows, has the window draw the loaded
+   *  row `id` and lands on its mark once drawn (`MarkedList`'s `drawRow`): shown whole at its
+   *  nearest edge, with no scroll of the engine's own, as the hand-off lands a drawn mark. */
+  const drawDismissedRow = (id: string, onLand?: (mark: HTMLElement) => void): (() => void) => {
+    const handle = dismissedWindow.current;
+    const index = dismissedRowIndex(id);
+    if (handle === null || index === -1) return () => undefined;
+    return handle.drawRow(id, index, (row) => {
+      const mark = row.querySelector<HTMLElement>(MARK_SELECTOR);
+      if (mark !== null && landNearest(mark)) onLand?.(mark);
+    });
+  };
   const landAtPlace = useLastMarkedPlace({
     // The Inbox's own bar, the one that covers its list for a landing: never the project List's,
     // which the document draws under the drawer while List rows are marked.
@@ -2496,11 +2517,21 @@ function InboxBody({
       barOpenRow === undefined
         ? (originRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
         : null,
+    // Below the column's width with a row open, the window is not the list the reader sees: the
+    // reading view stands in its place, and its one row has no mark to land on.
+    drawRow: barOpenRow === undefined && showDismissed ? drawDismissedRow : undefined,
     lastMarked,
     leaving: (id) => leavingNow(id) || id === openRowTaken.current,
     list: barStop,
+    // The rows the list holds: in the Dismissed view every loaded row, the ones its window has
+    // not drawn included, as its selection covers them (`drawnIn`); in every other view the rows
+    // the page draws.
     order: () =>
-      barOpenRow === undefined ? rows().map((row) => row.dataset.inboxRow ?? "") : [barOpenRow],
+      barOpenRow === undefined
+        ? showDismissed
+          ? presented.current.map(({ row }) => rowId(row))
+          : rows().map((row) => row.dataset.inboxRow ?? "")
+        : [barOpenRow],
     row: barOpenRow === undefined ? undefined : barReadingView,
     shown: bulkBarShown,
   });

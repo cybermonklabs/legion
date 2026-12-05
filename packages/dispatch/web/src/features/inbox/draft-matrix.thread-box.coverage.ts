@@ -455,8 +455,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width
   // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
-  // draws nothing, so no box moves with it.
+  // draws nothing, so no box moves with it. Where no row is open, the Dismissed view's window
+  // draws the row marked last for the landing (`drawDismissedRow`), a scroll of the window as (15)
+  // says of any.
   ...answers("InboxBody | - | form | (barOpenRow === undefined) ? …", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | (barOpenRow === undefined && showDismissed) ? …", {
+    reason: REASONS[13],
+  }),
   ...answers(
     "InboxBody | - | form | (id === barOpenRow && view?.dataset.inboxReadingRow === id) ? …",
     { reason: REASONS[13] }

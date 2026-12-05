@@ -1,11 +1,10 @@
-import { type MutationKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
   type RefObject,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -20,31 +19,6 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
-
-/**
- * The reader's live press of each ask made through these writes - an answer, a decline, a
- * question back or a reply the Inbox holds - by ask id: its write is out, or it was refused and a
- * surface still shows the refusal. It is registered as the press goes (`outstandingAnswerWrite`)
- * and let go of once the press is no longer live, or the surface showing it goes
- * (`useLetGoOnceDecided`).
- *
- * The Inbox reads the press again when it puts a row's removal down to the reader's own send
- * (`useInboxOwnSend`): a newer press must not inherit an earlier answer's success. No listeners
- * are needed: the Inbox reads this on its own commits and each surface reads the write's state
- * directly.
- */
-const outstanding = new Map<string, AskPress>();
-
-/** The live press of `askId`, including one whose refusal a surface still shows. */
-export function outstandingAnswerPress(askId: string): AskPress | undefined {
-  return outstanding.get(askId);
-}
-
-/** Forgets every live press. The unit-test preload calls it after each test, since the store
- *  outlives any one render. */
-export function resetOutstandingAnswers(): void {
-  outstanding.clear();
-}
 
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
  *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
@@ -66,10 +40,6 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly label: (variables: TVariables) => string;
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
-  /** The key of the surface's own write (`useOwnAnswerWrite`) in TanStack's mutation cache, where
-   *  every surface drawn for the ask reads it (`useAskSendPress`). An Inbox's write holds its
-   *  presses by ask instead (`useOutstandingAnswerWrites`). */
-  readonly mutationKey?: MutationKey;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   /** Whether a press takes its ask's row out of the Inbox: false for one that leaves it alone.
    *  Read as each press goes - for its hold on the Inbox's reads, then for the removal, in the
@@ -110,10 +80,6 @@ export interface OutstandingAnswerWrite<TVariables> {
   /** When the newest press was made, or 0 before any press. */
   readonly submittedAt: number;
   readonly variables: TVariables | undefined;
-  /** The press the newest press's write began under (`pressOfWrite`), where the surface's own
-   *  write keeps it (`useOwnAnswerWrite`): null until its `onMutate` has run. Undefined for an
-   *  Inbox's write, whose hold takes the press armed as it begins (`useHeldThroughAnswer`). */
-  readonly focus?: WritePress;
 }
 
 /**
@@ -128,8 +94,8 @@ export interface OutstandingAnswerWrite<TVariables> {
  * recorded answer, a question back, a reply, and an Inbox Send, whose row leaves with the read of
  * the Inbox after it - takes nothing out and holds no read. The write is inline: the surface
  * shows a refusal itself, over what the reader wrote, so the shell's indicator carries the write
- * only while it is out. Each press is registered as it goes (`outstanding`), before any row
- * comes out, with the press it began under, which its landing hands on.
+ * only while it is out. Each press keeps the press it began under (`pressOfWrite`), which its
+ * landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -148,7 +114,6 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     write: (press, bounds) => surfaceOf(press).write(press, bounds),
     onMutate: async (press) => {
       const focus = pressOfWrite();
-      outstanding.set(press.ask.id, press);
       surfaceOf(press).onPress?.(press);
       if (!removes(press)) return { before: undefined, focus };
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
@@ -169,22 +134,6 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     onSettled: (_data, _error, press) => surfaceOf(press).onSettled?.(),
     onSuccess: (data, press, attempt) => surfaceOf(press).onSuccess?.(data, press, attempt.focus),
   };
-}
-
-/** Lets go of the registration of `write`'s live press (`outstanding`) once that press is no
- *  longer live - Dispatch decided it, the surface let go of its refusal, a newer press took its
- *  place - or the surface goes. */
-function useLetGoOnceDecided(
-  write: Pick<OutstandingAnswerWrite<AskPress>, "isError" | "isPending" | "variables"> | undefined
-): void {
-  const live =
-    write !== undefined && (write.isPending || write.isError) ? write.variables : undefined;
-  useEffect(() => {
-    if (live === undefined) return;
-    return () => {
-      if (outstanding.get(live.ask.id) === live) outstanding.delete(live.ask.id);
-    };
-  }, [live]);
 }
 
 /** What a press of one of these writes is written with, as the surface it belongs to last drew it
@@ -335,18 +284,12 @@ export const AskReplyWritesContext = createContext<OutstandingAnswerWrites | und
  * Conversation, a document's margin and its ask block, the Answers page: an answer or a decline
  * takes the ask's row out of the Inbox's read the moment it goes and puts it back where the
  * server refuses it (`outstandingAnswerWrite`). It lives as long as the surface: nothing there
- * takes the row out from under it. Under `options.mutationKey`, every surface drawn for the ask
- * reads it in TanStack's mutation cache, through the read after an Inbox Send too.
+ * takes the row out from under it.
  */
 export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
   options: OutstandingAnswerWriteOptions<TData, TVariables>
 ): OutstandingAnswerWrite<TVariables> {
-  const write = useKeyedWrite({
-    ...outstandingAnswerWrite(useQueryClient(), () => options),
-    mutationKey: options.mutationKey,
-  });
-  useLetGoOnceDecided(write);
-  return { ...write, focus: write.context?.focus ?? null };
+  return useKeyedWrite(outstandingAnswerWrite(useQueryClient(), () => options));
 }
 
 /**
@@ -377,9 +320,8 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
   });
   const draw = inbox?.draw;
   useLayoutEffect(() => draw?.(askId, surface), [askId, draw]);
-  const shown = inbox?.of(askId);
-  useLetGoOnceDecided(shown);
-  if (inbox === undefined || shown === undefined) return undefined;
+  if (inbox === undefined) return undefined;
+  const shown = inbox.of(askId);
   return {
     ...shown,
     mutate: (variables) => inbox.press(variables, surface),

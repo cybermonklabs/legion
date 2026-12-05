@@ -34,6 +34,12 @@ export const DISMISSED_SHORT_ROW_PX = 58;
 export const DISMISSED_CARD_ROW_PX = 120;
 
 export interface DismissedWindowHandle {
+  /** Draws a loaded row, scrolling to it first if it is not drawn yet, and hands the drawn row to
+   *  `land` in the commit that draws it, for the selection bar's hand-off (`MarkedList`'s
+   *  `drawRow`). No move of the focus takes the landing back meanwhile: the hand-off owes it, and
+   *  takes it back itself with what this answers, which does nothing once the row is handed over.
+   *  A row the loaded rows lose before it is drawn is never handed over. */
+  drawRow: (id: string, index: number, land: (row: HTMLElement) => void) => () => void;
   /** Focuses a loaded row, scrolling to it first if it is not drawn yet. */
   focusRow: (id: string, index: number, align?: "auto" | "center") => void;
   /** The still-loaded row whose focus fell to the page or drawer when the window passed it. */
@@ -127,12 +133,32 @@ function DismissedRows({
     readonly origin: Element | null;
     readonly originId: string | undefined;
   } | null>(null);
+  // The selection bar's landing on a row the window has not drawn (`drawRow`), until the commit
+  // that draws the row hands it over.
+  const pendingLanding = useRef<{
+    readonly id: string;
+    readonly land: (row: HTMLElement) => void;
+  } | null>(null);
   const askedCursor = useRef<string | undefined>(undefined);
   const focusedIn = useRef<RowFocus | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
 
   useImperativeHandle(handle, () => ({
+    drawRow: (id, index, land) => {
+      const row = drawnRow(id);
+      if (row !== null) {
+        pendingLanding.current = null;
+        land(row);
+        return () => undefined;
+      }
+      const pending = { id, land };
+      pendingLanding.current = pending;
+      virtualizer.scrollToIndex(index, { align: "auto" });
+      return () => {
+        if (pendingLanding.current === pending) pendingLanding.current = null;
+      };
+    },
     focusRow: (id, index, align = "auto") => {
       const row = drawnRow(id);
       if (row !== null) {
@@ -203,6 +229,24 @@ function DismissedRows({
     if (row === null) return;
     pendingFocus.current = null;
     row.focus({ preventScroll: true });
+  });
+
+  // The bar's landing (`drawRow`) is the hand-off's to take back, so no focus move spends it: it
+  // is handed over in the commit that draws its row, or dropped once the loaded rows lose it. The
+  // index scroll only drew the row; its measured mark takes over from there, so the scroll stops
+  // retargeting the box.
+  useLayoutEffect(() => {
+    const pending = pendingLanding.current;
+    if (pending === null) return;
+    if (!rows.some((row) => rowId(row) === pending.id)) {
+      pendingLanding.current = null;
+      return;
+    }
+    const row = drawnRow(pending.id);
+    if (row === null) return;
+    pendingLanding.current = null;
+    virtualizer.cancelScroll();
+    pending.land(row);
   });
 
   // The pane selection scrolls a drawn row itself. For an undrawn row, scroll here after the

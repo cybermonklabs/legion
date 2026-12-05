@@ -5,7 +5,6 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -20,7 +19,7 @@ import {
 } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { holdReadThrough, useReadBound } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -54,7 +53,6 @@ import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
-import { markAskSendLanded, useAskSendPress } from "./ask-send-press";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
@@ -64,7 +62,7 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm } from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -328,15 +326,11 @@ export function useAskAnswerForm({
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
-  const { host: inboxHost, inInbox, inboxForm, onAttach: onFormAttached } = useInboxAskForm();
+  const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
   // Inside an Inbox the Inbox holds the answer by ask (`AskAnswerWritesContext`): every card of
-  // the ask reads that one write, and the ask's read hold says when the read of the Inbox after
-  // an Inbox Send is out (`holdReadThrough`). A card in an Inbox's row or pane with no Inbox writes
-  // around it keys its own write by the ask instead, which every card of the ask reads in
-  // TanStack's mutation cache, through that read too (`useAskSendPress`).
-  const heldByInbox = useContext(AskAnswerWritesContext) !== undefined;
-  const inboxSend = useAskSendPress("answer", ask.id, inboxForm && !heldByInbox);
-  const [unsettled, , readHolding] = useReadBound(askSendReadKey("answer", ask.id));
+  // the ask reads that one write, through the read of the Inbox after an Inbox Send too
+  // (`useInboxSendHold`).
+  const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
   const landedAnswer = useRef<AnswerPress | undefined>(undefined);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
@@ -423,7 +417,6 @@ export function useAskAnswerForm({
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     method: "POST",
-    mutationKey: inboxSend.mutationKey,
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
@@ -475,7 +468,6 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (updatedAsk, press, focus) => {
-      if (press.inboxSend) markAskSendLanded(press);
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
@@ -626,31 +618,13 @@ export function useAskAnswerForm({
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  // An Inbox form holds Answer through its write and the read of the Inbox after it, and says
-  // "Answering…" only while the write itself is out. Where the Inbox holds the answer, that read is
-  // the ask's read hold (`readHolding`) and, after an Inbox Send, the Inbox's own wait for the row
-  // it keeps (`settling`), which ends a little after the hold: the form then leaves with that row,
-  // in the commit the Inbox reads as the send's doing (`useSendFormRef`).
-  const inboxAnswer = !inboxForm
-    ? undefined
-    : heldByInbox
-      ? {
-          pending:
-            mutation.isPending ||
-            readHolding ||
-            (mutation.variables !== undefined && inboxHost?.settling(mutation.variables) === true),
-          writing: mutation.isPending,
-        }
-      : inboxSend;
-  const answerPending = inboxAnswer?.pending ?? mutation.isPending;
-  const answerWriting = inboxAnswer?.writing ?? mutation.isPending;
+  // Answer is held as the Inbox holds its answer (`useInboxSendHold`), and says "Answering…" only
+  // while the write itself is out; outside an Inbox, while the form's own write is out.
+  const answerPending = inboxHold?.pending ?? mutation.isPending;
+  const answerWriting = inboxHold?.writing ?? mutation.isPending;
   // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
   // hands the focus on as the press's doing (`causedByReader`).
-  const ownAnswerPending =
-    inInbox &&
-    mutation.variables?.ask.id === ask.id &&
-    (heldByInbox ? answerPending : mutation.isPending);
-  useHeldThroughAnswer(ownAnswerPending, mutation.focus);
+  useHeldThroughAnswer(inInbox && mutation.variables?.ask.id === ask.id && answerPending);
   const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
@@ -690,7 +664,7 @@ export function useAskAnswerForm({
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string) => {
-    if (answerRefusal !== null || inboxSend.pendingNow()) return;
+    if (answerRefusal !== null) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
@@ -752,11 +726,11 @@ export function useAskAnswerForm({
     sendAnswer(answerText);
   };
   const sendClarification = () => {
-    if (clarificationRefusal !== null || inboxSend.pendingNow()) return;
+    if (clarificationRefusal !== null) return;
     const text = answerText.trim();
     submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
   };
-  const completed = changing || inboxAnswer?.pending === true ? null : recordedAsk;
+  const completed = changing || inboxHold?.pending === true ? null : recordedAsk;
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not
@@ -889,7 +863,7 @@ export function useAskAnswerForm({
     takeFormRefusalFocus: takeRefusalFocus,
     toggleOther,
     threadQuery,
-    unsettled: inInbox ? unsettled : undefined,
+    unsettled: inInbox ? inboxHold?.unsettled : undefined,
     unsentAnswer,
     upload,
   };

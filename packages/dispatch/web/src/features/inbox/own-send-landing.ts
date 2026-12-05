@@ -1,4 +1,5 @@
 import {
+  type Context,
   createContext,
   type RefObject,
   useCallback,
@@ -8,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import { useReadBound } from "../../api/read-bound";
 import {
   causedByReader,
   focusableIn,
@@ -17,7 +19,7 @@ import {
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
-import type { AskPress } from "./ask-writes";
+import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,
   INBOX_THREAD_SEND,
@@ -27,7 +29,13 @@ import {
   ROW_SELECTOR,
 } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { outstandingAnswerPress } from "./outstanding-answers";
+import {
+  AskAnswerWritesContext,
+  AskClarificationWritesContext,
+  AskDeclineWritesContext,
+  AskReplyWritesContext,
+  type OutstandingAnswerWrites,
+} from "./outstanding-answers";
 import type { PlacedRow } from "./pane-selection";
 
 interface InboxOwnSend {
@@ -51,8 +59,6 @@ export function useInboxAskForm() {
   return {
     host,
     inInbox,
-    // An Inbox host is known before the form's ref checks its DOM location.
-    inboxForm: inInbox || host !== null,
     onAttach: (form: HTMLFormElement) =>
       setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
   };
@@ -63,9 +69,54 @@ export function askSendReadKey(action: "answer" | "reply", askId: string) {
   return ["inbox-ask-send", action, askId] as const;
 }
 
+/** How an Inbox form's Answer or Reply shows the Inbox's write of its kind of one ask
+ *  (`useInboxSendHold`). */
+interface InboxSendHold {
+  /** Whether the form is held: the write is out, or the read of the Inbox after an Inbox Send of
+   *  it is (`holdReadThrough`, under `askSendReadKey`), or the Inbox still keeps the send's row
+   *  (`settling`). */
+  readonly pending: boolean;
+  /** Why that read has not settled, once its bound ended the hold, until it settles. */
+  readonly unsettled: string | undefined;
+  /** Whether the write itself is out: the one time the form says "Answering…" or "Replying…". */
+  readonly writing: boolean;
+}
+
+/**
+ * What an Answer or a Reply drawn for `askId` shows of the Inbox's write of its kind (`writes`),
+ * as every form of the ask in the Inbox reads it; undefined outside an Inbox, where the form's
+ * own write holds it. The form is held from the press through the read of the Inbox after an
+ * Inbox Send, and through the Inbox's own wait for the row it keeps until then (`settling`),
+ * which ends a little after that read: the form then leaves with that row, in the commit the
+ * Inbox reads as the send's doing (`useSendFormRef`). It says its busy word only while the
+ * write is out, which the Inbox's writes keep by ask, so a form drawn again while the write is
+ * out says it too, and nothing after the landing says it again. The read's bound
+ * (`REQUEST_DEADLINE_MS`) ends the hold with the reason the read has not settled.
+ */
+export function useInboxSendHold(
+  writes: Context<OutstandingAnswerWrites | undefined>,
+  action: "answer" | "reply",
+  askId: string
+): InboxSendHold | undefined {
+  const inbox = useContext(writes);
+  const host = useContext(InboxOwnSendContext);
+  const [unsettled, , readHolding] = useReadBound(askSendReadKey(action, askId));
+  if (inbox === undefined) return undefined;
+  const { isPending, variables } = inbox.of(askId);
+  return {
+    pending:
+      isPending || readHolding || (variables !== undefined && host?.settling(variables) === true),
+    unsettled,
+    writing: isPending,
+  };
+}
+
 interface SendMark {
   readonly askId?: string;
   readonly askPress?: AskPress;
+  /** The presses of `askId` live in the Inbox's writes as the mark was made (`livePresses`): a
+   *  press of the ask live since then is a newer one. */
+  readonly livePresses?: ReadonlySet<AskPress>;
   settledAt: number | undefined;
 }
 
@@ -91,9 +142,29 @@ export function useInboxOwnSend({
   const sentHere = useRef(new Map<string, SendMark>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
+  // The Inbox's writes of the reader's own presses of an ask (`InboxAskWrites`): its answers,
+  // declines, questions back and replies.
+  const askWrites = [
+    useInboxWrites(AskAnswerWritesContext),
+    useInboxWrites(AskDeclineWritesContext),
+    useInboxWrites(AskClarificationWritesContext),
+    useInboxWrites(AskReplyWritesContext),
+  ];
+  /** The reader's presses of `askId` live in the Inbox's writes: out, or refused while a surface
+   *  still shows the refusal. */
+  const livePresses = (askId: string): AskPress[] =>
+    askWrites.flatMap((writes) => {
+      const { isError, isPending, variables } = writes.of(askId);
+      return (isPending || isError) && variables !== undefined ? [variables] : [];
+    });
 
   const markSent = (id: string, readBack: Promise<void>, askPress?: AskPress) => {
-    const mark: SendMark = { askId: askPress?.ask.id, askPress, settledAt: undefined };
+    const mark: SendMark = {
+      askId: askPress?.ask.id,
+      askPress,
+      livePresses: askPress === undefined ? undefined : new Set(livePresses(askPress.ask.id)),
+      settledAt: undefined,
+    };
     sentHere.current.set(id, mark);
     const settled = () => {
       if (sentHere.current.get(id) !== mark) return;
@@ -110,8 +181,9 @@ export function useInboxOwnSend({
   const landed = (id: string): boolean => {
     const mark = sentHere.current.get(id);
     if (mark?.settledAt === undefined || activeComposer(id) !== undefined) return false;
-    const outstanding = mark.askId === undefined ? undefined : outstandingAnswerPress(mark.askId);
-    return outstanding === undefined || outstanding === mark.askPress;
+    // A newer press of the ask must not inherit the send's success.
+    const { askId, livePresses: before } = mark;
+    return askId === undefined || livePresses(askId).every((press) => before?.has(press) === true);
   };
   const held = (row: InboxListRow): boolean => {
     const id = rowId(row);
@@ -179,7 +251,7 @@ export function useInboxOwnSend({
     markOtherAnswer: (id: string) => {
       sentHere.current.set(id, {
         askId: id,
-        askPress: outstandingAnswerPress(id),
+        livePresses: new Set(livePresses(id)),
         settledAt: renders.current,
       });
       release();

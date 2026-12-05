@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
-import { holdReadThrough, useReadBound } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
 import type {
   Ask,
   AskRead,
@@ -13,11 +13,12 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { ARM_ON_PRESS, pressOfWrite, type WritePress } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
+import { useSending } from "../../hooks/useSending";
 import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -45,7 +46,6 @@ import type { ThreadOrder } from "../threads/thread-order";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
-import { markAskSendLanded, useAskSendPress } from "./ask-send-press";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
@@ -55,7 +55,12 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useSendFormRef } from "./own-send-landing";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+  useSendFormRef,
+} from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
@@ -282,7 +287,7 @@ export function replyRefusal(reply: {
  * moves the selection. The send and its refusal outlive the form: the form drawn for the ask
  * again shows them, with Retry, and the row of the ask's thread says what the send is doing
  * (`ThreadShortRow`). Outside an Inbox the form makes its own send, named by its ask, which every
- * composer for the ask on the page reads (`useAskSendPress`).
+ * composer for the ask on the page reads (`useSending`).
  *
  * Reply and the box are held while the send is out and through the commit after its answer
  * (`useHeldThroughAnswer`): by `aria-disabled`, never `disabled`, so the one the reader pressed or
@@ -291,10 +296,11 @@ export function replyRefusal(reply: {
  * while an upload is still out, and while it has nothing to send - nothing typed, which is what a
  * landing that clears the draft leaves - it refuses with its reason (`RefusableButton`), so a
  * Reply the reader pressed keeps the focus as the draft empties. A press of a held or refused
- * Reply sends nothing, and neither does the form's own submit, whatever holds Reply. An Inbox
- * Send holds them through the read of the Inbox after it too (`holdReadThrough`), whose row the
- * Inbox keeps until then (`useInboxOwnSend`), and Reply says "Replying…" only while the send
- * itself is out.
+ * Reply sends nothing, and neither does the form's own submit, whatever holds Reply. Inside an
+ * Inbox, Reply is held as the Inbox holds its send (`useInboxSendHold`): through the read of the
+ * Inbox after an Inbox Send too, whose rows the Inbox keeps until then (`useInboxOwnSend`), with
+ * "Replying…" only while the send itself is out. A reply to the ask that a composer outside the
+ * Inbox is sending holds it too, with "Replying…", as it holds every composer for the ask.
  */
 export function AskReplyComposer({
   ask,
@@ -308,8 +314,7 @@ export function AskReplyComposer({
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { host: inboxHost, inInbox, inboxForm, onAttach } = useInboxAskForm();
-  const [unsettled, , readHolding] = useReadBound(askSendReadKey("reply", ask.id));
+  const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
   const landedReply = useRef<ReplyPress | undefined>(undefined);
   const [, trackForm] = useSendFormRef({
     landed: () => inInbox && landedReply.current?.ask.id === ask.id,
@@ -333,14 +338,15 @@ export function AskReplyComposer({
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
   // Keyed by the ask, so the form's own send outlives the composer that started it and any
-  // composer for the ask sees it in flight, through the read of the Inbox after an Inbox Send too
-  // (`useAskSendPress`).
-  const {
-    mutationKey,
-    pending: ownPending,
-    pendingNow,
-    writing: ownWriting,
-  } = useAskSendPress("reply", ask.id, inboxForm);
+  // composer for the ask sees it in flight.
+  const mutationKey = ["ask-reply", ask.id];
+  const ownSending = useSending(mutationKey).sending;
+  // What a reply's landing clears and reads again, inside an Inbox and outside it: its draft, and
+  // the ask's thread.
+  const landReply = (press: ReplyPress) => {
+    clearReplyDraft(press.ask.id, press.text);
+    void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+  };
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
@@ -366,13 +372,8 @@ export function AskReplyComposer({
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
     onSuccess: (_comment, press, focus) => {
-      if (press.inboxSend) {
-        markAskSendLanded(press);
-        if (press.ask.id === ask.id) landedReply.current = press;
-      }
-      clearReplyDraft(press.ask.id, press.text);
-      const threadKey = ["ask-thread", press.ask.id];
-      void queryClient.invalidateQueries({ queryKey: threadKey });
+      if (press.inboxSend && press.ask.id === ask.id) landedReply.current = press;
+      landReply(press);
       if (!press.inboxSend) return;
       const readBack = holdReadThrough(
         queryClient,
@@ -384,42 +385,24 @@ export function AskReplyComposer({
       return readBack;
     },
   };
-  const own = useKeyedWrite<Comment, ReplyPress, WritePress>({
+  const own = useKeyedWrite({
     inline: true,
     label: options.label,
     method: options.method,
     mutationKey,
-    refreshesUnanswered: options.refreshesUnanswered,
     write: options.write,
-    // The press an Inbox Send began under (`pressOfWrite`), read as it begins, which the read of
-    // the Inbox after it holds (`holdReadThrough`).
-    onMutate: (press) => {
-      const focus = press.inboxSend ? pressOfWrite() : null;
-      options.onPress?.(press);
-      return focus;
-    },
-    onError: (error, press) => options.onError?.(error, press, undefined),
-    onSuccess: options.onSuccess,
+    onSuccess: (_comment, press) => landReply(press),
   });
   const inbox = useInboxAnswerWrite(useContext(AskReplyWritesContext), ask.id, options);
   const submit: OutstandingAnswerWrite<ReplyPress> = inbox ?? own;
-  // Whether a reply to this ask is out, through the read of the Inbox after an Inbox Send, and
-  // whether the send itself is (`writing`): where the Inbox holds the reply, its write of the ask,
-  // the ask's read hold, and the Inbox's own wait for the rows it keeps after an Inbox Send
-  // (`settling`); else the form's own send as TanStack keeps it.
-  const sending =
-    inbox === undefined
-      ? ownPending
-      : inbox.isPending ||
-        readHolding ||
-        (inbox.variables !== undefined && inboxHost?.settling(inbox.variables) === true);
-  const writing = inbox === undefined ? ownWriting : inbox.isPending;
-  // The hold keeps the hand-off of the press the form's own Inbox Send began under live, and
-  // otherwise that of the press armed as the hold begins.
-  const held = useHeldThroughAnswer(
-    sending,
-    inbox === undefined && inInbox ? (own.context ?? null) : undefined
-  );
+  // A reply to the ask that a composer outside an Inbox is sending (`ownSending`) holds Reply,
+  // inside an Inbox too; there the Inbox's own send holds it as the Inbox holds that send
+  // (`useInboxSendHold`).
+  const inboxHold = useInboxSendHold(AskReplyWritesContext, "reply", ask.id);
+  const sending = ownSending || inboxHold?.pending === true;
+  const writing = ownSending || inboxHold?.writing === true;
+  const held = useHeldThroughAnswer(sending);
+  const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 
@@ -427,7 +410,7 @@ export function AskReplyComposer({
   // send holds the box (`AskAnswerArea`), and Reply says the upload is what holds it, so neither
   // way in sends a reply the picture would miss, or a second reply while the first is out.
   const sendReply = () => {
-    if (refusal !== null || held || uploading || (inInbox && pendingNow())) return;
+    if (refusal !== null || held || uploading) return;
     submit.mutate({
       ask,
       inboxSend: inInbox,
@@ -485,7 +468,7 @@ export function AskReplyComposer({
         uploadDraft={{ askId: ask.id, settled }}
         uploadOwner={uploadOwner}
       />
-      {inInbox && unsettled !== undefined ? (
+      {unsettled !== undefined ? (
         <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
       ) : null}
       {submit.error === null ? null : (
