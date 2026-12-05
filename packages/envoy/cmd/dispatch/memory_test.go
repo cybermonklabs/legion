@@ -868,9 +868,10 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 // rendering's elements and its trial load - and taken. Both edits start from the same stored
 // document; only one has the margin. Each edit is read by the most heap its server's collections
 // found live while it ran, above idle: resident memory above idle moves by more than a margin
-// adds (memory_live_heap_test.go). Independent readings run together on separate clones.
-// What the edit holds without a margin is the element limit's own (logged), which the margin's
-// bounds do not move.
+// adds (memory_live_heap_test.go). Independent readings run together on separate clones: the
+// no-margin edit runs beside coldReadSchedule's readings of the document with its margin, whose
+// edit is the full-margin one. What the edit holds without a margin is the element limit's own
+// (logged), which the margin's bounds do not move.
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	replacement := strings.Repeat("a", 255_000)
@@ -922,41 +923,20 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 				return taken
 			})
 			textDB, taken := margin.open(t)
-			text := &memoryWindow{
-				name: "text read", harness: textDB, kill: true,
-				during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
-			}
-			group.start(text)
 			name := shape.name + " with a full margin"
-			afterWebsocket := memorySnapshot(t, "after websocket "+shape.name+" "+run, &margin.built, func(t *testing.T, h *memoryHarness) struct{} {
-				server := h.start(t)
-				peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
-				recordColdRead(t, name, "websocket load", peak)
-				server.stop(t)
-				return struct{}{}
-			})
-			fourDB, _ := afterWebsocket.open(t)
-			fullMarginDB, _ := afterWebsocket.open(t)
-			four := &memoryWindow{
-				name: "four text reads", harness: fourDB, kill: true,
-				during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
-			}
 			fullMargin := &memoryWindow{
-				name: "full-margin edit", harness: fullMarginDB, kind: liveHeapWindow, kill: true,
+				name: "full-margin edit", kind: liveHeapWindow, kill: true,
 				during: func(p *memoryServer) error {
 					var err error
 					fullMarginAnswer, err = p.tryEdit(artifactID, edit)
 					return err
 				},
 			}
-			group.start(four, fullMargin)
-			group.wait()
+			coldReadSchedule(t, group, name, shape.name+" "+run, &margin.built, textDB, artifactID, false, fullMargin)
 
 			alone, full := noMargin.peak, fullMargin.peak
 			recordColdLiveEdit(t, shape.name+" with no margin", noMarginAnswer, alone)
 			t.Logf("%s: %d suggestions of %d bytes taken before the margin's bound", shape.name, taken, len(replacement))
-			recordColdRead(t, name, "text read", text.peak)
-			recordFourColdReads(t, name, four.peak)
 			recordColdLiveEdit(t, name, fullMarginAnswer, full)
 			if full-alone > marginEditAllowance {
 				t.Errorf("%s: a cold one-word edit held %d MiB of live heap above idle, %d MiB more than with no margin, want at most %d MiB more", name, full>>20, (full-alone)>>20, marginEditAllowance>>20)

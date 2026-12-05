@@ -1243,23 +1243,57 @@ func (p *memoryServer) outputFrom(offset int) string {
 	return output[offset:]
 }
 
-// coldPeaks reads a clone of the writes beside a websocket load on a separate clone. The load
-// can settle the document, so the four reads and the edit each clone what it leaves.
+// coldPeaks runs coldReadSchedule on a clone of the writes, with a cold one-word edit as its edit,
+// and holds that edit's resident peak to the bound.
 func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue], rollWindow bool) {
 	t.Helper()
 	textDB, issue := writes.open(t)
 	artifactID := issue.PrimaryArtifactID
 	dispatchSlots.reserve(t, 3)
+	group := atOnce(t)
+	var answer response
+	edit := &memoryWindow{
+		name: "one-word edit", kill: true,
+		during: func(p *memoryServer) error {
+			var err error
+			answer, err = p.tryEdit(artifactID, sentinelEdit)
+			return err
+		},
+	}
+	coldReadSchedule(t, group, name, run, &writes.built, textDB, artifactID, rollWindow, edit)
+	peak := edit.peak
+	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
+	if answer.status != http.StatusOK {
+		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
+	}
+	if peak > requestMemoryBound {
+		t.Errorf("%s: a cold one-word edit held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
+	}
+}
+
+// coldReadSchedule reads the document artifactID cold, each time on a server that has not loaded
+// it. A text read on textDB, a clone of from, runs beside a websocket load on another clone of
+// from, and a snapshot whose key ends in key keeps what the load left. The load can settle the
+// document, so four text reads at once and edit then each start from a clone of that snapshot.
+// The text read and the websocket load each hold at most the bound (recordColdRead), and the four
+// reads are logged.
+//
+// The caller opens textDB from from and reserves three slots for these windows, beside those of
+// any window it started on group itself. It builds edit with no harness: the schedule gives edit
+// its own clone. With rollWindow, an earlier build is registered on the websocket load's database
+// and on each window's (registerWindowEarlierBuild). The schedule returns once group.wait has
+// joined every window of group, so the caller then reads edit's peak and what its operation wrote.
+func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, rollWindow bool, edit *memoryWindow) {
+	t.Helper()
 	if rollWindow {
 		textDB.prepareWindow = registerWindowEarlierBuild
 	}
-	group := atOnce(t)
 	text := &memoryWindow{
 		name: "text read", harness: textDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
 	}
 	group.start(text)
-	afterWebsocket := memorySnapshot(t, "after websocket "+run, &writes.built, func(t *testing.T, h *memoryHarness) struct{} {
+	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
 		server := h.start(t)
 		if rollWindow {
 			other := registerOtherBuild(t, context.Background(), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
@@ -1271,37 +1305,20 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 		return struct{}{}
 	})
 	fourDB, _ := afterWebsocket.open(t)
-	editDB, _ := afterWebsocket.open(t)
+	edit.harness, _ = afterWebsocket.open(t)
 	if rollWindow {
 		fourDB.prepareWindow = registerWindowEarlierBuild
-		editDB.prepareWindow = registerWindowEarlierBuild
+		edit.harness.prepareWindow = registerWindowEarlierBuild
 	}
 	four := &memoryWindow{
 		name: "four text reads", harness: fourDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
 	}
-	var answer response
-	edit := &memoryWindow{
-		name: "one-word edit", harness: editDB, kill: true,
-		during: func(p *memoryServer) error {
-			var err error
-			answer, err = p.tryEdit(artifactID, sentinelEdit)
-			return err
-		},
-	}
 	group.start(four, edit)
 	group.wait()
 
-	recordColdRead(t, name, text.name, text.peak)
-	recordFourColdReads(t, name, four.peak)
-	peak := edit.peak
-	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
-	if answer.status != http.StatusOK {
-		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
-	}
-	if peak > requestMemoryBound {
-		t.Errorf("%s: a cold one-word edit held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
-	}
+	recordColdRead(t, name, "text read", text.peak)
+	t.Logf("%s: four cold text reads at once, %d MiB above idle", name, four.peak>>20)
 }
 
 func registerWindowEarlierBuild(p *memoryServer) (func() error, error) {
@@ -1314,11 +1331,6 @@ func recordColdRead(t *testing.T, name, coldName string, peak int64) {
 	if peak > requestMemoryBound {
 		t.Errorf("%s: a cold %s held %d MiB above idle, want at most %d MiB", name, coldName, peak>>20, requestMemoryBound>>20)
 	}
-}
-
-func recordFourColdReads(t *testing.T, name string, peak int64) {
-	t.Helper()
-	t.Logf("%s: four cold text reads at once, %d MiB above idle", name, peak>>20)
 }
 
 // tryColdTextReads sends readers text requests at once on the same cold server.
