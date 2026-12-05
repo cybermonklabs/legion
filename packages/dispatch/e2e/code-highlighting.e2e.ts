@@ -319,3 +319,38 @@ test("a streaming turn keeps an unchanged code block's colours as later words ar
     0
   );
 });
+
+/** The text of each range the document's search marks (`CSS.highlights` "dispatch-search"). */
+function documentSearchMarks(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    // Playwright's TypeScript context lacks CSS Highlight API declarations.
+    const css = CSS as unknown as { highlights?: Map<string, Highlight> };
+    const marks = css.highlights?.get("dispatch-search");
+    return marks === undefined ? [] : [...marks].map((range) => range.toString());
+  });
+}
+
+// SLOW(>=2s): a document opened from a search, its colours held back until the term is marked.
+test("a document opened from search keeps the term marked inside code once its colours arrive", async ({
+  page,
+  context,
+}) => {
+  const { promise: workerHeld, resolve: releaseWorker } = Promise.withResolvers<void>();
+  await context.route("**/assets/code-highlighting.worker-*.js", async (route) => {
+    await workerHeld;
+    await route.continue();
+  });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Search term in code",
+    spec: "Intro words.\n\n```python\ndef zebrawombat():\n    return 42  # value\n```",
+  });
+  await page.goto(`/issues/${issue.key}/spec?q=zebrawombat`);
+  const block = documentEditor(page).locator('pre[data-language="python"]');
+  await expect(block).toContainText("def zebrawombat");
+  await expect.poll(() => documentSearchMarks(page)).toEqual(["zebrawombat"]);
+  releaseWorker();
+  await expect(block.locator(".proof-code-token").first()).toBeAttached();
+  await expect.poll(() => documentSearchMarks(page)).toEqual(["zebrawombat"]);
+});
