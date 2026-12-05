@@ -76,10 +76,11 @@ var attemptReadBoundaries = map[guardSite]string{
 
 const goHandoff = "go statement"
 
-// A hand-off needs a launch record or a join unless it belongs to the document service or to the
-// bus's bounded waits, not the attempt. Such an exception names the kind of hand-off, not every
-// launch in its function.
-var attemptHandoffs = map[guardSite]struct{ reason, roomWork string }{
+// A hand-off needs a launch record or a join unless an entry here exempts its kind (exempt): the
+// document service's own work, which is not the attempt's, and the bus's bounded waits, which
+// start no Dispatch transaction. An exemption names the kind of hand-off, not every launch in its
+// function.
+var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
 	{"api", "backgroundWork.goDetached"}:          {reason: "Records the launch on the request attempt before starting counted work, even if the request never waits for it."},
 	{"api", "server.goReadWorker"}:                {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
 	{"api", "mentionSender.queueLocked"}:          {reason: "Records an accepted enqueue before exposing it to a worker, under the queue mutex; a rejected enqueue starts no work."},
@@ -89,13 +90,13 @@ var attemptHandoffs = map[guardSite]struct{ reason, roomWork string }{
 	{"docs", "Service.coldRead"}:                  {"Readers share a fold keyed by the stored document stamp; it reads committed history and caches the rendering under the stamp it loaded.", "DoChan"},
 	{"docs", "waitGroup"}:                         {"The goroutine only waits for existing document workers and signals their completion; another wait starts no worker or write.", goHandoff},
 	{"docs", "Service.refuseClosedIssueAppend"}:   {"Closes the room for an already closed issue, not for a change made by the attempt; the instance's close mark lets only one close start.", goHandoff},
-	{guardModule + "internal/bus", "Bounded"}:     {"Runs one NATS call so that its caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe (publishQueuedMessage publishes a committed message under its stable deduplication key).", goHandoff},
+	{guardModule + "internal/bus", "Bounded"}:     {"Runs one NATS call so that its caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe.", goHandoff},
 	{guardModule + "internal/bus", "readWithin"}:  {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
 }
 
-func roomWorkHandoff(fn *lockFunction, kind string) bool {
+func exemptHandoff(fn *lockFunction, kind string) bool {
 	site := attemptHandoffs[fn.guardSite()]
-	return site.roomWork == kind && strings.TrimSpace(site.reason) != ""
+	return site.exempt == kind && strings.TrimSpace(site.reason) != ""
 }
 
 func TestEveryPlaceANewAttemptDoesAgainHasItsReason(t *testing.T) {
@@ -156,14 +157,14 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 		}
 		return next
 	})
-	// A recorded launch or a hand-off owned by the room can start its own workers without
+	// A recorded launch or an exempt hand-off (attemptHandoffs) can start its own workers without
 	// adding work to the attempt. Keep following their effects in reached above.
 	needsLaunch := s.walk(roots, func(fn *lockFunction, call *ast.CallExpr) []*lockFunction {
-		if launch := goSites[call]; launch != nil && (s.launchBefore(fn, launch) || roomWorkHandoff(fn, goHandoff)) {
+		if launch := goSites[call]; launch != nil && (s.launchBefore(fn, launch) || exemptHandoff(fn, goHandoff)) {
 			return nil
 		}
 		if handoff := s.handoffCall(call); handoff != nil {
-			if s.launchBefore(fn, call) || roomWorkHandoff(fn, handoff.Name()) {
+			if s.launchBefore(fn, call) || exemptHandoff(fn, handoff.Name()) {
 				return nil
 			}
 			// The clock's implementation is not a second hand-off.
@@ -221,7 +222,7 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 					})
 				}
 			}
-			if handoff := s.handoffCall(call); needsLaunch[fn] && handoff != nil && !roomWorkHandoff(fn, handoff.Name()) &&
+			if handoff := s.handoffCall(call); needsLaunch[fn] && handoff != nil && !exemptHandoff(fn, handoff.Name()) &&
 				!s.launchBefore(fn, call) && !s.joined(fn, call, s.variable(s.receiver(call.Fun))) {
 				out = append(out, guardDiagnostic{fn, call, handoff.FullName() + " neither records a launch nor is joined before returning" + path()})
 			}
@@ -232,7 +233,7 @@ func (s *writeGuardGraph) attemptRework(roots []*lockFunction, reasons map[guard
 				return false
 			case *ast.GoStmt:
 				if needsLaunch[fn] && !s.launchBefore(fn, n) && !s.joined(fn, n, s.doneGroup(n.Call)) &&
-					!s.countedLaunch(fn, needsLaunch) && !s.recoveryWaitBefore(fn, n) && !roomWorkHandoff(fn, goHandoff) {
+					!s.countedLaunch(fn, needsLaunch) && !s.recoveryWaitBefore(fn, n) && !exemptHandoff(fn, goHandoff) {
 					out = append(out, guardDiagnostic{fn, n, "go statement neither records a launch nor is joined before returning" + path()})
 				}
 			}

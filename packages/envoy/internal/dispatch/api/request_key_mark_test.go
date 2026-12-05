@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -48,12 +49,13 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		}
 	}
 	cases := []struct {
-		name     string
-		run      operation
-		marked   bool
-		inserted bool
-		takeover bool
-		sqlState string
+		name      string
+		run       operation
+		marked    bool
+		inserted  bool
+		takeover  bool
+		noAttempt bool
+		sqlState  string
 	}{
 		{name: "returning", marked: true, inserted: true, run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			return tx.QueryRow(ctx, insert+` returning id`, id).Scan(new(int))
@@ -98,6 +100,9 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		{name: "rolled-back-savepoint", run: savepointWrite(false)},
 		{name: "zero-rows-without-id", run: exec(zeroRows)},
 		{name: "taken-over", run: write, takeover: true},
+		// Work the handler hands off (detachedFrom) carries no attempt: its write commits while
+		// the handler runs and still marks nothing, whatever context its commit is given.
+		{name: "no-attempt", inserted: true, noAttempt: true, run: write},
 		{name: "failed-outer-commit", sqlState: "23503", run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := write(ctx, tx, id); err != nil {
 				return err
@@ -114,7 +119,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	var rig *keyedRig
 	var run operation
 	var id int
-	var takeover, repeating bool
+	var takeover, noAttempt, repeating bool
 	var commitErr, operationErr error
 	var commitSQL []storetest.SentStatement
 	rig = newKeyedRigWith(t, testServerOptions{store: database}, keyedRigPattern,
@@ -123,7 +128,11 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			if repeating {
 				return // The repeat takes over but does not write, so its key remains unmarked.
 			}
-			tx, err := database.Pool.Begin(r.Context())
+			begin := r.Context()
+			if noAttempt {
+				begin = store.WithoutAttempt(begin)
+			}
+			tx, err := database.Pool.Begin(begin)
 			if err != nil {
 				operationErr = err
 				return
@@ -180,7 +189,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	var wantItems []int32
 	for i, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			run, id, takeover = row.run, i+1, row.takeover
+			run, id, takeover, noAttempt = row.run, i+1, row.takeover, row.noAttempt
 			commitErr, operationErr = nil, nil
 			answer := rig.send(t, "mark", nil, "alice", row.name)
 			if answer.Code != http.StatusCreated || operationErr != nil {

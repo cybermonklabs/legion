@@ -49,6 +49,8 @@ func ObserveStatements(ctx context.Context, fn func(RanStatement)) context.Conte
 
 // BeforeCommit is a step a transaction takes before COMMIT when its record holds a
 // Write or Copy that survived rollback. An error from the step rolls the transaction back.
+// The step's context carries the transaction's own attempt (AttemptFrom), the one of the context
+// it began on, whatever context its commit is given.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
@@ -227,6 +229,7 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		if len(s.steps) != 0 {
 			check := new(transactionWriteCheck)
 			stepCtx := context.WithValue(ctx, transactionWroteKey{}, check)
+			stepCtx = context.WithValue(stepCtx, attemptKey{}, s.attempt)
 			for _, step := range s.steps {
 				if err := step(stepCtx, t); err != nil {
 					endRead(ctx, t.inner)

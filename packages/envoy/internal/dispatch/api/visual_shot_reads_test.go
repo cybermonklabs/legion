@@ -676,8 +676,8 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.closeAndWait(t)
 	// Closing the socket does not wait for settlement once the room's timer has fired, so the
 	// control waits for the edit's stored doc_updates row before it stops watching: the read it
-	// checks then covers the edit's whole write. One CI run (job 144039000031) failed at this
-	// check before the wait. The count is read after the connect, so only the edit's row meets it.
+	// checks then covers the edit's whole write. The count is read after the connect, so only the
+	// edit's row meets it.
 	awaitStoredUpdates(t, database, corpus.spec, updatesBeforeEdit+1)
 	served.detached.wait()
 	nothingOwed(t, database)

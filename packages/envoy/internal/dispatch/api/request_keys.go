@@ -1533,14 +1533,18 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 // (errRequestKeyTakenOver).
 //
 // running ends when the handler returns: a delivery the handler detached commits after its
-// answer, and is no write of the request's.
+// answer, and is no write of the request's. A transaction that carries no write attempt is none
+// either, even while running holds: every transaction a handler run opens carries its attempt
+// (writeAttempts), and work the handler hands off runs on detachedFrom's context, which carries
+// none. So the step returns at once for such a transaction: the stop route's late withdrawals,
+// which commit while the handler may still run, do not mark its key.
 //
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		if !running.Load() {
+		if !running.Load() || store.AttemptFrom(ctx) == nil {
 			return nil
 		}
 		var wrote, marked bool

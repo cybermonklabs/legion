@@ -102,6 +102,7 @@ The attempts of one keyed request share one claim and lease.
 Each attempt starts with the original body and fresh parsed forms, decoded `/api/v2` input and values for its answer.
 The keyed layer settles the key once, using the final answer.
 A keyed write marks its key in the transaction that made the write, using the statement record in `dispatch-store`.
+Only a transaction of the request's own write attempt takes the mark: work the handler hands off runs on a context with no attempt (`detachedFrom`), so its commits leave the key unmarked even while the handler runs.
 The mark checks `txid_current_if_assigned()` in its own statement and reads no `pg_locks`.
 If a repeat has taken over the key, the old holder's transaction rolls back instead of committing its write.
 

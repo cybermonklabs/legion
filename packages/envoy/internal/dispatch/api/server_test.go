@@ -129,7 +129,8 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
 	// wrapWriteAttempts puts the runner inside a keyed test rig. Tests of the keyed
-	// layer alone leave it off to isolate that layer's refusals.
+	// layer alone leave it off to isolate that layer's refusals; each run then still gets a
+	// write attempt of its own, without the runner.
 	wrapWriteAttempts bool
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both

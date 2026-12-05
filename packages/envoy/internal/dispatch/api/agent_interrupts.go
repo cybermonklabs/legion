@@ -127,7 +127,6 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	transport := make(chan result, 1)
 	// An unbuffered handoff gives the HTTP handler ownership only if it is
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
-	// goDetached records the coordinator's launch on the request's write attempt.
 	answers := make(chan result)
 	s.detached.goDetached(ctx, func() {
 		defer cancelReply()
@@ -164,8 +163,8 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, cutoff)
 		}
 	})
-	// The stop request leaves Dispatch here. The attempt records it as a launch, so a conflict
-	// in the withdrawals' write answers the request rather than run the handler again.
+	// Nothing joins the transport goroutine, so the attempt records it as a launch that names
+	// the stop request. goDetached has already recorded the coordinator's launch.
 	store.AttemptFrom(ctx).RecordLaunch("agent stop request")
 	go func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
@@ -192,8 +191,9 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var err error
 	if answer.Outcome == agentstream.Stopped {
 		// This is not the request's write: ctx comes from detachedFrom, which carries no write
-		// attempt, so the commit marks no Idempotency-Key and leaves the request's answer as
-		// decided. It must not share the handler's connection mark either.
+		// attempt, and the key's commit step marks only a transaction of the request's attempt
+		// (markRequestKeyCommitted), so the commit marks no Idempotency-Key and leaves the
+		// request's answer as decided. It must not share the handler's connection mark either.
 		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(ctx), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn)
 		cancelWrite()

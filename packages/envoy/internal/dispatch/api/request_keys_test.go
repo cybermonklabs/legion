@@ -87,6 +87,15 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) })
 	if options.wrapWriteAttempts {
 		handler = served.writeAttempts(route.Method, route.Pattern, route.BodyLimit, nil, handler)
+	} else {
+		// Every run of a keyed handler has a write attempt in production (writeAttempts), and
+		// the key's mark takes only a transaction of one (markRequestKeyCommitted). Without the
+		// runner, each run still gets its own attempt.
+		run := handler
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			ctx, _ := store.WithAttempt(r.Context())
+			run(w, r.WithContext(ctx))
+		}
 	}
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(route, handler)))
 	rig.handler = mux
