@@ -323,10 +323,13 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // GitHub, so an envelope a bearer forged can have Dispatch read a run, and never record one GitHub
 // does not hold. The run is read for the first of the projects by key, and the read refuses a run of
 // a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
-// not completed or names no such attempt of yet, and a read that failed are answered as an error,
-// which deliver logs at WARN (`process event`) and acknowledges, as it does a failed read of a
-// deploy run: the CI reconcile pass lists every completed run no read is recorded of and reads it.
-// A recorded and a refused read are logged at INFO.
+// not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
+// or run_attempt is malformed are answered as an error, which deliver logs at WARN
+// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
+// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
+// are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
+// number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
+// int, which is 32 bits wide on a 32-bit platform.
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
 	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
 		return false, nil
@@ -343,7 +346,7 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 	if err != nil {
 		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
 	}
-	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 64)
+	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
 	if err != nil {
 		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
 	}

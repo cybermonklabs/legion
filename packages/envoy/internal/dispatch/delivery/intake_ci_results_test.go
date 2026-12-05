@@ -14,14 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciResultsEnvelope is the payload of the listener's workflow envelope of attempt 1 of run 7001 of
-// repo, a run of path with action, as contracts.GithubEnvelopes writes one: every member a string.
-func ciResultsEnvelope(t *testing.T, repo, path, action string) string {
+// ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a run of
+// path with action whose run_attempt is attempt, as contracts.GithubEnvelopes writes one: every
+// member a string.
+func ciResultsEnvelope(t *testing.T, repo, path, action, attempt string) string {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{
 		"kind": "workflow", "action": action, "repo": repo, "path": path, "event": "push", "branch": "topic",
 		"head_branch": "topic", "status": "completed", "conclusion": "failure", "head_sha": ciResultsHead,
-		"run_id": strconv.Itoa(ciResultsRunID), "run_attempt": "1", "pr_numbers": "7",
+		"run_id": strconv.Itoa(ciResultsRunID), "run_attempt": attempt, "pr_numbers": "7",
 	})
 	if err != nil {
 		t.Fatalf("encode the workflow envelope: %v", err)
@@ -78,7 +79,7 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
 			awaitBoundDurable(t, natsClient)
 
-			publishGitHubEnvelope(t, natsClient, ciResultsSubject(row.path, "completed"), ciResultsEnvelope(t, deliveryRepo, row.path, "completed"))
+			publishGitHubEnvelope(t, natsClient, ciResultsSubject(row.path, "completed"), ciResultsEnvelope(t, deliveryRepo, row.path, "completed", "1"))
 			awaitAcknowledged(t, natsClient)
 
 			stored, found := storedReadOf(t, pool, deliveryRepo)
@@ -103,17 +104,19 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 }
 
 // TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope: a read that is pending, an
-// attempt GitHub names in progress, and one GitHub answers with a 502 are logged at WARN as the
-// intake logs every failed read (`process event`), and the envelope is acknowledged with nothing
-// recorded: the CI reconcile pass reads the run once it can.
+// attempt GitHub names in progress, one GitHub answers with a 502, and an envelope whose
+// run_attempt is past the int32 range, which readCIResultsRun answers as malformed, are logged at
+// WARN as the intake logs every failed read (`process event`), and the envelope is acknowledged
+// with nothing recorded: the CI reconcile pass reads the run once it can.
 func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, words string
-		change      func(*ciResultsGitHub)
+		name, words, attempt string
+		change               func(*ciResultsGitHub)
 	}{
-		{name: "a pending read", words: "its read is pending", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }},
-		{name: "a failed read", words: "read CI-results run 7001 attempt 1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway }},
+		{name: "a pending read", words: "its read is pending", attempt: "1", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }},
+		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway }},
+		{name: "an attempt past the int32 range", words: "malformed run_attempt", attempt: "2147483648", change: func(*ciResultsGitHub) {}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := ciResultsIntakePool(t)
@@ -125,7 +128,7 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			awaitBoundDurable(t, natsClient)
 
 			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
-			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed"))
+			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", row.attempt))
 			awaitAcknowledged(t, natsClient)
 
 			warned := false
@@ -138,8 +141,8 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			if !warned {
 				t.Errorf("no WARN \"dispatch delivery: process event\" for %s whose error holds %q; logged %v", topic, row.words, logs())
 			}
-			if stored, found := storedReadOf(t, pool, deliveryRepo); found {
-				t.Fatalf("the %s recorded %+v, want no row", row.name, stored)
+			if reads, err := specresults.ReadsAt(t.Context(), pool, ciResultsProject, ciResultsHead); err != nil || len(reads) != 0 {
+				t.Fatalf("the %s recorded the reads %+v, %v; want none", row.name, reads, err)
 			}
 		})
 	}
@@ -162,7 +165,7 @@ func TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun(t *testing.T) {
 			pool := ciResultsIntakePool(t)
 			github := newCIResultsGitHub(t)
 			intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
-			handled, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, row.repo, row.path, row.action))
+			handled, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, row.repo, row.path, row.action, "1"))
 			if handled || err != nil {
 				t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
 			}
@@ -186,7 +189,7 @@ func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 	seedProjectRepository(t, t.Context(), pool, "CIRT", "CI results too", deliveryRepo)
 	github := newCIResultsGitHub(t)
 	intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
-	if handled, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed")); handled || err != nil {
+	if handled, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")); handled || err != nil {
 		t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
 	}
 	stored, found := storedReadOf(t, pool, deliveryRepo)
