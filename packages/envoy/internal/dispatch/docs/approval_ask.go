@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ApprovalDocumentsJSONPath is the artifact ids of every document an approval names, over the
@@ -136,8 +137,8 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // Commit. Where its writes are queued, the ledger records the request as moved
 // (recordPendingApproval), so the carry that follows in the same version write reads the request
 // as this move leaves it.
-func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, serverURL string) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, nil, mover, nil, bySettlement, serverURL)
+func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, nil, mover, nil, bySettlement, origins)
 }
 
 // moveApprovalAsk is MoveApprovalAsk with tree, the tree markdown was rendered from where the
@@ -175,7 +176,7 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // so this reads no default for it. The decisions step's restore, whose writes run at once, takes
 // this hold before any asks row (restoreIssueDecisions), so there it is one the transaction holds
 // already, which a second request of it is granted at once.
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, serverURL string) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -218,7 +219,7 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	if err := inboxwrite.HoldAskDefault(ctx, tx, ask.ID); err != nil {
 		return fmt.Errorf("move approval ask: %w", err)
 	}
-	if err := rewriteApprovalAsk(ctx, tx, broker, ask, mover, documents, summary, serverURL, quiet); err != nil {
+	if err := rewriteApprovalAsk(ctx, tx, broker, ask, mover, documents, summary, origins, quiet); err != nil {
 		return err
 	}
 	recordPendingApproval(ctx, tx, artifactID, ask)
@@ -260,14 +261,13 @@ func RewriteApprovalAsk(
 	ask *model.Ask,
 	actor model.Actor,
 	documents []model.AskApprovalDocument,
-	summary, serverURL string,
+	summary string,
+	origins text.Origins,
 ) error {
 	quiet := approvalMoves(ask.Approval.Documents, documents) && ApprovalAwaitsHandBack(ask.Approval.Documents)
-	return rewriteApprovalAsk(ctx, tx, broker, ask, actor, documents, summary, serverURL, quiet)
+	return rewriteApprovalAsk(ctx, tx, broker, ask, actor, documents, summary, origins, quiet)
 }
 
-// rewriteApprovalAsk is the rewording RewriteApprovalAsk and MoveApprovalAsk share. Each caller
-// decides quiet, which marks its ask.edited (model.AskEditEventPayload.Quiet), by its own rule.
 func rewriteApprovalAsk(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -275,7 +275,8 @@ func rewriteApprovalAsk(
 	ask *model.Ask,
 	actor model.Actor,
 	documents []model.AskApprovalDocument,
-	summary, serverURL string,
+	summary string,
+	origins text.Origins,
 	quiet bool,
 ) error {
 	if ledgerFrom(ctx) == nil {
@@ -294,7 +295,7 @@ func rewriteApprovalAsk(
 	if err != nil {
 		return err
 	}
-	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, serverURL)
+	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins)
 	changes, index, cited, err := planEditedAskReferences(ctx, tx, reader, ask.ID, previous.Question, ask.Question)
 	if err != nil {
 		return fmt.Errorf("index approval ask: %w", err)
@@ -353,8 +354,6 @@ func EncodeApproval(approval *model.AskApproval) ([]byte, error) {
 	return encoded, nil
 }
 
-// ApprovalQuestion renders the server-owned question prefix - every document the request names,
-// each with the version it names - with its optional summary.
 func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) string {
 	named := make([]string, 0, len(documents))
 	for _, document := range documents {
@@ -367,7 +366,6 @@ func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) str
 	return question + " " + summary
 }
 
-// joinWithAnd lists parts as English does: "a", "a and b", "a, b and c".
 func joinWithAnd(parts []string) string {
 	if len(parts) < 2 {
 		return strings.Join(parts, "")
@@ -381,8 +379,6 @@ func joinWithAnd(parts []string) string {
 // during a rolling deploy.
 func ApprovalAskSummary(ask model.Ask) (string, error) {
 	candidates := [][]model.AskApprovalDocument{ask.Approval.Documents}
-	// The lead alone is a second candidate only when the request names more than one document:
-	// over one it is the same list, and over none there is nothing to slice.
 	if len(ask.Approval.Documents) > 1 {
 		candidates = append(candidates, ask.Approval.Documents[:1])
 	}
@@ -398,8 +394,6 @@ func ApprovalAskSummary(ask model.Ask) (string, error) {
 	return "", fmt.Errorf("approval ask %s has a question not written by the approval route", ask.ID)
 }
 
-// approvalMoves reports whether rewriting an approval's documents as next moves any document to
-// another version.
 func approvalMoves(current, next []model.AskApprovalDocument) bool {
 	for _, document := range next {
 		for _, before := range current {
@@ -417,11 +411,12 @@ func approvalMoves(current, next []model.AskApprovalDocument) bool {
 // (api.movedApprovalRequestAdvice).
 //
 // It is the Go twin of the SQL approvalMoved in packages/envoy/internal/dispatch/api/
-// ask_rows.go, which asks the same of a stored row rather than of an ask already read. The two
-// are the server's only places `requested_version < version` is spelled, so nobody spells it a
-// third time here: a reader looking for the rule finds one of them and the other named beside
-// it. The client reads the same rule on its side, of the documents a report hands it
-// (packages/envoy-client/src/dispatch-execute.ts).
+// ask_rows.go, which asks the same of a stored row rather than of an ask already read, and also
+// of an approval as a build before requests held their documents wrote it, which only a read at a
+// past time meets. The two are the server's only places `requested_version < version` is
+// spelled, so nobody spells it a third time here: a reader looking for the rule finds one of them
+// and the other named beside it. The client reads the same rule on its side, of the documents a
+// report hands it (packages/envoy-client/src/dispatch-execute.ts).
 func ApprovalAwaitsHandBack(documents []model.AskApprovalDocument) bool {
 	for _, document := range documents {
 		if document.RequestedVersion < document.Version {

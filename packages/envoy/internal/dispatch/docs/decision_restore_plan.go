@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -52,7 +51,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 		row, held := r.rows[item.Ask]
 		if !held || row.BlockID == nil || *row.BlockID != item.BlockID || row.BlockArtifactID == nil ||
 			item.Shape == graphcensus.RestoreReturns && row.State != asks.StateAnswered {
-			slog.Warn("dispatch: the decisions step leaves an ask whose row moved since it was read to its next pass",
+			r.service.log().Warn("dispatch: the decisions step leaves an ask whose row moved since it was read to its next pass",
 				"issue", r.issue, "ask", item.Ask)
 			continue
 		}
@@ -63,7 +62,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 				continue
 			}
 			if r.askBlocks[r.spec.id][item.BlockID] {
-				slog.Warn("dispatch: the decisions step leaves an ask whose block its spec holds again since it was read",
+				r.service.log().Warn("dispatch: the decisions step leaves an ask whose block its spec holds again since it was read",
 					"issue", r.issue, "ask", item.Ask)
 				continue
 			}
@@ -303,7 +302,7 @@ func readSpecRemoval(ctx context.Context, q Queryer, issue, specID string, ask m
 	removing, holder := 0, 0
 	var held *pmdoc.Node
 	for _, number := range numbers {
-		tree, _, _, readable, err := approvedVersion(ctx, q, specID, number)
+		tree, _, _, readable, err := approvedVersion(ctx, ledgerFrom(ctx).logger(), q, specID, number)
 		if err != nil {
 			return specRemoval{}, err
 		}

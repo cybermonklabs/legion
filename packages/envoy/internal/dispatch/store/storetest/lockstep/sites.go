@@ -36,7 +36,7 @@ var storeWriteCallSites = map[string]string{
 	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
 	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
 	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#createAskFor":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
@@ -46,8 +46,8 @@ var storeWriteCallSites = map[string]string{
 	// version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifacts.go#queueNewArtifact":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/issue_create.go#createIssue":               "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
@@ -55,9 +55,9 @@ var storeWriteCallSites = map[string]string{
 	// graphstore.QueueNodes), then its tuples and its cause under the event appended after both,
 	// and who wrote it (queueCommentCreated, through QueueCaused and QueueAuthored). The comment
 	// route writes the node of each delivery attempt its mentions open before the attempt's row
-	// itself (createCommentFor, through QueueNodes), which the comment's event causes
+	// itself (writeComment, through QueueNodes), which the comment's event causes
 	// (queueCommentCreated).
-	"api/comment_create.go#createCommentFor":    "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_create.go#writeComment":        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_create.go#queueCommentCreated": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_create.go#queueCommentRow":     "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A delivery's reply and the settle of a delivery attempt, which records the session the
@@ -66,12 +66,12 @@ var storeWriteCallSites = map[string]string{
 	// its session is owed a node (queueAnsweredDelivery, which the reply's driver runs last).
 	"api/comment_delivery.go#completeCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delivery.go#queueAnsweredDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delivery.go#replyComment":            "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// Every other write of a delivery attempt's row. Each states in the same write phase what the
 	// row now holds (graphstore.QueueAttempted), and the two that open an attempt queue its node
 	// before the row (graphstore.AttemptOpened's plan, through QueueNodes), as the creates listed
-	// with their own nodes do (createCommentFor, createStoredMessage, queueBroadcastCopy).
+	// with their own nodes do (writeComment, createStoredMessage, queueBroadcastCopy).
 	// QueueAttempted appends tuples alone, which lock no row, so it adds no step to its caller's
 	// order; an opened attempt's node is one no other write can name yet, written before the row
 	// whose foreign key names it. No lock-step test drives these sites: api's
@@ -87,18 +87,18 @@ var storeWriteCallSites = map[string]string{
 	"api/comment_mention_claims.go#refreshMentionClaims":      "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/comment_mention_claims.go#releaseMentionClaims":      "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/delivery_sweep.go#settleUndeliverableMention":        "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
-	"api/message_delivery.go#acceptDelivery":                  "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
+	"api/message_delivery.go#acceptDeliveryAs":                "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/message_delivery.go#insertMessageDeliveryAttempt":    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/message_delivery.go#claimAttempt":                    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	"api/message_delivery.go#recordPendingMessageDelivery":    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
-	"api/message_delivery.go#replyMessage":                    "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
+	"api/message_delivery.go#answerMessageDelivery":           "api#TestMentionsAreTuplesAndEveryAttemptIsANode",
 	// The mention rule's settle of an abandoned attempt before it publishes that session's copy,
 	// which states it through QueueAttempted as the attempt writes above do. No lock-step test
 	// drives it: the outbox's credit filter test runs its real code.
 	"outbox/mentions.go#settleAbandoned": "outbox#TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssue, storeArtifact with queueNewArtifact, and createAskFor
+	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
 	// are listed above for their block index and follow, and their drivers hold the node step too;
 	// these are the others. Their order - the owner lock their path already takes, the node before
 	// the row, the event before the tuples - is the order of the write they share (QueueNodes, then
@@ -122,9 +122,9 @@ var storeWriteCallSites = map[string]string{
 	// statement in one batch, appendCausingEvent).
 	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// A document's retirement, in the same order under the document's
-	// owner row: its artifact node stated gone, then the artifacts row that retires it, then
+	// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 	// document.retired and the node's facts under it.
-	"docs/retire.go#RetireDocument":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
+	"docs/retire.go#retireDocument":   "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"docs/retire.go#writeRetiredNode": "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	// A person's Keep of an agent's decision: under the issue's owner
 	// row, the person's node, then the decision_keeps row that projects the Keep, then
@@ -266,8 +266,8 @@ var storeWriteCallSites = map[string]string{
 	"refs/reply_blocks.go#Queue":                       "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"refs/rebuild.go#queue":                            "refs#TestARebuildBesideAnEditKeepsTheEditsReferences",
 	"refs/rebuild.go#replaceInTx":                      "refs#TestARebuildBesideAnEditKeepsTheEditsReferences",
-	"api/asks.go#editAsk":                              "api#TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations",
-	"api/comment_actions.go#editComment":               "api#TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations",
+	"api/asks.go#rewordAsk":                            "api#TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations",
+	"api/comment_actions.go#editCommentAs":             "api#TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations",
 	"docs/approval_ask.go#rewriteApprovalAsk":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/decided_wording.go#restoreWordings":          "docs#TestARestorationRefusesAnAskAnsweredSinceItsPlan",
 	"cmd/dispatch-seed/write_items.go#stateAtSentinel": "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",
@@ -285,9 +285,9 @@ var storeWriteCallSites = map[string]string{
 	// (inboxwrite.MentionParticipation, graphstore.QueueToPerson). api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder drives each through its route, the deletes
 	// while a send is pending and the edit naming a person no write has recorded.
-	"api/comment_delete.go#deleteComment":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#deleteMessage": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#editMessage":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delete.go#deleteCommentAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#deleteMessageAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The one writer of the threads a person takes part in (inboxwrite.Recording.Queue), which every
 	// comment, message, ask and answer write queues after its event: what an answer's ask still owes
 	// the store, its writer's participates_in, every user_threads row of the thread in one pass,

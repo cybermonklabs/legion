@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -59,6 +58,15 @@ type RefsFormsTick struct {
 // every text already stored when the seed ran. A row stays owed until a build that reads those
 // forms has indexed that text itself.
 //
+// The live queue's drain indexes each document with this build's own pass at the version it
+// stands at (drainFormsDocument), so it also states the typed facts of a version the release
+// before indexed and settled: that release accepts a decision, a reading or an ask's shaped in a
+// document already holding that element, tags each block's node block, states none of their values
+// or typed tuples, and deletes the rows of the decided_by and from_ask of every decision it
+// re-indexes. This build's pass gives those nodes their supertags, values and tuples, and moves an
+// ask's shaped to the ask's node (refs' BlockIndexing.rehome), whatever reading of the page the
+// text holds.
+//
 // A duty of its own, under its own lease (RefsFormsLease), rather than a batch of the block-index
 // pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
 // period the older process served there would drain nothing of these queues. One tick at start,
@@ -74,7 +82,7 @@ type RefsFormsTick struct {
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
 	drains := newFormsDrains()
-	duty.RunLeasedAfterEachPass(ctx, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
 		return s.refsFormsTick(ctx, drains)
 	})
 }
@@ -141,11 +149,11 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 		return false
 	}
 	if err != nil {
-		slog.Error("dispatch: refs forms reconciliation", "queue", drain.queue.Table(), "error", err)
+		s.log().Error("dispatch: refs forms reconciliation", "queue", drain.queue.Table(), "error", err)
 	}
 	if tick.Texts > 0 || tick.Documents > 0 || tick.Gone > 0 || tick.LiveAhead != drain.logged.LiveAhead ||
 		tick.Unindexed != drain.logged.Unindexed || tick.OwedTexts != drain.logged.OwedTexts {
-		slog.Info("dispatch: refs forms index", "queue", drain.queue.Table(), "texts", tick.Texts,
+		s.log().Info("dispatch: refs forms index", "queue", drain.queue.Table(), "texts", tick.Texts,
 			"documents", tick.Documents, "gone", tick.Gone, "live_ahead", tick.LiveAhead,
 			"unindexed", tick.Unindexed, "owed_texts", tick.OwedTexts)
 		drain.logged = tick
@@ -154,7 +162,7 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 	// kept for one release: decisions-ref-repair
 	if drain.oneShot && err == nil && tick.OwedTexts == 0 && !tick.Full {
 		drain.done = true
-		slog.Info("dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more",
+		s.log().Info("dispatch: refs forms index found its bootstrap queue empty, which only its migration writes, and reads it no more",
 			"queue", drain.queue.Table())
 	}
 	return tick.Full
@@ -197,12 +205,12 @@ rows:
 	for index, source := range owed {
 		switch source.Kind {
 		case "comment", "ask", "message":
-			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.serverURL)
+			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
 			switch {
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
-				slog.Error("dispatch: refs forms index skipped text it could not index",
+				s.log().Error("dispatch: refs forms index skipped text it could not index",
 					"queue", queue.Table(), "kind", source.Kind, "id", source.ID, "error", err)
 			case indexed:
 				tick.Texts++
@@ -213,7 +221,7 @@ rows:
 			case ctx.Err() != nil:
 				return tick, ctx.Err()
 			case err != nil:
-				slog.Error("dispatch: refs forms index skipped a document it could not index",
+				s.log().Error("dispatch: refs forms index skipped a document it could not index",
 					"queue", queue.Table(), "artifact", source.ID, "error", err)
 			case s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
@@ -231,17 +239,17 @@ rows:
 				case errors.Is(err, ErrDocNewerContent):
 					// Another build wrote an element this build does not know, during a release;
 					// a build that reads it indexes the document, which stays owed until then.
-					slog.Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
+					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
 						"queue", queue.Table(), "artifact", source.ID, "error", err)
 				case err != nil:
-					slog.Error("dispatch: refs forms index skipped a document it could not index",
+					s.log().Error("dispatch: refs forms index skipped a document it could not index",
 						"queue", queue.Table(), "artifact", source.ID, "error", err)
 				default:
 					drained.count(&tick)
 				}
 			}
 		default:
-			slog.Error("dispatch: refs forms index skipped a row of a kind it does not drain",
+			s.log().Error("dispatch: refs forms index skipped a row of a kind it does not drain",
 				"queue", queue.Table(), "kind", source.Kind, "id", source.ID)
 		}
 		tick.Cursor = source
@@ -272,13 +280,11 @@ func newFormsLiveAhead() formsLiveAhead {
 	return formsLiveAhead{documents: liveAheadDocuments{}, rows: map[string]refs.Owed{}}
 }
 
-// remember records document, listed under row, as found live ahead.
 func (memo formsLiveAhead) remember(row refs.Owed, document owedDocument) {
 	memo.documents[document.id] = document
 	memo.rows[document.id] = row
 }
 
-// forget drops what memo holds of document artifactID.
 func (memo formsLiveAhead) forget(artifactID string) {
 	delete(memo.documents, artifactID)
 	delete(memo.rows, artifactID)
@@ -307,11 +313,9 @@ func (memo formsLiveAhead) forgetUnlisted(after refs.Owed, taken []refs.Owed, fu
 	}
 }
 
-// formsDocumentDrain is what drainFormsDocument did with one document's row.
 type formsDocumentDrain int
 
 const (
-	// formsDocumentIndexed: this drain indexed the document and settled its row.
 	formsDocumentIndexed formsDocumentDrain = iota
 	// formsDocumentGone: the document is gone or holds no markdown version, and its row was
 	// settled.

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // deferredItems is a bullet list of more items than a write indexes in its own request: one
@@ -170,7 +171,7 @@ func waitingStatement(t *testing.T, holder pgx.Tx) string {
 	var running string
 	if err := holder.QueryRow(context.Background(), `
 		select query from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()
+		where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
 		order by query_start limit 1
 	`).Scan(&running); err != nil {
 		t.Fatalf("read the statement a waiting pass is running: %v", err)
@@ -549,7 +550,7 @@ func requireTheRebuildWritesRefsAndNoProjectedRow(t *testing.T, database *store.
 	for _, table := range projected {
 		before[table] = tableFingerprint(t, database, table)
 	}
-	report, err := refs.RebuildAll(ctx, database.Pool, "https://dispatch.example")
+	report, err := refs.RebuildAll(ctx, database.Pool, testOrigins)
 	if err != nil {
 		t.Fatalf("rebuild every reference: %v", err)
 	}
@@ -596,19 +597,19 @@ func documentRefs(t *testing.T, database *store.Store, document string) string {
 // added to the tree and not named here fails until someone says what it reads, which is the
 // question that tells a writer from a repair.
 var indexPasses = map[string]string{
-	"api/comment_actions.go#commentAction":   "the request naming the action and the comment it acts on",
-	"api/comment_actions.go#editComment":     "the edit request's own body",
-	"api/comment_actions.go#reopenComment":   "the reopen request",
-	"api/comment_create.go#createCommentFor": "the create request's own body",
-	"api/comment_delivery.go#replyComment":   "the reply a delivery recorded",
+	"api/comment_actions.go#commentActionAs":        "the request naming the action and the comment it acts on",
+	"api/comment_actions.go#editCommentAs":          "the edit request's own body",
+	"api/comment_actions.go#reopenCommentAs":        "the reopen request",
+	"api/comment_create.go#writeComment":            "the create request's own body",
+	"api/comment_delivery.go#answerCommentDelivery": "the reply a delivery recorded",
 	// The comment's row and its node, and what it states under its comment.created, which the
 	// comment route and the comment an issue write leaves both queue: each reads the comment its
 	// caller writes, and its own artifacts' addresses (commentStored).
 	"api/comment_create.go#queueCommentRow":     "the comment its caller writes: the create request's own body, or the issue write's own words",
 	"api/comment_create.go#queueCommentCreated": "the facts the comment's row write stated and the comment.created event it appended",
-	// The orphaning of a comment's anchor, which the accept and the reject arms of commentAction
-	// and deleteComment queue when their document write finds the anchor's mark gone
-	// (docs.ErrAnchorOrphaned). It sets the orphaned key of the anchor the comment's own row
+	// The orphaning of a comment's anchor, which the accept and the reject arms of
+	// commentActionAs and deleteCommentAs queue when their document write finds the anchor's mark
+	// gone (docs.ErrAnchorOrphaned). It sets the orphaned key of the anchor the comment's own row
 	// holds and keeps every other key, the artifact_id its anchored_to tuple names among them, so
 	// it sets no column the store projects (censustest.ProjectedColumns' anchor) and reads no
 	// side of a projection to write the other.
@@ -628,9 +629,9 @@ var indexPasses = map[string]string{
 	// on the row of each pending send it settled (graphstore.QueueAttempted), as every write of an
 	// attempt's row does (below). Each reads the request and the post it locked, never one side of a
 	// projection to mend the other: the clear of the post's row is clearDeletedPostBody's, above.
-	"api/message_corrections.go#editMessage":   "the edit request's own body, the message it locked, the root of that message's thread and the message.edited it appended",
-	"api/message_corrections.go#deleteMessage": "the delete request, the message it locked and its pending sends, and the receipts and the message.deleted it appended",
-	"api/comment_delete.go#deleteComment":      "the delete request, the comment it locked and its pending sends, and the receipts and the comment.deleted it appended",
+	"api/message_corrections.go#editMessageAs":   "the edit request's own body, the message it locked, the root of that message's thread and the message.edited it appended",
+	"api/message_corrections.go#deleteMessageAs": "the delete request, the message it locked and its pending sends, and the receipts and the message.deleted it appended",
+	"api/comment_delete.go#deleteCommentAs":      "the delete request, the comment it locked and its pending sends, and the receipts and the comment.deleted it appended",
 	// A delivery attempt's settle states the session it reached (graphstore.QueueReached).
 	"api/comment_delivery.go#completeCommentDelivery": "the delivery attempt the sender settles",
 	"api/message_delivery.go#completeMessageDelivery": "the delivery attempt the sender settles",
@@ -648,7 +649,7 @@ var indexPasses = map[string]string{
 	"asks/followers.go#queueFollow":    "the ask and the session its caller names",
 	"asks/followers.go#Queue":          "the ask and the author its caller's plan names",
 	"api/server.go#appendCausingEvent": "the event its caller appends and the facts its caller's write stated before it",
-	"api/asks.go#createAskFor":         "the ask the create request opens and the event it appended after the follow",
+	"api/asks.go#openAsk":              "the ask the create request opens and the event it appended after the follow",
 	// A renewed approval request follows its ask for the requester and moves the node that
 	// follow made onto the last event the renewal appended, or leaves it at the sentinel when
 	// the renewal appended none.
@@ -694,7 +695,7 @@ var indexPasses = map[string]string{
 	// project or between the parties it belongs to, and caused by the event the create appends.
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
 	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement opens and the document that holds it",
-	"api/artifacts.go#queueNewArtifact":          "the document the upload creates, the node the store holds at its address, and the event the upload appends",
+	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#queueBroadcastCopy":       "each copy the broadcast stores, the event it appended for it and the copy's first delivery attempt",
@@ -704,7 +705,7 @@ var indexPasses = map[string]string{
 	"api/broadcasts.go#queueCause": "the page a copy hangs from and the event of that copy",
 	// A document's retirement states its artifact node gone, keeping every other fact of the
 	// node, and appends that fact under the document.retired event it appends (graphstore.Caused).
-	"docs/retire.go#RetireDocument":   "the document the caller retires and the document.retired event it appended",
+	"docs/retire.go#retireDocument":   "the document the caller retires and the document.retired event it appended",
 	"docs/retire.go#writeRetiredNode": "the retired document's row and the node the store holds of it",
 	// A person's Keep of an agent's decision states its kept_by and kept_text_sum on the decision's
 	// node and writes their projection row, decision_keeps, from the request and the decision the
@@ -731,7 +732,7 @@ var indexPasses = map[string]string{
 	// projection and mends nothing.
 	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
-	"api/issue_create.go#createIssue":               "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
+	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
 	// The seed's comments: their nodes, their author's person node and each comment's
@@ -861,11 +862,11 @@ var indexPasses = map[string]string{
 	"api/comment_mention_claims.go#releaseMentionClaims":      "the claims the mention sender gave back",
 	"api/comment_mention_claims.go#claimQueuedMention":        "the claim a keyed repeat takes",
 	"api/delivery_sweep.go#settleUndeliverableMention":        "the attempt the sweep settles undeliverable",
-	"api/message_delivery.go#acceptDelivery":                  "the attempt the session accepts",
+	"api/message_delivery.go#acceptDeliveryAs":                "the attempt the session accepts",
 	"api/message_delivery.go#recordPendingMessageDelivery":    "the stranded attempt a retry in another mode settles",
 	"api/message_delivery.go#claimAttempt":                    "the attempt a claim's own statement takes",
 	"api/message_delivery.go#insertMessageDeliveryAttempt":    "the attempt the send opens",
-	"api/message_delivery.go#replyMessage":                    "the reply callback and the attempt it settles",
+	"api/message_delivery.go#answerMessageDelivery":           "the reply callback and the attempt it settles",
 	"outbox/mentions.go#settleAbandoned":                      "the abandoned attempts the outbox settles",
 	"graphstore/delivery_attempt.go#QueueAttempted":           "the attempt rows its caller names, as its own statement reads them, and what the store holds of each one's node",
 	// The backfill of every kind the child that moves the inbox, the messages and the read state
@@ -898,7 +899,7 @@ var indexPasses = map[string]string{
 	// Each site that appends what an item's index stated under the event of the write that
 	// indexed it (graphstore.QueueCaused, graphstore.Caused). The ask transition, the reopen's
 	// restore, the approval carry's answer and the settlement, listed above, are such sites too.
-	"api/asks.go#editAsk":                              "the edit request and the ask.edited it appended",
+	"api/asks.go#rewordAsk":                            "the edit request and the ask.edited it appended",
 	"docs/approval_ask.go#rewriteApprovalAsk":          "the rewording a request or a version move wrote and the ask.edited it appended",
 	"docs/decided_wording.go#restoreWordings":          "the decided wording the restore wrote back",
 	"cmd/dispatch-seed/write_items.go#stateAtSentinel": "the seed's own plan",

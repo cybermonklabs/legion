@@ -20,13 +20,13 @@ const (
 )
 
 // gateStepDocuments is the documents as Dispatch answers them, each on LEGION-208. The fake calls
-// a document with no role the issue's primary document unless the case names it secondary
-// (statusRecorder.Approval), as notesDoc is.
+// a document with neither a role nor a slug the issue's primary document
+// (statusRecorder.Approval), so notesDoc, filed under a slug, is not.
 func gateStepDocuments() map[string]dispatch.Approval {
 	return map[string]dispatch.Approval{
 		specDoc:         {State: "none", LatestVersion: 4},
-		verificationDoc: {State: "none", LatestVersion: 4, Role: dispatch.ArtifactRoleVerification},
-		notesDoc:        {State: "none", LatestVersion: 4},
+		verificationDoc: {State: "none", LatestVersion: 4, Role: dispatch.ArtifactRoleVerification, Slug: "verification-md"},
+		notesDoc:        {State: "none", LatestVersion: 4, Slug: "notes-md"},
 	}
 }
 
@@ -34,8 +34,9 @@ func gateStepDocuments() map[string]dispatch.Approval {
 // the issue: the spec step its primary document, the criteria step its Verification document. A
 // deployment takes the steps it gates, and one that gates the spec and not criteria takes criteria
 // too, which holds the tree of the root that registers it. A call naming the `decisions` step, as a
-// plugin of an earlier release may, is refused as a step the deployment does not gate, since no
-// deployment gates it (config's readDesignSteps).
+// plugin of an earlier release may, is refused where the deployment gates a step, as a step it does
+// not gate, since no deployment gates it (config's readDesignSteps); a deployment that gates no
+// step records `spec` whatever step the call names (registeredStep).
 //
 // The registrations a deployment takes and the ones it refuses are driven together, so a build
 // that refuses every registration fails on the accepted arms and one that takes any document for
@@ -65,7 +66,7 @@ func TestRegisterGateStepRefusals(t *testing.T) {
 			// nor the document it names decides anything: the registration records the spec step
 			// and the workflow opens it at once.
 			name:  "a deployment gating no step records the spec step, whatever the call names",
-			steps: []record.DesignStep{}, step: "criteria", document: notesDoc, want: record.DesignStepSpec,
+			steps: []record.DesignStep{}, step: "decisions", document: notesDoc, want: record.DesignStepSpec,
 		},
 		{
 			// The Verification document is no exception there: no step joins a list that gates
@@ -124,7 +125,6 @@ func TestRegisterGateStepRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := newArchitectHarnessGating(t, tc.steps, nil, nil)
 			statuses.approvals = gateStepDocuments()
-			statuses.secondary = map[string]bool{notesDoc: true}
 			statuses.documents = map[string]string{}
 			for id := range statuses.approvals {
 				statuses.documents[id] = "LEGION-208"

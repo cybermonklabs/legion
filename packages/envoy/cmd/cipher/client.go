@@ -29,6 +29,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 type client struct {
@@ -77,9 +80,32 @@ const enrollmentEndedCode = "ENROLLMENT_NOT_LIVE"
 // Redirects are refused (redirects.Refused): every call this client makes carries a Proof header
 // of this session's own (doProof), and a 3xx answered for the broker - by the broker, or by
 // anyone who can answer for it - must not hand that proof to a host the deployment never named.
+//
+// Its transport is http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlstimeout.Transport, tlsTimeouts), which hands the call the transport's own error, so the call
+// fails as it would without it.
 func newClient(baseURL cipheraddr.Address) *client {
-	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{Timeout: leasetime.RenewClientTimeout})}
+	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{
+		Timeout:   leasetime.RenewClientTimeout,
+		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+	})}
 }
+
+// tlsTimeouts is the record agent-secrets writes to its standard error when a call of one of its
+// clients meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the broker client
+// (newClient); every client internal/cipherclient.HTTPClient makes once main has set it
+// (recordTLSTimeouts): each trade, the sign-in issuer's calls, the pool identity's Google token
+// exchange, the GitHub Actions token endpoint and the external-account exchange; the Google
+// userinfo read of `--owner me`, on that same transport (internal/cipher/secretstore/gcp's
+// userinfo); and the result grant's trade (cmdResultGrant). The line names the host the call went
+// to, the phases of a fresh Go handshake and a curl handshake to it, this process's CPU and the
+// cgroup's, at most once a minute. Its curl starts as cmd.Start starts it (startTLSTimeoutCurl). A
+// test replaces it.
+var tlsTimeouts = &tlstimeout.Recorder{Client: "agent-secrets", Stderr: os.Stderr, Start: startTLSTimeoutCurl}
+
+// startTLSTimeoutCurl is the start of the record's curl (tlstimeout.Recorder.Start): cmd.Start,
+// with nothing to do once the wait is over, since agent-secrets reaps no child it did not start.
+func startTLSTimeoutCurl(cmd *exec.Cmd) (func(), error) { return func() {}, cmd.Start() }
 
 // route is path's URL at the broker, built from the address as configured (Raw) to be sent and
 // signed, never printed: a message names it through c.baseURL.Call.
@@ -272,11 +298,12 @@ func (c *client) doProof(ctx context.Context, signer proofSigner, method, path s
 // doProofStatus is doProof, also answering the 2xx status (doStatus).
 //
 // A signer that can register itself again (reenroller) gets exactly one retry when the broker
-// says the enrollment its proof named is not live. Nothing renews a sign-in's or a machine's own
-// session enrollment otherwise, so after BROKER_LEASE_SECONDS every call on that box would fail
-// with the dead id still in its record, and only signing in again would cure it — making a
-// second box key and a second sign-in on the person's list. One retry, because a second refusal
-// is the broker saying no to the enrollment this call just made, which no further retry changes.
+// says the enrollment its proof named is not live. A sign-in's enrollment its renewer did not keep
+// (signin_renewer.go), and a machine's own session enrollment, end after BROKER_LEASE_SECONDS, and
+// every call on that box would then fail with the dead id still in its record, and only signing
+// in again would cure it — making a second box key and a second sign-in on the person's list. One
+// retry, because a second refusal is the broker saying no to the enrollment this call just made,
+// which no further retry changes.
 func (c *client) doProofStatus(ctx context.Context, signer proofSigner, method, path string, body []byte) (int, []byte, error) {
 	return c.doProofBuilt(ctx, signer, method, path, func(bool) ([]byte, error) { return body, nil })
 }
@@ -546,6 +573,10 @@ type AirlockName struct {
 	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
 	// their requests reach the proxy.
 	Hosts []string `json:"hosts"`
+	// The variables the name's kind declares, in the kind's order, which the command puts the
+	// name's placeholder in: empty for a kind that declares none, and nil where the member is
+	// absent, which is a capability's name and a broker from before the field.
+	Variables []string `json:"variables,omitzero"`
 }
 
 // releaseCall is what this client says of one release to the broker, which logs it with the

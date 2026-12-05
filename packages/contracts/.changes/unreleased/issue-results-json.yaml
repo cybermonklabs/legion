@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  The `dispatch_results` argument schema accepts `json` with an issue as well as with a project.
+time: 2026-12-01T19:28:03Z

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 )
 
@@ -23,13 +24,11 @@ func (s *server) armFailBetween(w http.ResponseWriter, r *http.Request) {
 	}
 	writer := r.PathValue("writer")
 	if !failpoint.Known(writer) {
-		writeError(w, "WRITER_INPUT", http.StatusBadRequest,
-			"writer must be one of "+strings.Join(failpoint.Writers, ", "))
+		writeError(w, r, apicode.WriterInput, "writer must be one of "+strings.Join(failpoint.Writers, ", "))
 		return
 	}
 	if s.failBetween == nil {
-		writeError(w, "TEST_HOOKS_OFF", http.StatusServiceUnavailable,
-			"this process carries no fail-between set, which DISPATCH_TEST_HOOKS=1 makes")
+		writeError(w, r, apicode.TestHooksOff, "this process carries no fail-between set, which DISPATCH_TEST_HOOKS=1 makes")
 		return
 	}
 	s.failBetween.Arm(writer)

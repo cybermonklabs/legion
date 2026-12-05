@@ -1,0 +1,57 @@
+-- 20261128154633_delivery_pull_requests_trailer_keys.up.sql
+--
+-- The keys a pull request's `Dispatch:` trailer lines name, which the attribution ranks above
+-- every key the same text only mentions (delivery/attribution.go, dispatchTrailer):
+--
+--   attribution_body_trailer_keys    the keys the body's trailer lines name
+--   attribution_commit_trailer_keys  the keys the commit messages' trailer lines name, in commit
+--                                    order
+--
+-- They are read from GitHub with the other four attribution inputs and stored beside them, so
+-- AttributePullRequests judges a stored row by the same rule as the head row. A row stored before
+-- this migration holds null in both, and so does a row whose inputs the previous release stores
+-- while both builds run, or after an image rollback, since its writes name neither column. The
+-- attribution reads null as no trailer, so until such a row is read again the batch judges it by
+-- its mentions alone, while its head row, which the reconcile reads from GitHub again under rule
+-- 10, is judged by its trailer: two rows of one pull request that would disagree for good. So
+-- the backfill reads it again (ListUnreadAttributionPullRequests): it takes a complete row whose
+-- title keys or body trailer keys are null, where it took one whose title keys are null alone.
+-- What the backfill stores, and which rows a failed read may mark, is below. Every write of
+-- this build stores all six inputs or none, so a row with body trailer keys has commit trailer
+-- keys too. The backfill's call budget bounds the reads, newest merge first: about 58 rows a pass
+-- while nearly every pull request has under 100 commits, so 4,000 rows take about 70 passes, six
+-- hours (attributionBackfillCalls, delivery/reconcile.go).
+--
+-- delivery_pull_requests_attribution_unread (0085) follows the backfill's condition, so its read
+-- stays an index scan. Replacing it leaves the release before this one working, which is what
+-- the expand-then-contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"):
+-- that release's condition is `attribution_title_keys is null and not partial and unfetchable_at
+-- is null`, which implies the new predicate, so every row it wants is in the new index, with the
+-- test on the title keys left to the recheck; and an index decides a plan, never an answer.
+--
+-- The two nullable columns with no default are a change to the catalog alone and rewrite no row.
+-- attribution_inputs_stale, `boolean not null default false`, marks a row whose stored inputs an
+-- edit of the merged pull request's title or body made stale (delivery.ForgetAttributionInputs):
+-- the backfill reads it again too, and the stored inputs stay until that read replaces them. Only
+-- a read that began after the edit's forget ends the mark: the forget moves the row's updated_at,
+-- and the backfill stores only while the row holds the updated_at it listed
+-- (delivery.StoreAttributionInputs). A read of a row with stored inputs that GitHub answers gone
+-- (404, or no installation) stores those inputs back, an empty array in place of a null trailer
+-- column, which ends the mark (delivery.StoreAttributionInputs again); only a row whose inputs
+-- were never read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is
+-- unchanged). The constant default writes the catalog alone.
+--
+-- The ALTER takes ACCESS EXCLUSIVE on delivery_pull_requests, and the runner's one transaction
+-- holds it until the commit, so every read and write of the table waits through the `drop index`
+-- and the build of the new index too. The new index's predicate names the new columns, so it
+-- cannot be built before the ALTER. The build reads the delivery population's merged pull
+-- requests, thousands of rows, not millions. The census answers 0: this migration refuses and
+-- rewrites no row.
+alter table delivery_pull_requests
+  add column attribution_body_trailer_keys text[],
+  add column attribution_commit_trailer_keys text[],
+  add column attribution_inputs_stale boolean not null default false;
+drop index delivery_pull_requests_attribution_unread;
+create index delivery_pull_requests_attribution_unread on delivery_pull_requests (merged_at desc)
+  where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_inputs_stale)
+    and not partial and unfetchable_at is null;

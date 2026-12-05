@@ -140,9 +140,9 @@ type stallFloor struct {
 //
 // The pause is read on the reader's own transaction rather than from the daemon's flag
 // (internal/pause's Service.Paused): the reader then judges the pause in the snapshot it judges
-// everything else in, a pause another daemon of a rolling restart made counts before this
-// daemon's next sweep reads it, and the read is of the table and the key the outbox's claim reads
-// (record's outboxPauseFree).
+// everything else in, a pause a daemon of an earlier release made during an upgrade (it takes no
+// project hold) counts before this daemon's next sweep reads it, and the read is of the table and
+// the key the outbox's claim reads (record's outboxPauseFree).
 func (a *Admission) readStallFloor(ctx context.Context, tx pgx.Tx) (stallFloor, bool, error) {
 	p, found, err := store.OpenOrLastPauseTx(ctx, tx, a.project)
 	if err != nil {
@@ -249,12 +249,12 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 // daemon has already done what it can for.
 //
 // It marks nothing and queues nothing while no controller is registered
-// (record.Store.ControllerRegistered, one read for the whole pass), which is the daemon's rule
+// (record.Store.ControllerSession, one read for the whole pass), which is the daemon's rule
 // for every wake that keeps a mark (wakeController, tellStalledTrees): a controller that
-// registers later reads its notices from the end of the stream, so a wake queued before it
-// reaches nobody, and the mark written beside it would keep that arm from being told again in
-// the run. So a stall read while no controller runs is told at the first pass after one
-// registers.
+// registers later reads the project's state at its start (`legion state` and Dispatch), so a
+// wake queued before it would wait in the outbox and repeat what it reads, and the mark written
+// beside it would keep that arm from being told again in the run. So a stall read while no
+// controller is registered is told at the first pass after one registers.
 //
 // Every stall of the pass is marked in one statement, and a stall marked already answers false,
 // so a root that stays stalled costs no statement of its own on the facts after its telling. The
@@ -272,8 +272,8 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 	if len(stalls) == 0 {
 		return nil
 	}
-	registered, err := a.store.ControllerRegistered(ctx, tx, a.project)
-	if err != nil || !registered {
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
 		return err
 	}
 	told, err := a.store.TellArchitectsStalled(ctx, tx, stallMarks(stalls))

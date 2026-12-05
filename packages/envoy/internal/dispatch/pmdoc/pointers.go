@@ -249,7 +249,7 @@ func CheckIssueTies(tree, prior *Node, issue func() (string, error)) error {
 // reference. CheckIssueTies holds a write to it, and the block index states no tie whose value
 // names another issue than its document's (refs.DecisionFacts).
 func ReferencedIssue(value string) string {
-	ref, ok := text.ParseRef(value, "")
+	ref, ok := text.ParseRef(value, text.Origins{})
 	if !ok {
 		return ""
 	}

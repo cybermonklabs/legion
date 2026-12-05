@@ -20,6 +20,7 @@ import (
 // step and after it, the store holds the document's node gone, AsksOwed reads nothing owed, and
 // the project census reads no artifacts row gone.
 func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, statement := range []string{

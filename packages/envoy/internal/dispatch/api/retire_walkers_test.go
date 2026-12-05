@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -27,6 +29,7 @@ import (
 // tries to write into the retired decisions.md, so no write into a retired document is refused and
 // the sweep logs no error; and the retired document gets no version.
 func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
@@ -101,17 +104,18 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 // version 1 of the retired document, and appends no ask.edited.
 func TestAReopenMovesNoApprovalRequestOntoTheClosedVersionOfARetiredDocument(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := newClosedSettlementHandler(t)
+	handler, database, documentService, settles := newClosedSettlementHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "An approval request on a document retired while closed", "Context\n")
 	notes := uploadIssueDocument(t, handler, issue.Key, "notes.md", "Context\n")
-	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: notes.ID}
-	awaitSettled(t, database, issue.PrimaryArtifactID, notes.ID)
+	f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: notes.ID, clocks: []*clocktest.Fake{settles}}
+	settleNow(t, documentService, database, issue.PrimaryArtifactID, settles)
+	settleNow(t, documentService, database, notes.ID, settles)
 	request := requestApproval(t, handler, notes.ID)
 	named := request.Approval.Version
 
 	f.peer = connectBrowserPeer(t, documentService, notes.ID)
-	closeIssueThroughPatch(t, handler, database, issue.Key)
-	awaitSettled(t, database, notes.ID)
+	closeArtifactIssue(t, handler, issue.Key)
+	settleNow(t, documentService, database, notes.ID, settles)
 	closed := settleClosedEdit(t, f, replaceFirstParagraph("Context", "Context, edited in the margin"))
 	if closed <= named {
 		t.Fatalf("the closed issue's settlement left notes.md at version %d, want a version above the %d the request names", closed, named)
@@ -192,9 +196,9 @@ func TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes(t 
 		"body": "Use gRPC.", "anchor": map[string]string{"artifact": "decisions-md", "quote": "HTTP it is"},
 	}, "alice")
 	body := response.Body.String()
-	if response.Code != http.StatusConflict || responseCode(t, response) != codeDecisionsAreNodes || !strings.Contains(body, "dispatch://"+issue.Key+"/spec") {
+	if response.Code != http.StatusConflict || responseCode(t, response) != apicode.DecisionsAreNodes.V1Name() || !strings.Contains(body, "dispatch://"+issue.Key+"/spec") {
 		t.Fatalf("a comment's mark on the retired decisions document %s: status=%d body=%s, want 409 %s naming dispatch://%s/spec",
-			decisions, response.Code, body, codeDecisionsAreNodes, issue.Key)
+			decisions, response.Code, body, apicode.DecisionsAreNodes.V1Name(), issue.Key)
 	}
 	if versions := latestVersion(t, database, decisions); versions.Number != 1 {
 		t.Fatalf("the retired decisions document reads version %d after the refused mark, want 1", versions.Number)

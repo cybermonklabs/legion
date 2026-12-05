@@ -127,26 +127,37 @@ shows what changed between that version and the one you are asked to approve, wi
 block left out of both, so you read what changed outside the questions you already answered; the
 agent's summary names it in a sentence.
 
-Your answer to an ask block writes one version. When your answer is that version's whole change,
-the version changes only the ask block's `state` and, where you answered, `answered_by` and
-`answered_at`, and Dispatch carries your approval across it; it carries no approval of its own.
-The version carries the approval only when the person's answer, resolve or decline is its whole
-change. If text that a person was editing in the browser is settled into the same version, the
-approval does not carry, and the request goes back to its agent.
-Dispatch carries your approval to a later version only when that version's
-text is the text you approved, such as an edit undone exactly, or when every change in it is one
-of these, none of which changes a decision:
+An approval stands at the version it names. Dispatch carries it forward to a later version when
+that version's text is the text approved, such as an edit undone exactly, or when every change
+since that version is one of these, none of which changes a decision:
 
-- a reading an agent wrote, changed or removed inside a decision or an answered ask;
-- an attribute of an ask block that the server owns, which holds no answer;
-- what Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
+- An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
+  Such a change writes one version, which changes only the block's `state`, who answered and when,
+  never the answer's words.
+- A reading an agent wrote, changed or removed inside a decision or an answered ask.
+- An attribute of an ask block that the server owns, which holds no answer.
+- What Dispatch's decisions step wrote when it moved answered asks and decisions into the spec's
   `## Decisions` part.
+- A check block that gains the mark `subject`, the mark `program`, or both, where its block at that
+  version held neither.
 
-Dispatch then records an approval in your name at that version, with a reason that begins
-`Carried forward from the approval of version`. The chip reads `Approved` at that version, and
-the review history shows it. Any other change leaves the document `changed since`: other text, or
-an ask block added, removed or reworded. So does a request for changes newer than your approval.
-The next request shows you the diff.
+Dispatch then records an approval in the approver's name at the new version, with a reason that
+begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
+and the review history shows it carried, so nobody asks anyone to approve again what was only
+decided or marked. An answer carries an approval that already stands; it never approves a document
+nobody approved. After a carry, the approval stands at the version it was carried to, and the next
+version is compared with that one: add both marks of a check in one edit, since a check that holds
+one mark there and gains the other leaves the document `changed since`. So does any other change,
+and the next request shows you the diff: other text, a change of a mark a block already held, a
+check's words or other attributes changed beside its marks, an ask block added or removed, a
+decided ask block whose question or options were changed, or a request for changes newer than the
+approval.
+
+When the architect adds an ask block to a document you approved, that version leaves the document
+`changed since`. Your own answer to that block, given in the browser or under a credential with the
+approve scope, carries your approval again when it is the whole change since the version you
+approved. If text that a person was editing in the browser is settled into the same version as an
+answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
 issue's spec describes.

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The two words the model may answer with, and the only two verdicts this package records.
@@ -107,6 +108,10 @@ type Data struct {
 type Model struct {
 	Endpoint agentloop.Endpoint
 	ID       string
+	// clock is the time a call's bounds run on (agentloop.Request.Clock): the Runner's clock,
+	// which Runner.askEachKey sets on its copy of Options.Model, so Options.Clock stays the one
+	// clock a run takes. A Model no Runner set it on, nil, runs on the wall clock.
+	clock clock.Clock
 }
 
 // NewModel builds the judge's model from the broker's configured URL, model id and wire protocol,
@@ -153,28 +158,36 @@ Answer with the required object and nothing else: verdict, one of grant and deny
 
 // finalSchema is the shape the last reply must be exactly one object of. agentloop reads the
 // reply back against it, so a reply outside the two words is a malformed answer rather than a
-// verdict this package has to second-guess.
+// verdict this package has to second-guess. agentloop sends each object's keys in the order they
+// are written here, and the model writes its reply in that order, so the reason comes before the
+// verdict and the model says why before it decides. Each object is written with its keys sorted:
+// the order the judge's requests carried on anthropic-messages, azure-anthropic and
+// openai-responses while the SDK sorted every schema it sent. On openai-chat, where the SDK sent
+// the declared order, the reply moves from verdict, reason to reason, verdict. required is a list,
+// which nothing reordered, so it keeps verdict first; Ask reads the reply by key, so the order
+// changes nothing it reads.
 var finalSchema = json.RawMessage(`{
-	"type": "object",
+	"additionalProperties": false,
 	"properties": {
-		"verdict": {
-			"type": "string",
-			"enum": ["grant", "deny"],
-			"description": "grant to release the keys for this request, deny to refuse it for good; nobody else is asked"
-		},
 		"reason": {
-			"type": "string",
-			"description": "a sentence or two saying why; for a deny, what the request lacked, which its agent reads"
+			"description": "a sentence or two saying why; for a deny, what the request lacked, which its agent reads",
+			"type": "string"
+		},
+		"verdict": {
+			"description": "grant to release the keys for this request, deny to refuse it for good; nobody else is asked",
+			"enum": ["grant", "deny"],
+			"type": "string"
 		}
 	},
 	"required": ["verdict", "reason"],
-	"additionalProperties": false
+	"type": "object"
 }`)
 
 // Ask makes one model call, for the one key data holds (Runner.askEachKey makes one for each key a
 // request asks the judge to decide): one agentloop.Run with no tools, one call, 20 seconds, 1024
 // output tokens and no cache marks, since a single call that is never re-sent would pay a cache
-// write's premium and read nothing back (D5).
+// write's premium and read nothing back (D5). The run's waits, its 20 seconds and its one retry's
+// pause, run on the Model's clock.
 //
 // Every outcome is a verdict. A fault of any kind, an answer outside the two words and an error
 // all come back as Deny with the error beside them, for the row and the log, and the run hands
@@ -197,6 +210,7 @@ func (m Model) Ask(ctx context.Context, data Data) (Verdict, agentloop.Usage, st
 		NoCache: true,
 		Bounds:  agentloop.Bounds{Time: modelBound, Calls: 1, OutputTokens: 1024},
 		Final:   finalSchema,
+		Clock:   m.clock,
 	})
 	switch {
 	case err != nil:

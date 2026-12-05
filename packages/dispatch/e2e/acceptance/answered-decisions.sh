@@ -1459,7 +1459,7 @@ cmp -s "$work/ask-node.json" "$work/heading-node.json" ||
     "got $(<"$work/heading-node.json"), want $(<"$work/ask-node.json")"
 pass section "dispatch://$issue_p/artifact/decisions-md#b-$heading_id answers the ask $person_ask through one moved_to tuple, the node its own address answers: $(jq -c '{kind, id, ref, parent}' "$work/heading-node.json")"
 query section "read the decisions.md of $issue_p" \
-  "select (role is null)::text || ' ' || (retired_at is not null)::text from artifacts where id = '$decisions_p'"
+  "select (a.role is null)::text || ' ' || exists (select 1 from artifact_retirements r where r.artifact_id = a.id)::text from artifacts a where a.id = '$decisions_p'"
 [[ "$answer" == "true true" ]] || fail section "the decisions.md of $issue_p is retired, with no role" "role null and retired read: $answer"
 pass section "the decisions.md of $issue_p is retired, with no role"
 

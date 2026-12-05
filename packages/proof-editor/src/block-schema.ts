@@ -7,6 +7,7 @@ import type {
   BlockSchemaElement,
   BlockTypeSchema,
 } from '@legion/contracts';
+import { PARENT_ATTRIBUTE } from '@legion/contracts';
 import { $nodeSchema } from '@milkdown/kit/utils';
 import { DOMParser, type DOMOutputSpec, type Fragment, type Node as ProseMirrorNode, type Schema } from '@milkdown/kit/prose/model';
 import type { MarkdownNode as ParsedMarkdownNode, NodeSchema } from '@milkdown/kit/transformer';
@@ -51,7 +52,6 @@ function elementVersions(schema: BlockSchema, kind: 'node' | 'mark', name: strin
   return schema.nodes?.find((node) => node.name === name) ?? schema.types.find((type) => type.name === name);
 }
 
-/** Why an editor built from `schema` may not create `node` itself, its marks or its attributes. */
 function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
@@ -72,11 +72,6 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
   return undefined;
 }
 
-/**
- * Throws when `content`, which an editor built from `schema` is about to write, holds a node, a
- * mark, a typed block, an attribute or an enum choice that the editor may not create yet. A typed
- * block holds such an attribute only when its source names one (`schemaAttrs`).
- */
 export function assertCreatable(schema: BlockSchema, content: Fragment): void {
   let refusal: string | undefined;
   content.descendants((node) => {
@@ -142,6 +137,9 @@ export function validateBlockSchema(schema: BlockSchema): void {
       }
       if (attribute.targets !== undefined && attribute.kind !== 'block[]') {
         throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} has targets, which only a block[] attribute may carry`);
+      }
+      if (name === PARENT_ATTRIBUTE && attribute.kind !== 'block[]') {
+        throw new Error(`typed block ${JSON.stringify(type.name)} attribute ${JSON.stringify(name)} places a block in its tree, so it must be a block[] attribute`);
       }
     }
   }
@@ -209,30 +207,37 @@ function parseAttribute(typeName: string, name: string, attribute: BlockAttribut
   }
 }
 
+type TypedAttributeValue = string | boolean | readonly string[] | null | undefined;
+
 /**
  * The value a block that names none holds for `attribute`, in an editor of schema version
- * `version`, as the document service's writtenDefault reads it: the attribute's default, with two
+ * `version`, as the document service's writtenDefault reads it: the attribute's default, with
  * exceptions that hold none. A server attribute: the server writes it into a block or nobody does,
  * and a block it is not written into - an ask's `state` once the fleet keeps an answer on the ask's
  * node alone - is read without it, so an edit inside the block never writes a value for it into the
  * live document (y-prosemirror writes every attribute the editor's node holds into the shared one;
- * a node the editor creates, as a paste does, carries it as null, which the server reads as absent:
- * pmdoc's nullReadsAbsent). And an attribute this editor may not create yet, which is left out so
- * the editor never writes it.
+ * a node the editor creates, as a paste does, carries it as undefined, which y-prosemirror writes
+ * as a key with no value and the server reads as null, so as absent: pmdoc's nullReadsAbsent).
+ * And an attribute this editor may not create yet, and a staged one (its `creatable_since` above
+ * its `since`) with no default once the editor may create it, which hold null: y-prosemirror omits
+ * null attributes from new Yjs elements, but writes undefined ones, and an older reader that does
+ * not know the attribute rejects even an unset key.
  */
-function writtenDefault(attribute: BlockAttributeSchema, version: number): string | boolean | readonly string[] | undefined {
-  return attribute.server || !creatable(version, attribute) ? undefined : attribute.default;
+function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
+  if (!creatable(version, attribute)) return null;
+  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1)) return null;
+  return attribute.server ? undefined : attribute.default;
 }
 
 /** A block that names no value for an attribute holds its written default (`writtenDefault`). */
-function schemaAttrs(type: BlockTypeSchema, version: number): Record<string, { default?: string | boolean | readonly string[] }> {
+function schemaAttrs(type: BlockTypeSchema, version: number): Record<string, { default: TypedAttributeValue }> {
   return Object.fromEntries(Object.entries(type.attributes).map(([name, attribute]) => [name, { default: writtenDefault(attribute, version) }]));
 }
 
 // An attribute whose `markdown` field is false (pmdoc `InMarkdown`) is never written into markdown,
 // and markdown that names it is read as if it did not, since its value lives on the block's node.
-function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | undefined, version: number): Record<string, string | boolean | readonly string[] | undefined> {
-  const parsed: Record<string, string | boolean | readonly string[] | undefined> = {};
+function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | undefined, version: number): Record<string, TypedAttributeValue> {
+  const parsed: Record<string, TypedAttributeValue> = {};
   for (const [name, attribute] of Object.entries(type.attributes)) {
     const value = attribute.markdown === false ? undefined : attrs?.[name];
     parsed[name] = value === undefined ? writtenDefault(attribute, version) : parseAttribute(type.name, name, attribute, value);
@@ -249,7 +254,6 @@ function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | u
   return parsed;
 }
 
-/** An attribute value as markdown and HTML carry it, the inverse of `parseAttribute`. */
 function attributeText(attribute: BlockAttributeSchema, value: unknown): string {
   if (attribute.kind === 'string[]') return JSON.stringify(value);
   if (attribute.kind === 'block[]') return (value as readonly string[]).join(' ');
@@ -263,7 +267,7 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
   attributes.id = blockId;
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
-    if (value === undefined || definition.markdown === false) continue;
+    if (value === undefined || value === null || definition.markdown === false) continue;
     attributes[name] = attributeText(definition, value);
   }
   return attributes;

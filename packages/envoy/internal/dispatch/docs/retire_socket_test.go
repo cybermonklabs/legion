@@ -19,6 +19,7 @@ import (
 // comes back must not open one that takes its typing. The same socket connects before the
 // retirement.
 func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	server := newTestServer(t, service)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID
@@ -64,6 +65,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 // and writes no version of. The service here runs no notification hub, so the announcement reaches
 // it never, as it reaches no process whose listener was down.
 func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
@@ -105,6 +107,7 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 // socket that read the retirement only before it reserved its room would open a room of the
 // retired document, which takes its typing and which nothing then closes.
 func TestASocketWhoseDocumentIsRetiredAsItTakesItsRoomIsRefused(t *testing.T) {
+	t.Parallel()
 	service, artifactID := newTestService(t)
 	server := newTestServer(t, service)
 	var retired atomic.Bool

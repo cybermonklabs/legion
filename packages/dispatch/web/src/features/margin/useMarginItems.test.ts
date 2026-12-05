@@ -23,9 +23,9 @@ import type {
   DispatchEvent,
   IssueDecisions,
 } from "../../api/types";
+import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { answerOpenAsks } from "../inbox/inbox-fixture";
 import type { DecisionsRead } from "../issue/decision-entries";
-import type { DecisionDocuments } from "../issue-page/decision-review";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {

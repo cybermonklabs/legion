@@ -5,7 +5,7 @@
  * the open asks, `GET /api/v1/asks/open`, which the page makes only while its filter shows them.
  */
 
-import { meInboxAsks } from "@legion/contracts";
+import { meInboxAsks } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 

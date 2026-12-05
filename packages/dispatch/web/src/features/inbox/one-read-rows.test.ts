@@ -5,7 +5,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { meInboxAsks, meInboxThreads } from "@legion/contracts";
+import { meInboxAsks, meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 
 import type { MeInboxEntry, MeInboxResponse } from "../../api/types";
 import {

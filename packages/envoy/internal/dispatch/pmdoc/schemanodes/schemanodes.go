@@ -126,7 +126,6 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	return read(ctx, tx)
 }
 
-// Beginner is what Read opens its transaction on: the store's pool, or a test's stand-in.
 type Beginner interface {
 	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
@@ -135,7 +134,6 @@ type Beginner interface {
 // where a migration that commits would give a read outside one snapshot a mixed value.
 var afterAttributeNodesRead func()
 
-// read is Read inside its transaction, q.
 func read(ctx context.Context, q graphstore.Queryer) (pmdoc.BlockSchema, error) {
 	attributes, err := readAttributeNodes(ctx, q)
 	if err != nil {

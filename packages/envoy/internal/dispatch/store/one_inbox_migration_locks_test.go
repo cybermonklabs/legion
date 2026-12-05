@@ -194,7 +194,7 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if err := store.prepareVersionTable(ctx, migrations); err != nil {
+	if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 		t.Fatalf("prepare schema migrations table: %v", err)
 	}
 

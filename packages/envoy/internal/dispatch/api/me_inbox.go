@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -180,7 +182,7 @@ func (cursor meInboxCursor) String() string {
 // root (meInboxOrder), which this route writes as a uuid's own text, so a cursor naming anything else
 // there is none it answered.
 func parseMeInboxCursor(raw, state string) (*meInboxCursor, error) {
-	refusal := errorf(http.StatusBadRequest, "INVALID_QUERY", "cursor is one this route answered in next_cursor")
+	refusal := errorf(apicode.InvalidQuery, "cursor is one this route answered in next_cursor")
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
 		return nil, refusal
@@ -211,10 +213,10 @@ func parseMeInboxRequest(r *http.Request) (meInboxRequest, error) {
 		switch {
 		case slices.Contains(meInboxQueryKeys, key):
 		case slices.Contains(meInboxIdentityKeys, key):
-			return meInboxRequest{}, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return meInboxRequest{}, errorf(apicode.InvalidQuery,
 				"%s is not a query parameter of GET /api/v1/me/inbox, which answers for the credential's own person alone", key)
 		default:
-			return meInboxRequest{}, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return meInboxRequest{}, errorf(apicode.InvalidQuery,
 				"%s is not a query parameter of GET /api/v1/me/inbox, which takes %s", key, strings.Join(meInboxQueryKeys, ", "))
 		}
 	}
@@ -223,7 +225,7 @@ func parseMeInboxRequest(r *http.Request) (meInboxRequest, error) {
 	case "", myRepliesStateUnread, myRepliesStateInbox, myRepliesStateDismissed:
 		request.state = value
 	default:
-		return meInboxRequest{}, errorf(http.StatusBadRequest, "INVALID_QUERY", "state is %s, %s or %s",
+		return meInboxRequest{}, errorf(apicode.InvalidQuery, "state is %s, %s or %s",
 			myRepliesStateUnread, myRepliesStateInbox, myRepliesStateDismissed)
 	}
 	for _, listed := range query["kind"] {
@@ -250,7 +252,7 @@ func parseMeInboxRequest(r *http.Request) (meInboxRequest, error) {
 		// integer is refused here rather than failing the statement with bigint out of range: the
 		// bound listMyReplies keeps on its own offset + limit, with the one row past the page.
 		if through := math.MaxInt - *request.limit - 1; request.offset > through {
-			return meInboxRequest{}, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return meInboxRequest{}, errorf(apicode.InvalidQuery,
 				"offset must be at most %d under state=%s with limit %d, since the page is read to offset + limit + 1",
 				through, myRepliesStateDismissed, *request.limit)
 		}
@@ -285,7 +287,7 @@ func parseMeInboxRequest(r *http.Request) (meInboxRequest, error) {
 func (s *server) listMeInbox(w http.ResponseWriter, r *http.Request) {
 	request, err := parseMeInboxRequest(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	caller, ok := s.actingPerson(w, r)
@@ -294,7 +296,7 @@ func (s *server) listMeInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	horizon, err := s.sinceHorizon(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
@@ -302,12 +304,12 @@ func (s *server) listMeInbox(w http.ResponseWriter, r *http.Request) {
 	built, known := s.rosters.known()
 	statement, args, err := meInboxStatement(caller, horizon, request, trees, readsRoster, known)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read, err := s.readMeInbox(r.Context(), statement, args)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	response := meInboxResponse{
@@ -319,7 +321,7 @@ func (s *server) listMeInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	reader := s.readDisplayTreesHeld(r.Context(), trees, read.trees)
 	if err := s.meInboxAsks(r.Context(), read, built, reader); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	for index := range read.entries {
@@ -422,7 +424,7 @@ func (s *server) readMeInbox(ctx context.Context, statement string, args []any) 
 	if err != nil {
 		return nil, fmt.Errorf("read the inbox: %w", err)
 	}
-	read, err := readMeInboxRows(rows, s.deps.ServerURL)
+	read, err := readMeInboxRows(rows, s.deps.Origins)
 	if err != nil {
 		return nil, err
 	}
@@ -667,8 +669,8 @@ func (s *server) meInboxRoster(ctx context.Context, record meInboxRecord, built 
 }
 
 // meInboxRead is what the statement answered: the page's entries in order, and what it read once for
-// every row of the page (meInboxPage), each record read by its own statement's scanner. serverURL is
-// this server's deployment, which a Reply and an Agent row's lines are cut against (refs.FirstLine).
+// every row of the page (meInboxPage), each record read by its own statement's scanner. origins are
+// this server's web origins, which a Reply and an Agent row's lines are cut against (refs.FirstLine).
 type meInboxRead struct {
 	asOf             time.Time
 	total, remaining int
@@ -676,10 +678,10 @@ type meInboxRead struct {
 	openedEvents     map[string]int64
 	backlinkCounts   map[string]int
 	askParts         refs.AskPartRows
-	trees            map[[32]byte]json.RawMessage
+	trees            map[texttrees.Key]json.RawMessage
 	roster           meInboxRecord
 	page             meInboxPage
-	serverURL        string
+	origins          text.Origins
 }
 
 // meInboxPage is what the page's rows draw, read once for the whole page (meInboxPageReads) and kept
@@ -828,11 +830,11 @@ func (columns *meInboxColumns) targets() []any {
 // few entries there are, so that its now() is read: a row naming no node is that row alone. Each
 // entry's own columns are read as its row arrives, and its page row is put together from what the
 // statement read once for the page (assemble) once every row is in.
-func readMeInboxRows(rows pgx.Rows, serverURL string) (*meInboxRead, error) {
+func readMeInboxRows(rows pgx.Rows, origins text.Origins) (*meInboxRead, error) {
 	defer rows.Close()
 	read := &meInboxRead{
 		openedEvents: map[string]int64{}, backlinkCounts: map[string]int{},
-		askParts: refs.AskPartRows{}, trees: map[[32]byte]json.RawMessage{}, serverURL: serverURL,
+		askParts: refs.AskPartRows{}, trees: map[texttrees.Key]json.RawMessage{}, origins: origins,
 	}
 	types := rows.Conn().TypeMap()
 	var columns meInboxColumns
@@ -909,7 +911,7 @@ func (read *meInboxRead) entry(types *pgtype.Map, columns *meInboxColumns, agent
 		row.page = *columns.page
 	}
 	if row.page == meInboxPageAgent {
-		listed, err := scanMyAgentRow(meInboxRecord{types: types, raw: columns.agent, plans: agentPlans}, read.serverURL)
+		listed, err := scanMyAgentRow(meInboxRecord{types: types, raw: columns.agent, plans: agentPlans}, read.origins)
 		if err != nil {
 			return meInboxRow{}, fmt.Errorf("read the %s row of %s %s: %w", row.page, row.Node.Kind, row.Node.ID, err)
 		}
@@ -991,12 +993,12 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 		answers[ask.ID] = ask
 	}
 	for _, record := range records(types, columns.threads) {
-		thread, answerWrite, err := scanMyReplyRow(record, read.serverURL)
+		thread, answerWrite, err := scanMyReplyRow(record, read.origins)
 		if err != nil {
 			return fmt.Errorf("read the inbox's Reply rows: %w", err)
 		}
 		if answerWrite {
-			answerReply(&thread.Reply, answers[thread.ThreadID], read.serverURL)
+			answerReply(&thread.Reply, answers[thread.ThreadID], read.origins)
 		}
 		page.threads[thread.ThreadID] = thread
 	}
@@ -1004,7 +1006,7 @@ func (read *meInboxRead) readPage(types *pgtype.Map, columns *meInboxOnceColumns
 		return err
 	}
 	for _, record := range records(types, columns.trees) {
-		if err := texttrees.HoldTree(record, read.trees); err != nil {
+		if err := texttrees.HoldTree(record, nil, read.trees); err != nil {
 			return err
 		}
 	}
@@ -1243,12 +1245,13 @@ const (
 )
 
 // meInboxSlots is where a shape names the arguments only some shapes bind - the display trees'
-// version and mode where the page asks for trees, and the moment of the roster this process built
-// where the stored roster is read - and first, how many arguments a request of the shape binds,
-// after which the shape's own constants follow.
+// version and the two modes the page's texts are read in (the latest mode and the body mode, each
+// a one-element array, meInboxTrees) where the page asks for trees, and the moment of the roster
+// this process built where the stored roster is read - and first, how many arguments a request of
+// the shape binds, after which the shape's own constants follow.
 type meInboxSlots struct {
-	version, mode, known string
-	first                int
+	version, latest, body, known string
+	first                        int
 }
 
 func (shape meInboxShape) slots() meInboxSlots {
@@ -1259,7 +1262,8 @@ func (shape meInboxShape) slots() meInboxSlots {
 	}
 	if shape.trees {
 		slots.version = next()
-		slots.mode = next()
+		slots.latest = next()
+		slots.body = next()
 	}
 	if shape.readsRoster {
 		slots.known = next()
@@ -1286,7 +1290,7 @@ func meInboxRequestArgs(caller model.Actor, horizon int64, request meInboxReques
 	args := append(unreadDirectRepliesArgs(caller.ID, nil), refs.VisibilityArg(caller), horizon, kinds,
 		request.issue, artifact, request.project, moment, kind, id, request.offset, limit)
 	if shape.trees {
-		args = append(args, pmdoc.DisplayTreeVersionNow(), int16(pmdoc.DisplayLatest))
+		args = append(args, pmdoc.DisplayTreeVersionNow(), []int16{int16(pmdoc.DisplayLatest)}, []int16{int16(pmdoc.DisplayBody)})
 	}
 	if shape.readsRoster {
 		args = append(args, known)
@@ -1651,7 +1655,7 @@ func meInboxKindSkip(name, end string) string {
 // that names none - the empty text, or null - so that the test is a constant the planner drops;
 // the owner it names keeps its own test. Bound to arguments on every shape, the two tests took the
 // Dismissed view's Reply arm to keep one row of the 320 it estimated off
-// user_threads_dismissed_replied, at a seed of 960 dismissed Reply threads on one issue and no
+// user_threads_dismissed, at a seed of 960 dismissed Reply threads on one issue and no
 // document, and a plan that takes an arm to hold one row reads the whole of it and sorts it: all
 // 960 rows read for the 201 the cut kept (TestTheDismissedPageReadsOnePageUnderTheGenericPlan). A
 // request narrowed to an issue still reads the arm in its index's order, and stops once the page
@@ -1745,7 +1749,7 @@ func meInboxOwnerArgs(shape meInboxShape) (issue, artifact string) {
 
 // meInboxDismissedKeys selects the keys of the rows the Dismissed view's page is taken from
 // (page_keys): each of the two arms cut to the page (meInboxDismissedCut) - the Reply rows off
-// user_threads_dismissed_replied, and the Agent roots off their dismissal marks
+// user_threads_dismissed, and the Agent roots off their dismissal marks
 // (myAgentDismissedRootsSelect) - then the two merged and cut again to the same offset + limit + 1,
 // or not at all where ?kind= narrows the entries (meInboxDismissedLimit), in the order the page
 // answers in (meInboxOrder). A key is the row's node, its id as the uuid both indexes hold, the kind
@@ -1798,7 +1802,7 @@ const meInboxDismissedLimit = `case when ` + meInboxKindsParam + `::text[] is nu
 // meInboxDismissedCut cuts one arm of the Dismissed view to the page before the walk meets it, as
 // GET /api/v1/me/replies cuts its own (myRepliesDismissedCut, myAgentDismissedPageCut): the arm's
 // rows past the cursor, in the order of the state's own index - the dismissal's moment, then the
-// root's id (user_threads_dismissed_replied, user_agent_thread_dismissed_login_dismissed_at;
+// root's id (user_threads_dismissed, user_agent_thread_dismissed_login_dismissed_at;
 // meInboxOrder) - and of those the first offset + limit + 1, the one past the page saying whether
 // another page follows (remaining, next_cursor). kind, id and moment name the arm's node kind, its
 // root's uuid and its dismissal. The two arms' cuts are merged and cut to that many again
@@ -1991,6 +1995,10 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 	)`
 	trees := `null::record[]`
 	if slots.version != "" {
+		// Each text is asked for in the mode its reader registers it in (displayTreeReader): an
+		// ask's own texts, its rewordings and the excerpt of an ask's part in the latest mode, and
+		// a comment's or a message's body and the excerpt of a block of either in the body mode
+		// (texttrees.ModeOfKind).
 		trees = meInboxTrees(slots, `
 			select a.question from asks a where a.id = any(`+askIDs+`::uuid[])
 			union all
@@ -2004,18 +2012,17 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 			union all
 			select a.resolution->>'reason' from asks a where a.id = any(`+askIDs+`::uuid[])
 			union all
-			select r.body from ask_replies r
-			union all
 			select b.excerpt from ask_named b
-			union all
-			select b.excerpt from comment_named b
 			union all
 			select e.previous->>'question' from ask_edits e
 			union all
 			select choice.value->>field.name
 			from ask_edits e
 			cross join lateral jsonb_array_elements(case when jsonb_typeof(e.previous->'options') = 'array' then e.previous->'options' else '[]'::jsonb end) choice
-			cross join (values ('label'), ('description')) field(name)
+			cross join (values ('label'), ('description')) field(name)`, `
+			select r.body from ask_replies r
+			union all
+			select b.excerpt from comment_named b
 			union all
 			select r.body from agent_roots r
 			union all
@@ -2024,9 +2031,17 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 			select b.excerpt from agent_named b`)
 	}
 	return meInboxReads{ctes: ctes, columns: []string{
+		// The Ask rows carry the priority each ask's issue resolves to, as GET /api/v1/inbox's
+		// rows do (openAskRowColumns): the walk climbs once for the page, from the issues of
+		// its asks.
 		`array(select row(listed.*) from (
+			with recursive subjects as (
+				select distinct a.issue_key as key from asks a
+				where a.id = any(` + askIDs + `::uuid[]) and a.issue_key is not null
+			), ` + refs.IssuePriorityTerms + `
 			select ` + openAskRowColumns + `
 			` + openAskRowFrom("$1") + `
+			` + refs.IssuePriorityJoin + `
 			where a.id = any(` + askIDs + `::uuid[])
 		) listed)`,
 		`array(select row(opened.*) from (` + bindFragment(events.OpenedEventIDsStatement, askIDs) + `) opened)`,
@@ -2058,14 +2073,21 @@ func meInboxPageReads(args *meInboxArgs, slots meInboxSlots) (meInboxReads, erro
 	}}, nil
 }
 
-// meInboxTrees is the stored display tree of each of texts that has one (texttrees.ReadStatement),
-// keyed as every reader keys them, by the sum of the text (pmdoc.TextSum). texts is every text the
-// page's rows may register with the request's reader; a text it leaves out is read for display
-// instead, so it errs on the side of naming more.
-func meInboxTrees(slots meInboxSlots, texts string) string {
-	return `array(select row(tree.*) from (` + bindFragment(texttrees.ReadStatement, slots.version, slots.mode,
-		`array(select sha256(convert_to(written.text, 'UTF8')) from (`+texts+`
-			) written(text) where written.text <> '')`) + `) tree)`
+// meInboxTrees is the stored display tree of each of the texts that has one (texttrees.ReadStatement),
+// keyed as every reader keys them, by the sum of the text (pmdoc.TextSum) and the mode it is read
+// in: latest is every text the page's rows may register with the request's reader in the latest
+// mode, and bodies every one they may register in the body mode, each read in its own mode alone,
+// so the read answers no row of a text in a mode no reader of the page asks for. A text it leaves
+// out is read for display instead, so it errs on the side of naming more.
+func meInboxTrees(slots meInboxSlots, latest, bodies string) string {
+	sums := func(texts string) string {
+		return `array(select sha256(convert_to(written.text, 'UTF8')) from (` + texts + `
+			) written(text) where written.text <> '')`
+	}
+	return `array(select row(tree.*) from (` +
+		bindFragment(texttrees.ReadStatement, slots.version, slots.latest, sums(latest)) + `
+		union all` +
+		bindFragment(texttrees.ReadStatement, slots.version, slots.body, sums(bodies)) + `) tree)`
 }
 
 // errMeInboxNoRow is a statement that answered no row at all, which it never does: its head row is

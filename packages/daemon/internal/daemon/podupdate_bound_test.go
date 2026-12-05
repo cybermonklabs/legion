@@ -863,7 +863,7 @@ type podUnreadAfterTheDriftRead struct {
 	reads atomic.Int64
 }
 
-func (r *podUnreadAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known) ([]string, error) {
+func (r *podUnreadAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if r.reads.Add(1) == 1 {
 		return r.Runtime.PodDrift(ctx, k)
 	}
@@ -905,13 +905,16 @@ func leftByTheEarlierRelease(role claim.Role, answered bool) podUpdateRole {
 }
 
 // wantAsked holds the sweep's asks since the deploy to want, by role: each role is asked as many
-// times as want says, and each ask states the round's end at deploy plus pod_update_grace_minutes.
+// times as want says, and each ask states the round's end at deploy plus pod_update_grace_minutes
+// and the round's terms. The restarted daemon's first reading wrote the earlier release's unmarked
+// reasons again with the marker (restateRoundReasons), so the ask states the marked terms
+// (roundTerms), whether or not each machine has taken the restatement yet.
 func (r *podUpdateRig) wantAsked(deploy time.Time, want map[claim.Role]int) {
 	r.t.Helper()
 	asked := map[claim.Role]int{}
 	for _, ask := range r.asks() {
 		asked[ask.Role]++
-		if text := supervise.UpdateTask(ask.Role, podUpdateRound, podUpdateDrift, deploy.Add(podUpdateGrace)); ask.Text != text {
+		if text := supervise.UpdateTask(ask.Role, podUpdateRound, recordedReasons(podUpdateDrift), deploy.Add(podUpdateGrace)); ask.Text != text {
 			r.t.Errorf("the ask to the %s says:\n%s\nwant the end at the deploy plus the grace:\n%s", ask.Role, ask.Text, text)
 		}
 	}

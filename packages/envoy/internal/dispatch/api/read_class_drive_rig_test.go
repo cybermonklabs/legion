@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // drivenStatement is one statement the traced pool ran: its SQL, the writes it makes as
@@ -36,28 +37,33 @@ type drivenStatement struct {
 	writes   []string
 	readable bool
 	marked   bool
+	oracle   bool
 }
+
+// writingOracle marks only the writing-token comparison request and work deriving its context.
+// That request may persist results metadata; it is not a read-only request under test.
+type writingOracle struct{}
 
 // poolStatements records every statement run on the pool it traces, whatever context it runs on:
 // the request's own, the work a request detaches from it, and the server's own context, where a
 // read can start a statistics refresh or a roster fetch, and where every duty of the rig runs.
-// Each statement of a batch is recorded on its own, and a copy as the insert it is. It also keeps
-// when the pool last ran a write, which is when a window may close (window).
+// Each statement of a batch is recorded on its own, and a copy as the insert it is. waitWork joins
+// every worker the world's reads can leave running before a window closes (window).
 type poolStatements struct {
 	mu         sync.Mutex
 	statements []drivenStatement
-	lastWrite  time.Time
+	waitWork   func(context.Context) error
+	// checked is the next unaudited statement in a read-only world. It is touched only by the
+	// world's serial request driver; record uses mu for the statements it appends.
+	checked   int
+	checkGaps bool
 }
 
 func (p *poolStatements) record(ctx context.Context, sql string) {
-	now := time.Now()
 	writes, readable := driveWritesOf(sql)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.statements = append(p.statements, drivenStatement{sql: sql, writes: writes, readable: readable, marked: ctx.Value(countedRead{}) != nil})
-	if len(writes) > 0 || !readable {
-		p.lastWrite = now
-	}
+	p.statements = append(p.statements, drivenStatement{sql: sql, writes: writes, readable: readable, marked: ctx.Value(countedRead{}) != nil, oracle: ctx.Value(writingOracle{}) != nil})
 }
 
 func (p *poolStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -98,59 +104,83 @@ func (p *poolStatements) since(from int) []drivenStatement {
 	return slices.Clone(p.statements[from:])
 }
 
-func (p *poolStatements) lastWriteAt() time.Time {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.lastWrite
-}
-
-const (
-	// driveWindowAfterAnswer is how long a window stays open after its request is answered, at
-	// least.
-	driveWindowAfterAnswer = 2 * time.Second
-	// driveWindowQuiet is how long the pool must have run no write before a window closes.
-	driveWindowQuiet = 500 * time.Millisecond
-	// driveWindowLimit is how long after it opened a window that has not closed fails its drive.
-	driveWindowLimit = 20 * time.Second
-)
-
-// window opens a window on the pool, runs send, and closes the window no sooner than
-// driveWindowAfterAnswer after send returned and only once the pool has run no write for
-// driveWindowQuiet, so work a request starts and does not wait on lands inside it. A window still
-// open driveWindowLimit after it opened fails the drive, naming what. It answers every statement
-// the pool ran while it was open.
-func (p *poolStatements) window(t *testing.T, what string, send func()) []drivenStatement {
+// auditGap checks every statement since the preceding window's snapshot. Advancing by exactly
+// that snapshot's length leaves a concurrently appended statement for the next check.
+func (p *poolStatements) auditGap(t *testing.T, what string) {
 	t.Helper()
-	opened := time.Now()
-	from := p.count()
-	send()
-	answered := time.Now()
-	for {
-		now := time.Now()
-		if now.Sub(answered) >= driveWindowAfterAnswer && now.Sub(p.lastWriteAt()) >= driveWindowQuiet {
-			return p.since(from)
-		}
-		if now.Sub(opened) >= driveWindowLimit {
-			t.Errorf("%s: the window was still open %s after it opened, the pool writing within %s of every moment: %v",
-				what, driveWindowLimit, driveWindowQuiet, writesIn(p.since(from)))
-			return p.since(from)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !p.checkGaps {
+		return
 	}
+	statements := p.since(p.checked)
+	p.checked += len(statements)
+	requireReadsWrites(t, "between windows "+what, nonOracleStatements(statements))
 }
 
-// quiet waits until the pool has run no write for driveWindowQuiet, so a window opened next
-// holds nothing an earlier request left running, and fails what past driveWindowLimit.
-func (p *poolStatements) quiet(t *testing.T, what string) {
-	t.Helper()
-	started := time.Now()
-	from := p.count()
-	for time.Since(p.lastWriteAt()) < driveWindowQuiet {
-		if time.Since(started) >= driveWindowLimit {
-			t.Errorf("%s: the pool never ran no write for %s within %s: %v", what, driveWindowQuiet, driveWindowLimit, writesIn(p.since(from)))
-			return
+// nonOracleStatements filters a snapshot in place, never the tracer's recorded statements.
+// Only the writer comparison's own context and contexts derived from it are exempt.
+func nonOracleStatements(statements []drivenStatement) []drivenStatement {
+	checked := statements[:0]
+	for _, statement := range statements {
+		if !statement.oracle {
+			checked = append(checked, statement)
 		}
-		time.Sleep(20 * time.Millisecond)
+	}
+	return checked
+}
+
+// driveCalibrationWindow is the two-second observation used before and after a world's rows to
+// catch background writers outside the known workers' completion barriers. A shorter one would
+// give such a writer less time to be caught.
+const driveCalibrationWindow = 2 * time.Second
+
+// driveObservationWhy is why a window's observation is a span (testwait.Span) and no wait for a
+// state: it is there for the writer no completion barrier names.
+const driveObservationWhy = "a background writer the server does not register is outside every completion barrier waitWork joins: no state of the server or the store shows that it is still to write, no later action's effect is ordered after its write, and synctest cannot hold a server that runs real Postgres statements, so the observation is the span in which such a writer is caught"
+
+// window records the request and all its background work, including a worker that runs no SQL
+// until after the response, which finish joins. An optional observation then keeps the window
+// open for writers no barrier names, before or after the rows, as a span (driveObservationWhy).
+func (p *poolStatements) window(t *testing.T, what string, observation time.Duration, send func()) []drivenStatement {
+	t.Helper()
+	p.auditGap(t, "before "+what)
+	from := p.count()
+	if p.checkGaps {
+		from = p.checked
+	}
+	send()
+	p.finish(t, what, from)
+	if observation > 0 {
+		testwait.Span(t, observation, driveObservationWhy)
+	}
+	statements := p.since(from)
+	if p.checkGaps {
+		p.checked = from + len(statements)
+	}
+	return statements
+}
+
+// settle joins the preceding request's work (finish), so the next window contains none of it.
+func (p *poolStatements) settle(t *testing.T, what string) {
+	t.Helper()
+	p.finish(t, what, p.count())
+	p.auditGap(t, what)
+}
+
+// finish joins the world's work through waitWork, which has no bound of its own: the join gives
+// up where every wait of the test does, at the test binary's deadline less the margin
+// (testwait.Context). A join that gives up fails naming that shared give-up, and lists the writes
+// recorded since from.
+func (p *poolStatements) finish(t *testing.T, what string, from int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if p.waitWork == nil {
+		t.Fatal("the traced pool has no completion barrier")
+	}
+	if err := p.waitWork(ctx); err != nil {
+		if ctx.Err() != nil {
+			t.Fatalf("%s: request work did not finish before the test binary's deadline less the margin (testwait.GiveUpAt): %v; window writes: %v", what, err, writesIn(p.since(from)))
+		}
+		t.Fatalf("%s: request work failed: %v; window writes: %v", what, err, writesIn(p.since(from)))
 	}
 }
 
@@ -216,11 +246,11 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 // A read writes nothing but the spec's closed list, wherever the write runs: the insert that
 // spends a broker token's proof, a personal token's last use, the inserts of the display trees,
 // the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, and a compaction's rewrite and delete of a
-// document's updates.
+// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
+// document's updates, and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "text_trees", "route_roster", "event_horizon":
+	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
@@ -493,7 +523,9 @@ func (g *driveGitHub) serve(t *testing.T) string {
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+		// The installation token expires past any run (pastTheRun), staged state: the App client
+		// keeps it for the whole drive, and no row reads its expiry.
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		if !installed[repoOf(r)] {

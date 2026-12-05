@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,9 +25,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/tlstimeout"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -39,13 +42,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -63,14 +66,15 @@ import (
 )
 
 const (
-	// bootTimeout bounds each stretch of the work between the plugin gate passing and the API
-	// listening, so a dependency that takes a connection and never answers does not leave the
-	// daemon hanging with nothing on stderr. The gate is not bounded by it — it waits out host
-	// load for as long as that lasts (pluginGate) — nor are the store's open, the GitHub Apps'
-	// logins and key proof, and the image probe, which wait out a connection error the next attempt
-	// can clear, GitHub's transient trouble and the cluster's within retries of their own
-	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry); the work after each has a budget anew.
+	// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a
+	// connection and never answers cannot hang the daemon. The admission reconcile uses
+	// admissionReconcileBound. The plugin gate waits out host load, and the store open,
+	// GitHub App logins and key proof, and image probe have retries of their own
+	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
 	bootTimeout = 30 * time.Second
+	// admissionReconcileBound gives the transaction that reconciles the whole project room to
+	// finish on large projects, without waiting forever for a database that stops answering.
+	admissionReconcileBound = 5 * time.Minute
 	// storeOpenAttempt bounds one attempt to open the store (storeOpenRetry). With no
 	// connect_timeout in the DSN, pgxpool bounds a connection it opens at two minutes, so without
 	// this bound a connection the database takes and never answers would hold the attempt that long.
@@ -81,7 +85,7 @@ const (
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
-	// once the boot is recorded) until the daemon stamps its boot. The halt cancels every decision
+	// once the daemon is ready) until the daemon stamps its boot. The halt cancels every decision
 	// the daemon makes itself — the machines' own events, the workflow's outbox, the controller
 	// keeper — and the boot's own steps, so work that answers to its context ends at once. The API's
 	// drain, which starts with the stop, gets the budget's first four fifths (8 s): a decision a
@@ -94,11 +98,13 @@ const (
 	// call into a process that does not answer, is logged with each claim still deciding and not
 	// waited on: the next boot re-adopts each process a claim records and relaunches each launch
 	// left unrecorded. natsCloseTimeout bounds the close of the
-	// workflow's NATS connection, stampTimeout the stamp, and storeCloseTimeout the store's close
-	// after it, so the daemon returns at most
-	// stopBudget+natsCloseTimeout+stampTimeout+storeCloseTimeout (24 s) after its stop begins,
-	// inside the 30 seconds a pod is given between SIGTERM and SIGKILL. Before the boot is
-	// recorded, a signal ends the daemon through each boot step's own bounds, as Run says.
+	// workflow's NATS connection, stampTimeout the stamp, storeCloseTimeout the store's close
+	// after it, and lockReleaseTimeout the release of the project's hold, last, so the daemon
+	// returns at most stopBudget+natsCloseTimeout+stampTimeout+storeCloseTimeout+lockReleaseTimeout
+	// (26 s) after its stop begins, inside the 30 seconds a pod is given between SIGTERM and
+	// SIGKILL. Before the daemon is ready, a signal ends the daemon through each boot step's own
+	// bounds, as Run says, and a boot with the workflow it ends after its record is stamped within
+	// stampTimeout (stampBoot).
 	stopBudget = 10 * time.Second
 	// natsCloseTimeout bounds the close of the workflow's Envoy NATS connection on the stop path
 	// (closeWorkflowNATS). nats.Conn.Close flushes the outbound buffer while it holds the
@@ -112,6 +118,9 @@ const (
 	natsCloseTimeout  = 2 * time.Second
 	stampTimeout      = 10 * time.Second
 	storeCloseTimeout = 2 * time.Second
+	// lockReleaseTimeout bounds the release of the project's hold, the last step of every return of
+	// run once the hold is taken (projectHold.release).
+	lockReleaseTimeout = 2 * time.Second
 	// streamSocket is the worker stream's unix socket under the state directory: the one address
 	// every pane's shim dials under tmux (decision 2 — no configuration key).
 	streamSocket = "worker-stream.sock"
@@ -168,8 +177,9 @@ func storeOpenLongest(retry bootprobe.Retry) time.Duration {
 	return longest
 }
 
-// overrides are the parts of a daemon a test replaces, and the listener `legion start` inherited;
-// the zero value is the real daemon binding its own address.
+// overrides are the parts of a daemon a test replaces, and what `legion start` hands it: the
+// listener it inherited and the build's release; the zero value is the real daemon binding its own
+// address and naming no release.
 type overrides struct {
 	// runtime builds the runtime over the worker stream in place of the configured one; nil is the
 	// configured runtime.
@@ -195,6 +205,11 @@ type overrides struct {
 	// controllerFirstWake is how soon after the workflow runtime starts it applies its first
 	// controller tick (workflowRuntime.controllerFirstWake); zero is firstControllerTick.
 	controllerFirstWake time.Duration
+	// controllerTicks, when not nil, is the moments the workflow runtime applies a controller tick
+	// at, in place of its first wake and its interval's ticker (workflowRuntime.tickController): a
+	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
+	// nil, in production, is the timers.
+	controllerTicks <-chan time.Time
 	// idleTick is how often the daemon decides every pod of its project and fires the backstops
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
@@ -230,6 +245,23 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
+	// projectLockWait is the policy of the boot's tries of its project's hold
+	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
+	// try or two, milliseconds apart, so it waits out none of the production 92 s.
+	projectLockWait *bootprobe.Retry
+	// projectLockCheck is how often the daemon checks its project's hold (projectHold.watch);
+	// zero is the production projectLockCheck. The hold's idle bound stays projectIdleBound
+	// whatever it is.
+	projectLockCheck time.Duration
+	// exitProcess ends the process when a check finds another daemon holding the project
+	// (projectHold.check), with code and that daemon's application_name; nil, in production, is
+	// os.Exit(code). A test reads the call in its place.
+	exitProcess func(code int, holder string)
+	// holdStep is told each step of the stop around the project's hold, on the goroutine that runs
+	// it: "stop" once the stop has begun and the hold's check has stopped, before the drain
+	// (supervision.halt), and "release" just before the hold is let go, last of all
+	// (projectHold.release). nil, in production, tells no one. A step waits for it to return.
+	holdStep func(step string)
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
 	workflowTokens appauth.Source
@@ -242,6 +274,10 @@ type overrides struct {
 	// serves the socket `legion start` inherited from LEGION_LISTEN_FD (handed); a test's hands
 	// over a listener it holds.
 	listen func(network, address string) (net.Listener, error)
+	// release is the build `legion start` names this daemon by (cmd/legion's release, else its
+	// revision): what the daemon's Dispatch client names itself with (dispatch.Release). Empty, in a
+	// test, names none, which the client sends as `legion-daemon/(devel)`.
+	release string
 	// paneLegion is the legion executable a tmux daemon's boot hands workerbin.Install, which every
 	// script of the panes' launcher directory execs: bin/legion, bin/gh, bin/git and bin/jj. Empty,
 	// in production, is this process's own executable. A test whose panes run these scripts (a live
@@ -253,6 +289,9 @@ type overrides struct {
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
 	// between its pick and a bind (controllerSandboxRig).
 	streamListen func(network, address string) (net.Listener, error)
+	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
+	// In production it is nil and does nothing.
+	fleetAlerts func(*fleetalert.Writer)
 	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
 	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
 	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
@@ -282,11 +321,33 @@ type overrides struct {
 	// has done what it needs done before them, and releases them by answering false. nil, in
 	// production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
+	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
+	// bring the claim back and before it hands the claim the task the row carries (the outbox's
+	// supervise, its start), naming the row and its payload, on a context that ends with the lane;
+	// nil, in production, is nothing. An agent that registers between the two finds its claim
+	// still holding an earlier task, and a test holds the hand-over here to put every run in that
+	// order.
+	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// gateRegistrationRead is api.Options.GateRegistrationRead: told of each register_gate call
 	// once its Dispatch reads are made and before its fact is applied, on the route's goroutine,
 	// so a test can act on Dispatch between the two and release the call by returning. nil, in
 	// production, tells no one.
 	gateRegistrationRead func(ctx context.Context, issue string)
+	// afterSignOffStatusWrite is api.Options.AfterSignOffStatusWrite: told of each sign_off once
+	// its status write in Dispatch has landed and before its fact is applied, on the route's
+	// goroutine, so a test can act while Dispatch shows the issue accepted and this daemon does not
+	// record it so, and release the call by returning. nil, in production, tells no one.
+	afterSignOffStatusWrite func(ctx context.Context, issue string)
+	// beforeOutboxStatusWrite is the workflow's outbox's beforeStatusWrite: told of each Dispatch
+	// status row, once the fact that queued it has committed and before the outbox executes it, on
+	// the lane's goroutine, so a test can act while the daemon records a move that Dispatch may not
+	// show yet, and release the row by returning. nil, in production, tells no one.
+	beforeOutboxStatusWrite func(record.OutboxRow)
+	// statusWriteRead is api.Options.StatusWriteRead: told of each status write of set_status,
+	// release_children and rerun_child once the route holds the reading it writes at and before
+	// the write goes to Dispatch, on the route's goroutine, so a test can act on Dispatch between
+	// the two and release the write by returning. nil, in production, tells no one.
+	statusWriteRead func(ctx context.Context, route, issue string)
 	// dropConsumedEvent answers whether the workflow's handlers skip a fact the intake consumers
 	// delivered (workflowRuntime.consumerHandlers): the event is acknowledged and recorded as
 	// applied (processed_events), as every delivered event is, and nothing of the workflow acts
@@ -322,37 +383,71 @@ type overrides struct {
 	// at an operator's spawn keeps its own: it draws only the tree-unit experiments, and an
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
+	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
+	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
+	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a
+	// test holds a fact at between its read and its transaction.
+	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+	// totalsClock is the clock of each read of an agent's totals: it bounds the read at
+	// streamDrainBound and stamps when each answer came. nil is clock, the machines' own. A test
+	// gives it a clock of its own, whose bound it fires.
+	totalsClock supervise.Clock
+	// taskConfirmedApplied runs once the fact that a role's agent took its work has been applied, on
+	// that fact's own goroutine (workflowRuntime.taskConfirmed). It names the claim, the delivery
+	// the turn confirmed ("" for a claim that held none), and the error the fact met, nil where it
+	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
+	// seam a test waits on before it holds those reads.
+	taskConfirmedApplied func(token claim.Token, delivery string, err error)
 }
 
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the
 // configuration first, then, under tmux, the plugin gate, which holds the Oh My Pi plugin every
 // pane will load to this daemon's contract, then the credential its Dispatch client presents
 // (dispatchCredential) — then opens the store (trying again a connection error the next attempt
-// can clear, and refusing by the host it could not reach), migrates, takes its API listener and
-// its worker stream, builds the runtime (under kubernetes, once Agent Sandbox's install check
-// passes), proves the worker image under kubernetes, records the boot, supervises every claim the
-// store holds, serves the API, and blocks until ctx is done. Then it stops: it says so, cancels
-// the decisions it makes itself, drains the API and the decisions its routes asked for, ends the
-// workflow and supervision, stamps the boot's end and closes the pool, in that order, because the
-// stamp needs the pool. The waits before the stamp share one budget, which a boot that has not
-// finished supervising its claims shares too (stopBudget).
+// can clear, and refusing by the host it could not reach), takes its project's hold (waiting for
+// a live daemon of the project to let it go, and refusing by that daemon once the wait is spent:
+// takeProjectHold), migrates, takes its API listener and its worker stream, builds the runtime
+// (under kubernetes, once Agent Sandbox's install check passes), proves the worker image under
+// kubernetes, records the boot (a daemon with the workflow records it earlier, below), supervises
+// every claim the store holds, serves the API, and blocks until ctx is done. Then it stops: it
+// stops checking its hold, says so, cancels the decisions it makes itself, drains the API and the
+// decisions its routes asked for, ends the workflow and supervision, stamps the boot's end, closes
+// the pool and lets its project's hold go, in that order, because the stamp needs the pool and
+// the next daemon of the project waits on the hold. The waits before the stamp share one budget,
+// which a boot that has not finished supervising its claims shares too (stopBudget).
 //
-// Everything that can refuse comes before the boot record: a recorded boot is a boot that
-// served, and a daemon whose port, socket, tmux, cluster, or image refused it never ran.
+// A daemon without the workflow records its boot once it is ready, after everything that can
+// refuse: a boot it recorded is a boot that served, and a daemon whose port, socket, tmux,
+// cluster, or image refused it never ran. A daemon with the workflow records its boot before it
+// applies any fact, in one transaction with the reset after an earlier release's boot
+// (workflowRuntime.recordBoot): after its GitHub Apps' key proof, and before its port, its
+// supervision, the image probe and its readiness probes. A boot of it that one of those refuses,
+// or that a signal ends there, keeps its row, stamped as it returns, and `daemon.boots` counts it.
 //
-// ctx decides one thing: how long the daemon serves. The boot record and its stamp are the
-// daemon's own bookkeeping and run on a context the shutdown did not cancel, so a signal that
-// arrives once the store is open still leaves a recorded, stamped boot rather than a row with no
-// end. A signal that arrives while the plugin gate, the Dispatch credential's trade or read, the
-// store's attempts to open, the GitHub Apps' logins and key proof, or the image probe waits ends
-// the daemon there, cleanly: it has served nothing and records nothing.
+// ctx decides one thing: how long the daemon serves. The boot's record and its stamp are the
+// daemon's own bookkeeping. A daemon without the workflow records its boot on a context the
+// shutdown did not cancel, so a signal that arrives once its store is open still leaves it a
+// recorded, stamped boot, unless a step that waits on ctx (below) is still to come; a daemon with
+// the workflow records its boot on ctx, so a signal before that record leaves it none. The stamp
+// runs on a context the shutdown did not cancel on every return after the record (stampBoot): at
+// the daemon's own stop, and, for a daemon with the workflow, at a return before it is ready
+// (workflowRuntime.stampRecordedBoot), so a row with no end is a boot that never shut down. A
+// signal that arrives while the plugin gate, the Dispatch credential's trade or read, the store's
+// attempts to open, the tries of the project's hold, the GitHub Apps' logins and key proof, the
+// image probe or the workflow's readiness probes wait ends the daemon there, cleanly: it has
+// served nothing, and it records nothing beyond the boot a daemon with the workflow recorded
+// after its key proof, which it stamps. Every return once the hold is taken lets it go before run
+// returns (projectHold.release), so a daemon booted as soon as run returns takes it at once.
 //
 // listener, when not nil, is the API listener the daemon serves on in place of binding cfg's bind
 // and port: the socket `legion start` inherited (LEGION_LISTEN_FD), which it checked names both.
 // Run closes it once it stops serving, as it closes a listener it binds; a refusal before the
 // listener is taken leaves it to the caller to close.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener)})
+//
+// release names the build the daemon runs in every request its Dispatch client makes
+// (`legion-daemon/<release>`); empty names none.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
 }
 
 // handed is the listen of a daemon handed listener: it takes listener, whatever address it is
@@ -364,15 +459,12 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 	return func(string, string) (net.Listener, error) { return listener, nil }
 }
 
-// bootBudget is a budget of bootTimeout for the boot's next steps, on ctx's values but not its
-// cancellation: a signal that arrives once the store is open still leaves a recorded, stamped boot
-// (Run), so the steps between the open and the boot record end on this bound rather than on the
-// signal, and the steps after it end on the signal through starting, which run derives from it.
-// The store's open itself runs on ctx and outside any budget (storeOpenRetry). It carries the
-// boot's hold mark (store.WithTransactionTracking), since the boot's steps run one after another
-// on it: a step that asks the pool for a connection while one of its own transactions holds one
-// is refused at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no
-// longer finish.
+// bootBudget is a budget of bootTimeout for a step of the boot, on ctx's values but not its
+// cancellation: a step run on it ends at that bound and not on the signal. It carries the boot's
+// hold mark (store.WithTransactionTracking), since the boot's steps run one after another on it: a
+// step that asks the pool for a connection while one of its own transactions holds one is refused
+// at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
+// Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
 }
@@ -381,6 +473,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	// The id of this daemon run, minted once at the process's start: every state event the run
+	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
+	// project's state events tells one run's events from another's. Only a daemon with a workflow
+	// writes any (the state events' switches, turned on below).
+	runID := uuid.NewString()
 	plan, err := prepare(cfg, log, o)
 	if err != nil {
 		return err
@@ -407,7 +504,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// broker, whose first trade and Dispatch's reading of it wait out a broker or a Dispatch that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
 	environ := o.environment()
-	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, func(name string) string {
+	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -462,6 +559,23 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	// The project's hold is the first thing after the open, before the claims check, the
+	// migrations and the boot's record: a live daemon of the project on this database is waited for
+	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop
+	// while it waits ends the boot cleanly. From here every return lets the hold go, last, after
+	// every other step of run (projectHold.release), and the daemon's stop stops the hold's check
+	// first (supervision.halt), which plan carries to the supervision it builds.
+	hold, err := takeProjectHold(ctx, st, cfg.Project, o, log)
+	if err != nil {
+		st.Close()
+		if ctx.Err() != nil {
+			log.Info("legion daemon stopped while it waited for its project's hold", "project", cfg.Project)
+			return nil
+		}
+		return err
+	}
+	defer hold.release(ctx)
+	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (store.ForConcurrentWorker).
 	boot, cancelBoot := bootBudget(ctx)
@@ -528,16 +642,24 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines (dispatch://INFRA-3759).
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, plan.clock.Now, o.experimentSource, o.appCalls)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
 	if err != nil {
 		st.Close()
+		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
+		// logins and key proof; the boot's record, which the stop rolls back, leaving no row; or,
+		// after the record, the repository backfill and the publications and seeds it queues,
+		// where the stop leaves the boot's row, which openWorkflow stamped as it returned
+		// (stampRecordedBoot).
 		if ctx.Err() != nil {
-			log.Info("legion daemon stopped before it proved its GitHub Apps' keys", "project", cfg.Project)
+			log.Info("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", "project", cfg.Project)
 			return nil
 		}
 		return err
 	}
 	if workflow != nil {
+		// The boot openWorkflow recorded is named on the hold's session, so a second daemon of the
+		// project is refused naming it.
+		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		// A fresh budget for the rest of the boot, since the boot budget bounds neither the
 		// Apps' logins nor their key proof above.
@@ -546,10 +668,28 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep = o.outboxSweep
 		workflow.catchUpRetryDelay = o.catchUpRetry
+		workflow.controllerTicks = o.controllerTicks
+		// The reads of the agents' totals before each fact run on their own clock, and a test's
+		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
+		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
+		workflow.taskConfirmedApplied = o.taskConfirmedApplied
+		// The git identity reads each role's App over plan.deploymentApps, set before the plan
+		// lends it below: nothing asks it while openWorkflow runs.
+		workflow.deployed = plan.deploymentApps
 		plan.identity = workflow.identity
 		plan.knownIdentity = workflow.knownIdentity
-		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.launchRepository
+		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
+		// The repository the record holds for an issue, which the update-round sweep reads a pod
+		// built from the repository the issue has left by (supervision.repositoryDrift) and the
+		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
+		// on the plan, as every other answer the workflow lends supervision is, so a supervision
+		// built from this plan holds it however it was built: a relaunched one of a test's rig
+		// copies the plan and would otherwise read no drift at all.
+		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
+		// Supervision's outbox writes use the workflow's transaction and project scope.
+		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
+		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
@@ -558,17 +698,51 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
 		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
+		plan.lookHolds = workflow.lookHolds
+		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
-		plan.rootTask, plan.designNews = workflow.rootTask, workflow.designNews
+		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
+		plan.claimWriteRefused = workflow.claimWriteRefused
+		// The run's boot event, and from it on the state event of every write the run makes. The
+		// boot row is queued in a transaction of its own, which commits before either switch below
+		// is on, so it takes the project's next state sequence before any state row this run
+		// writes: supervision's restore, the boot probes' reconcile pass and every later issue,
+		// slot, claim and admission write queue theirs after it, and openWorkflow above wrote none,
+		// since nothing was on while it ran. A row an earlier run left unpublished holds a lower
+		// sequence still, so the project's state lane publishes it first and the boot event follows
+		// it with no gap. Both switches carry this run's id and wake the project's state lane once
+		// a write that queued a row commits (publishRecordStates, publishClaimStates). Only a
+		// daemon with a workflow runs the outbox that sends and deletes the rows, so a daemon with
+		// none writes no boot row and turns nothing on. The event carries the schema version the
+		// store records now that this boot's migrations ran (stateevent.Boot).
+		schemaVersion, err := st.SchemaVersion(boot)
+		if err != nil {
+			workflow.stop()
+			st.Close()
+			return fmt.Errorf("read the schema version of the boot event: %w", err)
+		}
+		if err := workflow.queueStateBoot(boot, runID, api.SettingsOf(cfg), int64(schemaVersion)); err != nil {
+			workflow.stop()
+			st.Close()
+			return err
+		}
+		publishRecordStates(workflow, runID)
+		workflow.stateRun = runID
+		publishClaimStates(st, workflow, runID)
+		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
-		// its own transaction, and the store tells the issue once that commits, so its lane is woken
-		// at once rather than at its next sweep. Only a daemon with a workflow runs an outbox to send
-		// the row, so only this one turns the publication on (store.PublishRoleHolders). It is turned
-		// on before supervision restores a claim, so no claim write of this boot is left out.
+		// its own transaction, and one that moves a claim off a session it recorded queues the
+		// release of the Dispatch claim that session may still hold, since no claims row names it
+		// after the write; the store tells the issue once that commits, so its lane is woken at once
+		// rather than at its next sweep. Only a daemon with a workflow runs an outbox to send the
+		// rows, so only this one turns them on (store.PublishRoleHolders,
+		// store.ReleaseLeftSessionClaims). They are turned on before supervision restores a claim,
+		// so no claim write of this boot is left out.
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
+		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		// The project's pause (dispatch://INFRA-3759) runs its stops on this runtime's outbox, so
 		// it is built with the workflow, before supervision: the machines are handed its flag, its
@@ -684,15 +858,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// supervision opened and the worker image passed its probe, so the runtime answers which
 		// issues' pods it holds, and before the consumers open, so no fact and no launch reads a
 		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
-		// pass meets stops the boot. dispatch://INFRA-3532's own change removes it.
+		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
+		// next step. dispatch://INFRA-3532's own change removes it.
 		workflow.renameAtBoot(store.WithTransactionTracking(ctx), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
 		// an unreachable dependency on ctx, not the bounded boot budget just spent on everything
 		// before them, through the same bootprobe.Run mechanism the Apps' key proof uses, here
-		// with Attempts left at its unbounded zero. natsauth.Unreachable and dispatch.Unreachable each
-		// judge their own dependency; their own docs are the record of what each one waits on and
+		// with Attempts left at its unbounded zero. Each judges its own dependency, and package
+		// daemon derives neither decision itself: the NATS connect's is the resolved credential's
+		// own (plan.nats.credential, natsauth.Credential.WaitsOut), which waits out a NATS not
+		// reachable yet for every credential (natsauth.Unreachable) and, for the service token
+		// alone, a refusal of the NATS auth service too (natsauth.Refused), and the listing's is
+		// dispatch.Unreachable; their own docs are the record of what each one waits on and
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
@@ -701,9 +880,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
 		plan.nats.log(log)
-		// The open of the uncounted runs, the three probes and the cutover repair after them run
-		// one after another on this goroutine, so they share one hold mark (a sequential flow);
-		// whether the daemon is stopping is still read from ctx.
+		// The open of the uncounted runs, the repair of the open production checks, the three
+		// probes and the cutover repair after them run one after another on this goroutine, so they
+		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
+		// ctx.
 		probing := store.WithTransactionTracking(ctx)
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
@@ -714,15 +894,25 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		opening, cancelOpening := context.WithTimeout(probing, bootTimeout)
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
+		// The repair of the open production checks (repairOpenChecks, which runs
+		// workflow.Engine.RepairOpenChecks) runs beside the open of the uncounted runs and for the
+		// same reason: before the listing's reconcile, whose leaves read a check's generation, and
+		// before any fact. It is one Postgres transaction with a bound of its own, and a failure of
+		// it stops the boot as the reconcile's own transaction's does.
+		if err == nil {
+			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeout)
+			err = workflow.repairOpenChecks(repairing)
+			cancelRepairing()
+		}
 		if err == nil {
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeout, natsauth.Unreachable))
+				}, bootTimeout, plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcile, bootTimeout, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
@@ -767,26 +957,37 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
 		// what follows gets a budget of its own, as the App mint and the image probe's callers
-		// already do, for the boot record and supervision's start (starting).
+		// already do, for supervision's start (starting).
 		var cancelAfterReady context.CancelFunc
 		boot, cancelAfterReady = bootBudget(ctx)
 		defer cancelAfterReady()
 	}
 
+	// The daemon is ready: startedAt is that moment, which the state serves as `daemon.startedAt`
+	// and which `legion state` measures a consumer's stall before its first message from (serve).
+	// A daemon with the workflow recorded its boot before its first fact (workflowRuntime.recordBoot),
+	// whose row keeps the moment it was written, and run takes that row over here for the stamp at
+	// its own stop (takeBoot); one without the workflow records its boot here, at startedAt.
 	startedAt := time.Now().UTC()
-	bootID, err := st.RecordBoot(boot, cfg.Project, startedAt)
-	if err != nil {
-		s.stop()
-		listener.Close()
-		workflow.stop()
-		st.Close()
-		return err
+	var bootID int64
+	if workflow != nil {
+		bootID = workflow.takeBoot()
+	} else {
+		if bootID, err = st.RecordBoot(boot, cfg.Project, startedAt); err != nil {
+			s.stop()
+			listener.Close()
+			st.Close()
+			return err
+		}
+		// The boot is named on the hold's session, as a daemon with the workflow names its boot once
+		// it recorded it, so a second daemon of the project is refused naming it.
+		hold.nameBoot(ctx, bootID)
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps, which run
-	// on starting. Everything after the boot record runs on a goroutine of its own, so run waits for
-	// it only until the stop's budget runs out (awaitStop), and then stamps the boot whatever is
-	// still running.
+	// on starting. Supervision's start, the settle and serve run on a goroutine of their own, so run
+	// waits for them only until the stop's budget runs out (awaitStop), and then stamps the boot
+	// whatever is still running.
 	starting, endStarting := context.WithCancel(boot)
 	defer endStarting()
 	halting := context.AfterFunc(ctx, func() {
@@ -849,8 +1050,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// connection is closed here, not the whole of workflowRuntime.stop: that also closes the token
 	// manager, whose Close waits for every running token_command with no bound
 	// (internal/appauth/tokencommand.go, Manager.Close), while the daemon's stop contract is that
-	// it returns at most stopBudget+natsCloseTimeout+stampTimeout+storeCloseTimeout (24 s) after
-	// its stop begins, inside a pod's 30 s grace. The close itself is bounded as well
+	// it returns at most stopBudget+natsCloseTimeout+stampTimeout+storeCloseTimeout+lockReleaseTimeout
+	// (26 s) after its stop begins, inside a pod's 30 s grace. The close itself is bounded as well
 	// (closeWorkflowNATS), because nats.Conn.Close flushes the connection's outbound buffer under
 	// its own lock with the default minute's write deadline, which a server that has stopped
 	// reading would otherwise hold the stop in, long past that contract. The close is harmless
@@ -858,18 +1059,75 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// idempotent.
 	closeWorkflowNATS(workflow, log)
 
-	// The stop cancelled store queries in flight, and a pooled connection one of them ran on can
-	// still carry the read deadline that cancellation set, which failed the stamp with `stop boot N:
-	// timeout: read tcp …: i/o timeout` (a socket deadline, not the stamp's context). The stamp runs
-	// on a connection opened after the reset.
-	st.Pool().Reset()
-	stamp, cancelStamp := context.WithTimeout(context.WithoutCancel(ctx), stampTimeout)
-	defer cancelStamp()
-	stopErr := st.StopBoot(stamp, bootID, time.Now().UTC())
+	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)
 	log.Info("legion daemon stopped", "project", cfg.Project, "boot", bootID)
 
 	return errors.Join(liveErr, stopErr)
+}
+
+// stampBoot stamps the end of the boot id (store.Store.StopBoot) on a context the shutdown did not
+// cancel, within stampTimeout: run stamps its boot so at its own stop, and a boot with the
+// workflow that returns between its record and its readiness stamps the one it recorded so
+// (workflowRuntime.stampRecordedBoot). The stop cancelled store queries in flight, and a pooled
+// connection one of them ran on can still carry the read deadline that cancellation set, which
+// failed the stamp with `stop boot N: timeout: read tcp …: i/o timeout` (a socket deadline, not
+// the stamp's context). The stamp runs on a connection opened after the reset.
+func stampBoot(ctx context.Context, st *store.Store, id int64) error {
+	st.Pool().Reset()
+	stamp, cancel := context.WithTimeout(context.WithoutCancel(ctx), stampTimeout)
+	defer cancel()
+	return st.StopBoot(stamp, id, time.Now().UTC())
+}
+
+// queueStateBoot queues the boot event of run (record.StateBoot) in a transaction of its own
+// (enqueueOutbox): the settings the state route serves (api.SettingsOf), and schemaVersion
+// (stateevent.Boot says what it is and why a reader compares it). The row carries the bare Dispatch
+// project key in its issue column, as every state row does, so it runs on the project's one state
+// lane (record.LaneState), and it takes the lane's next sequence when the transaction commits. run
+// calls it before it turns the state events on, so that sequence is below every one the run's other
+// state rows take. The key is the project's own, so enqueueOutbox always writes the row
+// (claim.KeyOfProject).
+func (w *workflowRuntime) queueStateBoot(ctx context.Context, run string, settings api.Settings, schemaVersion int64) error {
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		return fmt.Errorf("encode the settings of the boot event of %s: %w", w.dispatchProject, err)
+	}
+	if _, err := w.enqueueOutbox(ctx, w.dispatchProject, record.StateBoot{
+		Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion,
+	}); err != nil {
+		return fmt.Errorf("queue the boot event of %s: %w", w.dispatchProject, err)
+	}
+	return nil
+}
+
+// publishRecordStates turns the state events of the issue and slot writes and of the admission
+// block on (record.Postgres.PublishState) for run, the id of this daemon run, in the record store
+// the workflow's records are built over (workflowRuntime.recordStore), whose switch the admission
+// pass reads as well (record.Store.StatePublished). The store tells each write that queued a state
+// row, and the project's state lane is woken once that write's transaction commits
+// (projectRecords.wakeOnCommit), as publishClaimStates routes the claim writes' wake: every state
+// row of the project names the lane by the bare project key in its issue column, which an issue
+// or a slot write does not name.
+func publishRecordStates(workflow *workflowRuntime, run string) {
+	lane := projectRecords{project: workflow.dispatchProject, wake: workflow.wakeOutbox, log: workflow.log}
+	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })
+}
+
+// publishClaimStates turns the state events of the claim writes on (store.Store.PublishState) for
+// run, the id of this daemon run, under the workflow's Dispatch project, through the record store's
+// queue of a state change (record.Postgres.EnqueueStateChange), which checks and inserts each claim
+// write's change as it does the changes of the issue and slot writes. Their wake is routed as the
+// role-holder publication's is, not through the record store's call (publishRecordStates): once a
+// claim write that queued a state row commits, the store tells it, and the project's state lane is
+// woken (workflowRuntime.wakeOutbox), which every state row of the project names by the bare
+// project key in its issue column. Only a daemon with a workflow calls it (run says why), and it is
+// called before supervision restores a claim, as PublishRoleHolders is, so that no claim write of
+// the boot goes without its event.
+func publishClaimStates(st *store.Store, workflow *workflowRuntime, run string) {
+	st.PublishState(workflow.dispatchProject, run, workflow.recordStore.EnqueueStateChange, func() {
+		workflow.wakeOutbox(workflow.dispatchProject, record.OutboxKindStateChange)
+	})
 }
 
 // awaitStop waits, once the stop has begun (stopping), for the daemon's own work to end and report
@@ -961,10 +1219,13 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // trade is a failed Dispatch call that sent nothing (dispatch.TransientError), which the outbox
 // waits out as it waits out a Dispatch outage.
 //
+// release is the build the whoami's client names itself by (dispatch.Release), as openWorkflow's
+// client does; empty names none.
+//
 // The transition token dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition)
 // is never this credential: it is the sandbox runtime's alone, for a launch into a pod built before
 // the setting.
-func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken string, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, nil
@@ -987,7 +1248,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken st
 		return nil, fmt.Errorf("dispatch_token_broker: the daemon's Dispatch credential, a token of the session %s, cannot be traded at %s: %w", session, broker, err)
 	}
 	transport := cipherclient.NewTokenTransport(client, http.DefaultTransport)
-	daemonDispatch := daemonDispatchClient(cfg, transport)
+	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
 	var caller dispatch.Caller
 	err = bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
@@ -1015,12 +1276,16 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken st
 // refuses a write whose actor names another session (403 ACTOR_SESSION_MISMATCH), and the daemon
 // writes the issues of other projects too, when it runs a claim on one (legion claims spawn). With
 // the setting off the bearer proves no session, and each write names the session of the daemon of
-// the issue's project (dispatch.DaemonSession), as it did before the setting.
-func daemonDispatchClient(cfg config.Config, transport http.RoundTripper) *dispatch.HTTPClient {
-	if !cfg.DispatchTokenBroker {
-		return dispatch.New(cfg.DispatchURL, transport)
+// the issue's project (dispatch.DaemonSession), as it did before the setting. release is the build
+// the daemon runs, which every request names in its User-Agent, and log is the daemon's logger,
+// which the client logs to (dispatch.Logs): the line of each read of an issue's detail that a
+// Dispatch not serving the issue's row read makes it read.
+func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
+	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
+	if cfg.DispatchTokenBroker {
+		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
-	return dispatch.New(cfg.DispatchURL, transport, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
+	return dispatch.New(cfg.DispatchURL, transport, options...)
 }
 
 // renewDispatchCredential renews the daemon's Dispatch token off the request path until ctx ends,
@@ -1052,7 +1317,13 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 // the launcher credential, since the daemon enrols nothing with this identity. A variable the
 // identity needs and does not have is refused by name: AGENT_SECRETS_MACHINE_IDENTITY, the
 // variables the identity it names reads (MachineIdentity's own words), and AGENT_SECRETS_URL.
+//
+// Before it reads the identity it has every client cipherclient.HTTPClient makes in the process
+// record each TLS handshake timeout it meets (RecordBrokerTLSTimeouts, tlsTimeouts): the client the
+// trade sends over, and those MachineIdentity hands a pool or github-actions identity for its own
+// exchange.
 func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
+	RecordBrokerTLSTimeouts(tlsTimeouts)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon trades its own pod identity for its Dispatch credential: %w", err)
@@ -1078,6 +1349,19 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker: %w", err)
 	}
 	return client, broker, nil
+}
+
+// RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
+// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// which hands the call the transport's own error, so the call fails as it would without it
+// (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
+// cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
+// so a caller calls it before it reads its identity. The two processes of legion that trade at the
+// broker call it: the daemon, for its Dispatch credential (daemonBrokerClient, with tlsTimeouts),
+// and `legion controller start`, for its check of the controller's (cmd/legion's
+// controllerDispatchBroker); every other process of legion keeps cipherclient's default.
+func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures
@@ -1134,15 +1418,42 @@ type plan struct {
 	// repository is the repository an issue works and its default branch
 	// (workflowRuntime.issueRepository: its record's, or, for an issue the workflow does not
 	// record, the one Dispatch resolves it to, read at the first launch and kept while the issue
-	// holds its workspace), which a working copy's adoption and a tmux pane's credential refresh
-	// read; launchRepository is the same as every launch reads it (workflowRuntime.launchRepository,
-	// which prepares a recorded issue's repository the cache set does not hold). Both nil without
-	// a workflow.
-	repository       func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
-	launchRepository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
+	// holds its workspace); nil without a workflow. It is the narrow half of the read below, for
+	// the two consumers that want the repository and its branch alone: the runtime factory, whose
+	// tmux runtime reads a pane's repository through it (claimRepository), and a claim's adopted
+	// identity (adoptIdentity).
+	repository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
+	// launchRepository is what one read of an issue's record tells a launch of its claims
+	// (workflowRuntime.issueLaunchRepository, which prepares a recorded issue's repository the
+	// cache set does not hold): the repository it works, its default branch and what a
+	// correction of its repository left on the record, which every launch from then on is told
+	// beside the repository it works now (specs.repository); nil without a workflow, which
+	// records no repository and corrects none.
+	launchRepository func(ctx context.Context, issue string) (launchRepository, error)
+	// recordedRepository is the repository the daemon's record holds for an issue now, and ""
+	// for an issue no record holds (recordedRepositoryOf, over workflowRuntime.recordedIssue);
+	// nil without a workflow, which records no issue's repository and so has nothing a pod could
+	// disagree with. It is the whole of the record the update-round sweep needs to read a pod
+	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift) and
+	// the idle rule's repository hold reads it through that same comparison
+	// (supervision.podRepositoryDrifted). A function for the reason enqueue is one: threading
+	// the workflow's record store into supervision to read one column would tie every claim
+	// decision to the workflow. A nil field adds no reason, as an issue the record does not hold
+	// adds none.
+	recordedRepository func(ctx context.Context, issue string) (string, error)
 	// ensureWorkspace provisions an issue's workspace on the daemon's host when a launch finds it
-	// missing or not checked out (workflowRuntime.ensureWorkspace); nil without a workflow.
+	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
+	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
+	// the one there to the head of the issue's pull request, at every reviewer launch
+	// (workflowRuntime.ensureReviewClone); nil without a workflow.
+	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
+	// reviewHead is the head of an issue's pull request the store records, which a reviewer's
+	// launch is given to review (workflowRuntime.reviewHead, specs.reviewHead), and which every
+	// send to a live reviewer, and every message held for one, is held to (supervise's
+	// Deps.ReviewHead); nil without a workflow.
+	reviewHead func(ctx context.Context, issue string) (string, error)
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -1173,14 +1484,28 @@ type plan struct {
 	// repository state's own (repositories.renames, which is cfg.RepositoryRenames). Never nil,
 	// as installed is not.
 	left *appauth.LeftOut
-	// phaseHolds, rootHears, rootTask, designNews and treeClosable are the workflow's answers to
-	// the supervisor's predicates; nil without a workflow, where every delivery is sent as it was
-	// queued and every tree closes.
-	phaseHolds   func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
-	rootHears    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews   func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable func(ctx context.Context, c supervise.Claim) (bool, error)
+	// deploymentApps is each role the deployment defines in its settings (`roles`) with the App
+	// its github_app names (deploymentApps(cfg.Roles)). It is the one map every reader of a
+	// role's App takes, handed to each runtime's bundle source (appauth.GitHubBundles, in
+	// tmuxRuntime and sandboxRuntime), the Kubernetes runtime's pods' Apps
+	// (sandbox.Options.DeploymentApps, which its drift check reads), a launch's addressing
+	// (appOwners, over sandbox.PodAppRoles) and role identities (specs.deployed), and the workflow's
+	// git identity (workflowRuntime.deployed).
+	deploymentApps appauth.DeploymentApps
+	// phaseHolds, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
+	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
+	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
+	// tree closes.
+	phaseHolds           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
+	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
+	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
+	rootHears            func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootTask             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
+	designNews           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -1213,6 +1538,11 @@ type plan struct {
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
+	// claimWriteRefused tells the workflow of a claim write the store refused for good, once for
+	// each refusal, which tells the roles providerErrorRunReached's rule names once for each claim,
+	// generation, SQLSTATE and constraint; nil without a workflow, where the refusal's log line is
+	// all there is of it.
+	claimWriteRefused func(supervise.WriteRefusal)
 	// tools are the git and jj boot resolved on the host, by name, for workspace provisioning;
 	// nil without a repository, and under a runtime whose agents run the worker image's own.
 	tools         map[string]string
@@ -1227,8 +1557,8 @@ type plan struct {
 	// carries its seed unless it is the pane seed.
 	nats natsConnection
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and instructionsCopies every copy of an instructions file, which
-	// each launch reads again first (writeInstructionsCopies).
+	// configuration names none, and instructionsCopies every copy of an instructions file and of a
+	// role's prompt file, which each launch reads again first (writeInstructionsCopies).
 	instructions       string
 	instructionsCopies *instructionsCopies
 	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
@@ -1248,8 +1578,9 @@ type plan struct {
 	// gate is the plugin gate run before anything is opened (pluginGate); nil under a runtime with
 	// no host Oh My Pi, and for a replaced runtime without one.
 	gate func(ctx context.Context) error
-	// probe proves the runtime's worker image once the runtime is built and before the boot is
-	// recorded, answering what its OK line reported of the image; nil under tmux, and for a
+	// probe proves the runtime's worker image once the runtime is built and before the daemon is
+	// ready, so before a daemon without the workflow records its boot and after one with it did
+	// (Run), answering what its OK line reported of the image; nil under tmux, and for a
 	// replaced runtime without one.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// clusterCheck is the Kubernetes runtime's refusals before the store opens: Agent Sandbox's
@@ -1301,17 +1632,44 @@ type plan struct {
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
 	// reaches the real store's own CheckLaunch.
 	checkLaunch func(context.Context, supervise.Claim) error
-	// holdOutbox, gateRegistrationRead and dropConsumedEvent are the overrides of those names;
-	// nil holds, tells and drops nothing.
-	holdOutbox           func(record.OutboxRow) bool
-	gateRegistrationRead func(ctx context.Context, issue string)
-	dropConsumedEvent    func(intake.Fact) bool
+	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
+	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
+	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
+	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
+	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
+	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
+	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
+	// answers whether it wrote them: it writes none of a claim of another project's issue, whose
+	// rows only that project's daemon runs, and each caller says so rather than report a row it
+	// did not write.
+	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
+	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
+	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
+	// beforeOutboxStatusWrite and dropConsumedEvent are the overrides of those names; nil holds,
+	// runs, tells and drops nothing.
+	holdOutbox              func(record.OutboxRow) bool
+	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	gateRegistrationRead    func(ctx context.Context, issue string)
+	statusWriteRead         func(ctx context.Context, route, issue string)
+	afterSignOffStatusWrite func(ctx context.Context, issue string)
+	beforeOutboxStatusWrite func(record.OutboxRow)
+	dropConsumedEvent       func(intake.Fact) bool
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
 	beforeDecision func(claim.Token, supervise.Event)
 	// streamListen is overrides.streamListen; nil binds the worker stream's address.
 	streamListen func(network, address string) (net.Listener, error)
+	// fleetAlerts is overrides.fleetAlerts; nil runs nothing.
+	fleetAlerts func(*fleetalert.Writer)
+	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
+	// an agent's totals (workflowRuntime.readTotals).
+	totalsClock supervise.Clock
+	// projectHold is the daemon's hold on its project, which run takes before it builds
+	// supervision: the daemon's stop stops its check first (supervision.halt). nil in a supervision
+	// a test builds without run, which takes no hold.
+	projectHold *projectHold
 }
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
@@ -1344,12 +1702,21 @@ type plan struct {
 // none, and its addressing names no owner. GitHubDirs itself names nothing until a bundle of
 // those Apps is built, since no pod may be compared against the boot's read, so it is not what
 // this asks.
+//
+// A role's own App is AppRoleFor's over the deployment's roles (plan.deploymentApps), so a role of
+// the deployment's is named the owners of the App its github_app names. A role that acts as no App
+// (appauth.ErrRoleNotDefined) holds no bundle, so its addressing names no owner.
 func (p plan) appOwners(runtimeName string) func(claim.Role) []string {
 	return func(role claim.Role) []string {
-		app := appauth.AppRoleFor(role)
+		app, err := appauth.AppRoleFor(role, p.deploymentApps)
+		if err != nil {
+			return nil
+		}
 		apps := []appauth.AppRole{app}
 		if runtimeName == "kubernetes" {
-			apps = sandbox.PodAppRoles(role)
+			if apps, err = sandbox.PodAppRoles(role, p.deploymentApps); err != nil {
+				return nil
+			}
 		}
 		owners, read := p.installed.Owners(app)
 		for _, other := range apps {
@@ -1368,7 +1735,7 @@ func (p plan) appOwners(runtimeName string) func(claim.Role) []string {
 // runtimeFactory builds the runtime over the worker stream (C3): ctx is supervision's lifetime,
 // listener the stream listener, address the one every agent's shim dials (shimAddress), tokens the
 // workflow's App tokens and repository the workflow's repository of an issue (issueRepository;
-// both nil without a workflow), st the store the runtime reads, and cached the repositories the
+// both nil without a workflow), st the store the runtime reads, cached the repositories the
 // Sandbox runtime keeps a repository cache of: the repositories of the project's live issue
 // records and of the launches since their last read (workflowRuntime.cacheRepositories; none
 // without a workflow). The rename rule every role's gh bundle resolves a configured pair by, one
@@ -1377,6 +1744,38 @@ func (p plan) appOwners(runtimeName string) func(claim.Role) []string {
 // workflow completed, so no factory reads a field the workflow sets after prepare.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
 	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
+
+// writeOnIssue posts one message on the issue, with the document it links when it links one,
+// through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether
+// it queued it: it queues none on another project's issue (plan.enqueue), and refuses the write
+// where there is no enqueue: a deployment with no workflow has no outbox to write to and no
+// Dispatch issue to write on. Supervision writes through it, by the plan it holds (podupdate's
+// podWentWithoutItsRound).
+func (p plan) writeOnIssue(ctx context.Context, issue string, post record.MessagePost) (bool, error) {
+	if p.enqueue == nil {
+		return false, fmt.Errorf("write on %s: this deployment has no workflow to write through", issue)
+	}
+	return p.enqueue(ctx, issue, post)
+}
+
+// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
+// The holding claim need not own the phase or be owed a prompt.
+func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
+	if p.enqueueOnce == nil {
+		return false, nil
+	}
+	work := "background work"
+	if len(stall.Kinds) > 0 {
+		work += " (" + strings.Join(stall.Kinds, ", ") + ")"
+	}
+	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
+		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
+	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
+		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
+		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
+	})
+}
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
 // then what writes or runs something: the state directory, the instructions copy, and what the
@@ -1419,6 +1818,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if clock == nil {
 		clock = supervise.RealClock{}
 	}
+	totalsClock := o.totalsClock
+	if totalsClock == nil {
+		totalsClock = clock
+	}
 	orphanSweep := o.orphanSweep
 	if orphanSweep == 0 {
 		orphanSweep = orphanSweepInterval
@@ -1438,15 +1841,18 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
 	p := plan{
-		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
+		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		holdOutbox: o.holdOutbox, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		fleetAlerts: o.fleetAlerts,
+		totalsClock: totalsClock,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
@@ -1527,13 +1933,15 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], p.repositories.servesRepository, p.installed, p.left, log)
+		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], p.repositories.servesRepository, p.installed, p.left,
+			p.deploymentApps, log)
 	}
 	return nil
 }
 
 // checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the
-// operator's own, as that role's pane will start Oh My Pi: its PI_CONFIG_FILES,
+// operator's own (config.Config.OverlayRoles: Legion's, then each role the deployment defines),
+// as that role's pane will start Oh My Pi: its PI_CONFIG_FILES,
 // runtime.tmux.pi_config_files then the role's own files (role_config_files) and, for a workflow
 // role of a project that declares an arm naming overlays, that arm's files after them
 // (runtime.RoleOverlayValues, which the image probe's manifest builds its values with too), each
@@ -1557,7 +1965,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	}
 	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	reads := capabilities.OverlayReads{}
-	for _, role := range config.RoleConfigRoles {
+	for _, role := range cfg.OverlayRoles() {
 		own := cfg.RoleConfigFiles[role]
 		ownField := "role_config_files." + string(role)
 		for _, value := range runtime.RoleOverlayValues(role, own, declared) {
@@ -1618,7 +2026,7 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // tmuxRuntime builds the tmux runtime over the worker stream: the listener is its connection
 // directory, and the listener's address is the `--connect` every pane's shim is started with;
 // providerEnvDir, when set, is the `--provider-env-dir` beside it. The workflow's App tokens, when
-// the daemon has them, are every tree pane's gh bundle (appauth.GitHubCredential) and the
+// the daemon has them, are every tree pane's gh bundle (appauth.GitHubBundles) and the
 // controller pane's own (appauth.ControllerCredential), which its refresh asks by the default
 // owner its launch recorded, both built over the owner accounts each App is installed on, which
 // the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
@@ -1627,11 +2035,12 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // bounds, and over served, the rename rule's answer of whether a repository is served
 // (repositories.servesRepository), with gh, the real gh boot resolved
 // (daemonTools), the one each pane's `legion gh` runs, and the repository each claim's issue
-// works (claimRepository over the workflow's repository), which a pane adopted after a restart
-// holds its write token for; a daemon with no GitHub Apps hands the runtime none, and its panes
-// hold no gh files. The private server's environment is scrubbed before anything is launched on
-// it.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut, log *slog.Logger) runtimeFactory {
+// works (claimRepository over the workflow's repository), which an adopted pane's gh bundle is
+// built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon with no GitHub
+// Apps hands the runtime none, and its panes hold no gh files. deployed is plan.deploymentApps.
+// The private server's environment is scrubbed before anything is launched on it.
+func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
+	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, log)
@@ -1644,9 +2053,10 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
 			// record — so the addressing is this runtime's one reader of it.
-			opts.GitHubCredential, opts.GH = appauth.GitHubCredential(tokens, served, cfg.RepositoryRenames, installed, left, log), gh
+			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), gh
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
+			opts.ClaimRole = st.ClaimRole
 		}
 		rt, err := tmux.New(opts)
 		if err != nil {
@@ -1666,9 +2076,10 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 // claimRepository is the repository a claim's issue works: the claim's issue (issueOf, the
 // daemon's own claims; a token spells its issue lowercased), then the repository it works
 // (repository, the workflow's issueRepository: its record's, or, for an issue the workflow does
-// not record, the one kept for it at its first launch). It is what a tmux pane adopted after a
-// restart holds its write token for (tmux.Options.ClaimRepository), the repository its launch was
-// minted for, read from the daemon's own state and nothing a pane can write.
+// not record, the one kept for it at its first launch). It is the repository the gh bundle of a
+// tmux pane adopted after a restart is built for (tmux.Options.ClaimRepository), whose directory
+// (ghconfig.RouteDir) is the bundle's default as at its launch, read from the daemon's own state
+// and nothing a pane can write.
 func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Token) (ghrepo.Repository, error) {
 	return func(ctx context.Context, token claim.Token) (ghrepo.Repository, error) {
@@ -1777,6 +2188,9 @@ type supervision struct {
 	supervisor *supervisor
 	tokens     *api.BootTokens
 	claims     []supervise.Claim
+	// alerts is the daemon's one writer of fleet alert lines. Boot loads it before the worker
+	// stream listens. The worker stream and the reach keeper will open their lines through it.
+	alerts *fleetalert.Writer
 	// refreshGate is the daemon's one stale-plugin refresh gate, the same object every machine of
 	// this supervision holds on its Deps (supervise.RefreshGate, built in run and handed to
 	// openSupervision beside the wake limiter). Supervision keeps the reference because the
@@ -1792,6 +2206,12 @@ type supervision struct {
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
 	afterRefreshAdmit func(claim.Token, *supervise.RefreshCredit)
+	// afterPauseHoldsRead is a test's seam right after each read of the project pause's holds
+	// returns from the store (podPauseHolds), run on the reader's goroutine once the read's
+	// transaction has ended; nil runs nothing. A test sets it on the supervision its rig builds,
+	// before the sweep it is for, to land a pause's hold between the sweep's read of the holds and
+	// a later read of them. No production path sets it.
+	afterPauseHoldsRead func()
 	// pauses is the project's pause (projectPause), nil without a workflow: the boot loads its
 	// flag before it restores any claim, and asks the stop of every claim it finds live while the
 	// project is paused (start).
@@ -1873,6 +2293,23 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
+	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
+	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
+	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
+	// replacement at its first reading where the pod's drift only drains, and goes on with its
+	// reasons written again where it breaks (endRoundOverDrainingDrift, restateRoundReasons,
+	// dispatch://INFRA-4754 R1); a launch into its pod before that reading reads the drift itself
+	// and keeps the pod unless a kind of it breaks (bootReadingAtLaunch), and before the first sweep
+	// every round is such a round. A round this daemon opens is never one. An entry goes at its
+	// reading (takeBootRound), or at the first sweep where no claim records it (forgetBootRounds).
+	// podUpdateRestated is, by round, the terms a boot reading wrote again, which every decision
+	// of the round reads (roundTerms) until no claim records the round. Nothing of it is in the
+	// store: a restart is the boot it is for. A mutex of its own, for the reason
+	// podUpdateWorkspaceMu has one.
+	podUpdateBootMu     sync.Mutex
+	podUpdateBootSwept  bool
+	podUpdateBootRounds map[string]bool
+	podUpdateRestated   map[string]string
 	// podUpdateLaunchMu guards podUpdateLaunchReplaced, what the launches into an issue's pod
 	// decided of the update round open over it (roundPodEndsAtLaunch, launchRound): by issue, the
 	// round, whether a launch replaced its pod as the round's own replacement and what that launch
@@ -1894,20 +2331,6 @@ type supervision struct {
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the
 	// sessions it re-adopts without waiting for them to report again.
 	reportStore capabilityReportStore
-	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
-	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
-	// outbox to write to and no Dispatch issue to write on. It is the whole of the record the
-	// update-round sweep and the stall backstop need (reconcilePodUpdates, tellStallBackstopped):
-	// the notices they publish, the asks and the message written on the issue are all outbox
-	// rows, and threading the workflow engine into supervision to post them would tie every
-	// claim decision to the workflow. Rows that must land together go in one call, since a stall
-	// told the controller but not the issue would be told again at every tick
-	// (tellUpdateStalled). It answers whether it wrote them: it writes none of a claim of another
-	// project's issue, whose rows only that project's daemon runs, and each caller says so rather
-	// than report a row it did not write. The workflow sets it where it attaches, before
-	// supervision restores or launches any claim, as it sets the supervisor's terminal callback
-	// there.
-	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// applySweepFacts applies the facts a sweep of supervision read, through the workflow's own
 	// handlers (workflowRuntime.applySweepFacts); nil in a deployment with no workflow, which
 	// records no issue a fact could be about. It is the whole of what the silence sweep needs of
@@ -1916,8 +2339,14 @@ type supervision struct {
 	// transaction (workflow.(*Engine).workerSilent). The facts of one sweep go in one call so the
 	// ids it minted can be read against what this daemon has applied in one query rather than one
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
-	// launches any claim, as it sets enqueue above.
+	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
+	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
+	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
+	// a run that starts later is a new fact, and a run that has not started mints none.
+	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -1947,6 +2376,12 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
+	// reviewerPods is the reviewer floor rule (reviewer_pod.go): whether a reviewer's issue pod is
+	// below the contract floor, the pods a reviewer waits on that the sweep opens a round over at
+	// once, the hold on a reviewer's task and held messages in such a pod (Deps.DeliveryWaits,
+	// outbox.deliverHeld), and the stale-plugin lane's term that leaves such a reviewer to that
+	// pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
+	reviewerPods *reviewerPods
 }
 
 // promptAgents is the sorted names of every task agent the role prompts dispatch
@@ -2054,7 +2489,8 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
 // the worker stream, and builds the runtime over it, for supervision's lifetime and with the
 // workflow's App tokens (nil without a workflow): every step of supervision that can refuse, so a
-// daemon that cannot supervise refuses before its boot is recorded.
+// daemon that cannot supervise refuses before it is ready: before a daemon without the workflow
+// records its boot, and after one with it did, which then stamps that boot (Run).
 //
 // pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
 // the two queues every paced launch and catch-up takes a place in, and nil while the operator
@@ -2085,6 +2521,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	reports, err := st.CapabilityReports(boot)
 	if err != nil {
 		return nil, err
+	}
+	// Load the daemon's one writer before anything can write a line, so a case that holds
+	// through the restart writes none.
+	alerts, err := loadFleetAlerts(boot, log, st, cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	if p.fleetAlerts != nil {
+		p.fleetAlerts(alerts)
 	}
 
 	supervising, cancel := context.WithCancel(context.Background())
@@ -2120,38 +2565,39 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
 	sup.deps = supervise.Deps{
-		Runtime: rt,
-		Conns:   listener,
-		Store:   pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs: specs{
-			stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-			identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-			appOwners:   p.appOwners(cfg.Runtime.Name),
-			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
-			runtimeName: cfg.Runtime.Name, plugins: p.plugins,
-			commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
-			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
-			variants: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
-		},
-		Identity:                adoptIdentity(p.identity, p.repository),
-		IssueInTurn:             sup.claimInTurn,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		PhaseHolds:              p.phaseHolds,
-		PhaseRole:               p.phaseRole,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TreeClosable:            p.treeClosable,
-		ClaimActivity:           st.ClaimActivity,
-		TaskConfirmed:           p.taskConfirmed,
-		SessionLost:             p.sessionLost,
-		SessionStoreFault:       p.sessionStoreFault,
-		ProviderErrorRunReached: p.providerErrorRunReached,
-		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
-		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
-		Clock:                   p.clock,
-		Log:                     log,
+		Runtime:                   rt,
+		Conns:                     listener,
+		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir)),
+		Identity:                  adoptIdentity(p.identity, p.repository),
+		IssueInTurn:               sup.claimInTurn,
+		ReviewHead:                p.reviewHead,
+		IssueBackgroundWork:       sup.claimBackgroundWork,
+		AdoptionBackgroundLimit:   cfg.WorkerBackground,
+		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
+		Secrets:                   p.secretsEnroller,
+		Registrar:                 p.secretsRegistrar,
+		PhaseHolds:                p.phaseHolds,
+		LookHolds:                 p.lookHolds,
+		RetroWakeHolds:            p.retroWakeHolds,
+		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
+		PhaseRole:                 p.phaseRole,
+		RootHears:                 p.rootHears,
+		RootTask:                  p.rootTask,
+		DesignNews:                p.designNews,
+		TaskText:                  p.taskText,
+		WorkingCopy:               p.workingCopy,
+		TreeClosable:              p.treeClosable,
+		ClaimActivity:             st.ClaimActivity,
+		TaskConfirmed:             p.taskConfirmed,
+		SessionLost:               p.sessionLost,
+		SessionStoreFault:         p.sessionStoreFault,
+		ProviderErrorRunReached:   p.providerErrorRunReached,
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
+		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
+		Clock:                     p.clock,
+		Log:                       log,
+		ClaimWriteRefused:         p.claimWriteRefused,
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
 		Worker: store.ForConcurrentWorker,
@@ -2197,14 +2643,40 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	// The machines' report of a stalled turn they ended goes to supervision, which is built
 	// after their deps: the one callback whose receiver is supervision itself, set here before
-	// any machine exists, as the workflow sets enqueue where it attaches.
+	// any machine exists, as every answer the workflow lends supervision is on the plan built
+	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.DeliveryWaits = supervisionOf.reviewerPods.waits
 	return supervisionOf, nil
+}
+
+// launchSpecs is the specs every launch of the daemon is built by (supervise.Deps.Specs), from its
+// configuration and its plan: openSupervision's, over the plan the workflow completed, and the
+// launch tests' (bootedChecker), over the plan boot prepared, so a test of a launch runs the
+// daemon's own wiring. hostWorkspaces and variants are the two parts that need supervision's
+// runtime and store: whether the runtime leaves each claim's workspace to the daemon's host
+// (runtime.Runtime.ProvisionsWorkspaces false) and the arms a launch reads from the store
+// (launchVariants).
+func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
+	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
+	return specs{
+		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
+		roleOf:   cfg.RoleOf,
+		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
+		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
+		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
+		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
+		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
+		ensureReviewClone: p.ensureReviewClone, reviewHead: p.reviewHead,
+		variants: variants,
+	}
 }
 
 // newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
@@ -2220,6 +2692,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
+		reviewerPods: newReviewerPods(rt, sandboxContracts(), log),
 	}
 }
 
@@ -2450,7 +2923,7 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
 // any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
 // stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
-// record says its process died (recordedDeaths), which is relaunched for that death in the
+// record says its end is decided (recordedDeaths), which is relaunched for that end in the
 // unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt
 // leaves stale is retried at the orphan sweep's own cadence
 // from then on (reconcileOrphans), not just at this boot pass. A daemon that leaves the controller
@@ -2549,7 +3022,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
 	s.endPluginRounds(s.claims)
-	// A claim whose record says its process died is relaunched for that death in the boot's pass
+	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
 	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this
 	// daemon's contract; a stale-plugin relaunch posted to it first would raise its launch outside
 	// that order and leave the turn the pass reserves it spent. The orphan sweep's own stale-plugin
@@ -2634,9 +3107,11 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // registration is the second relaunch in a row — which staleRegistration would charge, until the
 // launch budget fails the claim. The contract decides nothing: a claim at this release's own
 // contract is as unreachable by an install as one below it, and the next bump would walk exactly
-// that claim to failed. Nothing here can move such a worker's plugin; a new image can, which is
-// what the pod round replaces the pod for. So it is left running and is asked its round like any
-// other worker, on its role's own Envoy topic (supervision.openPodUpdate). staleRegistration
+// that claim to failed. Nothing here can move such a worker's plugin; a new image can, which the
+// pod its issue gets after its idle release carries: a pod on an older image opens no update round
+// and keeps working (dispatch://INFRA-4754). So it is left running, and where a round over its pod
+// does open, for drift that breaks the pod, it is asked that round like any other worker, on its
+// role's own Envoy topic (supervision.openPodUpdate). staleRegistration
 // accepts such a registration and charges it nothing, for the same reason
 // (supervise.Deps.NoPluginInstall).
 //
@@ -2662,11 +3137,12 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // return). The pass gives back the credit of a post the supervisor drops, because no machine ever
 // decides that post (supervisor.post). Before any of this the gate is corrected: it takes back
 // each credit, granted before its previous correction, that the machine holding it no longer
-// holds for a refresh wake of its own, which is the backstop for a credit lost to a path
-// that gives none back, and then sets its count from the refresh wakes the machines really hold
-// — the lane's own kind, the one kind only this lane parks (supervise.WakePluginRefresh,
-// parkedWakes) — which raises the count when the lane holds wakes no admission is behind, and
-// otherwise leaves it at the credits out. The boot pass corrects an empty gate, which is what a
+// holds for a launch of the lane still owed on it, which is the backstop for a credit lost to a
+// path that gives none back, and then sets its count from the refresh wakes the machines' views
+// show waiting — the lane's own kind, the one kind only this lane parks
+// (supervise.WakePluginRefresh, parkedWakes) — or leaves it at the credits out, whichever is
+// more. Every such wake holds a credit, so the reading is above the credits out only by the lag
+// of a view a machine has not stored yet. The boot pass corrects an empty gate, which is what a
 // restart leaves: no machine of this daemon holds a wake yet, so the reading is zero and the
 // fleet's refresh starts with every credit free (supervise.RefreshGate.Correct).
 //
@@ -2733,7 +3209,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		if !staleForTheLane(c, noInstall) {
+		if !staleForTheLane(c, noInstall, s.reviewerPods.behind) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -2771,9 +3247,10 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 	}
 }
 
-// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
+// staleForTheLane is the stale-plugin lane's own stale claim, in the six terms its two readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
-// that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
+// that is not this daemon's, no pod update round, a launch that installs a plugin at all, and no
+// reviewer in an issue pod below the contract floor.
 // The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
 // of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
 // added to one of them alone makes the count name work the lane never does or hide work it will
@@ -2801,12 +3278,22 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // daemon's contract (supervise's endCurrentPluginRound) is no longer stale at all, and the
 // contract term above passes over it.
 //
+// A reviewer whose issue pod is below the contract floor is out of the set (reviewerPodBehind,
+// reviewerPods.behind): a reviewer starts only in a pod at or above the floor, so its relaunch in
+// place is one the runtime refuses until that pod's round replaces the pod, and that round, which
+// the floor's drift opens over every such pod, is what replaces it. The other roles of that pod
+// are relaunched in place as before. reviewerPodBehind nil is no such reviewer, which a runtime
+// that runs no issue pods and a source a test builds by hand read as.
+//
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
 // hand holds: serve gives the state's source the rule over this deployment's configuration and
 // the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
 // nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins).
-func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
+func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+		return false
+	}
+	if reviewerPodBehind != nil && reviewerPodBehind(c) {
 		return false
 	}
 	return noPluginInstall == nil || !noPluginInstall(c)
@@ -2819,10 +3306,11 @@ func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bo
 // holds no more than a minute of that pacing at a time (dispatch://INFRA-2712 R4).
 //
 // The set is the one refreshStalePlugins walks, read through that pass's own predicate and the
-// whole of it (staleForTheLane): the round term is in there with the other four, so no claim
-// the pass would post is left out of this count and none it passes over is named by it. It is
-// computed here, where the lane's own rule lives, rather than in internal/api, which does not
-// own that rule and which cuts the body to its caller only after it is built (api's stateFor).
+// whole of it (staleForTheLane): the round term and the reviewer's floor term are in there with
+// the other four, so no claim the pass would post is left out of this count and none it passes
+// over is named by it. It is computed here, where the lane's own rule lives, rather than in
+// internal/api, which does not own that rule and which cuts the body to its caller only after it
+// is built (api's stateFor).
 //
 // A claim in a turn is counted, for the same reason the pass posts it: the lane has it left to
 // refresh, its relaunch is raised at that turn's end (supervise's holdStaleRelaunch, afterTurn),
@@ -2833,10 +3321,10 @@ func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bo
 // Error line per stale claim at boot, and this count is what that gap costs, standing at the
 // claims the lane cannot act on beside those lines. A count zeroed there would read as a lane
 // with nothing left, which is the one thing such a daemon is not.
-func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool) int {
+func claimsToRefresh(claims []supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) int {
 	left := 0
 	for _, c := range claims {
-		if staleForTheLane(c, noPluginInstall) {
+		if staleForTheLane(c, noPluginInstall, reviewerPodBehind) {
 			left++
 		}
 	}
@@ -2851,14 +3339,17 @@ func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Cl
 //
 // Every kind is in the set, not the lane's own: what the pass reads it for is whether the machine
 // would decide this claim anything, and refreshPlugin decides a claim that holds a wake of any
-// kind nothing at all. The count beside it is the lane's own kind alone, because that is what the
-// gate counts.
+// kind nothing at all. The count beside it is the lane's own kind alone, because those are the
+// wakes the gate bounds, and each holds a credit. A launch of the lane that waits outside the
+// pacing — held by the pause's gate, parked at its issue pod's start gate, or a retry — is in no
+// view as a waiting wake, and the credit it keeps is what the gate counts for it.
 //
 // The reading is of the views each machine last published, so it lags a decision in flight in both
 // directions (Machine.WaitingWake): a claim whose wake was parked a moment ago can be missing from
-// it, and one whose wake has just run can still be in it. Neither costs anything here. The first
-// is a post the machine answers by giving its credit straight back, and the second is a claim the
-// pass leaves to the next sweep, a minute later.
+// it, and one whose wake has just run can still be in it. The first costs nothing here: it is a
+// post the machine answers by giving its credit straight back. The second is a claim the pass
+// leaves to the next sweep, a minute later, and it can make the count one more than the credits
+// out, which admits one fewer until then (supervise.RefreshGate.Correct).
 func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 	parked := map[claim.Token]bool{}
 	refreshes := 0
@@ -2876,7 +3367,7 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
 // for that backend, and no workflow releases claude-envoy) and no relaunch moves it, because the
 // launch keeps the pod the claim already runs in: only a new image carries another claude-envoy,
-// which is what the pod round replaces the pod for.
+// which the pod its issue gets after its idle release brings.
 //
 // Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
 // LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and
@@ -2978,8 +3469,12 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 }
 
 // halt begins the stop, once. It sets when the stop and the API's drain must end by (stopBy,
-// drainBy), says the daemon is stopping, why (cause) and which claims are deciding, and ends
-// stopping, which tells awaitStop the stop has begun, and the API's routes too
+// drainBy), and then, before anything else of the stop, stops the check of the project's hold
+// (projectHold.stopCheck), whichever way the stop begins — the signal, serve's end, or a start
+// that failed: while a deleted pod drains, its replacement waits on the hold, and a proxy sidecar
+// that ends during the pod's termination must not be read as a lost hold, which would end the
+// process unstamped. It says the daemon is stopping, why (cause) and which claims are deciding,
+// and ends stopping, which tells awaitStop the stop has begun, and the API's routes too
 // (api.Options.Stopping), from when an operator's request that would change a claim is refused.
 // Then, in this order:
 //
@@ -3006,12 +3501,17 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // second comes before the third, so a hello whose resolve the cancellation fails is already the
 // stop's, and closes unrefused. A launch the cancellation cuts short leaves its claim launching
 // with no process recorded, which the next boot relaunches once its orphan reconciliation has run.
-// Nothing in halt waits, so the stop's budget (stopBudget) runs from the moment it begins. A nil
-// cause is a boot that refused before it was recorded, which served nothing and says nothing more.
+// The one wait in halt is the check's stop, which lets a check in flight end, within its bound
+// (projectLockCheckBound) and in a few milliseconds where the hold's session answers; the stop's
+// budget (stopBudget) runs from the moment halt begins, that wait included. A nil cause is a boot
+// that refused before it was recorded, which served nothing and says nothing more.
 func (s *supervision) halt(cause error) {
 	s.haltOnce.Do(func() {
 		now := time.Now()
 		s.stopBy, s.drainBy = now.Add(s.plan.stopBudget), now.Add(drainOf(s.plan.stopBudget))
+		if s.plan.projectHold != nil {
+			s.plan.projectHold.stopCheck("stop")
+		}
 		if cause != nil {
 			s.log.Info("legion daemon stopping", "project", s.cfg.Project, "claims", s.supervisor.count(),
 				"deciding", s.supervisor.inDecision(), "cause", cause.Error())
@@ -3032,12 +3532,13 @@ func drainOf(budget time.Duration) time.Duration {
 // stop ends supervision without ending a single agent: it halts it, if nothing has yet, ends the
 // drain (endDrain: the routes' decisions and the worker stream), then waits until every decision
 // in flight has returned and every send already out has its outcome handled, so nothing writes to
-// the store once it closes. Last it waits for the clean stops of session registrations, which the
+// the store once it closes. It also waits for the clean stops of session registrations, which the
 // halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
 // an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). The panes and pods
-// keep running; the next boot re-adopts them. The wait is unbounded here; run stops waiting for
-// it at the stop's budget.
+// flight, and a released claim is the one a wake acts on (sessionStop.send). Last it waits for
+// the writer's records of open fleet alert lines, so the next boot reads them as open and writes
+// none of them again. The panes and pods keep running; the next boot re-adopts them. The wait
+// is unbounded here; run stops waiting for it at the stop's budget.
 func (s *supervision) stop() {
 	s.stopOnce.Do(func() {
 		s.halt(nil)
@@ -3046,6 +3547,9 @@ func (s *supervision) stop() {
 		s.supervisor.wait()
 		s.wg.Wait()
 		s.sessionStops.wait()
+		if s.alerts != nil {
+			s.alerts.Wait()
+		}
 	})
 }
 
@@ -3096,6 +3600,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	var stateRun string
 	var catchUps *catchUpPacing
 	// The pause service exists only with the workflow, which run builds it with (projectPause): a
 	// daemon without one leaves pauses the nil interface, which the API reads as no pause service
@@ -3105,6 +3610,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// no intake for: the API answers their routes 503 then. It is left a nil interface rather than
 	// a nil *intake.GiveUps, which the API would read as an intake.
 	var giveUps api.GiveUps
+	// The workflow's engine judges sign_off and close_root before either writes its status in
+	// Dispatch; a daemon without one leaves it the nil interface, which judges nothing. The
+	// issue locks are the workflow's own (workflowRuntime.issueLocks), which its outbox and its
+	// status repair share with those two routes; a daemon without a workflow has no other writer
+	// of an issue's status to coordinate with, and the server takes a set of its own.
+	var acceptance api.AcceptanceJudge
+	var issueLocks *issuelock.Locks
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -3122,6 +3634,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}
 		giveUps = replays
+		stateRun = workflow.stateRun
+		acceptance, issueLocks = workflow.engine, workflow.issueLocks
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -3134,7 +3648,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps),
+		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:        consumerLag,
 		Intake:             giveUps,
 		CallerPod:          callerPodOf(s.runtime),
@@ -3149,6 +3663,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:      p.operatorToken,
 		Controller:         st,
 		Steps:              cfg.Gates.Steps(),
+		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
 		ControllerLaunched: keeper != nil,
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
@@ -3163,7 +3678,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PrepareRepository:  prepare,
 		RepositoryUnread:   unread,
 		AwaitRecovery:      await,
-		RoleFor:            phase.RoleFor,
 		Record:             records,
 		Dispatch:           client,
 		Tokens:             tokens,
@@ -3182,10 +3696,15 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged: roleHoldersChanged,
 		ReleaseRecords:     st,
 		ClaimActivity:      st,
-		// A test's seam alone (overrides.gateRegistrationRead); nil in production.
-		GateRegistrationRead: p.gateRegistrationRead,
-		Pause:                pauses,
-		P0BoundConfigured:    cfg.AdmissionP0Bound,
+		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
+		// overrides.afterSignOffStatusWrite); nil in production.
+		GateRegistrationRead:    p.gateRegistrationRead,
+		StatusWriteRead:         p.statusWriteRead,
+		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
+		Acceptance:              acceptance,
+		IssueLocks:              issueLocks,
+		Pause:                   pauses,
+		P0BoundConfigured:       cfg.AdmissionP0Bound,
 	})
 
 	group, serving := errgroup.WithContext(ctx)
@@ -3333,17 +3852,23 @@ type source struct {
 	// legion.yaml once and an edit to it restarts the daemon, so once-at-boot is live.
 	settings api.Settings
 	// noPluginInstall is whether a claim's launch installs no plugin at all (the package's
-	// noPluginInstall over this daemon's configuration), the one term of the stale-plugin lane's
-	// own rule that the claim itself does not carry, which State needs to count what that lane
-	// has left (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, which only
-	// a source a test builds by hand reads as: serve sets this field over the daemon's own
-	// configuration, whatever the runtime.
-	noPluginInstall func(supervise.Claim) bool
+	// noPluginInstall over this daemon's configuration), and reviewerPodBehind whether a claim is
+	// a reviewer whose issue pod is below the contract floor (reviewerPods.behind): the two terms
+	// of the stale-plugin lane's own rule that the claim itself does not carry, which State needs
+	// to count what that lane has left (api.State.ClaimsToRefresh). Nil is every launch installing
+	// a plugin, and no such reviewer, which only a source a test builds by hand reads as: serve
+	// sets both fields over the daemon's own configuration and runtime.
+	noPluginInstall   func(supervise.Claim) bool
+	reviewerPodBehind func(supervise.Claim) bool
 	// architectStalls is, by root key, every arm of the architect-stalled reading that holds for
 	// that root's architect (admit.Admission.ArchitectStallArms over the workflow's own admission),
 	// which State serves as each root's `architectStalls`; nil for a daemon with no workflow,
 	// which weighs no architect and serves no arm.
 	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
+	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
+	// no workflow, which publishes no state event and serves no run.
+	stateRun string
 }
 
 // stateSource is the state route's source of this daemon (api.Options.State), as serve builds it
@@ -3352,13 +3877,17 @@ type source struct {
 // start, clock and broker login (p); the supervision's deployment, capability reports, waiting
 // wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
-// alone (dispatchTokensOf); architectStalls, nil without a workflow; and catchUps, the
-// workflow's place of each held catch-up in the wake pacing, nil without a workflow
-// (pacedCatchUps). It is the one place a source of a running daemon is built, so the state
-// fixtures, which build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
-// are what a daemon of the same configuration and memory serves.
+// alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
+// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
+// stateRun, the id of this daemon run that every state message it publishes carries, empty without
+// a workflow (workflowRuntime.stateRun). It is the one place a source of a running daemon is
+// built, so the state fixtures, which build theirs with it
+// (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
+// configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error), catchUps *catchUpPacing) *source {
+	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error), catchUps *catchUpPacing,
+	stateRun string,
+) *source {
 	return &source{
 		store:        st,
 		records:      records,
@@ -3382,8 +3911,10 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
-		noPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
-		architectStalls: architectStalls,
+		noPluginInstall:   func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		reviewerPodBehind: s.reviewerPods.behind,
+		architectStalls:   architectStalls,
+		stateRun:          stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
 		// `dispatchCredential` (dispatchTokensOf).
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
@@ -3415,35 +3946,46 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 //
 // Slots are not filtered here: a slot's index is unique across every project's slots, so
 // admission chooses the next one over all of them and counts only its own against its cap
-// (admit.ownSlots). The outbox's claim is scoped in its SQL instead, because the lease it takes is
-// itself the damage.
+// (record.OwnSlots). The outbox's claim is scoped in its SQL instead, because the lease it takes
+// is itself the damage.
 //
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps, DropCatchUps,
-// DropStatusWrites, and ClearGeneration and ClearTreeGeneration, which queue the publication of
-// the gates they empty — refuses a key of another project, and EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject.
-// The rest act on a row by its id under a lease this daemon holds of a row its own scope gave it
-// (ClaimRow, RenewOutboxLease, FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule
-// here.
+// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps,
+// EnqueueProjectController, DropCatchUps, DropUnfencedCheckWakes, DropStatusWrites and
+// DropSetBacksOver — refuses a key of another project. EnqueueID refuses it with
+// claim.ErrKeyOfAnotherProject. ClearGeneration and
+// ClearTreeGeneration refuse one too: they write no outbox row, since their caller queues the
+// publication of the gates they empty (workflow's Engine.ClearGeneration, through
+// EnqueueDesignGates). The facts they delete belong to that project's daemon, as do the rows
+// DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
+// rows that internal/record and internal/store queue inside their own writes (package
+// stateevent's comment names them) are not among those writes: each is keyed by the bare
+// Dispatch project key of what its write names. The boot row goes in through Enqueue
+// (workflowRuntime.queueStateBoot), and its key is the project's own. The rest act on a row by its
+// id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
+// FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
-// (store.OnCommit), so no lane runs a row it cannot yet read, and
-// no lane polls for one. wake is nil where there is no workflow to wake, or where the writer wakes
-// its own lanes once it commits: the API-only daemon, the state route's reads, the stranded report
-// and the project's pause (projectPause.stopped).
+// (store.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
+// row the store queues itself — the write of an issue, a slot or the admission block that moved
+// what Dispatch observes — wakes the project's state lane the same way, through the call the store
+// makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
+// to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
+// route's reads, the stranded report and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and
 // status, and ReleaseSlot, ReleaseSlotForWait and ReleaseTreeSlots, which take slots away, the
-// tree's close and its root's re-admission among them — asks for one read of the live records once
-// its transaction commits (live, the workflow's wakeLive, which holds one request at most), so the
-// repository caches and legion state follow the records without a timer. live is nil where no
-// refresher runs.
+// tree's close and its root's re-admission among them — and each correction that moves a record
+// onto another repository (CorrectIssueRepository, where it wrote the row), which changes the
+// repository a live record names, asks for one read of the live records once its transaction
+// commits (live, the workflow's wakeLive, which holds one request at most), so the repository
+// caches and legion state follow the records without a timer. live is nil where no refresher
+// runs.
 type projectRecords struct {
 	record.Store
 	project  string
@@ -3477,6 +4019,20 @@ func (s projectRecords) ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue
 	}
 	s.liveOnCommit(ctx)
 	return nil
+}
+
+// CorrectIssueRepository asks for the read only where it moved the record: the read is what takes
+// the repository the issue left out of the cache set and the live set once no other live record
+// names it. The follow after a boot moves records with this write alone, so without this the
+// repository left would stay cached, and read again by the refresher, until some other write
+// asked.
+func (s projectRecords) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string, at time.Time) (bool, error) {
+	corrected, err := s.Store.CorrectIssueRepository(ctx, tx, key, repo, defaultBranch, githubRepo, at)
+	if err != nil || !corrected {
+		return corrected, err
+	}
+	s.liveOnCommit(ctx)
+	return true, nil
 }
 
 func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error) {
@@ -3680,11 +4236,24 @@ func (s projectRecords) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publis
 	return s.Store.EnqueueGatedSteps(ctx, tx, publish, nextAt)
 }
 
-func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]int64, error) {
+// EnqueueProjectController queues a publication by its bare project key
+// and wakes the board lane on commit.
+func (s projectRecords) EnqueueProjectController(ctx context.Context, tx pgx.Tx, project string, nextAt time.Time) error {
+	if !s.ownsKey(record.OutboxKindProjectControllerPublish, project) {
+		return nil
+	}
+	if err := s.Store.EnqueueProjectController(ctx, tx, project, nextAt); err != nil {
+		return err
+	}
+	s.wakeOnCommit(ctx, record.OutboxRow{Issue: project, Kind: record.OutboxKindProjectControllerPublish})
+	return nil
+}
+
+func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
 	if !s.ownsKey(record.OutboxKindNotice, issue) {
 		return nil, nil
 	}
-	ids, err := s.Store.DropCatchUps(ctx, tx, issue, now)
+	ids, err := s.Store.DropCatchUps(ctx, tx, issue)
 	if err == nil && len(ids) != 0 && s.catchUps != nil {
 		store.OnCommit(ctx, func() { s.catchUps.drop(ids) })
 	}
@@ -3705,23 +4274,31 @@ func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.DropStatusWrites(ctx, tx, issue)
 }
 
-// ClearGeneration queues the publication of every gate it empties, keyed by the issue
-// (record.Postgres.clearGates), so a clear of another project's issue is refused whole: the
-// facts it would delete are that project's daemon's too.
-func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
-	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue) {
+func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
+	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
 		return nil
 	}
-	return s.Store.ClearGeneration(ctx, tx, issue, now)
+	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
+}
+
+// ClearGeneration deletes the facts of the issue's generation and answers the issues whose gates
+// it emptied, whose publication its caller queues (record.Postgres.clearGates), so a clear of
+// another project's issue is refused whole, emptying nothing and answering no issue: the facts it
+// would delete are that project's daemon's.
+func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
+	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
+		return nil, nil
+	}
+	return s.Store.ClearGeneration(ctx, tx, issue, forget)
 }
 
 // ClearTreeGeneration is ClearGeneration for every issue of tree, each of which is of tree's
 // project: a record takes its root's project when the workflow writes it.
-func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, now time.Time) error {
+func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) ([]string, error) {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, tree) {
-		return nil
+		return nil, nil
 	}
-	return s.Store.ClearTreeGeneration(ctx, tx, tree, now)
+	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation, forget)
 }
 
 // PutSlot grants the slot and then wakes the issue's lifecycle lane once the transaction
@@ -3740,6 +4317,13 @@ func (s projectRecords) PutSlot(ctx context.Context, tx pgx.Tx, slot record.Slot
 	return nil
 }
 
+// stateLane names the project's state lane to wakeOnCommit: every state row of the project
+// carries the bare project key in its issue column, so that key and any state kind name the lane
+// (publishRecordStates).
+func (s projectRecords) stateLane() record.OutboxRow {
+	return record.OutboxRow{Issue: s.project, Kind: record.OutboxKindStateChange}
+}
+
 // wakeOnCommit wakes the row's lane once the transaction that wrote it commits. A write made
 // outside a commit scope (store.Transact) has no commit to wait for: its lane is woken at
 // once, and the write is logged with its caller, since a lane woken before the row is visible
@@ -3753,7 +4337,9 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 		store.OnCommit(ctx, func() { s.wake(row.Issue, row.Kind) })
 		return
 	}
-	// Caller 2 is the caller of Enqueue or ExpediteOutbox, past this helper and the method.
+	// Caller 2 is the caller of the method that wrote the row (Enqueue, ExpediteOutbox and the
+	// rest), past this helper and the method; for a state row the record store queued, it is the
+	// store's own line that called back once it had queued the row (publishRecordStates).
 	_, file, line, _ := goruntime.Caller(2)
 	s.logger().Error("outbox row written outside a commit scope; its lane is woken at once",
 		"kind", row.Kind, "issue", row.Issue, "file", file, "line", line)
@@ -3763,9 +4349,10 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // serializedTx runs write in one Transact under the lock every fact applies under
 // (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on
-// the transaction's context, where its commit hooks register (store.OnCommit). A lock not taken
-// is the error what names, wrapping the lock's own.
+// (renamePass.write), the refresher's read of the live records (refreshLive) and the write of a
+// task's join conflicts (writeJoinConflicts). write runs on the transaction's context, where its
+// commit hooks register (store.OnCommit). A lock not taken is the error what names, wrapping the
+// lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -3784,6 +4371,14 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	boots, firstBootAt, err := s.store.BootsTx(ctx, tx, s.project)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	// The state publication, read in this same snapshot as everything else the body holds: its
+	// sequence and its store id are the body's `daemon.stateSeq` and `daemon.stateId`
+	// (api.DaemonInfo.StateSeq and StateID say what each tells a reader). A project with no state
+	// row reads 0 and no id, and the 0 is served too.
+	published, err := s.records.StatePublication(ctx, tx, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -3828,10 +4423,19 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.wakes != nil {
 		held = s.wakes()
 	}
+	// The slots reading names the cap beside the slots in use, and reads each holder's roles
+	// through the statement the tick's own reading reads them through, the one that holds when a
+	// suspended or a retired claim stopped and what start of each role is on its way: each start
+	// row the outbox holds, a role's first included, and a released pod's wake
+	// (record.Store.HolderClaims).
+	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Steps: s.gatedSteps, Experiments: s.experiments,
-		Claims: claims, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now,
+		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -3869,28 +4473,18 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
+	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall, s.reviewerPodBehind)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
 	// `lastPause` while it runs after a pause has ended (decision 25 of dispatch://INFRA-3759).
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, s.project, now); err != nil {
 		return api.State{}, nil, err
 	}
-	state.Daemon = api.DaemonInfo{
-		Project:       s.project,
-		SchemaVersion: version,
-		Boots:         boots,
-		FirstBootAt:   firstBootAt,
-		StartedAt:     s.startedAt,
-	}
+	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
-	state.Admission.Cap = s.admissionCap
-	// The P0 bound in force, read through tx as every admission pass reads it (api.P0BoundStateTx).
-	p0Bound, err := api.P0BoundStateTx(ctx, tx, s.project, s.p0Bound)
-	if err != nil {
+	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
 		return api.State{}, nil, err
 	}
-	state.Admission.P0Bound = &p0Bound
 	controller, _, err := s.store.ControllerTx(ctx, tx, s.projectToken)
 	if err != nil {
 		return api.State{}, nil, err
@@ -3931,6 +4525,81 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		state.Repositories = s.repositories.view(live, caches)
 	}
 	return state, claims, nil
+}
+
+// ObservedState is the part of the project's state that the observed view reads, through tx, and
+// the project's claims it read through tx to build it (api.StateSource): the daemon block and the
+// settings State serves, and the admission block and the issues projection.Observe builds, all
+// read in tx's one snapshot, so the view's stateSeq is the sequence of the newest state event its
+// issues and its admission block hold, as the full state's is. The route reads the caller's plugin
+// contract from the claims, as it does for State, so the view and the contract it is cut to come
+// from one snapshot. It reads only what the view needs: the schema version, the boots, the state
+// publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
+// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
+// no stalled architects, no paced wakes.
+func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
+	version, err := s.store.SchemaVersionTx(ctx, tx)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	boots, firstBootAt, err := s.store.BootsTx(ctx, tx, s.project)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	published, err := s.records.StatePublication(ctx, tx, s.project)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	claims, err := s.store.ClaimsTx(ctx, tx)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	claims = ofProject(claims, s.projectToken)
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now().UTC()
+	}
+	observed, err := projection.Observe(ctx, projection.ObservedInputs{
+		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
+		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+	})
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
+	observed.Settings = s.settings
+	// The observed view's admission block is the full state's (api.ObservedState), the P0 bound in
+	// force included, and its slots reading alone left out: only the full state serves that.
+	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+		return api.State{}, nil, err
+	}
+	return observed, claims, nil
+}
+
+// p0BoundView is the P0 bound in force both views of the state serve under `admission`, read
+// through tx as every admission pass reads it (api.P0BoundStateTx). The route reads it beside the
+// admission judgement, so it is no part of the block a state event carries (record.AdmissionBlock).
+func (s *source) p0BoundView(ctx context.Context, tx pgx.Tx) (*api.P0BoundView, error) {
+	bound, err := api.P0BoundStateTx(ctx, tx, s.project, s.p0Bound)
+	if err != nil {
+		return nil, err
+	}
+	return &bound, nil
+}
+
+// daemonInfo is the daemon block both views of the state serve (api.DaemonInfo), from what each
+// read in its snapshot: the store's schema version, the project's boots and the state publication.
+func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published record.StatePublication) api.DaemonInfo {
+	return api.DaemonInfo{
+		Project:       s.project,
+		SchemaVersion: version,
+		Boots:         boots,
+		FirstBootAt:   firstBootAt,
+		StartedAt:     s.startedAt,
+		StateSeq:      &published.Seq,
+		StateID:       published.StateID,
+		StateRun:      s.stateRun,
+	}
 }
 
 // adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)

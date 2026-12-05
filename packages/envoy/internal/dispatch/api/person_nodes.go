@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -156,13 +160,13 @@ var personPageShownQuery = personNodesTied + `
 var personPageKinds = refs.VisibilityKinds()
 
 // personNodeItems is each node personNodesTied ties the person to as the row a reader opens - its
-// kind, id and relations, its text, when it was written and the dashboard path it opens at - kept
-// only where the reader whose acting credential is bound at $2 (refs.VisibilityArg) may see it,
-// through the predicate of its own kind bound from the registry (refs.VisibleKind), so a node its
-// author keeps to themselves is on no other person's page. The list pages it (personNodesQuery).
-// Whether the page answers anyone is not its to say: personPageShownQuery reads the ties
-// themselves, so a reader that rule answers 200 for a person all of whose nodes they may see are
-// ones this read skips reads that page with no rows.
+// kind, id and relations, its text, when it was written, the dashboard path it opens at and the
+// project it stands in - kept only where the reader whose acting credential is bound at $2
+// (refs.VisibilityArg) may see it, through the predicate of its own kind bound from the registry
+// (refs.VisibleKind), so a node its author keeps to themselves is on no other person's page. The
+// list pages it (personNodesQuery). Whether the page answers anyone is not its to say:
+// personPageShownQuery reads the ties themselves, so a reader that rule answers 200 for a person
+// all of whose nodes they may see are ones this read skips reads that page with no rows.
 //
 // It opens the three kinds a person writes and a write delivers to them (graphstore.AuthorFacts,
 // inboxwrite.Record), each read by its row's key, at the path the dashboard opens it at:
@@ -194,7 +198,8 @@ var personNodeItems = `, items as (
 		       case
 		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
 		         else '/projects/' || a.project_key || '/documents/' || a.slug || '?comment=' || c.id::text
-		       end as href
+		       end as href,
+		       coalesce(i.project_key, a.project_key) as project
 		from related r
 		join comments c on r.from_kind = '` + graphstore.KindComment + `' and r.from_id = c.id::text
 		left join issues i on i.key = c.issue_key
@@ -203,7 +208,8 @@ var personNodeItems = `, items as (
 		  and ` + refs.VisibleKind(graphstore.KindComment, "c.id::text", "$2") + `
 		union all
 		select r.from_kind, a.id::text, r.relations, a.question, a.created_at,
-		       null::timestamptz, null::timestamptz, null::jsonb, ` + askItemRefExpression + `
+		       null::timestamptz, null::timestamptz, null::jsonb, ` + askItemRefExpression + `,
+		       coalesce(i.project_key, ar.project_key)
 		from related r
 		join asks a on r.from_kind = '` + graphstore.KindAsk + `' and r.from_id = a.id::text
 		left join issues i on i.key = a.issue_key
@@ -213,7 +219,8 @@ var personNodeItems = `, items as (
 		union all
 		select r.from_kind, m.id::text, r.relations, m.body, m.created_at,
 		       m.edited_at, m.deleted_at, m.deleted_by,
-		       '/issues/' || i.key || '/messages/' || m.id::text
+		       '/issues/' || i.key || '/messages/' || m.id::text,
+		       i.project_key
 		from related r
 		join messages m on r.from_kind = '` + graphstore.KindMessage + `' and r.from_id = m.id::text
 		join issues i on i.key = m.issue_key
@@ -221,15 +228,17 @@ var personNodeItems = `, items as (
 	)`
 
 // personNodesQuery pages the rows of one person's page (personNodeItems), newest first. $2 is the
-// acting credential the visibility predicate is bound at (refs.VisibilityArg), $3 and $4 the page.
+// acting credential the visibility predicate is bound at (refs.VisibilityArg), $3 and $4 the page,
+// and $5 the projects a /api/v2 read keeps, empty for every project (GET /api/v1 binds it empty).
 var personNodesQuery = personNodesTied + personNodeItems + `
 	select count(*) over () as total, kind, id, relations, text, created_at, href, edited_at, deleted_at, deleted_by
 	from items
+	where cardinality($5::text[]) = 0 or project = any($5::text[])
 	order by created_at desc, kind, id desc
 	limit $3 offset $4`
 
 // listPersonNodes answers GET /api/v1/people/{login}/nodes: what one person wrote and what
-// reached them, newest first.
+// reached them, newest first, as readPersonNodes reads it for both versions.
 //
 // It is a named read of the graph and no traversal: the route takes the person and a page, and
 // takes no kind, no filter and no edge to walk, so no caller chooses what the store is asked.
@@ -261,47 +270,61 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, offset, err := parseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	login := model.CanonicalLogin(r.PathValue("login"))
+	read, shown, err := s.readPersonNodes(r.Context(), caller, r.PathValue("login"), nil, limit, offset)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !shown {
+		writeError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	shapePersonNodeLines(wantsDisplayTrees(r), read.Rows)
+	WriteJSON(w, http.StatusOK, read)
+}
+
+// readPersonNodes is the page of the person rawLogin names as caller may read it, keeping the
+// rows of projects alone where it names any, as listPersonNodes describes it. shown is false for
+// a page the caller may not open, which reads no row: GET /api/v1/people/{login}/nodes answers it
+// 404 NOT_FOUND, and GET /api/v2/nodes, whose person is a filter, the empty page a filter value
+// that names nothing answers.
+func (s *server) readPersonNodes(ctx context.Context, caller model.Actor, rawLogin string, projects []string, limit, offset int) (personNodes, bool, error) {
+	login := model.CanonicalLogin(rawLogin)
+	if projects == nil {
+		projects = []string{}
+	}
 	// The acting credential is marshalled once and bound by both reads: it is one value for
 	// the request, and the two statements name the same reader.
 	seen := refs.VisibilityArg(caller)
-	tx, err := s.deps.Store.Pool.BeginTx(r.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return personNodes{}, false, err
 	}
 	// The transaction reads only, so its end is a rollback whatever happened.
-	defer tx.Rollback(r.Context())
+	defer tx.Rollback(ctx)
+	response := personNodes{Person: login, Rows: []personNode{}, Limit: limit, Offset: offset}
 	var shown bool
-	if err := tx.QueryRow(r.Context(), personPageShownQuery, login, seen, personPageKinds).Scan(&shown); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen, personPageKinds).Scan(&shown); err != nil {
+		return personNodes{}, false, err
 	}
 	if !shown {
 		// caller.ID is the acting person's canonical login (actingPerson), the form login takes
 		// above, so a login spelled in another case is still the reader's own.
-		if login != caller.ID {
-			writeError(w, "NOT_FOUND", http.StatusNotFound, "not found")
-			return
-		}
-		WriteJSON(w, http.StatusOK, personNodes{Person: login, Rows: []personNode{}, Limit: limit, Offset: offset})
-		return
+		return response, login == caller.ID, nil
 	}
 	// The test seam: a case commits a write here, between the decision and the list (server
 	// betweenPersonPageReads). Nothing but a test sets it.
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(r.Context(), personNodesQuery, login, seen, limit, offset)
+	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return personNodes{}, false, err
 	}
 	defer rows.Close()
-	response := personNodes{Person: login, Rows: []personNode{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var row personNode
 		var body string
@@ -309,10 +332,9 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		var deletedBy []byte
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&editedAt, &deletedAt, &deletedBy); err != nil {
-			s.writeHandlerError(w, err)
-			return
+			return personNodes{}, false, err
 		}
-		row.FirstLine = refs.FirstLineWithin(body, s.deps.ServerURL, personNodeFirstLineRunes)
+		row.FirstLine = refs.FirstLineWithin(body, s.deps.Origins, personNodeFirstLineRunes)
 		// kept for one release: person-node-title
 		row.Title = row.FirstLine
 		row.CreatedAt = row.CreatedAt.UTC()
@@ -321,19 +343,66 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 			row.EditedAt = &edited
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			s.writeHandlerError(w, err)
-			return
+			return personNodes{}, false, err
 		}
 		response.Rows = append(response.Rows, row)
 	}
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
-		for index := range response.Rows {
-			reader.text(&response.Rows[index].FirstLineTree, response.Rows[index].FirstLine)
+	return response, true, rows.Err()
+}
+
+// shapePersonNodeLines fills each of rows' FirstLineTree, for a caller that sent `Dispatch-Trees:
+// 1` (trees): the line is a cut, which no writer stores a tree of, so it is read where it stands
+// (shapeBuilt). Both versions' answers of a person's page shape their rows through it.
+func shapePersonNodeLines(trees bool, rows []personNode) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			reader.text(&rows[index].FirstLineTree, rows[index].FirstLine)
 		}
 	})
-	WriteJSON(w, http.StatusOK, response)
+}
+
+// personNodesV2Query is GET /api/v2/nodes's query: the page, the person whose nodes it lists,
+// required, and the projects whose rows it keeps, repeatable, none keeping every project's (R1.3).
+type personNodesV2Query struct {
+	pageQuery
+	// Person is the login of the person whose nodes the list holds: the nodes they wrote and
+	// the nodes delivered to them or to a session of theirs. It is required.
+	Person *string `query:"person"`
+	// Project keeps the nodes of these projects; none is every project.
+	Project []string `query:"project"`
+}
+
+// listPersonNodesV2 answers GET /api/v2/nodes: the page GET /api/v1/people/{login}/nodes reads
+// (readPersonNodes), of the person the person filter names, in the envelope, kept to the projects
+// the query names. A person whose page the caller may not open, a login nobody holds among them,
+// names no node the caller may see, so the list is empty, as GET /api/v2/issues answers a project
+// or a ref that names nothing.
+func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
+	caller, ok := s.actingPerson(w, r)
+	if !ok {
+		return
+	}
+	query := v2Query[personNodesV2Query](r)
+	if query.Person == nil || strings.TrimSpace(*query.Person) == "" {
+		writeError(w, r, apicode.InvalidQuery, "person is required: the login of the person whose nodes this lists")
+		return
+	}
+	projects := []string{}
+	for _, value := range query.Project {
+		project := strings.TrimSpace(value)
+		if !projectKeyPattern.MatchString(project) {
+			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
+			return
+		}
+		if !slices.Contains(projects, project) {
+			projects = append(projects, project)
+		}
+	}
+	read, _, err := s.readPersonNodes(r.Context(), caller, *query.Person, projects, query.Limit, query.Offset)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	shapePersonNodeLines(wantsDisplayTrees(r), read.Rows)
+	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
 }

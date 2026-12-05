@@ -25,6 +25,7 @@ import (
 // the key its registration names, so a role whose enrolment and trade proved two keys would be
 // refused the trade.
 func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
+	// Not parallel: t.Setenv of AGENT_SECRETS_URL, which cmdEnrollPod reads through brokerBaseURL
 	rig := ciphertest.NewRig(t)
 	t.Setenv("AGENT_SECRETS_URL", rig.URL)
 	out := filepath.Join(t.TempDir(), "keys")

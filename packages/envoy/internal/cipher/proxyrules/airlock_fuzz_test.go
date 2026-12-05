@@ -22,8 +22,6 @@ import (
 	"unicode/utf8"
 )
 
-// ---- The Lean model as a long-lived subprocess ---------------------------------------
-
 // modelBuildPath is where lake build writes the model, relative to this package directory,
 // which is the working directory of a test in this package. It is what AIRLOCK_MODEL is
 // pointed at, by hand and by scripts/airlock-mutants.sh, and what the skip below names.
@@ -99,8 +97,6 @@ type wireCase struct {
 	Request *Request `json:"request"`
 }
 
-// answer is one line of the model's output protocol, and the same shape Go's side is read
-// into, so the two are compared as values. Error carries the model's parse refusal.
 type answer struct {
 	Valid   bool     `json:"valid"`
 	Allow   bool     `json:"allow"`
@@ -141,8 +137,6 @@ func goAnswer(c wireCase) answer {
 	}
 }
 
-// ---- Case generator: a byte string drives choices among tricky pools ------------------
-
 type src struct{ b []byte }
 
 func (s *src) u8() byte {
@@ -154,7 +148,6 @@ func (s *src) u8() byte {
 	return c
 }
 
-// raw takes up to 15 arbitrary bytes (may be invalid UTF-8).
 func (s *src) raw() string {
 	n := int(s.u8() % 16)
 	if n > len(s.b) {
@@ -167,7 +160,6 @@ func (s *src) raw() string {
 
 func (s *src) text() string { return strings.ToValidUTF8(s.raw(), "") }
 
-// pick returns a pool entry, or (1 in 8) fresh valid-UTF-8 text.
 func (s *src) pick(pool []string) string {
 	i := int(s.u8())
 	if i%8 == 7 {
@@ -382,15 +374,10 @@ func (s *src) rawPath(path string) string {
 
 func genCase(data []byte) wireCase {
 	s := &src{b: data}
-	// Kinds and Names are never nil, for the reason a kind's Hosts is not.
 	rules := Rules{Kinds: []Kind{}, Names: []Binding{}}
 	for n := int(s.u8() % 4); n > 0; n-- {
 		rules.Kinds = append(rules.Kinds, s.kind())
 	}
-	// A binding names a kind drawn from the pool the kinds' names are drawn from, carries its
-	// profile's own allow (nil, empty or rows, which often name a host), and one time in six
-	// holds an inline rule, which three times in four names no kind beside it and otherwise
-	// does, a binding Validate refuses.
 	for n := int(s.u8() % 4); n > 0; n-- {
 		b := Binding{Name: s.pick(namePool), Kind: s.pick(kindNamePool), Allow: s.allow(2)}
 		if s.u8()%6 == 0 {

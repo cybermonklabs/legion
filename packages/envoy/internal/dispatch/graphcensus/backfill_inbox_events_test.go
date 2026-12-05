@@ -432,7 +432,7 @@ func TestAPersonAnOlderBuildsEditNamesTakesPartThoughAReindexStatedTheMentionFir
 	if queued := queuedEvents(t, writes.database, "events_inbox_owed"); len(queued) != 1 || queued[0] != edited.ID {
 		t.Fatalf("the queue holds %v after the older build's edit, want its comment.edited %d alone", queued, edited.ID)
 	}
-	if indexed, err := refs.ReindexScopeSource(ctx, writes.database.Pool, graphstore.KindComment, thread.id, writersSizingURL); err != nil || !indexed {
+	if indexed, err := refs.ReindexScopeSource(ctx, writes.database.Pool, graphstore.KindComment, thread.id, writersSizingOrigins); err != nil || !indexed {
 		t.Fatalf("the scope re-index of the edited comment = %v (%v), want it re-indexed", indexed, err)
 	}
 	requireStands(t, writes.database, "the scope re-index", graphstore.NoEvent,

@@ -8,7 +8,7 @@
  * Nothing here is a hook, so the refresh rules read it too (`api/event-refresh.ts`).
  */
 
-import { inboxEntryRow } from "@legion/contracts";
+import { inboxEntryRow } from "@legion/contracts/dispatch-api-constants";
 
 import type {
   MeInboxAgentRow,

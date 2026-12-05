@@ -2,14 +2,10 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
-import {
-  pageFailedText,
-  pageField,
-  pageHeaderControl,
-  pageInkText,
-  pageQuietText,
-} from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import { FormActions } from "./IssueFieldForms";
@@ -151,7 +147,18 @@ export function BlockedByControl({
           onKeyDown={(event) => {
             // A press that ends an IME composition gives up what the reader was composing, not
             // the editor: the form leaves it alone, unmarked, as the key registry does.
-            if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+            // Safari's press that ends it, after its compositionend, is the exception: the guard
+            // below marks it, so no enclosing Escape takes it either.
+            if (event.key !== "Escape") return;
+            if (inputMethodKey(event)) {
+              // The input method's Escape that arrives after its compositionend (Safari's keyCode
+              // 229, `isComposing` false) is marked with preventDefault, so an enclosing Escape that
+              // passes over a press already taken leaves it alone too, as the key registry does
+              // with every input method's key (`shell/keymap.ts`), and the form is not cancelled.
+              // A press still composing is the input method's alone.
+              if (!event.nativeEvent.isComposing) event.preventDefault();
+              return;
+            }
             // Escape anywhere in the editor, its box, its Save or its Cancel, is Cancel's, and is
             // held as Cancel is while the save is out. It is marked taken: the page's own Escape,
             // which closes Details and the phone's Details sheet with it, passes over a press a

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,7 +33,8 @@ func agentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Envoy:       envoy.New(envoyURL),
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -290,16 +291,22 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 		"body": "hi", "delivery": "btw",
 		"actor": map[string]string{"kind": "session", "id": "s2"},
 	})
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("issue-less targeted message by the shared token: status %d: %s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
-	for name, envoyURL := range map[string]string{"refused": "http://127.0.0.1:1", "unconfigured": ""} {
+	for name, envoyURL := range map[string]func(t *testing.T) string{
+		// A port the subtest holds and nothing listens on, so every dial to it is refused and no
+		// other program can answer it (testport.Refused).
+		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
+		"unconfigured": func(*testing.T) string { return "" },
+	} {
 		t.Run(name, func(t *testing.T) {
-			response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+			t.Parallel()
+			response := dispatchRequest(t, agentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
@@ -312,6 +319,7 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 // caller reads, holds no part of the token, though net/http's error quotes the request URL with
 // only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
 func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
+	t.Parallel()
 	const token = "madeUpEnvoyToken0123"
 	envoyURL := "http://" + token + "@" + testport.Refused(t)
 	response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
@@ -366,8 +374,9 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	// A minute, not the deployment's five seconds, so a slow machine's reads stay inside it.
-	served.rosters.ttl = time.Minute
+	// pastTheRun, not the deployment's five seconds, so the window never closes during the run
+	// however slow the machine's reads are.
+	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	before := roster.lookups.Load()
 
@@ -390,14 +399,14 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 // A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE with the fetch's own
 // error, and is asked once within the silence window: the second list answers the kept failure
 // without asking again. A list after the window asking the listener again is the cache's own
-// rule (issue_route_status_cache_test.go). The window is a minute, so a loaded machine's second
-// list still lands inside it.
+// rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the
+// run however slow the machine's second list is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.down.Store(true)
 	handler, _, served := cachedRouteStatusServer(t, roster)
-	served.rosters.ttl, served.rosters.silenceTTL = time.Minute, time.Minute
+	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	before := roster.lookups.Load()
 
 	for read := 1; read <= 2; read++ {
@@ -426,7 +435,8 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		{"session_id":"c","title":"newest","machine_id":"box-c","last_seen":300}
 	]`)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL})
-	served.rosters.ttl = time.Minute
+	// pastTheRun, so the stored answer serves every read of the run however slow the machine is.
+	served.rosters.ttl = pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 
 	const readers = 8
@@ -448,7 +458,7 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 		}()
 	}
 	close(start)
-	done.Wait()
+	testwait.Returns(t, "the concurrent agents lists and issue reads to return", done.Wait)
 
 	type agentRow struct {
 		SessionID string `json:"session_id"`

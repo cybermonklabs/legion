@@ -13,18 +13,14 @@
  * the browser.
  */
 
-/** Subject root of the stream. Outside `notifications.`: see the note above. */
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
-/** Wire version every frame and control message carries. */
 export const AGENT_STREAM_PROTOCOL = 1 as const;
 
-/** Where a session publishes its conversation frames. */
 export function agentStreamFramesSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.frames`;
 }
 
-/** Where a session listens for a viewer's replay request and watch pings. */
 export function agentStreamControlSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.control`;
 }
@@ -36,10 +32,8 @@ export function agentStreamControlSubject(sessionID: string): string {
  */
 export const AGENT_STREAM_WATCH_TTL_MS = 30_000;
 
-/** How often the relay re-arms a watched session. */
 export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
-/** Longest a viewer waits for the session's own replay before showing the live stream alone. */
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 
 /**
@@ -55,21 +49,14 @@ export const AGENT_STREAM_LIMITS = {
    *  and tool caps above — generous for any real `provider/model` pair, bounding only the
    *  pathological case of a host (or a forged frame) naming something absurd. */
   modelChars: 200,
-  /** Messages the session keeps for replay. */
   historyMessages: 200,
-  /** Bytes of replay the session will answer with, newest first. */
   historyBytes: 512 * 1024,
-  /** Shortest gap between two snapshots of the same streaming message. */
   snapshotIntervalMs: 100,
-  /** Slash commands one `commands` frame lists. */
   commands: 500,
-  /** `AgentStreamCommand.name`, an identifier. */
   commandNameChars: 100,
-  /** `AgentStreamCommand.description`, one line of help. */
   commandDescriptionChars: 200,
 } as const;
 
-/** Marks text a cap cut short. */
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
 
 export type AgentStreamPart =
@@ -89,7 +76,6 @@ export interface AgentStreamMessage {
   /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
   readonly at: number;
   readonly parts: readonly AgentStreamPart[];
-  /** True while the message is still being produced. */
   readonly streaming: boolean;
   /**
    * The Dispatch message this user message delivered, set when the session matched the user
@@ -204,7 +190,6 @@ export type AgentStreamFrame =
       readonly seq: number;
       readonly result: AgentStreamToolResult;
     }
-  /** The session's model and thinking level; see `AgentStreamSettings`. */
   | AgentStreamSettings
   /**
    * The slash commands the session takes from Dispatch, the whole list each time it changes, and
@@ -223,7 +208,8 @@ export type AgentStreamFrame =
    * reports it (INFRA-812). The publisher sends it after each message of a turn, at each turn
    * start and after a compaction, at most one time in each of its own intervals, and keeps in
    * every replay the newest reading or the `context-cleared` frame, whichever came last. The frame
-   * carries the two figures alone; the share they make is the viewer's to draw.
+   * carries the two figures, and may carry the number of the interval it went out in; the share
+   * the figures make is the viewer's to draw.
    *
    * They travel in a frame of their own rather than beside the model on `settings` because a
    * viewer drops a whole frame whose fields do not validate, and a bad figure here would take
@@ -240,17 +226,40 @@ export type AgentStreamFrame =
        * reports no window sends `context-cleared` instead.
        */
       readonly contextWindow: number;
+      /**
+       * The number of the publisher's interval this reading went out in, absent from a publisher
+       * older than it, as are `at` and `readAt`. The session's first frame is the one after the
+       * last it numbered; a reading the interval held back goes out when that interval is up,
+       * numbered the next; a reading that goes out at once is numbered on by every whole interval
+       * since the last one opened, so an interval that sent nothing is a number no frame carries.
+       * No viewer reads the three: they are the session's own record of when it read and
+       * published, which its frames' order can be checked against with no clock of the reader's.
+       */
+      readonly interval?: number;
+      /** Epoch ms on the session's clock: when the reading went out under `interval`, which for
+       *  a reading the interval held back is the moment that interval was up. */
+      readonly at?: number;
+      /** Epoch ms on the session's clock: when the reading was taken. */
+      readonly readAt?: number;
     }
   /**
    * The session reports no context window now: its host answers no usage, or a window of zero
    * (INFRA-4325). A viewer draws no ring and no figure. The frame shares the `context` frame's
    * slot, and a viewer applies whichever of the two carries the higher `seq`. A viewer that
-   * predates it drops it: a page built before it drops a frame of a kind it does not know.
+   * predates it drops it: a page built before it drops a frame of a kind it does not know. The
+   * answer of no window goes through the publisher's interval as a reading does, and the frame
+   * may carry the same record of it, `interval`, `at` and `readAt`, as the `context` frame does.
    */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "context-cleared";
       readonly seq: number;
+      /** As on the `context` frame. */
+      readonly interval?: number;
+      /** As on the `context` frame. */
+      readonly at?: number;
+      /** As on the `context` frame. */
+      readonly readAt?: number;
     };
 
 /** What the relay asks a session for, and the ping that keeps it publishing. */

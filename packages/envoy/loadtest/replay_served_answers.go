@@ -69,7 +69,7 @@ func answerDigest(state, user string, selected []string, text *string) string {
 // the node holds no state, and the row's own state and answer where the row names no node. The
 // node's answer is read from public's table (asks.NodeAnswerColumnIn), since every statement of
 // this package names the schema of each Dispatch table it reads, as a schema named as the
-// database's login shadows public for every unqualified name (dispatch://INFRA-988).
+// database's login shadows public for every unqualified name.
 var servedAnswersQuery = `
 select a.block_id, a.state, a.answer, ` + asks.NodeAnswerColumnIn(`public.graph_tuples`, `a`) + `
   from public.asks a

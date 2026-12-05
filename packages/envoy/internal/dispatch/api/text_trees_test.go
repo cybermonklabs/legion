@@ -14,25 +14,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// requireStoredTree fails unless the table holds the display tree of text, in the mode a read
-// serves, as the bytes pmdoc.DisplayJSON answers: what the write stored is what a read would have
-// built, so a read after a restart serves it in place of reading the markdown again.
+// requireStoredTree fails unless the table holds the display tree of text, in the latest mode a
+// read of any stored text but a body serves, as the bytes pmdoc.DisplayJSON answers: what the
+// write stored is what a read would have built, so a read after a restart serves it in place of
+// reading the markdown again.
 func requireStoredTree(t *testing.T, database *store.Store, what, text string) {
+	t.Helper()
+	requireStoredTreeIn(t, database, pmdoc.DisplayLatest, what, text)
+}
+
+// requireStoredBodyTree is requireStoredTree for a body - a comment's, a message's, a broadcast's
+// or a reply's - which every write stores, and every read serves, in the body mode.
+func requireStoredBodyTree(t *testing.T, database *store.Store, what, text string) {
+	t.Helper()
+	requireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
+}
+
+// requireStoredTreeIn is requireStoredTree in mode.
+func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
 	t.Helper()
 	if text == "" {
 		t.Fatalf("%s: the test's text is empty, which has no tree and stores no row", what)
 	}
-	stored, err := texttrees.New(database.Pool).Read(
-		context.Background(), pmdoc.DisplayLatest, [][32]byte{pmdoc.TextSum(text)},
-	)
+	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
+	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("%s: read the stored tree: %v", what, err)
 	}
-	tree, held := stored[pmdoc.TextSum(text)]
+	tree, held := stored[key]
 	if !held {
-		t.Fatalf("%s: the table holds no display tree of %q", what, text)
+		t.Fatalf("%s: the table holds no display tree of %q in mode %d", what, text, mode)
 	}
-	if want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+	if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
 		t.Errorf("%s: the stored tree of %q is\n\t%s\nwant\n\t%s", what, text, tree, want)
 	}
 }
@@ -70,7 +83,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			t.Fatalf("create the comment: status=%d body=%s", created.Code, created.Body.String())
 		}
 		comment := decodeBody[model.Comment](t, created)
-		requireStoredTree(t, database, "a comment create", comment.Body)
+		requireStoredBodyTree(t, database, "a comment create", comment.Body)
 
 		t.Run("its edit", func(t *testing.T) {
 			edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment.ID,
@@ -78,7 +91,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
 			}
-			requireStoredTree(t, database, "a comment edit", decodeBody[model.Comment](t, edited).Body)
+			requireStoredBodyTree(t, database, "a comment edit", decodeBody[model.Comment](t, edited).Body)
 		})
 
 		t.Run("a reply to it", func(t *testing.T) {
@@ -87,7 +100,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 			if replied.Code != http.StatusCreated {
 				t.Fatalf("reply to the comment: status=%d body=%s", replied.Code, replied.Body.String())
 			}
-			requireStoredTree(t, database, "a comment reply", decodeBody[model.Comment](t, replied).Body)
+			requireStoredBodyTree(t, database, "a comment reply", decodeBody[model.Comment](t, replied).Body)
 		})
 	})
 
@@ -97,7 +110,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the message: status=%d body=%s", created.Code, created.Body.String())
 		}
-		requireStoredTree(t, database, "a message create", decodeBody[model.Message](t, created).Body)
+		requireStoredBodyTree(t, database, "a message create", decodeBody[model.Message](t, created).Body)
 	})
 
 	t.Run("an ask create, its edit and its answer", func(t *testing.T) {
@@ -199,7 +212,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	}
 	created := decodeBody[broadcastResponse](t, sent)
 	awaitBroadcastDeliveries(t, handler, created.ID)
-	requireStoredTree(t, database, "a broadcast's body", body)
+	requireStoredBodyTree(t, database, "a broadcast's body", body)
 	sum := pmdoc.TextSum(body)
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -308,8 +321,8 @@ func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 
 	deleteThreadComment(t, handler, comment.ID, "alice")
 	deleteIssueMessage(t, handler, message.ID, "alice")
-	requireStoredTree(t, database, "the deleted comment's old text", commentBody)
-	requireStoredTree(t, database, "the deleted message's old text", messageBody)
+	requireStoredBodyTree(t, database, "the deleted comment's old text", commentBody)
+	requireStoredBodyTree(t, database, "the deleted message's old text", messageBody)
 
 	for _, read := range reads {
 		answer := treesRequest(t, handler, read.target, true)

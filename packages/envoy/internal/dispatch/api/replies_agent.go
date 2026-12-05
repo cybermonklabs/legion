@@ -11,14 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The Agent rows of GET /api/v1/me/replies: the statements each state reads them through, the
-// statement picker, the row read and the session names the page shows. The route itself, the Reply
-// rows and everything both halves share - the kinds, the states, the paging, the cursor and
-// listMyReplies, which merges the two - are api/replies.go's.
+// The Agent rows of GET /api/v1/me/replies and GET /api/v2/me/threads: the statements each state
+// reads them through, the statement picker, the row read and the session names the page shows. The
+// /api/v1 route's handler (v2_logs.go holds the /api/v2 one's), the Reply rows and everything both
+// halves share - the kinds, the states, the paging, the cursor and readMyReplies, which merges the
+// two - are api/replies.go's.
 //
-// It is a file of its own because the two halves share nothing but that route. A Reply row is a
+// It is a file of its own because the two halves share nothing but that read. A Reply row is a
 // user_threads row read through one of three partial indexes; an Agent row is built from the
 // messages themselves, one walk per root, under unread_replies.go's definition of an unread reply,
 // and the pair of them in one file ran to twelve hundred lines of which no reader needed both.
@@ -369,8 +371,8 @@ var (
 
 // myAgentRowColumns is what a list read answers for one row, and myAgentRowsOrder the order the
 // Inbox's own two states answer in. The Dismissed view needs no order of its own: its roots are cut
-// in the order it answers in, and the route sorts the two kinds of row together (listMyReplies)
-// whatever order each half read them in.
+// in the order it answers in, and readMyReplies sorts the two kinds of row together whatever order
+// each half read them in.
 const myAgentRowColumns = `
 	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, agent.subject,
 	       agent.reply_id::text, agent.reply_author, agent.reply_body, agent.reply_at,
@@ -384,8 +386,9 @@ const myAgentRowsOrder = `
 // own two states: both already read every root the state holds in order to order them, so the
 // count over that set is the window's and costs no second pass over the person's agent threads -
 // one of the two reads a badge refresh used to make, and the more expensive of them at a14's seed.
-// The Dismissed view takes no total at all (listMyReplies), which is what leaves its page free to
-// stop at the rows it answers.
+// The Dismissed view is counted by no statement (readMyReplies): /api/v1 answers the length of its
+// page as its total and /api/v2 answers null (listMyThreadsV2), which is what leaves its page free
+// to stop at the rows it answers.
 const myAgentCountedColumns = myAgentRowColumns + `,
 	       count(*) over ()::int as total`
 
@@ -451,7 +454,7 @@ func (s *server) readMyAgentRows(
 		extra = append(extra, &total)
 	}
 	for rows.Next() {
-		row, err := scanMyAgentRow(rows, s.deps.ServerURL, extra...)
+		row, err := scanMyAgentRow(rows, s.deps.Origins, extra...)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -466,8 +469,8 @@ func (s *server) readMyAgentRows(
 // scanMyAgentRow decodes one Agent row myAgentRowColumns selects, extra receiving the columns
 // after them: the row listMyReplies answers, and the agent row of an entry GET /api/v1/me/inbox
 // answers. Its session is named by its id until nameAgentSessions names it, and its subject and
-// its reply's first line are cut against serverURL, this server's deployment (refs.FirstLine).
-func scanMyAgentRow(scanned pgx.Row, serverURL string, extra ...any) (model.MyReplyRow, error) {
+// its reply's first line are cut against origins, this server's web origins (refs.FirstLine).
+func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (model.MyReplyRow, error) {
 	row := model.MyReplyRow{Kind: myReplyKindAgent, Reply: model.MyReplyReply{Kind: "reply"}}
 	var session, subject, body string
 	var author []byte
@@ -483,8 +486,8 @@ func scanMyAgentRow(scanned pgx.Row, serverURL string, extra ...any) (model.MyRe
 		return model.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
 	}
 	row.Ref = "/agents/" + session + "/live"
-	row.Subject = refs.FirstLine(subject, serverURL)
-	row.Reply.FirstLine = refs.FirstLine(body, serverURL)
+	row.Subject = refs.FirstLine(subject, origins)
+	row.Reply.FirstLine = refs.FirstLine(body, origins)
 	row.Unread = row.UnreadCount > 0
 	row.Session = &model.MyReplySession{ID: session}
 	return row, nil

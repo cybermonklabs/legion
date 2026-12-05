@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import type { DecisionLink, IssueAskRow, IssueDecisions } from "../../api/types";
-import { decisionBlockId, decisionDocumentId } from "../issue-page/decision-review";
+import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
 import { type DecisionsRead, isDecisionEntry, withEntries } from "./decision-entries";
 
 const KEY = "CORE-1";

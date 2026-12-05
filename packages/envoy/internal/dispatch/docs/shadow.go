@@ -40,6 +40,10 @@ type roomShadow struct {
 	// repairs are the repair updates the instance took inside the window, in commit order: the
 	// classes after one are measured on a state that holds it (classifyDrained).
 	repairs []shadowRepair
+	// logger is the service's logger as the service holds it (Service.logger), set as the shadow
+	// is installed, before any measure reads it (installShadowLocked), and resolved at each line
+	// (logTo).
+	logger *slog.Logger
 
 	mu  sync.Mutex
 	doc *crdt.Doc
@@ -52,17 +56,11 @@ type roomShadow struct {
 	released bool
 }
 
-// shadowRepair is one repair update a room instance took inside a shadow's window, at the commit
-// position seq.
 type shadowRepair struct {
 	seq    uint64
 	update []byte
 }
 
-// newShadow is the shadow w leaves its room at its commit, or nil when it leaves none: it wrote
-// nothing, its fork is gone (an operation abandoned it), or its warm read found no room instance.
-// A cold write's shadow measures from the room instance's first commit, and names that instance
-// at its commit (installShadowLocked).
 func (w *liveWrite) newShadow() *roomShadow {
 	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
 		return nil
@@ -98,6 +96,7 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 			return
 		}
 	}
+	shadow.logger = s.logger
 	state.shadow = shadow
 }
 
@@ -137,7 +136,6 @@ func (state *roomState) shadowWindowLocked() shadowWindow {
 	return shadowWindow{shadow: shadow, cursor: shadow.cursorLocked(), from: shadow.from, until: shadow.until, repairs: shadow.repairs}
 }
 
-// provisional is whether the update at seq of the instance cursor names lies inside the window.
 func (w shadowWindow) provisional(cursor *roomCursor, seq uint64) bool {
 	return w.cursor != nil && cursor == w.cursor && seq > w.from && (w.until == 0 || seq < w.until)
 }
@@ -307,7 +305,7 @@ func (sh *roomShadow) applyLocked(room string, update []byte) {
 		return
 	}
 	if err := crdt.ApplyUpdateV1(sh.doc, update, nil); err != nil {
-		slog.Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
+		logTo(sh.logger).Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
 		sh.doc = nil
 	}
 }

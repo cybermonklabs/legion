@@ -136,6 +136,7 @@ export function answerTextReadsWithTheSeededText(): void {
       ...defaultText,
       token: "sha256:spec-text",
       version: null,
+      unsettled: true,
     }));
     restore = () => getArtifactText.mockRestore();
   });

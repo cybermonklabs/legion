@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// itemBlockServer is the server the test's own re-index reads mentions with; a dispatch://
-// reference reads the same whichever server reads it.
-const itemBlockServer = "https://dispatch.example"
-
 // itemBlockSort is one sort of item whose body is a list of blocks: its kind, which is its node's
 // kind and the prefix of its blocks' addresses, and the tables of its blocks and of their links,
 // keyed by the item's id in column.
@@ -115,7 +111,7 @@ func TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations(t *testing.T) {
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		indexing, err := refs.PlanAskParts(index, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, itemBlockServer),
+		indexing, err := refs.PlanAskParts(index, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins),
 			model.Ask{ID: ask.ID, Question: question}, time.Now())
 		if err != nil {
 			return graphstore.Uncaused{}, err
@@ -163,7 +159,7 @@ func TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations(t *testing.T) {
 	`, issue.Key, citing).Scan(&older); err != nil {
 		t.Fatalf("write the older build's comment: %v", err)
 	}
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: older}, itemBlockServer); err != nil || !indexed {
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: older}, testOrigins); err != nil || !indexed {
 		t.Fatalf("index the older build's comment: indexed=%v err=%v", indexed, err)
 	}
 	olderBlock := blockHoldingLink(t, database, commentBlocks, older, cited.Key)
@@ -358,7 +354,7 @@ func countTuples(t *testing.T, database *store.Store) int {
 // reindexReferences reconciles the references of item kind/itemID with body, as an owed pass
 // reads them for writer, the author its row records, and answers the citations that states.
 func reindexReferences(ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string) (graphstore.Uncaused, error) {
-	found := text.Refs(refs.NewReader(ctx, tx, writer, string(kind), itemID, itemBlockServer).Mentions(body))
+	found := text.Refs(refs.NewReader(ctx, tx, writer, string(kind), itemID, testOrigins).Mentions(body))
 	replacement, _, err := planFoundReferences(ctx, tx, string(kind), itemID, found, nil, nil, time.Now().UTC())
 	if err != nil {
 		return graphstore.Uncaused{}, err
@@ -379,8 +375,8 @@ func reindexItemBody(ctx context.Context, tx pgx.Tx, writer model.Actor, kind re
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	located := refs.NewReader(ctx, tx, writer, string(kind), itemID, itemBlockServer).Mentions(body)
-	_, written, err := refs.IndexItem(ctx, tx, kind, itemID, body, itemBlockServer, time.Now().UTC(), located, nil)
+	located := refs.NewReader(ctx, tx, writer, string(kind), itemID, testOrigins).Mentions(body)
+	_, written, err := refs.IndexItem(ctx, tx, kind, itemID, body, testOrigins, time.Now().UTC(), located, nil)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

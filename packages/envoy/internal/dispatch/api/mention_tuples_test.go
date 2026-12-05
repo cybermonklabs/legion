@@ -203,7 +203,7 @@ func mentionsAreTuples(t *testing.T) {
 	if messageOwed < 0 {
 		t.Fatalf("the delete of the issue message's refs owed it no index: refs_forms_owed holds %+v", owed)
 	}
-	if indexed, err := refs.ReindexOwed(ctx, database.Pool, owed[messageOwed], deps.ServerURL); err != nil || !indexed {
+	if indexed, err := refs.ReindexOwed(ctx, database.Pool, owed[messageOwed], deps.Origins); err != nil || !indexed {
 		t.Fatalf("index the issue message again = %v (%v), want it indexed", indexed, err)
 	}
 	indexedAgain("the issue message", refsOf, graphstore.KindMessage, message.ID)

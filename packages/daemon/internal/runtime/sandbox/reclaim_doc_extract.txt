@@ -27,7 +27,7 @@ delete:
 /legion/uv/cache
 
 exempt:
-/legion/scratch/state/<role>
+/legion/scratch/state/<agent>
 /legion/scratch/leak-check
 /legion/scratch/data
 /legion/uv/python/<issue>

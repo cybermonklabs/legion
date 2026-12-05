@@ -706,7 +706,9 @@ gitHost.describe("part two's model key", () => {
       `, model key file ${join(run.dir, "model-key")} (read by the driver, never printed)\n`
     );
     expect(run.out).not.toContain("== gateway-token");
-    expect(run.out).toContain("   the key's first 8 characters occur 0 times in ");
+    expect(run.out).toContain(
+      "   the model key's first 8 characters, or its header where it is a JWT, occur 0 times in "
+    );
   }, 60_000);
 
   test("is the pod's identity token where the key file holds none, minted again while part two runs", () => {
@@ -792,9 +794,10 @@ gitHost.describe("part two's model key", () => {
   }, 60_000);
 
   // On a key file's key, a run under `bash -x` traces neither the key nor LEGION_TEST_PG_DSN. The
-  // key-leak check reads the key into a variable of key_leaks alone, which turns the trace off for
-  // itself. The arguments check and the lib's prerequisites read the DSN by its name
-  // (lib/loopback-dsn.sh's require_loopback_env) and test it for a value without expanding it.
+  // key-leak check reads the key into a variable of lib/live-daemon-proof.sh's key_leaks alone,
+  // which turns the trace off for itself. The arguments check and the lib's prerequisites read the
+  // DSN by its name (lib/loopback-dsn.sh's require_loopback_env) and test it for a value without
+  // expanding it.
   test("traces no part of the key file's key and no LEGION_TEST_PG_DSN under bash -x", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", { xtrace: true });
     // The run is traced from its arguments check through its key-leak check.
@@ -804,7 +807,9 @@ gitHost.describe("part two's model key", () => {
     expect(run.out).not.toContain(modelKey.slice(0, 8));
     expect(run.dsn).not.toBe("");
     expect(run.out).not.toContain(run.dsn);
-    expect(run.out).toContain("   the key's first 8 characters occur 0 times in ");
+    expect(run.out).toContain(
+      "   the model key's first 8 characters, or its header where it is a JWT, occur 0 times in "
+    );
     expect(run.code).toBe(0);
     expect(run.out).toMatch(/^approved version news e2e: PASS in \d+s \(/m);
   }, 60_000);
@@ -818,7 +823,9 @@ gitHost.describe("part two's model key", () => {
     expect(run.out).toContain(
       `FAIL key-leak: the key-leak check could not read the model key file ${join(run.dir, "model-key")}\n`
     );
-    expect(run.out).not.toContain("the key's first 8 characters occur");
+    expect(run.out).not.toContain(
+      "the model key's first 8 characters, or its header where it is a JWT, occur"
+    );
     expect(run.last).toMatch(/^approved version news e2e: FAIL at key-leak after \d+s \(/);
   }, 60_000);
 

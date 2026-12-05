@@ -49,8 +49,6 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	return card, card.Position > 0
 }
 
-// findDecisionCard is FindDecisionCard with a panic in the read answered as an error, as every
-// other entry point of this package answers one (recoverPanic).
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
 	source := []byte(nulAsReplacement(markdown))
@@ -67,8 +65,6 @@ func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	return DecisionCard{}, nil
 }
 
-// cardInSource is one reading of source: the place of the first top-level block whose tree holds
-// an `ask`, and the zero DecisionCard where it holds none.
 func cardInSource(source []byte) DecisionCard {
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	source = source[rest:]
@@ -252,9 +248,6 @@ func containerPrefixWidth(line []byte) int {
 	return width
 }
 
-// listMarkerWidth is the width of the list item marker line opens with, the space or tab that
-// ends it counted in, and 0 where line opens none: a bullet (`-`, `+`, `*`), or up to nine digits
-// and `.` or `)`.
 func listMarkerWidth(line []byte) int {
 	digits := 0
 	for digits < len(line) && digits < 9 && line[digits] >= '0' && line[digits] <= '9' {
@@ -334,9 +327,6 @@ func directiveAttributesWidth(text []byte) (int, bool) {
 	}
 }
 
-// directiveShortcutWidth is the width of the id or class standing after an attribute shortcut's
-// marker, and whether one stands there at all: at least one character, ending at the next
-// marker, a space, a tab or `}`, and holding no character that voids the shortcut.
 func directiveShortcutWidth(text []byte) (int, bool) {
 	if len(text) == 0 || strings.IndexByte("\"#'.<=>`} \t", text[0]) >= 0 {
 		return 0, false
@@ -352,8 +342,6 @@ func directiveShortcutWidth(text []byte) (int, bool) {
 	return 0, false
 }
 
-// directiveAttributeWidth is the width of the named attribute text opens with, and whether it
-// opens one at all: a name, and, after `=`, a value.
 func directiveAttributeWidth(text []byte) (int, bool) {
 	width := 0
 	for width < len(text) {
@@ -373,7 +361,6 @@ func directiveAttributeWidth(text []byte) (int, bool) {
 		after++
 	}
 	if after == len(text) || text[after] != '=' {
-		// A name alone is an attribute of its own, and what follows it is read as the next one.
 		return width, true
 	}
 	value, ok := directiveValueWidth(text[after+1:])
@@ -383,9 +370,6 @@ func directiveAttributeWidth(text []byte) (int, bool) {
 	return after + len("=") + value, true
 }
 
-// directiveValueWidth is the width of the attribute value text opens with, and whether it opens
-// one at all: a `"` or `'` quoted value runs to its own quote, which `}`, a space or a tab must
-// follow; a bare one runs to a space, a tab or `}` and holds no quote, `<`, `=`, `>` or backtick.
 func directiveValueWidth(text []byte) (int, bool) {
 	width := 0
 	for width < len(text) && (text[width] == ' ' || text[width] == '\t') {

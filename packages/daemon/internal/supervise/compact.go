@@ -371,7 +371,10 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	}
 	m.log.Info("supervise: the claim's session is being compacted; it is busy until the compaction ends",
 		"generation", m.claim.Generation, "session", m.claim.Session)
-	if err := m.persist(ctx); err != nil {
+	// A write the rule owes leaves the compaction standing, owed, and the agent is asked, as a
+	// decision acts on a record whose write is owed; only a write the rule refuses gives the claim
+	// back as the row holds it.
+	if err := m.persist(ctx); err != nil && SortClaimWriteFailure(err) == WriteRefused {
 		m.compacting, m.heldSend = nil, held
 		m.claim.State, m.claim.LastTurnEnd = was, ended
 		return err
@@ -462,7 +465,11 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return ErrCompactSuspended
 	}
-	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) {
+	// The wait for the prompt's turn is not armed over a process the runtime last reported gone,
+	// which starts no turn (Machine.processGone, watchAgain): a compaction taken over such a
+	// process, one whose relaunch was refused while its connection was still registered, ends
+	// here.
+	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) && !m.processGone {
 		m.disarm(TimerTurn)
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}

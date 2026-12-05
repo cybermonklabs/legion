@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, test } from "bun:test";
-import { meInboxThreads } from "@legion/contracts";
+import { meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -66,16 +66,14 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
       <output data-testid="listed">{rows.length}</output>
       <output data-testid="unread">{threads.filter((t) => t.unread).length}</output>
       <InboxBar
-        agentToken={undefined}
-        assignees={undefined}
         filters={filters}
         markAll={markAll}
         onAssigneesChange={noop}
-        onClearAgent={noop}
         onFiltersChange={noop}
         onPopoverOpenChange={noop}
         rows={rows}
         selection={["alice"]}
+        tokens={null}
         view={{
           group: "priority",
           onGroupChange: noop,
@@ -393,15 +391,17 @@ test("a read of the list asked before Mark all read does not put back the rows t
     // The read answers as Dispatch held the rows when it was asked: both unread.
     await act(async () => {
       asked.resolve(oneReadAnswer(before));
-      await read;
     });
     expect(unread()).toBe("0");
     expect(listed()).toBe("2");
     // The list the press asked for again waits for its answer, and has asked Dispatch nothing.
     expect(getMeInbox).toHaveBeenCalledTimes(1);
 
+    // The refresh asked before the press, whose read the press gave up, answers once the list
+    // asked again has (`DispatchQueryClient`).
     await act(async () => {
       settle.resolve({ marked: 2 });
+      await read;
     });
     // That read and the press's own refresh of the list and the count each ask after the mark.
     await waitFor(() => expect(getMeInbox).toHaveBeenCalledTimes(4));
@@ -439,14 +439,16 @@ test("a read of the unread count asked before Mark all read does not put back th
     // The read answers as Dispatch held the count when it was asked: two unread.
     await act(async () => {
       asked.resolve(oneReadReply({ state: "unread" }, { threads: before }));
-      await read;
     });
     expect(inboxCount()).toBe("0");
     // The count the press asked for again waits for its answer, and has asked Dispatch nothing.
     expect(getMeInbox).toHaveBeenCalledTimes(1);
 
+    // The refresh asked before the press, whose read the press gave up, answers once the count
+    // asked again has (`DispatchQueryClient`).
     await act(async () => {
       settle.resolve({ marked: 2 });
+      await read;
     });
     // That read and the press's own refresh of the list and the count each ask after the mark.
     await waitFor(() => expect(getMeInbox).toHaveBeenCalledTimes(4));

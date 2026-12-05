@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -110,6 +111,7 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 // nothing to do. It is still running after many such ticks, and once a project stores a list of
 // gated steps that holds `decisions`, with the event its write appends, a later tick counts it.
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	step := NewDecisionStep(database, catchUpCommit, nil)
 	step.interval = 20 * time.Millisecond
@@ -153,15 +155,14 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 var wholeTableRead = regexp.MustCompile(`\b(from|join)\s+(issues|artifacts|asks|ask_followers|messages|comments|projects)\b`)
 
 // A tick with nothing owed and no other build live reads no table whole: it reads the live
-// processes, the newest event and whether a document's block index is owed, each one probe of an
-// index, and leaves the last count standing - every 30 s on every process, for as long as each
-// runs. graphcensus.AsksOwed and the count each read whole tables when nothing is owed, so neither
-// runs on such a tick.
+// processes, the newest event, whether a document's block index is owed, and whether a
+// retired decisions document is owed again. The last probe reads the retirements table and
+// looks up the documents by id. The full count and graphcensus.AsksOwed do not run.
 //
 // The step boots on an empty database, runs the tick that takes its catch-up's final pass and the
 // one that counts after it, and then three more ticks, every statement of which a tracer on the
-// step's pool records. None of those three reads a table of the probes', and the step's count still
-// stands at nothing owed. A project then stores a list of gated steps holding `decisions`, with
+// step's pool records. Each probes retirements and none counts whole documents, asks or projects.
+// The step still counts zero. A project then stores a list of gated steps holding `decisions`, with
 // the event its write appends, and the next tick counts it.
 func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	t.Parallel()
@@ -188,9 +189,23 @@ func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	if len(idle) == 0 {
 		t.Fatal("three ticks with nothing owed ran no statement the tracer saw, want the probes of each")
 	}
+	retirementProbes := 0
 	for _, statement := range idle {
+		if statement == retiredDecisionsOwed {
+			retirementProbes++
+			continue
+		}
 		if read := wholeTableRead.FindString(strings.ToLower(statement)); read != "" {
 			t.Errorf("a tick with nothing owed runs a statement that reads %q to the end:\n%s", read, statement)
+		}
+	}
+	if retirementProbes != 3 {
+		t.Errorf("three cached-zero ticks probed retirements %d times, want once per tick", retirementProbes)
+	}
+	plan := explainPlan(t, database, retiredDecisionsOwed)
+	for _, scan := range explaintest.ScansWithoutIndexCond(t, plan) {
+		if !strings.Contains(scan, "artifact_retirements") {
+			t.Errorf("the retirement probe reads %s without an index condition:\n%s", scan, plan)
 		}
 	}
 	if owed := step.Owed(); owed == nil || owed.Total != 0 {
@@ -226,6 +241,7 @@ func specVersions(t *testing.T, database *store.Store, document string) int {
 // row fails once. The first tick's catch-up fails, and the tick writes no version of the spec; the
 // next tick's catch-up goes through, and its phase 3 restores the ask.
 func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-tick urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-tick", "The base release.")
@@ -277,6 +293,7 @@ func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 // seconds while the pass still waits, having marked the ask, and once the row is let go the pass
 // restores the issue's answered ask.
 func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-boot", "The base release.")
@@ -415,7 +432,7 @@ func registerTheReleaseBefore(t *testing.T, database *store.Store) string {
 		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $3)
 		returning instance::text
-	`, baseSchemaVersion, baseSchemaCreatable, store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a live process of the release before: %v", err)
 	}
 	return instance
@@ -484,6 +501,7 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 // decisions document stands at the one version it was written at and its spec gains no version.
 // Once that process leaves the fleet, the next pass converts DOC-2 and retires its document.
 func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const section = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	first := newRestoreIssue(t, "# Spec\n\nThe corpus.\n")
@@ -558,6 +576,7 @@ func announceBuild(t *testing.T, database *store.Store, commit string) {
 // build ticks until its count reads nothing owed: the ask's node holds the answer under the
 // release before's ask.answered, the spec holds the ask's block again, and the count reads 0.
 func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForward(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
 	issue := newRestoreIssue(t, head+"\n:::ask{#q-roll urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -660,6 +679,9 @@ func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *
 			readEvents = true
 			continue
 		}
+		if statement == retiredDecisionsOwed {
+			continue // TestATickWithNothingOwedReadsNoTableWhole checks its index conditions.
+		}
 		if wholeTableRead.MatchString(strings.ToLower(statement)) {
 			whole = append(whole, statement)
 		}
@@ -684,6 +706,7 @@ func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *
 // project then stores a list of gated steps holding `decisions`, with the project.created its
 // write appends, and the next tick counts it.
 func TestATickAfterAnEventThatCannotMoveTheCountReadsNoRestoreWork(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	recorder := &storetest.StatementRecorder{}
@@ -760,6 +783,7 @@ func appendVersion(t *testing.T, database *store.Store, project, issue, slug str
 // since and none of the tables the count reads, and the count stands at nothing owed. The issue's
 // spec then gains a version, and the next tick reads the count's tables again.
 func TestATickAfterAVersionOfADocumentThatHoldsNoRestoreWorkReadsNoRestoreWork(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	recorder := &storetest.StatementRecorder{}

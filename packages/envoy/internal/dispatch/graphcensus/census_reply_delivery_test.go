@@ -27,11 +27,11 @@ func TestTheCensusHoldsTheDeliveryASessionsReplyStates(t *testing.T) {
 	refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},
 	}, "alice", http.StatusCreated)).ID
-	r.settledAttempts(t, refused, "failed")
+	r.settledAttempts(t, "comment", refused, model.DeliveryStateFailed)
 	r.request(t, http.MethodPost, "/api/v1/comments/"+refused+"/reply", map[string]any{
 		"actor": sessionActor(refusedSession), "attempt": 1, "body": "Yes, I take it.",
 	}, "", http.StatusCreated)
-	r.settledAttempts(t, refused, model.DeliveryStateSent)
+	r.settledAttempts(t, "comment", refused, model.DeliveryStateSent)
 
 	report, err := graphcensus.StoreCensus(ctx, r.database.Pool.Config().ConnString(), false, nil)
 	if err != nil {

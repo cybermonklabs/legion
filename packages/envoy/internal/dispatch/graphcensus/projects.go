@@ -175,14 +175,14 @@ func removableDocument(a string) string {
 
 // retiredDocument is, for the artifacts row a, whether the document is retired (docs'
 // RetireDocument): its row stays, so every address it held still resolves, and the retirement
-// states its node gone in the transaction that sets the row's retired_at. A retired row is a row
-// whose node is gone on purpose, so nothing that reads a row against its node owes it a live
-// one: the backfill's marker reads it as marked (unmarkedDocument), the backfill's read under its
-// locks leaves it as it is (heldNodes), and the census reads it as no gone row (rowClass). A
+// states its node gone in the transaction that inserts its artifact_retirements row. A retired row
+// is a row whose node is gone on purpose, so nothing that reads a row against its node owes it a
+// live one: the backfill's marker reads it as marked (unmarkedDocument), the backfill's read under
+// its locks leaves it as it is (heldNodes), and the census reads it as no gone row (rowClass). A
 // document has no column naming its node, so its node is its marker, and this is the one place
 // that says a retired row's gone node is that marker.
 func retiredDocument(a string) string {
-	return `(` + a + `.retired_at is not null)`
+	return `exists (select 1 from artifact_retirements r where r.artifact_id = ` + a + `.id)`
 }
 
 // The classes the census and ProjectComplete name a row or a node by. missing is a row whose node

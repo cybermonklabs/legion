@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -115,10 +116,10 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 	refused := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		body := response.Body.String()
-		if response.Code != http.StatusConflict || !strings.Contains(body, codeDecisionsAreNodes) ||
+		if response.Code != http.StatusConflict || !strings.Contains(body, apicode.DecisionsAreNodes.V1Name()) ||
 			!strings.Contains(body, "`decision` block") || !strings.Contains(body, "spec") {
 			t.Fatalf("%s: status=%d body=%s, want 409 %s saying to write a `decision` block in the spec",
-				what, response.Code, body, codeDecisionsAreNodes)
+				what, response.Code, body, apicode.DecisionsAreNodes.V1Name())
 		}
 	}
 	for _, name := range []string{"decisions.md", "Decisions.MD", "decisions-md"} {

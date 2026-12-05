@@ -647,9 +647,9 @@ func oneInboxScansOver(scans map[string]float64) string {
 // number is a run that happened, and answers the p50.
 func oneInboxPercentiles(readings []time.Duration) (string, time.Duration) {
 	sorted := slices.Sorted(slices.Values(readings))
-	p50 := percentileOfDismissedScale(sorted, 0.50)
-	return fmt.Sprintf("p50=%.2fms p95=%.2fms p99=%.2fms", msOf(p50), msOf(percentileOfDismissedScale(sorted, 0.95)),
-		msOf(percentileOfDismissedScale(sorted, 0.99))), p50
+	p50 := nearestRank(sorted, 0.50)
+	return fmt.Sprintf("p50=%.2fms p95=%.2fms p99=%.2fms", msOf(p50), msOf(nearestRank(sorted, 0.95)),
+		msOf(nearestRank(sorted, 0.99))), p50
 }
 
 // measureOneInboxRead takes oneInboxReadings readings of the one read of reader on this build and

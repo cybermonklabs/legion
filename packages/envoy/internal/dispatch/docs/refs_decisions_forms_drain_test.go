@@ -78,6 +78,7 @@ func settleTheFormsQueueAsTheReleaseBeforeDoes(t *testing.T, database *store.Sto
 // queue with one pass: the issue's edges are written back, the retired document's edge the older
 // index wrote for the link is deleted from the document and from its block, and the queue is empty.
 func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
@@ -139,6 +140,7 @@ func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testin
 // the release before leaves, since its delete from the forms queue relays the row while the
 // document's own still stands, is settled as gone.
 func TestTheDecisionsFormsDrainSettlesAGoneDocument(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	var gone string
 	if err := database.Pool.QueryRow(context.Background(), `select gen_random_uuid()::text`).Scan(&gone); err != nil {
@@ -158,6 +160,7 @@ func TestTheDecisionsFormsDrainSettlesAGoneDocument(t *testing.T) {
 // One tick of the forms duty runs a pass of each queue: the text each queue owes is re-indexed,
 // and the wait before the next tick is the interval of a drained queue.
 func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	older := createRawComment(t, database, "The plan: dispatch://CORE-2/plan.")
 	decisions := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
@@ -184,6 +187,7 @@ func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 // them gone and so settled at once, and the decisions queue one comment: the first pass leaves the
 // last document, the second re-indexes the comment, and the wait is blockIndexStep.
 func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -216,6 +220,7 @@ func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 // row no uuid spells, so its listing fails; the decisions queue's comment is re-indexed all the
 // same, and a pass that failed asks for no short wait.
 func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
 	if _, err := database.Pool.Exec(context.Background(), `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, comment); err != nil {
@@ -239,6 +244,7 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 // lease is held, which a duty under the same name would find held and skip until the older pass
 // ended, in a period of its own.
 func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	holder, mine := storetest.Leases(t, database.Pool), storetest.Leases(t, database.Pool)
 	comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
@@ -275,6 +281,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 // retired document's, and leaves nothing owed in any of the three queues: the index clears the
 // live row it settles beside its own.
 func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
@@ -332,6 +339,7 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 // row written after that is never read. A pass that failed, though it left the queue empty, is not
 // the last.
 func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	oweGoneDocuments := func(count int) {

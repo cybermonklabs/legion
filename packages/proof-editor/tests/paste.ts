@@ -6,9 +6,10 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
 
 /** prosemirror-view's own clipboard parser. It is marked `@internal`, so the type re-export
- *  `@milkdown/kit/prose/view` builds omits it, while the runtime export is there
- *  (prosemirror-view 1.42.3, `dist/index.js:5405` and its export list at `:5987`). The cast names
- *  the signature `doPaste` calls it with at `dist/index.js:3755`. */
+ *  `@milkdown/kit/prose/view` builds omits it, while the runtime export is there: prosemirror-view
+ *  defines `__parseFromClipboard` as its `parseFromClipboard` and names it in the module's export
+ *  list. The cast names the signature `doPaste` calls it with,
+ *  `parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from)`. */
 const parseFromClipboard = (
   proseView as unknown as {
     __parseFromClipboard: (
@@ -116,8 +117,6 @@ export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   }
 }
 
-/** The one name most pastes need. Kept as its own function because every caller before the
- *  clipboard matrix asks for exactly this. */
 export function withHTMLElementGlobal<T>(run: () => T): T {
   return withDomGlobals(["HTMLElement"], run);
 }
@@ -128,9 +127,6 @@ export function placeCaret(view: EditorView, pos: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
 }
 
-/** Selects the cells of the rectangle whose corners are the cells at `anchorCellPos` and
- *  `headCellPos`, as dragging across a table does. Both positions are the cell nodes' own
- *  positions, which `cellPositions` below answers. */
 export function selectCells(view: EditorView, anchorCellPos: number, headCellPos: number): void {
   view.dispatch(
     view.state.tr.setSelection(

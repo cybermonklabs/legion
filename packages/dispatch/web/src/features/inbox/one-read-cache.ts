@@ -11,7 +11,7 @@
  * their own callbacks.
  */
 
-import { inboxEntryThread, meInboxThreads } from "@legion/contracts";
+import { inboxEntryThread, meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import {

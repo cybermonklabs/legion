@@ -107,12 +107,10 @@ def write(name, value, mode="w"):
 
 
 def clock():
-    """The stand-in's clock: the real one plus clock-offset."""
     return time.time() + int(read("clock-offset", "0"))
 
 
 def knob(name):
-    """This case's state for a hold knob, or None when the case did not set it."""
     token = read(name)
     if not token:
         return None
@@ -121,7 +119,6 @@ def knob(name):
 
 
 def note(hold, key, value=None):
-    """Sets a held step's fact (or adds one to a count, with no value) and wakes every waiter."""
     with EVENTS:
         hold[key] = hold[key] + 1 if value is None else value
         EVENTS.notify_all()

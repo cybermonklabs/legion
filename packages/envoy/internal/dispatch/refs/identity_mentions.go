@@ -192,7 +192,7 @@ func mentionsAfter(held map[Target]struct{}, stated []graphstore.Tuple) map[Targ
 // queue of that build's events): that build states none of these tuples and stores no row of a
 // person's mention (TargetOf), so the item's own text is the one record of whom it names.
 func ItemIdentityMentions(kind ItemKind, itemID, visibility string, who model.Actor, at time.Time, body string, standing []Target) (identities, people []graphstore.Tuple) {
-	named := identityTargets(text.ExtractAt(body, ""))
+	named := identityTargets(text.ExtractAt(body, text.Origins{}))
 	if len(named) == 0 {
 		return nil, nil
 	}
@@ -221,7 +221,7 @@ func ItemUnnamedMentions(kind ItemKind, itemID, visibility string, who model.Act
 	if len(standing) == 0 {
 		return nil, nil
 	}
-	stated, people := unnamedMentions(string(kind), itemID, visibility, who, at, identityTargets(text.ExtractAt(body, "")),
+	stated, people := unnamedMentions(string(kind), itemID, visibility, who, at, identityTargets(text.ExtractAt(body, text.Origins{})),
 		targetSet(standing), targetSet(kept))
 	return statedMentions(stated), people
 }

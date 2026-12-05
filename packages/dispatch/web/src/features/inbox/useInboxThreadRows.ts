@@ -1,4 +1,4 @@
-import { meInboxThreads } from "@legion/contracts";
+import { meInboxThreads } from "@legion/contracts/dispatch-api-constants";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type RefObject, useMemo } from "react";
 

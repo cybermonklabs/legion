@@ -32,7 +32,7 @@ func TestAnAskReconciledTwiceInOneTransactionHoldsTheSecondsCitations(t *testing
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
 	for _, rewording := range []struct{ previous, question string }{{asked, first}, {first, second}} {
-		reader := refs.NewReader(queued, tx, model.Actor{Kind: "user", ID: "alice"}, "ask", ask, graphEdgeServer)
+		reader := refs.NewReader(queued, tx, model.Actor{Kind: "user", ID: "alice"}, "ask", ask, testOrigins)
 		_, step, cited, err := planEditedAskReferences(queued, tx, reader, ask, rewording.previous, rewording.question)
 		if err != nil {
 			t.Fatalf("plan the references of %q: %v", rewording.question, err)

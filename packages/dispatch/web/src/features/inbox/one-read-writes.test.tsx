@@ -225,9 +225,12 @@ test("a priority lands on the one read's ask, and a refusal takes it back", asyn
   const client = seeded([ask], oneRead([ask]));
   const answer = deferred<never>();
   answerIssuePatches().mockReturnValue(answer.promise);
-  const hook = renderHook(() => useIssuePriority("CORE-1", issuePriority(ask.priority)), {
-    wrapper: wrapper(client),
-  });
+  const hook = renderHook(
+    () => useIssuePriority("CORE-1", issuePriority({ priority: ask.priority })),
+    {
+      wrapper: wrapper(client),
+    }
+  );
 
   act(() => hook.result.current.submit(1));
   await waitFor(() => expect(cachedAsk(client, "ask-a")?.priority).toBe(1));
@@ -432,7 +435,8 @@ test("a read of the one read asked while Mark all read is out waits for its answ
 // A read of the one read asked before Mark all read answers the rows as they stood. Landing
 // after the press, it would draw the row unread and the count back at one. The press gives it up
 // and asks for the one read again, and on Dispatch's own client that read waits for the press's
-// answer.
+// answer. The refetch that asked the first read ends with the read asked again
+// (`DispatchQueryClient`), so it ends only once the press has answered.
 test("a read of the one read asked before Mark all read does not put back the rows the press drew read", async () => {
   const before = [replyRow("c1")];
   const after = [replyRow("c1", { unread: false })];
@@ -455,7 +459,7 @@ test("a read of the one read asked before Mark all read does not put back the ro
   // The read answers as Dispatch held the row when it was asked: unread.
   await act(async () => {
     asked.resolve(oneReadReply({}, { threads: before }));
-    await read;
+    await settle();
   });
   expect(drawnUnread("c1")).toBe("false");
   expect(drawnCount()).toBe("0");
@@ -464,6 +468,9 @@ test("a read of the one read asked before Mark all read does not put back the ro
 
   await act(async () => answer.resolve({ marked: 1 }));
   await waitFor(() => expect(getMeInbox.mock.calls.length).toBeGreaterThan(1));
+  await act(async () => {
+    await read;
+  });
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(drawnUnread("c1")).toBe("false");
   expect(drawnCount()).toBe("0");

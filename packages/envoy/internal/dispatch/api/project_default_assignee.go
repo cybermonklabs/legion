@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inboxwrite"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -58,7 +61,7 @@ func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 		order by key
 	`)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defaults, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectDefaultAssignee, error) {
@@ -67,7 +70,7 @@ func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 		return entry, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, defaults)
@@ -99,29 +102,60 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 	key := r.PathValue("key")
 	var input projectDefaultAssigneeInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// encoding/json leaves the string empty for an absent key and for a null alike, and both
-	// are the same refusal: a project names a person or the write does not happen.
-	if strings.TrimSpace(input.Assignee) == "" {
-		writeError(w, "INVALID_PROJECT", http.StatusBadRequest,
-			"assignee is required: a project always names the person its unowned work lands on, "+
-				"so give a person's email; the default cannot be cleared")
-		return
-	}
-	assignee, err := s.allowedLogin(r.Context(), input.Assignee)
-	if err != nil {
-		s.writeHandlerError(w, err)
+	assignee, ok := s.allowedDefaultAssignee(w, r, "assignee", input.Assignee)
+	if !ok {
 		return
 	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(r.Context(), event)
+	WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
+}
+
+// allowedDefaultAssignee is the login a write of a project's default assignee stores for the
+// value it was sent in member, or false once it has written the refusal: a value that is blank is
+// 400 INVALID_PROJECT, and one that is no person who has signed in 400 ASSIGNEE_NOT_ALLOWED
+// (allowedLogin). PUT /api/v1/projects/{key}/default-assignee (assignee) and PATCH
+// /api/v2/projects/{key} (default_assignee) hold the value to it alike.
+func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {
+	// encoding/json leaves the string empty for an absent key and for a null alike, and both
+	// are the same refusal: a project names a person or the write does not happen.
+	if strings.TrimSpace(sent) == "" {
+		writeError(w, r, apicode.InvalidProject,
+			member+" is required: a project always names the person its unowned work lands on, "+
+				"so give a person's email; the default cannot be cleared")
+		return "", false
+	}
+	assignee, err := s.allowedLogin(r.Context(), sent)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return "", false
+	}
+	return assignee, true
+}
+
+// writeProjectDefaultAssignee moves the project key's default assignee to assignee in tx and
+// appends settings.project_default_assignee.updated, and under it the move of every open ask that
+// falls through to the default (inboxwrite.QueueMoveWaiting), answering the event for the caller
+// to publish once tx commits. An unknown project is pgx.ErrNoRows, before anything is written.
+func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, lockEventOwner): taking the row first and the lock at the append below would
 	// wait, holding the row, on a create that holds the lock and waits for the row. The default
@@ -129,23 +163,21 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 	// (store.LockOwnerAndRead), in the transaction that replaces it: every writer of the default
 	// takes this lock first, so two of these at once name the pair each really moved, and no row
 	// lock is taken for it - the lock assigns no transaction id, and the update below is the
-	// first statement that writes. An unknown project is 404 NOT_FOUND here (pgx.ErrNoRows,
-	// writeHandlerError), before anything is written. Beside the default the read answers the
+	// first statement that writes. An unknown project is 404 NOT_FOUND on /api/v1 (pgx.ErrNoRows,
+	// writeHandlerError); PATCH /api/v2/projects/{key} reads the project before it calls this
+	// (patchProjectV2) and refuses an unknown one there. Beside the default the read answers the
 	// transaction's now(), the moment the event below is appended at, which the move's tuples
 	// are dated at.
 	var previous string
 	var at time.Time
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(key), `
+	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(key), `
 		select default_assignee, now() from projects where key = $1
 	`, []any{key}, &previous, &at); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		return model.Event{}, err
 	}
-	if _, err := tx.Exec(r.Context(), `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
+		return model.Event{}, err
 	}
-	stored := projectDefaultAssignee{Project: key, Assignee: assignee}
 	// Every open ask that falls through to the default now reaches the new default, who takes
 	// part in its thread, and whoever its delivery stood to loses it - and their part in the
 	// thread, where nothing of their own holds them there - under this write's event, queued in
@@ -153,9 +185,9 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 	// (inboxwrite.QueueMoveWaiting). The project's owner lock is held exclusively since the first
 	// read above, so a create that falls through to the default, which takes that lock shared
 	// (inboxwrite.HoldDefault), committed before this write read anything or waits for it.
-	event, err := s.appendEventThen(r.Context(), tx, projectOwner(key).event(
+	return s.appendEventThen(ctx, tx, projectOwner(key).event(
 		"settings.project_default_assignee.updated", actor, projectDefaultAssigneeUpdated{
-			projectDefaultAssignee: stored,
+			projectDefaultAssignee: projectDefaultAssignee{Project: key, Assignee: assignee},
 			ThreadLogins:           movedLogins(nil, previous, assignee),
 		},
 	), func(b *store.WriteBatch) error {
@@ -164,14 +196,4 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		}
 		return inboxwrite.QueueMoveWaiting(b, inboxwrite.DefaultMoved(key, at, actor), graphstore.LatestEvent)
 	})
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	s.publish(r.Context(), event)
-	WriteJSON(w, http.StatusOK, stored)
 }

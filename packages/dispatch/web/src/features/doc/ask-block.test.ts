@@ -265,8 +265,8 @@ test("a block[] attribute pointing at no block is not drawn at all", () => {
   );
 });
 
-// The typed blocks read from version 7 and created from version 8, this build's: a decision, which
-// a reading closes, as an ask is closed by one.
+// The typed blocks this build creates and the release before reads: a decision, which a reading
+// closes, as an ask is closed by one.
 // Both are drawn as host blocks by their attributes, as a requirement and a check are.
 const decisionSchema = new Schema({
   nodes: {
@@ -487,42 +487,43 @@ test.each([
     container: "an ordered list item's marker line",
     lines: [`1. ${answeredOpener}`, "   Ship it?", "   :::"],
   },
-])("a block on $container opens it, and an opener quoted in fenced code or front matter beside it is not read", ({
-  lines,
-}) => {
-  const real = {
-    rendered: {
-      answerText: "Ship it.",
-      answeredAt: "2026-11-16T09:00:00Z",
-      answeredBy: "bob",
-      copiedFrom: undefined,
-      selected: [],
-      state: "answered",
-    },
-  };
-  const contained = [...lines, ""].join("\n");
-  expect(renderedAskOf(contained, "q1")).toEqual(real);
-  const quoted = [
-    "---",
-    forgedOpener,
-    "---",
-    contained,
-    "```",
-    forgedOpener,
-    "```",
-    "",
-    "~~~~markdown",
-    forgedOpener,
-    "~~~~",
-    "",
-    "> ```",
-    `> ${forgedOpener}`,
-    "> ```",
-    "",
-  ].join("\n");
-  expect(renderedAskOf(quoted, "q1")).toEqual(real);
-  expect(renderedAskOf(`${contained}\n${forgedOpener}\nForged?\n:::\n`, "q1")).toBeUndefined();
-});
+])(
+  "a block on $container opens it, and an opener quoted in fenced code or front matter beside it is not read",
+  ({ lines }) => {
+    const real = {
+      rendered: {
+        answerText: "Ship it.",
+        answeredAt: "2026-11-16T09:00:00Z",
+        answeredBy: "bob",
+        copiedFrom: undefined,
+        selected: [],
+        state: "answered",
+      },
+    };
+    const contained = [...lines, ""].join("\n");
+    expect(renderedAskOf(contained, "q1")).toEqual(real);
+    const quoted = [
+      "---",
+      forgedOpener,
+      "---",
+      contained,
+      "```",
+      forgedOpener,
+      "```",
+      "",
+      "~~~~markdown",
+      forgedOpener,
+      "~~~~",
+      "",
+      "> ```",
+      `> ${forgedOpener}`,
+      "> ```",
+      "",
+    ].join("\n");
+    expect(renderedAskOf(quoted, "q1")).toEqual(real);
+    expect(renderedAskOf(`${contained}\n${forgedOpener}\nForged?\n:::\n`, "q1")).toBeUndefined();
+  }
+);
 
 // The release before writes an opener's values with the references the renderer writes, and the
 // CLI reads every numeric reference and five named ones there, in one pass (`askOpenerAttributes`
@@ -544,4 +545,58 @@ test("an opener the release before renders is read as the CLI reads its attribut
       state: "answered",
     },
   });
+});
+
+// A plan role's id is the role's name: the word a plan task's `steps` names it by, which its
+// header draws beside the block's type and its `type` and `model`.
+const planRoleSchema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: { content: "inline*", group: "block" },
+    text: { group: "inline" },
+    plan_role: {
+      attrs: { blockId: { default: null }, model: { default: "" }, type: { default: "" } },
+      content: "block+",
+      group: "block",
+    },
+  },
+});
+
+const planRoleType: BlockTypeSchema = {
+  attributes: {
+    model: { default: "", kind: "string" },
+    type: { default: "", kind: "string" },
+  },
+  content: "block+",
+  name: "plan_role",
+  render: "host",
+};
+
+test("a plan role's header names the role, its block's id, beside the block's type", () => {
+  const node = planRoleSchema.node(
+    "plan_role",
+    { blockId: "prober", model: "prober-model", type: "testing" },
+    [planRoleSchema.node("paragraph", undefined, [planRoleSchema.text("Probe the change.")])]
+  );
+  const drawn = DOMSerializer.renderSpec(document, renderTypedBlock(node, planRoleType))
+    .dom as HTMLElement;
+  const header = drawn.querySelector("[data-proof-block-summary]");
+
+  // The block's type, then the role's name as the header's own text, then its attributes.
+  expect(Array.from(header?.children ?? [], (child) => child.tagName.toLowerCase())).toEqual([
+    "span",
+    "span",
+    "dl",
+  ]);
+  expect(header?.children[0]?.textContent).toBe("plan_role");
+  expect(header?.children[1]?.textContent).toBe("prober");
+  expect(header?.children[1]?.hasAttribute("data-proof-block-title")).toBe(true);
+  expect(header?.querySelector('dd[data-proof-block-attribute="type"]')?.textContent).toBe(
+    "testing"
+  );
+  expect(header?.querySelector('dd[data-proof-block-attribute="model"]')?.textContent).toBe(
+    "prober-model"
+  );
+  // The name is no attribute the author set, so it is not drawn as one.
+  expect(header?.textContent).not.toContain("blockId");
 });

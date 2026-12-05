@@ -22,8 +22,8 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // than answered as ended. It is SQL text rather than a read, because most of its readers splice
 // it into a statement of their own - the census's links of every node, a person's page, the
 // claims the publisher's record restates, the parents a block index compares and the backlink
-// counts' test of one tuple - and the rule written out in each of them was several readings to
-// keep in step, as prioritystore.AdvancesTupleRead's own store found.
+// counts' read of the relations into a node - and the rule written out in each of them was
+// several readings to keep in step, as prioritystore.AdvancesTupleRead's own store found.
 //
 // It reads graph_tuples as t (CurrentTupleReadIn). relation is the columns of t that tell one
 // relation from another among the rows narrow keeps - the relation's key, (from_kind, from_id,

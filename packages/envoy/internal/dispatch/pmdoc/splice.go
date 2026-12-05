@@ -36,8 +36,6 @@ func (d ValidDocument) Splice(r Range, with *Node) (*Node, error) {
 	return ascend(doc, selection, r, with)
 }
 
-// spliceShape refuses a splice whose document, replacement or range cannot be read: Splice's first
-// check, which it runs before it validates the replacement.
 func spliceShape(doc *Node, r Range, with *Node) error {
 	if doc == nil || with == nil || doc.Type != "doc" || with.Type != "doc" || r.From > r.To {
 		return fmt.Errorf("%w: invalid splice", ErrSchema)
@@ -148,10 +146,6 @@ func listAnchor(doc *Node, target Range) (listAnchorFound, bool) {
 	return found, ok
 }
 
-// ListContent reports whether fragment, a document parsed from what an edit writes, is content a
-// list holds: every block of it is a list, whose items a splice inside another list takes as items
-// of that list (fitReplacement). A paragraph, a heading, a table or a typed block is not, however
-// near a list it is written, so it keeps the document-level placement.
 func ListContent(fragment *Node) bool {
 	if fragment == nil || len(fragment.Children) == 0 {
 		return false
@@ -348,8 +342,6 @@ func insertAt(doc *Node, pos int, with *Node) (*Node, error) {
 	return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
 }
 
-// childBoundary is the index of node's child that starts at pos, by walk's position rules
-// (isOpaqueNodeType, boundaryTokens), or len(Children) when pos is the end of its last child.
 func childBoundary(node *Node, nodeStart, pos int) (int, bool) {
 	if isOpaqueNodeType(node.Type) {
 		return 0, false
@@ -371,8 +363,6 @@ type spliceSelection struct {
 	parentPath []int
 }
 
-// selectRange maps the range's textblock endpoints through the canonical
-// position walker and records their minimal shared parent.
 func selectRange(doc *Node, r Range) (spliceSelection, error) {
 	var textblocks []nodeLocation
 	var inline *nodeLocation
@@ -413,8 +403,6 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 	return out, true, nil
 }
 
-// ascend retries each ancestor until its content expression can contain the
-// preserved range fragments and fitted replacement.
 func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, error) {
 	openingItem := enclosingListItem(doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
@@ -431,7 +419,6 @@ func ascend(doc *Node, selection spliceSelection, r Range, with *Node) (*Node, e
 	}
 }
 
-// sliceBoundaries preserves the open and close fragments at this fit depth.
 func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Range) (*Node, *Node, error) {
 	before, err := beforeRange(parent, selection.first.path[len(path):], selection.first.pos, r.From)
 	if err != nil {
@@ -624,7 +611,6 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	return out, true, nil
 }
 
-// holdsEmptyTypedBlock reports whether node is, or contains, a typed block with no children.
 func holdsEmptyTypedBlock(node *Node) bool {
 	found := false
 	Walk(node, func(child *Node) bool {
@@ -792,9 +778,6 @@ func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool
 	}
 }
 
-// RewritesBlock reports whether exactly one block of source, at any depth, is block itself
-// rewritten: its type under its id. A rewrite may sit inside another block of the replacement (a
-// blockquote, a list item, a typed block under another id), which the climb then places.
 func RewritesBlock(source []*Node, block *Node) bool {
 	rewrites := 0
 	for _, node := range source {

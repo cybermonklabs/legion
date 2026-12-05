@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# merge-group-cancels is the decision half of the merge queue's cancel act, and performs it not
-# at all: given one ci.yaml merge-group run and the repository's ci.yaml merge-group runs, it says
-# which runs must be cancelled. The workflow step that cancels acts on its lines; it makes no
-# GitHub write, and reads every fact from its environment, so a test drives it from fixtures with
-# no network.
+# merge-group-cancels is the decision half of the merge queue's two cancel acts, and performs
+# neither: given the repository's ci.yaml merge-group runs and the facts of one act, it says which
+# runs must be cancelled. The step that cancels (.github/scripts/cancel-started-act.sh) acts on
+# its lines; this script makes no GitHub call, and reads every fact from its environment, so a
+# test drives it from fixtures with no network. It has two modes, one per act.
 #
-# What there is to cancel: the queue builds a newer group for a pull request when it rebuilds
-# after a change below it, and the older group then tests a tree that will not land while its
-# ci.yaml merge-group run, which nothing cancels, runs to the end. That runner time is what the
-# act takes back. A group that can no longer merge because the group below it failed is the
-# queue's own to rebuild, and
+# The started mode, RUN_ID and HEAD_BRANCH set, for ci.yaml's cancel-started job. What there is
+# to cancel: the queue builds a newer group for a pull request when it rebuilds after a change
+# below it, and the older group then tests a tree that will not land while its ci.yaml
+# merge-group run, which nothing cancels, runs to the end. That runner time is what the act takes
+# back. A group that can no longer merge because the group below it failed is the queue's own to
+# rebuild, and
 # .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top says so.
 #
-# Its inputs, from the step's env:
+# The removal mode, REMOVED_REF set, for .github/workflows/merge-group-removed.yaml, which runs
+# when a gh-readonly-queue branch is deleted. The queue keeps a group's branch at the group's head
+# while the group is in the queue and deletes it when the group leaves, merged or removed (a
+# failing check, a conflict, a person's dequeue). What there is to cancel: a removed group's
+# ci.yaml run tests a tree that will not land, and nothing else ends it.
+#
+# Its inputs, from the step's env. The started mode:
 #   RUN_ID       the asking run's databaseId.
 #   HEAD_BRANCH  the asking run's head branch, a gh-readonly-queue name:
 #                `gh-readonly-queue/<base>/pr-<pull request number>-<parent sha>`, which is where
@@ -25,29 +32,55 @@
 #                runners. From:
 #                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
 #                    --json databaseId,headBranch,status,createdAt
+# The removal mode:
+#   REMOVED_REF  the deleted branch as the delete event names it, with no refs/heads/: a
+#                gh-readonly-queue/<base>/pr-<n>-<parent sha> name. Set beside RUN_ID or
+#                HEAD_BRANCH it is refused, naming both: the two modes are one or the other.
+#   RUNS         as above, each run also carrying "headSha": "<sha>". From:
+#                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
+#                    --branch "$REMOVED_REF" --json databaseId,headBranch,headSha,status,createdAt
+#   READ_FIRST, READ_SECOND
+#                two outputs of `git ls-remote <remote> refs/heads/<REMOVED_REF> refs/heads/<base>`,
+#                taken seconds apart: `<sha>\t<ref>` lines. Each must be set; an empty one is a read
+#                that listed nothing.
+#   MERGED       optional: the head SHAs of RUNS that <base> contains, space-separated.
 #
-# The act: it cancels every run of RUNS of the same pull request that has not completed and was
-# created before this run (createdAt strictly earlier, the asking run excluded). The order is
-# createdAt's, never the order the runs started in — a run created earlier can start later, and
-# the newer group is still the one that will land. It cancels nothing at all when RUNS does not
-# hold the asking run: GitHub's run list lags seconds behind a run that has just started, and this
-# act runs in that run's first job, so the list it was given can hold a group of the same pull
-# request created after this one while this one is still missing. Without this run's own createdAt
-# no listed group can be shown to be the older one, and dating this run `now` would make a newer
-# group — the group that will land — look older and cancel it. The cost is that one lagging start
-# reclaims no runner, and only a later group of that pull request reclaims those older groups: its
-# own start cancels every group of it created before itself. When this group is the pull request's
-# last there is no later one — the group merges, or the pull request leaves the queue, where
-# dequeued.yaml cancels the removed group's own head and never a stale sibling — and the older
-# group then runs to the end.
+# The started mode's act: it cancels every run of RUNS of the same pull request that has not
+# completed and was created before this run (createdAt strictly earlier, the asking run excluded).
+# The order is createdAt's, never the order the runs started in — a run created earlier can start
+# later, and the newer group is still the one that will land. It cancels nothing at all when RUNS
+# does not hold the asking run: GitHub's run list lags seconds behind a run that has just started,
+# and this act runs in that run's first job, so the list it was given can hold a group of the same
+# pull request created after this one while this one is still missing. Without this run's own
+# createdAt no listed group can be shown to be the older one, and dating this run `now` would make
+# a newer group — the group that will land — look older and cancel it. The cost is that one
+# lagging start reclaims no runner, and only a later group of that pull request reclaims those
+# older groups: its own start cancels every group of it created before itself.
+#
+# The removal mode's act: it judges only the runs of RUNS whose headBranch is REMOVED_REF, and
+# cancels one only on a confirmed ref change: the run has not completed, its headSha is not in
+# MERGED, and in both reads the branch is absent or names a commit other than that headSha. A
+# merged group's run tested the tree that landed, and its ci-ok is what let the merge happen. A
+# branch at the run's head in either read is a group the queue still holds, or holds again. A
+# branch at another head in both reads is the group the queue built again under the same name:
+# the old group's run is cancelled and the new head's run is kept. A read that lists no
+# refs/heads/<base> read nothing a missing branch can be judged by, so the mode cancels nothing,
+# prints `UNKNOWN: <READ_FIRST or READ_SECOND> listed no refs/heads/<base>` on stderr and exits 3.
 #
 # It prints one line per run to force-cancel on stdout, in the order the caller must act on
 # them: `cancel <run id>`. The reasoning — which run, and why — goes to stderr, so the job log
-# holds the decision beside the act. It exits 0 whenever it could decide, and non-zero only on a
-# bad input, which it names.
+# holds the decision beside the act. It exits 0 whenever it could decide, 3 for the removal mode's
+# UNKNOWN read, and 1 on a bad input, which it names.
 #
 # Run from anywhere:
 #   RUN_ID=... HEAD_BRANCH=... RUNS=... .github/scripts/merge-group-cancels.sh
+#   REMOVED_REF=... RUNS=... READ_FIRST=... READ_SECOND=... [MERGED=...] .github/scripts/merge-group-cancels.sh
+#   REMOVED_REF=... .github/scripts/merge-group-cancels.sh base
+#   REMOVED_REF=... READ_SECOND=... .github/scripts/merge-group-cancels.sh tip
+# `base` prints REMOVED_REF's base branch and refuses a name that is no queue branch; `tip` prints
+# the commit READ_SECOND names for that base branch, or nothing. The removal act needs both before
+# its decision, and takes them from here, so the act and the decision read a branch name and a ref
+# line one way.
 # Its tests are in merge-group-cancels.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -57,32 +90,58 @@ fail() {
   exit 1
 }
 
-for input in RUN_ID HEAD_BRANCH RUNS; do
-  if [ -z "${!input:-}" ]; then
-    fail "merge-group-cancels.sh needs $input in its environment"
-  fi
-done
-[[ $RUN_ID =~ ^[0-9]+$ ]] || fail "RUN_ID is not a run id: $RUN_ID"
-queue_branch='^gh-readonly-queue/.+/pr-[0-9]+-[0-9a-f]{7,40}$'
-[[ $HEAD_BRANCH =~ $queue_branch ]] ||
-  fail "HEAD_BRANCH is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: $HEAD_BRANCH"
+queue_branch='^gh-readonly-queue/(.+)/pr-[0-9]+-[0-9a-f]{7,40}$'
 
-shape='type == "array" and all(.[];
-  type == "object"
-  and (.databaseId | type) == "number"
-  and (.headBranch | type) == "string"
-  and (.status | type) == "string"
-  and (.createdAt | type) == "string")'
-jq -e "$shape" <<<"$RUNS" >/dev/null 2>&1 ||
-  fail "RUNS is not a JSON array of runs with databaseId, headBranch, status and createdAt: $RUNS"
-rfc3339='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$'
-bad_times=$(jq -r --arg re "$rfc3339" \
-  '[.[] | select((.createdAt | test($re)) | not) | "\(.databaseId) \(.createdAt)"] | join(", ")' <<<"$RUNS")
-[ -z "$bad_times" ] || fail "RUNS holds a createdAt that is no RFC3339 UTC time: $bad_times"
+# ref_tip <read> <ref>: the commit a `git ls-remote` read names for that ref, or nothing.
+ref_tip() {
+  local sha ref
+  while IFS=$'\t' read -r sha ref; do
+    if [ "$ref" = "$2" ]; then
+      echo "$sha"
+      return
+    fi
+  done <<<"$1"
+}
 
-# One row per line, tab-separated: `out` and a token for stdout, or `log` and a line of the
-# reasoning for stderr. Both are emitted in the order the caller must act on them.
-read -r -d '' program <<'JQ' || true
+# removed_base: REMOVED_REF's base branch; a name that is no queue branch is refused by name.
+removed_base() {
+  [[ ${REMOVED_REF:-} =~ $queue_branch ]] ||
+    fail "REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: ${REMOVED_REF:-}"
+  echo "${BASH_REMATCH[1]}"
+}
+
+# check_runs <fields> <true|false>: refuses a RUNS that is no JSON array of runs with those fields
+# (a headSha too when the second argument is true), or that holds a createdAt that is no RFC3339
+# UTC time.
+check_runs() {
+  local rfc3339='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$' bad_times
+  jq -e --argjson head "$2" 'type == "array" and all(.[];
+    type == "object"
+    and (.databaseId | type) == "number"
+    and (.headBranch | type) == "string"
+    and (($head | not) or (.headSha | type) == "string")
+    and (.status | type) == "string"
+    and (.createdAt | type) == "string")' <<<"$RUNS" >/dev/null 2>&1 ||
+    fail "RUNS is not a JSON array of runs with $1: $RUNS"
+  bad_times=$(jq -r --arg re "$rfc3339" \
+    '[.[] | select((.createdAt | test($re)) | not) | "\(.databaseId) \(.createdAt)"] | join(", ")' <<<"$RUNS")
+  [ -z "$bad_times" ] || fail "RUNS holds a createdAt that is no RFC3339 UTC time: $bad_times"
+}
+
+# emit <rows>: each `out` row's text on stdout and each `log` row's on stderr, in order.
+emit() {
+  local kind text
+  while IFS=$'\t' read -r kind text; do
+    case $kind in
+      out) echo "$text" ;;
+      log) echo "$text" >&2 ;;
+    esac
+  done <<<"$1"
+}
+
+# The started mode's program. One row per line, tab-separated: `out` and a token for stdout, or
+# `log` and a line of the reasoning for stderr, both in the order the caller must act on them.
+read -r -d '' started_program <<'JQ' || true
 def parsed:
   [((. // "") | capture("^gh-readonly-queue/(?<base>.+)/pr-(?<pr>[0-9]+)-(?<parent>[0-9a-f]+)$"))][0];
 def ts: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
@@ -111,11 +170,91 @@ def ts: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
      ["out", "cancel \(.databaseId)"])
 | @tsv
 JQ
-rows=$(jq -r --argjson run_id "$RUN_ID" --arg head_branch "$HEAD_BRANCH" "$program" <<<"$RUNS")
 
-while IFS=$'\t' read -r kind text; do
-  case $kind in
-    out) echo "$text" ;;
-    log) echo "$text" >&2 ;;
-  esac
-done <<<"$rows"
+# The removal mode's rows, in the same shape: the runs of the removed branch, oldest first.
+read -r -d '' removal_program <<'JQ' || true
+def at($tip): if $tip == "" then "gone" else "at \($tip)" end;
+
+[.[] | select(.headBranch == $removed_ref)] | sort_by(.createdAt, .databaseId) as $runs
+| if ($runs | length) == 0 then
+    ["log", "the run list holds no ci.yaml merge-group run of \($removed_ref), so nothing is cancelled"]
+  else
+    $runs[]
+    | .headSha as $head
+    | if .status == "completed" then
+        ["log", "run \(.databaseId) (\(.headBranch)) has completed: nothing to cancel"]
+      elif any($merged[]; . == $head) then
+        ["log", "run \(.databaseId) (\(.headBranch)) tested \($head), which \($base) contains: the group merged, so its run tested the tree that landed and is not cancelled"]
+      elif $head == $first or $head == $second then
+        ["log", "run \(.databaseId) (\(.headBranch)) tested \($head), and a read names the branch at that head (first read: \(at($first)), second: \(at($second))): the queue holds that group, so its run is not cancelled"]
+      else
+        ["log", "run \(.databaseId) (\(.headBranch)) tested \($head) and is \(.status), and neither read names the branch at that head (first read: \(at($first)), second: \(at($second))): the queue removed that group, so its run tests a tree that will not land: cancel it"],
+        ["out", "cancel \(.databaseId)"]
+      end
+  end
+| @tsv
+JQ
+
+# started: the started mode, RUN_ID and HEAD_BRANCH set.
+started() {
+  local input rows
+  for input in RUN_ID HEAD_BRANCH RUNS; do
+    [ -n "${!input:-}" ] || fail "merge-group-cancels.sh needs $input in its environment"
+  done
+  [[ $RUN_ID =~ ^[0-9]+$ ]] || fail "RUN_ID is not a run id: $RUN_ID"
+  [[ $HEAD_BRANCH =~ $queue_branch ]] ||
+    fail "HEAD_BRANCH is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: $HEAD_BRANCH"
+  check_runs 'databaseId, headBranch, status and createdAt' false
+  rows=$(jq -r --argjson run_id "$RUN_ID" --arg head_branch "$HEAD_BRANCH" "$started_program" <<<"$RUNS")
+  emit "$rows"
+}
+
+# removal: the removal mode, REMOVED_REF set.
+removal() {
+  local input base sha read_name rows
+  local -a merged=()
+  for input in RUN_ID HEAD_BRANCH; do
+    [ -z "${!input:-}" ] ||
+      fail "REMOVED_REF and $input are both set: REMOVED_REF selects the removal mode, which takes no $input"
+  done
+  [ -n "${RUNS:-}" ] || fail "merge-group-cancels.sh needs RUNS in its environment"
+  for input in READ_FIRST READ_SECOND; do
+    [ -n "${!input+set}" ] || fail "merge-group-cancels.sh needs $input in its environment"
+  done
+  base=$(removed_base)
+  read -ra merged <<<"${MERGED:-}"
+  for sha in "${merged[@]}"; do
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "MERGED holds something that is no commit sha: $sha"
+  done
+  check_runs 'databaseId, headBranch, headSha, status and createdAt' true
+  # A read that lists no base branch read nothing: a branch missing from it is not shown gone.
+  for read_name in READ_FIRST READ_SECOND; do
+    if [ -z "$(ref_tip "${!read_name}" "refs/heads/$base")" ]; then
+      echo "UNKNOWN: $read_name listed no refs/heads/$base, so it read nothing a missing branch can be judged by, and nothing is cancelled" >&2
+      exit 3
+    fi
+  done
+  rows=$(jq -r --arg removed_ref "$REMOVED_REF" --arg base "$base" \
+    --arg first "$(ref_tip "$READ_FIRST" "refs/heads/$REMOVED_REF")" \
+    --arg second "$(ref_tip "$READ_SECOND" "refs/heads/$REMOVED_REF")" \
+    --argjson merged "$(jq -nc '$ARGS.positional' --args "${merged[@]}")" \
+    "$removal_program" <<<"$RUNS")
+  emit "$rows"
+}
+
+# The one place the mode is decided.
+case ${1:-} in
+  base) removed_base ;;
+  tip)
+    base=$(removed_base)
+    ref_tip "${READ_SECOND:-}" "refs/heads/$base"
+    ;;
+  '')
+    if [ -n "${REMOVED_REF:-}" ]; then
+      removal
+    else
+      started
+    fi
+    ;;
+  *) fail "merge-group-cancels.sh takes no argument but base or tip: $1" ;;
+esac

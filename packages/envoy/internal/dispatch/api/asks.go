@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -51,7 +55,7 @@ func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Ac
 	if len(hints) == 0 {
 		hints = append(hints, "none")
 	}
-	return errorf(http.StatusBadRequest, "ASK_ID_INPUT", "ask IDs are UUIDs; use the full ask ID; %s open asks: %s", scope, strings.Join(hints, ", "))
+	return errorf(apicode.AskIDInput, "ask IDs are UUIDs; use the full ask ID; %s open asks: %s", scope, strings.Join(hints, ", "))
 }
 
 func askQuestionHint(question string) string {
@@ -65,7 +69,7 @@ func askQuestionHint(question string) string {
 
 func validateAskQuestion(question string) error {
 	if strings.TrimSpace(question) == "" {
-		return errorf(http.StatusBadRequest, "INVALID_ASK", "ask question is required")
+		return errorf(apicode.InvalidAsk, "ask question is required")
 	}
 	return nil
 }
@@ -88,16 +92,16 @@ func validateAskWording(question string, options []model.AskOption) error {
 // nor moves one, and the id never reaches the ask's row.
 func validateAskOptions(options []model.AskOption) error {
 	if len(options) > maxAskOptions {
-		return countExceededError("CAP_EXCEEDED", "options", len(options), maxAskOptions)
+		return countExceededError(apicode.CapExceeded, "options", len(options), maxAskOptions)
 	}
 	seen := make(map[string]struct{}, len(options))
 	for index := range options {
 		label := strings.TrimSpace(options[index].Label)
 		if label == "" {
-			return errorf(http.StatusBadRequest, "INVALID_ASK", "ask option labels are required")
+			return errorf(apicode.InvalidAsk, "ask option labels are required")
 		}
 		if _, duplicate := seen[label]; duplicate {
-			return errorf(http.StatusBadRequest, "INVALID_ASK", "ask option labels must be unique")
+			return errorf(apicode.InvalidAsk, "ask option labels must be unique")
 		}
 		seen[label] = struct{}{}
 		options[index].Label = label
@@ -112,7 +116,7 @@ func normalizeAskUrgency(value string) (string, error) {
 		urgency = "med"
 	}
 	if !validUrgency(urgency) {
-		return "", errorf(http.StatusBadRequest, "INVALID_ASK", "ask urgency must be low, med, high, or blocking")
+		return "", errorf(apicode.InvalidAsk, "ask urgency must be low, med, high, or blocking")
 	}
 	return urgency, nil
 }
@@ -122,11 +126,11 @@ func normalizeAskKind(value string) (string, error) {
 	case "", "question":
 		return "question", nil
 	case "approval":
-		return "", errorf(http.StatusBadRequest, "ASK_KIND_INPUT", "approval asks are server-created only")
+		return "", errorf(apicode.AskKindInput, "approval asks are server-created only")
 	case "action":
-		return "", errorf(http.StatusBadRequest, "ASK_KIND_INPUT", "the action ask kind was removed; open a question with the options you want, such as Done / Can't")
+		return "", errorf(apicode.AskKindInput, "the action ask kind was removed; open a question with the options you want, such as Done / Can't")
 	default:
-		return "", errorf(http.StatusBadRequest, "ASK_KIND_INPUT", "ask kind must be question")
+		return "", errorf(apicode.AskKindInput, "ask kind must be question")
 	}
 }
 
@@ -134,7 +138,9 @@ func (s *server) createAsk(w http.ResponseWriter, r *http.Request) {
 	s.createAskFor(w, r, issueOwner(r.PathValue("key")))
 }
 
-// createAskInput is the body of POST /api/v1/issues/{key}/asks and POST /api/v1/artifacts/{id}/asks.
+// createAskInput is the body of POST /api/v1/issues/{key}/asks and POST
+// /api/v1/artifacts/{id}/asks, and of POST /api/v2/issues/{key}/asks (createIssueAskV2) and POST
+// /api/v2/artifacts/{id}/asks (createArtifactAskV2).
 type createAskInput struct {
 	Question string             `json:"question" required:"true"`
 	Kind     string             `json:"kind"`
@@ -151,32 +157,81 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	var input createAskInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil)
 	if !ok {
 		return
 	}
+	WriteJSON(w, http.StatusCreated, withSuggestions(newShapedAsk(ask, wantsDisplayTrees(r)), advice, suggestions))
+}
+
+// askReadBack reads, on q, what a /api/v2 write of an ask answers of the ask id names: on the
+// write's own transaction, once its writes are made and before it commits, as an upload reads
+// its row (storeArtifact). A read that fails then rolls the write back, so its 500 is true of
+// what is stored and a retry under the request's Idempotency-Key makes the write afresh; read
+// after the commit, it would answer 500 for a write that stands, its key marked committed with it
+// (markRequestKeyCommitted), and the retry would hear 409 KEY_COMMITTED and never the ask. An
+// /api/v1 write answers what its own handler holds or reads on its transaction (a hand-on reads
+// its ask back with loadAsk, an opened ask its waiting person with askWaitingOnPerson), and has
+// none (nil).
+type askReadBack func(ctx context.Context, q queryer, id string) error
+
+// read runs readBack where there is one.
+func (readBack askReadBack) read(ctx context.Context, q queryer, id string) error {
+	if readBack == nil {
+		return nil
+	}
+	return readBack(ctx, q, id)
+}
+
+// commit commits the transaction ledger joined, running readBack where there is one between its
+// write phase and its commit (docs.Ledger.CommitReading): the writes such a route answers are
+// queued on the ledger, so the rows readBack reads are there only once the write phase has run
+// them, and a read that fails still rolls them back.
+func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
+	if readBack == nil {
+		return ledger.Commit(ctx)
+	}
+	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return readBack(ctx, tx, id)
+	})
+}
+
+// openAsk opens the question ask input asks on owner, once the route has read its body: the ask's
+// row, its author's follow, its references and parts and its ask.opened event, and after the
+// write commits the related-item check, whose result rides the write's advice. POST
+// /api/v1/issues/{key}/asks and /api/v1/artifacts/{id}/asks (createAskFor) and POST
+// /api/v2/issues/{key}/asks and /api/v2/artifacts/{id}/asks (createIssueAskV2,
+// createArtifactAskV2) each answer what it opened in their own shape, the /api/v2 routes reading
+// theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
+func (s *server) openAsk(
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
+) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return model.Ask{}, nil, nil, false
+	}
 	kind, err := normalizeAskKind(input.Kind)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	if err := validateAskQuestion(input.Question); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	if input.Options == nil {
 		input.Options = []model.AskOption{}
 	}
 	if err := validateAskOptions(input.Options); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	if err := validateAskWording(input.Question, input.Options); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	multiple := false
 	if input.Multiple != nil {
@@ -184,14 +239,14 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	urgency, err := normalizeAskUrgency(input.Urgency)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -203,8 +258,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	// waits for this create.
 	status, err := s.requireOpenOwnerStatusHoldingDefault(r.Context(), tx, owner)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// The ask's id and its created_at, drawn before anything is written: the node goes in before
 	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
@@ -212,19 +267,21 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	// ask this route answers and its event carry the time the row will hold.
 	var ask model.Ask
 	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now()`).Scan(&ask.ID, &ask.CreatedAt); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	rowID := ask.ID
 	// The person this question reaches, read here in the read phase, under the owner's lock
 	// requireOpenOwnerStatusHoldingDefault took, through the rule every read of that person
-	// shares, so the caller is told whose Inbox it just landed in rather than having to read the
-	// ask again. A new ask is handed to nobody, so the rule is read over its owner alone
-	// (askWaitingOnPerson): the row itself is only queued below.
+	// shares: the one writer of the ask's thread delivers the ask to them (inboxwrite.PlanRecord,
+	// below), and a /api/v1 caller is told whose Inbox it just landed in rather than having to read
+	// the ask again; a /api/v2 route reads its whole answer on this transaction (readBack). A new
+	// ask is handed to nobody, so the rule is read over its owner alone (askWaitingOnPerson): the
+	// row itself is only queued below.
 	waitingOnPerson, err := askWaitingOnPerson(r.Context(), tx, owner, nil)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
 	// route queue their writes on the ledger, in the order made, and Commit sends them as one
@@ -235,31 +292,31 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	var advice *writeAdvice
 	if owner.IssueKey != nil && status != nil {
 		advice = s.writeAdvice(
-			r.Context(), tx, routeOpenAsk, *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
+			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
 		)
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 
 	options, err := encodeJSON(input.Options)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	author, err := encodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	var anchorJSON any
 	if anchor != nil {
 		anchorJSON, err = encodeJSON(anchor)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
 		}
 	}
 	// The ask's node goes in before its row, in the project of the issue or the document it is
@@ -269,8 +326,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	// ask.opened event below (graphstore.QueueCaused).
 	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	var anchorArtifact *string
 	if anchor != nil {
@@ -278,8 +335,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	askNode := graphstore.PlanUncaused(nodes, facts)
@@ -287,8 +344,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		graphstore.QueueNodes(b, askNode)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign key is
@@ -302,15 +359,15 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		insert into ask_tuples_stored (ask_id, tuples_stored_at)
 		values ($1, $2)
 	`, rowID, ask.CreatedAt); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	if err := queueExec(ledger, `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// The asker follows the ask it opened, and a session asker is a node of the store from this
 	// write on; its node learns the ask.opened event below, right after that event's insert. The
@@ -325,8 +382,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		followed, err = follow.Queue(b, graphstore.NoEvent)
 		return err
 	}); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	ask.IssueKey = owner.IssueKey
 	ask.ArtifactID = owner.ArtifactID
@@ -341,8 +398,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	if anchor != nil {
 		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
 		}
 	}
 	// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
@@ -353,8 +410,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	// out of the ask's node queued above - waits for it.
 	askChanges, indexed, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask, nodes[0])
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// The asker takes part in the thread the ask opens, and the person it waits on, read above,
 	// is delivered it, by the one writer of its thread (inboxwrite.PlanRecord), planned here and
@@ -363,15 +420,15 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	inbox := inboxwrite.Opened(ask.ID, actor, ask.CreatedAt, owner.IssueKey, owner.ArtifactID, project).WaitingOn(waitingOnPerson)
 	recording, err := inboxwrite.PlanRecord(r.Context(), tx, inbox)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	appended := []*model.Event{}
 	if snapshot != nil {
 		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
 		}
 		appended = append(appended, snapshotEvent)
 	}
@@ -381,8 +438,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
 	), events.ThreadLoginsOf(ask.ID, inbox.KeptLogins()...), "ask", ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// The ask's node, the asker's follow, what the question and the parts state, and the ask's
 	// record in its thread learn the ask.opened event the step before appended.
@@ -392,8 +449,8 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
 		return recording.Queue(b, graphstore.LatestEvent)
 	}); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	// The person read in the read phase above is set only now, after the payload is built:
 	// model.Ask carries the field on reads alone, and no `ask.*` event payload may hold it
@@ -411,12 +468,14 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	// report no review.
 	if advice != nil && owner.IssueKey != nil {
 		advice.StandingReview = s.standingReviewAdvice(
-			r.Context(), tx, ledger, routeOpenAsk, *owner.IssueKey,
+			r.Context(), tx, ledger, routeName(r.Context()), *owner.IssueKey,
 		)
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
+	// and the commit (askReadBack).
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
 	}
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
@@ -432,19 +491,14 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	// The check's own reader: an answered ask it offers carries the tree of that answer where
-	// this request asked for the trees, as every other answer of this response does
-	// (newShapedAsk). It is resolved before the response is written.
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
-		trees: trees,
 	})
-	trees.resolve()
-	WriteJSON(w, http.StatusCreated, withSuggestions(newShapedAsk(ask, wantsDisplayTrees(r)), advice, suggestions))
+	return ask, advice, suggestions, true
 }
 
-// editAskInput is the body of PATCH /api/v1/asks/{id}.
+// editAskInput is the body of PATCH /api/v1/asks/{id}, and the reword half of PATCH
+// /api/v2/asks/{id}'s body (editAskV2Input).
 type editAskInput struct {
 	Question *string            `json:"question"`
 	Options  *[]model.AskOption `json:"options"`
@@ -459,12 +513,25 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	var input editAskInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
-		writeError(w, "INVALID_ASK", http.StatusBadRequest, "ask edit requires at least one field")
+	ask, ok := s.rewordAsk(w, r, input, nil)
+	if !ok {
 		return
+	}
+	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+}
+
+// rewordAsk rewords the open ask the path names as input asks, once the route has read its body:
+// its question, options, multiple and urgency, written into a block ask's `:::ask` block first,
+// and its ask.edited event. PATCH /api/v1/asks/{id} (editAsk) and PATCH /api/v2/asks/{id}
+// (editAskV2) each answer what it wrote in their own shape, the /api/v2 route reading its own on
+// the write's transaction (readBack). It writes a refusal itself and answers false.
+func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
+	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
+		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+		return model.Ask{}, false
 	}
 	// A block ask's text is written into its document, where text reaches the parser with line
 	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text.
@@ -481,21 +548,21 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
-		return
+		return model.Ask{}, false
 	}
-	if !requireUUIDPath(w, r, "ask") {
-		return
+	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
+		return model.Ask{}, false
 	}
 	if input.Question != nil {
 		if err := validateAskQuestion(*input.Question); err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 	}
 	if input.Options != nil {
 		if err := validateAskOptions(*input.Options); err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 	}
 	var requestedUrgency string
@@ -503,8 +570,8 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 		var err error
 		requestedUrgency, err = normalizeAskUrgency(*input.Urgency)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 	}
 	// The person this credential acts for, where it holds the `person` scope, resolved here and
@@ -517,18 +584,18 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if writer.person {
 		person, held := s.actingPerson(w, r)
 		if !held {
-			return
+			return model.Ask{}, false
 		}
-		if person, ok = actSessionFromBody(w, person, input.Actor); !ok {
-			return
+		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
+			return model.Ask{}, false
 		}
 		asThePerson = &person
 	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	defer tx.Rollback(r.Context())
 	// A block ask's text lives in its `:::ask` block and the row projects it, so writing both
@@ -544,25 +611,25 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	defer ledger.Discard()
 	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	ask, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	if ask.State != "open" {
-		writeError(w, "ASK_NOT_OPEN", http.StatusConflict, "only open asks may be edited")
-		return
+		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
+		return model.Ask{}, false
 	}
 	if ask.Kind == "approval" {
-		writeError(w, "ASK_KIND_FIXED", http.StatusConflict, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return
+		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+		return model.Ask{}, false
 	}
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
 		// A session rewording its own ask is recorded as that session acting for its owner, as
@@ -572,9 +639,9 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 		// their browser's reword is recorded as them, and every other credential keeps the
 		// refusal.
 		if asThePerson == nil {
-			writeError(w, "NOT_AUTHOR", http.StatusForbidden,
+			writeError(w, r, apicode.NotAuthor,
 				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return
+			return model.Ask{}, false
 		}
 		actor = *asThePerson
 	}
@@ -595,8 +662,8 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	// The bound is on the ask as it will be stored, not on the fields this request named: an
 	// edit that sends options alone is held against the question the row already holds.
 	if err := validateAskWording(ask.Question, ask.Options); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	// The block is the text's source of truth. Write it first, then take the row's values from
 	// what the block parses back to, so trimming can never leave the two disagreeing and the
@@ -606,15 +673,15 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if ask.BlockID != nil {
 		blockArtifact, err := blockArtifactOf(ask)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 		// The check of who writes an issue's spec or Verification document, on the block's
 		// document alone: an edit settles no copy of the ask, and a copy takes only its source's
 		// server attributes, not its wording.
 		if err := refuseSpecWriterOfDocuments(r.Context(), tx, writer, blockArtifact); err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 		edit := docs.AskBlockEdit{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
 		if input.Urgency != nil {
@@ -622,8 +689,8 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 		}
 		stored, err := s.deps.Docs.SetAskBlockText(documentCtx, blockArtifact, *ask.BlockID, edit, actor)
 		if err != nil {
-			s.writeHandlerError(w, err)
-			return
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
 		}
 		ask.Question = stored.Question
 		// The row keeps the options it held where the write left a block no parse reads as a
@@ -644,29 +711,29 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	options, err := encodeJSON(ask.Options)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	// edited_at is the transaction's now(), which the queued update writes, read here so the ask
 	// this route answers and its event carry it before that update runs.
 	editedAt, err := ledger.Now(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	if err := queueExec(ledger, `
 		update asks
 		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
 		where id = $1
 	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
 	askChanges, cited, err := s.queueEditedReferences(documentCtx, tx, ledger, ask.Author, "ask", ask.ID, previous.Question, ask.Question, editedAt)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	// The edit writes the question and the options, so it is a revision of the ask's parts: plan
 	// them at the edited_at the queued update writes, which the row above carries already, queue
@@ -674,8 +741,8 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	// what they moved beside the rest.
 	askChanges, indexed, err := s.queueAskParts(documentCtx, ledger, ask, nil, nil, editedAt, true, askChanges)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.edited",
@@ -683,8 +750,8 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 		model.NewAskEditEventPayload(ask, previous, actor, askChanges),
 	), "ask", ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	// What the edit states in the store - its parts' nodes and links and the ask's citations -
 	// under the ask.edited that records it, queued right after that event.
@@ -693,12 +760,12 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 		graphstore.QueueCaused(b, indexed, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, err)
-		return
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
 	s.publish(r.Context(), *event)
 	// The question and options this edit replaced are stored beside the new ones: the row holds
@@ -706,7 +773,7 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	// previous wording, which no other write would ever store.
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	return ask, true
 }
 
 // blockArtifactOf is the document an indexed ask's block lives in. Every write that touches the
@@ -738,10 +805,11 @@ type openAskOwner struct {
 }
 
 // openAsk is one row of GET /api/v1/asks/open: the open-ask row every read of open asks answers
-// (openAskRow, built once in ask_rows.go), and beside it what this read has carried from its
-// first release - the ask's SPA item route, its age, its owner, and whether a person has replied
-// in its thread. WaitingOn and WaitingOnPerson stand in front of the ask's own two, which a read
-// of an ask may leave out (model.Ask), because every row of this read has always carried both.
+// (openAskRow, built once in ask_rows.go, which carries the priority its issue resolves to, the
+// read's order), and beside it what this read has carried from its first release - the ask's SPA
+// item route, its age, its owner, and whether a person has replied in its thread.
+// WaitingOn and WaitingOnPerson stand in front of the ask's own two, which a read of an ask may
+// leave out (model.Ask), because every row of this read has always carried both.
 type openAsk struct {
 	openAskRow
 	Ref          string       `json:"ref"`
@@ -779,20 +847,21 @@ func (s *server) openAsksWaitingOn(ctx context.Context, query url.Values) (strin
 		value = strings.TrimSpace(values[0])
 	}
 	if value == "" {
-		return "", errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return "", errorf(apicode.InvalidQuery,
 			"waiting_on is one login of a person who has signed in to Dispatch")
 	}
 	login, err := s.allowedLogin(ctx, value)
 	var refused *apiError
 	if errors.As(err, &refused) {
-		return "", errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return "", errorf(apicode.InvalidQuery,
 			"waiting_on names %q, who has not signed in to Dispatch; it is a login of a person who has", value)
 	}
 	return login, err
 }
 
-// listOpenAsks returns the active open asks of one scope, in priority order and oldest first
-// within it: those one host session authored (?author_session=), across issues and unlinked
+// listOpenAsks returns the active open asks of one scope, by the priority each ask's issue
+// resolves to (refs.IssuePriorityTerms: its own, else the nearest issue's above it) and oldest
+// first within it: those one host session authored (?author_session=), across issues and unlinked
 // project documents; every open ask on one project's issues and documents (?project=), whoever
 // authored it - issue-owned via issues.project_key, document-owned via artifacts.project_key; or,
 // with neither, every open ask of every project. At most one of the two scopes is named, and a
@@ -819,29 +888,29 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	switch {
 	case query.Has("author_session") && sessionID == "":
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "author_session is blank: name one session, or leave it out")
+		writeError(w, r, apicode.InvalidQuery, "author_session is blank: name one session, or leave it out")
 		return
 	case query.Has("project") && project == "":
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest, "project is blank: name one project, or leave it out")
+		writeError(w, r, apicode.InvalidQuery, "project is blank: name one project, or leave it out")
 		return
 	case sessionID != "" && project != "":
-		writeError(w, "AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest, "author_session and project are mutually exclusive; supply at most one")
+		writeError(w, r, apicode.AuthorSessionOrProjectConflict, "author_session and project are mutually exclusive; supply at most one")
 		return
 	}
 	waitingOn, err := s.openAsksWaitingOn(r.Context(), query)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var since *time.Time
 	if values, ok := query["since"]; ok {
 		if len(values) != 1 {
-			writeError(w, "INVALID_SINCE", http.StatusBadRequest, "since must be one RFC3339 timestamp")
+			writeError(w, r, apicode.InvalidSince, "since must be one RFC3339 timestamp")
 			return
 		}
 		value, err := time.Parse(time.RFC3339, values[0])
 		if err != nil {
-			writeError(w, "INVALID_SINCE", http.StatusBadRequest, "since must be an RFC3339 timestamp")
+			writeError(w, r, apicode.InvalidSince, "since must be an RFC3339 timestamp")
 			return
 		}
 		since = &value
@@ -854,31 +923,58 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		  and ($2 = '' or coalesce(i.project_key, ar.project_key) = $2)
 		  and ($3 = '' or ` + askedOfPersonExpression + ` = $3)
 		  and ` + refs.VisibleKind(graphstore.KindAsk, "a.id::text", "$4")
-	visibility := refs.VisibilityArg(who)
-	// The snooze a row carries is the caller's own: the person the credential acts for, and none
-	// for a credential that acts for nobody.
-	snoozer, _ := actorPerson(who)
+	// The asks the rows list: the scope's open asks (askOpenOf), on an open issue where they have
+	// one. The second statement reads it twice, as its own filter and as the filter of `subjects`,
+	// the issues its priority walk climbs from, as listInbox reads inboxListedAsks, so the walk
+	// climbs once for the answer and from the issue of every ask it can list.
+	listedAsks := askOpenOf("a") + ` and (i.key is null or i.closed_at is null)
+		  and ` + scope
+	args := []any{sessionID, project, waitingOn, refs.VisibilityArg(who)}
+	// At a cut the answer stands at the cut: as_of is the cut, and each ask's age counts from it
+	// (decision 12 of INFRA-4620's plan), bound as $5 of both statements.
+	clock := `statement_timestamp()`
+	cut, atCut := asof.CutFrom(r.Context())
+	if atCut {
+		clock, args = `$5::timestamptz`, append(args, cut.Time())
+	}
+	// The argument bound after those (last): ?since= in the first statement, and in the second the
+	// login of the caller whose snooze a row carries - the person the credential acts for, and none
+	// for a credential that acts for nobody (openAskRowFrom). The caller's snoozes keep no history,
+	// so at a cut the rows join none, under the join's own alias, and each row leaves its snooze out
+	// (below), as the Inbox's rows do (listInbox).
+	last := "$" + strconv.Itoa(len(args)+1)
+	from := askReadFrom + `
+		left join (select null::timestamptz as snoozed_until) sn on true`
+	rowArgs := slices.Clip(args)
+	if !atCut {
+		snoozer, _ := actorPerson(who)
+		from, rowArgs = openAskRowFrom(last), append(rowArgs, snoozer)
+	}
 	response := openAsksResponse{SessionID: sessionID, Asks: []openAsk{}}
 	var asOf time.Time
 	batch := &pgx.Batch{}
 	batch.Queue(`
-		select statement_timestamp(), $5::timestamptz is not null and exists (
+		select `+clock+`, `+last+`::timestamptz is not null and exists (
 			select 1 from asks a`+askedOfPersonJoins+`
-			where `+scope+` and a.created_at >= $5
+			where `+scope+` and a.created_at >= `+last+`
 		)
-	`, sessionID, project, waitingOn, visibility, since).QueryRow(func(row pgx.Row) error {
+	`, append(slices.Clip(args), since)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&asOf, &response.OpenedSince)
 	})
 	batch.Queue(`
+		with recursive subjects as (
+			select distinct i.key from asks a`+askedOfPersonJoins+`
+			where `+listedAsks+` and i.key is not null
+		), `+refs.IssuePriorityTerms+`
 		select `+openAskRowColumns+`,
 		       `+askItemRefExpression+`,
-		       greatest(0, floor(extract(epoch from (statement_timestamp() - a.created_at))))::bigint,
+		       greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint,
 		       exists (select 1 from comments c where c.ask_id = a.id and c.author->>'kind' = 'user')
-		`+openAskRowFrom("$5")+`
-		where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)
-		  and `+scope+`
-		order by i.priority asc nulls last, a.created_at asc, a.id
-	`, sessionID, project, waitingOn, visibility, snoozer).Query(func(rows pgx.Rows) error {
+		`+from+`
+		`+refs.IssuePriorityJoin+`
+		where `+listedAsks+`
+		order by `+refs.IssuePriorityResolved+` asc nulls last, a.created_at asc, a.id
+	`, rowArgs...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var ask openAsk
 			row, err := scanOpenAskRow(rows, &ask.Ref, &ask.AgeSeconds, &ask.HumanReplied)
@@ -893,7 +989,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		return rows.Err()
 	})
 	if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	response.AsOf = timestampValue(asOf)
@@ -904,7 +1000,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		case "agent":
 			response.WaitingOnAgent++
 		default:
-			s.writeHandlerError(w, fmt.Errorf("open ask %q has invalid waiting_on %q", ask.ID, ask.WaitingOn))
+			s.writeHandlerError(w, r, fmt.Errorf("open ask %q has invalid waiting_on %q", ask.ID, ask.WaitingOn))
 			return
 		}
 	}
@@ -913,12 +1009,36 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	for index := range response.Asks {
 		listed[index] = &response.Asks[index].openAskRow
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
 	if err := s.finishOpenAskRows(r.Context(), who, listed, reader); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	reader.resolve()
+	// At a cut each row leaves out what a row of the Inbox leaves out (inboxAtTheCut): the
+	// caller's snooze, which keeps no history, the fields of askFieldsAtTheCut and of its thread
+	// what threadsAtTheCut names; and the answer what openAsksAtTheCut names.
+	if atCut {
+		asks := make([]model.Ask, len(response.Asks))
+		threads := make([]*askThread, len(response.Asks))
+		places := make([]string, len(response.Asks))
+		at := elementsOf("/asks")
+		for index := range response.Asks {
+			asks[index] = response.Asks[index].Ask
+			leaveOut(r.Context(), at(index)+"/snoozed_until")
+			threads[index], places[index] = &response.Asks[index].Thread, at(index)+"/thread"
+		}
+		if err := s.threadsAtTheCut(r.Context(), threads, places, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if _, err := s.askFieldsAtTheCut(r.Context(), asks, at, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	openAsksAtTheCut(r.Context(), response.Asks)
 	WriteJSON(w, http.StatusOK, response)
 }
 
@@ -936,24 +1056,25 @@ type issueAskRow struct {
 // so a client can order by it. Without order the list is unpaged, and three surfaces read it.
 // Only the surface that draws threads asks for them with ?thread=1, so other readers do not
 // pay to build them. That parameter batches thread reads over the whole answer, and under
-// order=activity only the page's asks are built (readAskThreadPage).
+// order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
+// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	withThread, err := parseAskListThread(r)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	page, err := parseThreadPage(r.URL.Query())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -963,7 +1084,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if page != nil {
 		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		WriteJSON(w, http.StatusOK, result)
@@ -971,12 +1092,17 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	asks, lastReplies, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, wantsDisplayTrees(r))
+	trees := wantsDisplayTrees(r)
+	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.issueAsksAtTheCut(r.Context(), asks, rows, trees); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, rows)
@@ -1015,7 +1141,7 @@ func parseAskListState(r *http.Request) (string, error) {
 		return "all", nil
 	}
 	if state != "all" && state != "open" && state != "answered" {
-		return "", errorf(http.StatusBadRequest, "INVALID_ASK_STATE", "state must be all, open, or answered")
+		return "", errorf(apicode.InvalidAskState, "state must be all, open, or answered")
 	}
 	return state, nil
 }
@@ -1029,7 +1155,7 @@ func parseAskListThread(r *http.Request) (bool, error) {
 		return false, nil
 	}
 	if thread != "1" {
-		return false, errorf(http.StatusBadRequest, "INVALID_ASK_THREAD", "thread must be 1 or absent")
+		return false, errorf(apicode.InvalidAskThread, "thread must be 1 or absent")
 	}
 	return true, nil
 }
@@ -1042,7 +1168,7 @@ type askRead struct {
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "ask") {
+	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -1051,44 +1177,60 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The ask read is the one caller that serialises the count; the write paths load the row
 	// only to check its owner and answer from their own re-read, so they do not pay for it. The
 	// same goes for the part ids of its options and of its answer, and its part revision.
 	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
+	// At a cut the read leaves out what the records at the cut do not give of the ask
+	// (askFieldsAtTheCut), and of its thread what threadsAtTheCut names. askFieldsAtTheCut answers
+	// whether no record gives the block id of the ask's anchor at the cut, which anchorAtTheCut
+	// takes to leave out the place of the ask's block.
+	trees := wantsDisplayTrees(r)
+	_, atCut := asof.CutFrom(r.Context())
+	var undatedBlocks map[string]bool
+	if atCut {
+		undatedBlocks, err = s.askFieldsAtTheCut(r.Context(), []model.Ask{ask}, func(int) string { return "/ask" }, trees)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
+		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	edits, err := s.loadAskEdits(r.Context(), s.deps.Store.Pool, ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answers, err := s.loadAskAnswers(r.Context(), s.deps.Store.Pool, ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	reaches, err := s.loadAskReaches(r.Context(), []string{ask.ID})
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The single-ask read is a thread with the ask beside it, so it and every Inbox or ask-list
@@ -1096,7 +1238,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	//
 	// The ask, its replies, the wordings it went through and every answer it was given are one
 	// read of the table: the whole page the dashboard draws from this route in one query.
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), trees)
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
 		Edits:     askEditReads(edits, reader),
@@ -1107,6 +1249,12 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()
+	if atCut {
+		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1294,7 +1442,7 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 			query = listArtifactAsksQueryAll
 		}
 	default:
-		return nil, nil, errorf(http.StatusBadRequest, "OWNER_INVALID", "owner requires exactly one issue or artifact")
+		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	return queryAskReads(ctx, q, who, query, value)
 }

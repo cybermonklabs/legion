@@ -13,16 +13,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/failpoint"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// POST /api/v1/me/inbox/dismiss takes a thread out of the person's Inbox, and puts it back. A
-// thread stays in the Inbox, read or not, until they dismiss it, as an email stays until it is
-// archived: reading it and pressing Mark all read leave it there, and this route alone takes it
-// out. A new write by somebody else brings a dismissed thread back, unread; the person's own reply
-// does not, so a reply they send from the Dismissed view leaves the thread there.
+// POST /api/v1/me/inbox/dismiss takes a thread out of the person's Inbox, and puts it back, and so
+// do PATCH /api/v2/me/marks and PATCH /api/v2/me/marks/{kind}/{id} through this file's work
+// (dismissInboxThreads, dismissInboxThreadsIn). A thread stays in the Inbox, read or not, until
+// they dismiss it, as an email stays until it is archived: reading it and pressing Mark all read
+// leave it there, and a dismissal alone takes it out. A new write by somebody else brings a
+// dismissed thread back, unread; the person's own reply does not, so a reply they send from the
+// Dismissed view leaves the thread there.
 //
 // It is a file of its own rather than a third act in api/inbox_read.go: that file's subject is the
 // read mark and the lock order written on markInboxReadThreads, which this route takes without
@@ -208,12 +212,11 @@ var inboxDismissCheckAgentRoots = myAgentMarks + `
 // is still the one the request carries, and answers each row it changed as every mark statement of
 // these two routes answers one (writeInboxThreadMarks, api/inbox_read.go), the moment of its mark
 // being the dismissal it now holds. A row already carrying a mark is left alone and not counted:
-// a Reply thread's mark is `dismissed_at`, which the test here and the named restore
-// (inboxRestoreThreads) read alone, so a person can still take back a dismissal the Dismissed
-// view does not show; the Dismissed state and the filtered restore (myRepliesDismissed,
-// inboxRestoreReplyThreads) add `replied_at is not null`. user_threads_record clears the mark
-// when somebody else writes again (migration 20261105093501), so a second dismissal of a thread
-// nobody has written in since changes nothing. The mark is cast by Postgres
+// for a Reply thread "dismissed" is exactly `dismissed_at is not null` - the test here, both
+// restores (inboxRestoreThreads, inboxRestoreReplyThreads) and the Dismissed state
+// (myRepliesDismissed) read that alone - since user_threads_record clears the mark when somebody
+// else writes again (migration 20261105093501), so a second dismissal of a thread nobody has
+// written in since changes nothing. The mark is cast by Postgres
 // from the caller's own text rather than bound as a parsed time, and stored as no later than now,
 // exactly as the read mark is; a request that named threads rather than filters binds no text at
 // all, and least() over a null mark is now(), the moment it was dismissed. read_through only moves
@@ -492,18 +495,18 @@ func parseInboxDismissRows(values []string) (inboxDismissRows, error) {
 	for _, value := range values {
 		row := strings.TrimSpace(value)
 		if strings.HasPrefix(row, inboxDismissAskPrefix) {
-			return rows, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return rows, errorf(apicode.InvalidQuery,
 				"an ask is answered or snoozed, not dismissed; threads takes %s<id> and %s<id>",
 				inboxDismissReplyPrefix, inboxDismissAgentPrefix)
 		}
 		kind, id, found := strings.Cut(row, ":")
 		if !found || (kind+":" != inboxDismissReplyPrefix && kind+":" != inboxDismissAgentPrefix) {
-			return rows, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return rows, errorf(apicode.InvalidQuery,
 				"threads takes %s<id> and %s<id>", inboxDismissReplyPrefix, inboxDismissAgentPrefix)
 		}
 		parsed, err := uuid.Parse(id)
 		if err != nil {
-			return rows, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return rows, errorf(apicode.InvalidQuery,
 				"%s%s names no thread: the id must be a uuid", kind, ":"+id)
 		}
 		if kind+":" == inboxDismissReplyPrefix {
@@ -611,7 +614,7 @@ func inboxDismissSeenByRow(
 			row = inboxDismissAgentPrefix + named.roots[0]
 		}
 		if row == "" {
-			return nil, errorf(http.StatusBadRequest, "INVALID_QUERY",
+			return nil, errorf(apicode.InvalidQuery,
 				"seen_replies names %s, which threads does not: it takes one entry per row"+
 					" threads names", key)
 		}
@@ -634,7 +637,7 @@ func readInboxDismissSeenEntry(
 ) error {
 	value, carried := drawn[row]
 	if !carried {
-		return errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return errorf(apicode.InvalidQuery,
 			"seen_replies leaves %s out: a dismissal carries what the page drew in every row"+
 				" threads names", row)
 	}
@@ -647,11 +650,11 @@ func readInboxDismissSeenEntry(
 // inboxDismissSeenRefused is that refusal, and inboxDismissSeenNoReply the one an id that is not
 // a uuid answers, whichever field of whichever kind carried it.
 func inboxDismissSeenRefused(row, takes string) error {
-	return errorf(http.StatusBadRequest, "INVALID_QUERY", "seen_replies[%s] %s", row, takes)
+	return errorf(apicode.InvalidQuery, "seen_replies[%s] %s", row, takes)
 }
 
 func inboxDismissSeenNoReply(row, field string) error {
-	return errorf(http.StatusBadRequest, "INVALID_QUERY",
+	return errorf(apicode.InvalidQuery,
 		"seen_replies[%s].%s names no reply: a reply the page drew is named by its id, a uuid",
 		row, field)
 }
@@ -664,12 +667,12 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	var input inboxDismissRequest
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	rows, err := parseInboxDismissRows(input.Threads)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Which form the body is, read once here and once in the transaction's own read
@@ -677,7 +680,7 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	// the server to decide whether the filters narrow the named rows or name rows of their own.
 	named := rows.named()
 	if named && (input.DismissThrough != nil || input.narrows()) {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest,
+		writeError(w, r, apicode.InvalidQuery,
 			"name threads or the list's filters with dismiss_through, not both")
 		return
 	}
@@ -685,19 +688,19 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	// holds a row to nothing, and under the list's filters the read that chooses the rows draws
 	// them (readInboxDismissThreads), the server standing in for the page there.
 	if input.SeenReplies != nil && input.Restore {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest,
+		writeError(w, r, apicode.InvalidQuery,
 			"a restore clears the marks and takes no seen_replies")
 		return
 	}
 	if input.SeenReplies != nil && !named {
-		writeError(w, "INVALID_QUERY", http.StatusBadRequest,
+		writeError(w, r, apicode.InvalidQuery,
 			"seen_replies goes with threads: under the list's filters the server draws the rows"+
 				" itself and holds each of them to what it drew")
 		return
 	}
 	if named && !input.Restore {
 		if err := readInboxDismissSeen(&rows, input.SeenReplies); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -709,22 +712,22 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		// matched against, read as every mark on these routes is read (RFC3339, no further ahead of
 		// the server clock than a minute) and carried on as the caller's own text.
 		if input.DismissThrough == nil {
-			writeError(w, "INVALID_STATE", http.StatusBadRequest, "dismiss_through is required")
+			writeError(w, r, apicode.InvalidState, "dismiss_through is required")
 			return
 		}
-		if _, err := parseAgentStateCutoff("dismiss_through", input.DismissThrough); err != nil {
-			s.writeHandlerError(w, err)
+		if _, err := parseAgentStateCutoff(s.clock().Now(), "dismiss_through", input.DismissThrough); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		scope, err = parseInboxReadScope(input.inboxThreadFilters)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	dismissed, events, err := s.dismissInboxThreads(r.Context(), actor, inboxDismissPlanOf(input), rows, scope)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), events...)
@@ -759,7 +762,6 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 func (s *server) dismissInboxThreads(
 	ctx context.Context, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
-	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return 0, nil, err
@@ -771,12 +773,36 @@ func (s *server) dismissInboxThreads(
 	if err != nil {
 		return 0, nil, fmt.Errorf("bound the dismissal's statements: %w", err)
 	}
-	read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
+	// Step 0 of the lock order (markInboxReadThreads): the caller's marks lock.
+	if err := lockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), marksBesideTheInbox); err != nil {
+		return 0, nil, err
+	}
+	changed, events, settles, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope)
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := lockInboxReadOwners(ctx, tx, read); err != nil {
-		return 0, nil, err
+	// Only a restore's settle of the roots it locked writes where nothing changed
+	// (inboxRestoreSettleAgentRoots).
+	return s.commitInboxMarks(ctx, tx, failpoint.InboxDismiss, at, changed, events, settles)
+}
+
+// dismissInboxThreadsIn is the dismissal's work in tx, up to the events it appends: it reads the
+// rows it changes, takes their owners and the roots of the Agent threads it marks, and writes the
+// marks, answering how many threads it changed, the events, not yet appended, that announce them
+// with the marks each causes (inboxEvent), and whether it settled Agent roots, which only a
+// restore that locked some does (inboxRestoreSettleAgentRoots) and which is a write even where
+// nothing changed. Its caller appends them in the lock order's last step and commits
+// (commitInboxMarks).
+func (s *server) dismissInboxThreadsIn(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+) (int, []inboxEvent, bool, error) {
+	login := model.CanonicalLogin(actor.ID)
+	read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
+		return 0, nil, false, err
 	}
 	switch {
 	case len(read.agentRoots) == 0:
@@ -784,14 +810,14 @@ func (s *server) dismissInboxThreads(
 		// Step 2 of the lock order, after the owners and before the caller's marks it deletes
 		// (inboxRestoreLockAgentRoots).
 		if _, err := tx.Exec(ctx, inboxRestoreLockAgentRoots, read.agentRoots); err != nil {
-			return 0, nil, fmt.Errorf("lock the agent threads' roots: %w", err)
+			return 0, nil, false, fmt.Errorf("lock the agent threads' roots: %w", err)
 		}
 	default:
 		// Step 2 of the lock order, after the owners and before the caller's rows and every
 		// write, so the check that follows reads each thread in a snapshot taken once the root is
 		// this transaction's (inboxDismissLockAgentRoots).
 		if _, err := tx.Exec(ctx, inboxDismissLockAgentRoots, read.agentRoots); err != nil {
-			return 0, nil, fmt.Errorf("lock the agent threads' roots: %w", err)
+			return 0, nil, false, fmt.Errorf("lock the agent threads' roots: %w", err)
 		}
 		// Which of those roots the dismissal may still write, read once the lock has been given
 		// and before the first write (inboxDismissCheckAgentRoots). The roots it does not answer
@@ -799,7 +825,7 @@ func (s *server) dismissInboxThreads(
 		// unread replies it holds each thread to are the ones the page drew, which the read
 		// above settled for either form (drawnUnread, api/inbox_read.go).
 		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read); err != nil {
-			return 0, nil, err
+			return 0, nil, false, err
 		}
 	}
 
@@ -809,7 +835,7 @@ func (s *server) dismissInboxThreads(
 		moved, err := writeInboxThreadMarks(
 			ctx, tx, login, read.threads, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
 		if err != nil {
-			return 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
+			return 0, nil, false, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
 		changed += moved.marked
 		for _, project := range moved.keys {
@@ -831,16 +857,14 @@ func (s *server) dismissInboxThreads(
 	if len(read.agentRoots) > 0 {
 		agents, err := s.dismissInboxAgentThreads(ctx, tx, actor, login, plan, read)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, false, err
 		}
 		changed += agents.roots
 		for _, session := range agents.sessions {
 			events = append(events, inboxEvent{event: userAgentStateEvent(actor, session), marks: agents.marks[session]})
 		}
 	}
-	// Only a restore's settle of the roots it locked writes where nothing changed
-	// (inboxRestoreSettleAgentRoots).
-	return s.commitInboxMarks(ctx, tx, failpoint.InboxDismiss, at, changed, events, plan.restore && len(read.agentRoots) > 0)
+	return changed, events, plan.restore && len(read.agentRoots) > 0, nil
 }
 
 // readInboxDismissThreads reads both kinds of row this request changes, each list sorted so the

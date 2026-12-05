@@ -144,7 +144,7 @@ var closers = []closer{
 		},
 	},
 	sessionCloser("an agent session", "session-0123456789abcdef"),
-	// The Legion daemon's request (packages/daemon/internal/dispatch/client.go SetStatus).
+	// The Legion daemon's request (packages/daemon/internal/dispatch/client.go SetStatusAt).
 	sessionCloser("the Legion daemon", "legion-daemon:TEST"),
 }
 
@@ -684,7 +684,7 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	second := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: second, Events: broker, ServerURL: "https://dispatch.example", Settle: time.Hour})
+	documentService := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: time.Hour})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:       second,

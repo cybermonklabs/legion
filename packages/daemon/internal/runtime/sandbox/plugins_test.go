@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -67,7 +68,7 @@ func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 		t.Fatalf("an installing launch's agent command is %q, want /bin/sh -c <script> %s 0 ...", agent, startName)
 	}
 	script := agent[2]
-	stateHome := roleStateHome(claim.RoleTester)
+	stateHome := roleStateHome(claim.Agent(claim.RoleTester))
 	genDir := pluginGenDir(stateHome, spec.Generation)
 	for _, want := range []string{
 		spec.Plugins.PiLegion, spec.Plugins.PiEnvoy, genDir, "/g*",
@@ -100,8 +101,7 @@ func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
 }
 
 // A plain launch (spec.Plugins nil) carries no install wrapper: the agent command starts with the
-// agent's own path, naming the image's two extension roots, byte for byte what a fresh planner's
-// argv names today (stage4b-sandbox-tree.sh).
+// agent's own path, naming the image's two extension roots.
 func TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -174,7 +174,7 @@ func bunInstallArgs(t *testing.T, plugins *runtime.PluginInstall) []string {
 	dir := t.TempDir()
 	recorded := filepath.Join(dir, "bun-args")
 	stub := filepath.Join(dir, "bun")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+recorded+"\nexit 1\n"), 0o700); err != nil {
+	if err := execfile.Write(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+recorded+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	script := startScript(filepath.Join(dir, "state"), 3, plugins, "", installLockWait(2*time.Second, 3))
@@ -275,16 +275,17 @@ func TestAClaudeLaunchsStartScriptMakesItsConfigurationDirectory(t *testing.T) {
 	if got, want := agent[5:], l.agentArgv(r.agent); !slices.Equal(got, want) {
 		t.Errorf("the wrapped agent argv is %q, want the Claude command %q", got, want)
 	}
-	stateHome := roleStateHome(spec.Role)
+	slot, _ := spec.Claim.Slot()
+	stateHome := roleStateHome(slot)
 	if binary := claudeCodeBinary(stateHome, spec.Generation); !slices.Contains(agent[5:], binary) {
 		t.Errorf("the wrapped agent argv %q does not name the generation's Claude Code %s", agent[5:], binary)
 	}
 	script := agent[2]
-	made := "mkdir -p -- " + shellprefix.Literal(claudeConfigDir(spec.Role))
+	made := "mkdir -p -- " + shellprefix.Literal(claudeConfigDir(slot))
 	installs := "rm -rf -- " + shellprefix.Literal(claudeCodeRoot(stateHome)) + "/g*"
 	at, install, execs := strings.Index(script, made), strings.Index(script, installs), strings.Index(script, `exec "$@"`)
 	if at < 0 || install < at || execs < install {
-		t.Errorf("the start script does not make %s, then install Claude Code, then exec:\n%s", claudeConfigDir(spec.Role), script)
+		t.Errorf("the start script does not make %s, then install Claude Code, then exec:\n%s", claudeConfigDir(slot), script)
 	}
 	genDir := claudeCodeGenDir(stateHome, spec.Generation)
 	for _, want := range []string{
@@ -395,7 +396,7 @@ func runClaudeStart(t *testing.T, npmBody string, seedCache ...func(t *testing.T
 	npmLog, agentLog := filepath.Join(dir, "npm.log"), filepath.Join(dir, "agent.log")
 	npm := filepath.Join(dir, "npm")
 	stub := "#!/bin/sh\n{ pwd; printf '%s\\n' \"$@\"; } >" + shellQuote(npmLog) + "\n" + npmBody
-	if err := os.WriteFile(npm, []byte(stub), 0o700); err != nil {
+	if err := execfile.Write(npm, []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	script := startScript(run.stateHome, 3, nil, run.configDir, installLockWait(2*time.Second, 3))
@@ -595,7 +596,7 @@ func installLockProbe(t *testing.T, unlock bool) []string {
 		"sleep 0.3\n" +
 		"printf 'end %s\\n' \"$LEGION_TEST_ID\" >> \"$LEGION_TEST_LOG\"\n" +
 		"exit 0\n"
-	if err := os.WriteFile(stub, []byte(body), 0o700); err != nil {
+	if err := execfile.Write(stub, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -711,10 +712,11 @@ func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
 }
 
 // queuedInstalls and installBudget are what the wait must be big enough for, from the feature
-// rather than from the derivation: the last of a pod's six roles queues behind the five installs
-// before it, and a cold install of the plugin pair measured 505 milliseconds in an issue pod of
-// this cluster, so a second each is a generous budget. They are the lower bound the derivation
-// exists to leave room for, and nothing in installLockWait computes them.
+// rather than from the derivation: the last of the six roles of a pod whose deployment defines
+// none of its own queues behind the five installs before it, and a cold install of the plugin pair
+// measured 505 milliseconds in an issue pod of this cluster, so a second each is a generous
+// budget. They are the lower bound the derivation exists to leave room for, and nothing in
+// installLockWait computes them.
 const (
 	queuedInstalls = 5
 	installBudget  = time.Second
@@ -744,7 +746,7 @@ const (
 func TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "legion.yaml")
-	body := "project: demo\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
+	body := "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -790,7 +792,7 @@ func TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline(t *test
 				t.Errorf("two waits of %ds and a second of install take %s, past the %s registration deadline, so a stalled lock is retired by the deadline rather than failing the launch by its own branch", wait, spent, deadline)
 			}
 			if queue := queuedInstalls * installBudget; deadline >= 3*queue && time.Duration(wait)*time.Second < queue {
-				t.Errorf("the wait at boot %s x %d intervals is %ds, less than the %s the queue this lock creates needs: the last of a pod's six roles waits for the %d installs before it, so a wait this short fails the launch the lock was added to save",
+				t.Errorf("the wait at boot %s x %d intervals is %ds, less than the %s the queue this lock creates needs: the last of Legion's six roles of a pod waits for the %d installs before it, so a wait this short fails the launch the lock was added to save",
 					tc.boot, tc.intervals, wait, queue, queuedInstalls)
 			}
 		})
@@ -997,7 +999,7 @@ func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing
 	order := filepath.Join(dir, "order")
 	stub := "#!/bin/sh\necho \"$(basename \"$0\") $(pwd)\" >>" + shellQuote(order) + "\n"
 	for _, name := range []string{"bun", "node"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(stub), 0o700); err != nil {
+		if err := execfile.Write(filepath.Join(dir, name), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1048,7 +1050,7 @@ func TestAFailingInstallNeverRunsTheSetupCommandOrTheAgent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			for file, body := range map[string]string{"bun": tc.bun, "node": "#!/bin/sh\nexit 0\n"} {
-				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o700); err != nil {
+				if err := execfile.Write(filepath.Join(dir, file), []byte(body), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1141,7 +1143,7 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			for _, file := range []string{"bun", "node"} {
-				if err := os.WriteFile(filepath.Join(dir, file), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+				if err := execfile.Write(filepath.Join(dir, file), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

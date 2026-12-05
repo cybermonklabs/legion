@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -95,6 +96,24 @@ func (m *deviceMachine) edgeLogin(t *testing.T, loginHint string) (*oauth2.Devic
 	return m.authorize(signMachineLoginRequest(t, m.key, m.rig.EdgeURL, loginHint, "example-host-devbox", ""), m.thumbprint(t))
 }
 
+// TestTheEdgeAcceptsADispatchSignIn holds the edge's preflight to the new device scope. Removing
+// dispatch from that preflight makes the broker serve it on its own address only.
+func TestTheEdgeAcceptsADispatchSignIn(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+	m := newEdgeMachine(t, rig, throughBalancer{client: "203.0.113.201"})
+	m.config.Scopes = []string{oauthwire.ScopeDispatch}
+	request, err := record.Sign(m.key, rig.EdgeURL, []record.AuthorizationDetail{{
+		Type: "launcher_credential", Identifier: "example-host-devbox", Actions: []string{oauthwire.ScopePerson},
+	}}, "an edge Dispatch session", "ada@outside.example", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.authorize(request, m.thumbprint(t)); err != nil {
+		t.Fatalf("edge Dispatch sign-in: %v", err)
+	}
+}
+
 // edgeDeviceForm is a device authorization's form naming loginHint, signed by a key of its own
 // for audience.
 func edgeDeviceForm(t *testing.T, audience, loginHint string) url.Values {
@@ -154,6 +173,7 @@ func refusedWith(t *testing.T, what string, err error, status int, code string) 
 // The named reverts: key the edge on the last entry (clientAddress), and the second client is
 // refused; key it on the first, and the spoofed request is served.
 func TestTheEdgeKeysBucketsOnTheGoogleClientAddress(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const client = "203.0.113.7"
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
@@ -200,6 +220,7 @@ func TestTheEdgeKeysBucketsOnTheGoogleClientAddress(t *testing.T) {
 // The named revert: read the last line of several, and the client's own trailing line picks a
 // new bucket for each login, so all of them are served past the burst.
 func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
 	login := func(person string, lines ...string) answered {
@@ -256,6 +277,7 @@ func TestTheEdgeRefusesMoreThanOneForwardedForLine(t *testing.T) {
 // The named revert: read the last request value in the gate, and the first row is served and
 // opens a login awaiting the Workspace person.
 func TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	header := map[string]string{"X-Forwarded-For": forwardedFor("", "203.0.113.90")}
 	workspace := "ada@" + ciphertest.SignInDomain
@@ -311,6 +333,7 @@ func TestTheEdgeGateReadsTheRequestObjectTheLoginIsMadeOf(t *testing.T) {
 // The named revert: build the edge's server on the launcher limiter of the broker's own address,
 // and the login on the broker's own address is refused 429.
 func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const person = "flooded@outside.example"
 	// 127.0.0.1 is the address the broker's own address keys this test's requests on: the Rig
@@ -355,6 +378,7 @@ func TestAnEdgeFloodLeavesTheTailnetLoginBucket(t *testing.T) {
 // The named revert: take the Workspace check out of the edge's device gate, and every row is
 // served 200.
 func TestTheEdgeRefusesAWorkspaceLoginHint(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const client = "203.0.113.20"
 	header := map[string]string{"X-Forwarded-For": forwardedFor("", client)}
@@ -417,6 +441,7 @@ func multipartForm(t *testing.T, form url.Values) (*bytes.Buffer, string) {
 // The named revert: take the grant check out of the edge's token gate, and the pod's trade mints a
 // token at the edge.
 func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	exchange := func(subjectToken, subjectType string) url.Values {
 		return url.Values{
@@ -481,6 +506,7 @@ func TestTheEdgeTokenRouteRefusesPodAndWorkflowTrades(t *testing.T) {
 //
 // The named revert: answer the provider's own verification URL at the edge.
 func TestTheEdgeAnswersTheOutsideVerificationURI(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	da, err := newEdgeMachine(t, rig, throughBalancer{client: "203.0.113.40"}).edgeLogin(t, outsidePerson)
 	if err != nil {
@@ -511,6 +537,7 @@ func TestTheEdgeAnswersTheOutsideVerificationURI(t *testing.T) {
 // write crosses a second boundary and the other does not; and store and answer a shorter lifetime
 // for the known person than for the unknown one.
 func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	const known, unknown = "known@outside.example", "unknown@outside.example"
 	first, err := newEdgeMachine(t, rig, throughBalancer{client: "203.0.113.50"}).edgeLogin(t, known)
@@ -571,6 +598,7 @@ func TestTheEdgeAnswersTheSameShapeForAKnownAndAnUnknownLoginHint(t *testing.T) 
 // The named reverts: answer the configured lifetime (900 seconds), and answer one second more than
 // the time left.
 func TestADeviceAuthorizationsLifetimeEndsByItsStoredExpiry(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	var asked []askedDeviceLogin
 	for i := range 8 {
@@ -710,6 +738,7 @@ func holdDeviceCodeWrites(t *testing.T, rig *ciphertest.Rig, hold time.Duration)
 // for the listener it is sent to: one signed for the broker's own address is refused at the edge,
 // and one signed for the edge on the broker's own address.
 func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	via := throughBalancer{client: "203.0.113.60"}
 	m := newEdgeMachine(t, rig, via)
@@ -768,7 +797,7 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 	if err := json.Unmarshal(traded.body, &minted); err != nil {
 		t.Fatal(err)
 	}
-	retraded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), minted.AccessToken, "outside-session-again")
+	retraded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), minted.AccessToken, "outside-session-again", "", nil)
 	if retraded.status != http.StatusBadRequest || strings.Contains(string(retraded.body), `"access_token"`) {
 		t.Fatalf("the trade at the edge of a token another trade minted = %d %s, want 400 and no token", retraded.status, retraded.body)
 	}
@@ -798,16 +827,24 @@ func TestTheEdgeLoginIsDecidedOnTheTailnetAndUsedAtTheEdge(t *testing.T) {
 }
 
 // tradeAt trades accessToken, one of the broker's own access tokens, at base through transport,
-// for a token of session, and answers what the broker answered.
-func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken, session string) answered {
+// for a token of session, and answers what the broker answered. scope is the trade's scope
+// parameter, none when "", and header holds fields the request also carries, such as a read
+// trade's DPoP-Holder proof; the transport adds its own DPoP proof.
+func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken, session, scope string, header map[string]string) answered {
 	t.Helper()
 	form := url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
 		"subject_token": {accessToken}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypeAccessToken},
 		oauthwire.FormSession: {session},
 	}
-	return send(t, &http.Client{Transport: transport},
-		request(t, http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()), map[string]string{"Content-Type": "application/x-www-form-urlencoded"}))
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	headers := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+	for name, value := range header {
+		headers[name] = value
+	}
+	return send(t, &http.Client{Transport: transport}, request(t, http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()), headers))
 }
 
 // TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet: a machine login of a person
@@ -820,6 +857,7 @@ func tradeAt(t *testing.T, base string, transport http.RoundTripper, accessToken
 // The named revert: drop edgeTokenHooks from RegisterEdge, and the edge refreshes the login and
 // trades its token for one acting as the Workspace person.
 func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
 	via := throughBalancer{client: "198.51.100.9"}
 	atEdge := func(m *deviceMachine) *deviceMachine {
@@ -840,7 +878,7 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 	if errors.As(err, &re) && re.ErrorCode != "invalid_grant" {
 		t.Errorf("the edge refused the refresh with %q, want invalid_grant", re.ErrorCode)
 	}
-	traded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), tok.AccessToken, "ada-from-the-internet")
+	traded := tradeAt(t, rig.EdgeURL, cipherclient.NewDPoPTransport(m.key, via), tok.AccessToken, "ada-from-the-internet", "", nil)
 	if traded.status != http.StatusBadRequest || !strings.Contains(string(traded.body), `"code":"EDGE_WORKSPACE_LOGIN"`) {
 		t.Errorf("the trade at the edge of %s's access token = %d %s, want 400 EDGE_WORKSPACE_LOGIN", rig.Operator, traded.status, traded.body)
 	}
@@ -860,7 +898,7 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 	if err != nil {
 		t.Fatalf("the refresh on the broker's own address after the edge refused one: %v", err)
 	}
-	ownTrade := tradeAt(t, rig.URL, cipherclient.NewDPoPTransport(m.key, http.DefaultTransport), refreshed.AccessToken, "ada-on-the-tailnet")
+	ownTrade := tradeAt(t, rig.URL, cipherclient.NewDPoPTransport(m.key, http.DefaultTransport), refreshed.AccessToken, "ada-on-the-tailnet", "", nil)
 	if ownTrade.status != http.StatusOK || !strings.Contains(string(ownTrade.body), `"access_token"`) {
 		t.Fatalf("the trade on the broker's own address of %s's access token = %d %s, want a token", rig.Operator, ownTrade.status, ownTrade.body)
 	}

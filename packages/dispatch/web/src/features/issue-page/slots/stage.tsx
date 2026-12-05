@@ -12,16 +12,19 @@ import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
+import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
 import { ViewPlanSlot } from "./view-plan";
 import { ViewSpecSlot } from "./view-spec";
+import { ViewThreadsSlot } from "./view-threads";
 import { ViewVerificationSlot } from "./view-verification";
 
 /**
  * The stage: the outline, or one view in its place, never both. The `preset` the address opens
  * chooses one slot: the body, which draws the outline, with no view on, and that view's own
- * slot under Spec, Verification, Plan or Decisions. Each slot draws its own measure, so the
- * stage adds no box and no width. A view whose slot is not filled yet draws nothing.
+ * slot under Dashboard, Spec, Verification, Plan, Decisions or Threads. Each slot draws its own
+ * measure, so the stage adds no box and no width. A view whose slot is not filled yet draws
+ * nothing.
  *
  * An address that names a node beside a view's own address and opens no document - an item
  * beside it (`?ask=`, `?comment=`), as `documentItemPath` writes the address of an item of the
@@ -42,9 +45,9 @@ import { ViewVerificationSlot } from "./view-verification";
  * (`useFollowing`: the location's key with the address) and none after it, so a view may say it
  * again on any render once its reads have settled. Where its tree draws no node - an item the
  * issue holds none of, an item of another issue, an id written short, an item whose read failed,
- * a turn of a thread only agents wrote in, a block no node carries - the stage draws the body in
- * the view's place for the rest of that following, which lands as the outline does; a new
- * following asks the view again.
+ * a turn of a thread the history holds (`agents-only.ts`), a block no node carries - the stage
+ * draws the body in the view's place for the rest of that following, which lands as the outline
+ * does; a new following asks the view again.
  *
  * `DocumentStages` stands around the chosen slot: a document has one editor on the page, which
  * the row being edited in takes onto its own stage (`document-stage.tsx`). The outline is drawn
@@ -110,7 +113,7 @@ export function StageSlot({
         </StageBox>
       ) : (
         <ViewStage box={viewBox} key={preset}>
-          <View {...props} onAddressDrawn={onAddressDrawn} />
+          <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
     </DocumentStages>
@@ -120,6 +123,9 @@ export function StageSlot({
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
  *  how the view tells the stage whether its tree draws the node the address names. */
 export interface ViewSlotProps extends SlotProps {
+  /** The reader's acts since the address was followed (`ReaderActsWatch`, keyed on the
+   *  following): a controller their first act aborts, which a view's landing reads. */
+  readonly acts?: RefObject<AbortController | undefined>;
   /**
    * Tells the stage whether the view's tree draws the node the address names (`drawn`). The
    * stage takes the first call of each following of the address (`useFollowing`) that names a
@@ -137,12 +143,15 @@ export interface ViewSlotProps extends SlotProps {
 export type ViewSlots = Readonly<Record<Preset, ((props: ViewSlotProps) => ReactNode) | undefined>>;
 
 /** The slot each view draws in place of the outline; none for Conversation, which is the
- *  outline itself. */
+ *  outline itself. Dashboard draws in the outline's place as a view does
+ *  (`view-dashboard.tsx`). */
 export const VIEW_SLOTS: ViewSlots = {
   conversation: undefined,
+  dashboard: ViewDashboardSlot,
   decisions: ViewDecisionsSlot,
   plan: ViewPlanSlot,
   spec: ViewSpecSlot,
+  threads: ViewThreadsSlot,
   verification: ViewVerificationSlot,
 };
 
@@ -156,9 +165,11 @@ export type SlotsFilled = Readonly<Record<Preset, boolean>>;
  *  (`ViewSlotProps.onAddressDrawn`): the stage then draws the outline in the view's place. */
 export const SLOT_FILLED: SlotsFilled = {
   conversation: true,
+  dashboard: true,
   decisions: true,
   plan: true,
-  spec: false,
+  spec: true,
+  threads: true,
   verification: true,
 };
 
@@ -288,9 +299,9 @@ export function ViewStage({
  * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
  * failed read's line drawn in it that leaves the page with the focus in it says so
  * (`FailedLineLeaves`), and the focus goes to the next failed read's Retry, to the tree's
- * tab-stop row, or to the tree itself, in that order, unless something else took it in the
- * render the line left in: once the line is off the page the browser has moved the focus to the
- * page's body, where nothing says where the reader was.
+ * tab-stop row, or to the tree itself, in that order, without scrolling. If something else
+ * took the focus in the render the line left in, it stays there. Otherwise the browser has moved
+ * the focus to the page's body, where nothing says where the reader was.
  */
 function StageBox({
   box: given,
@@ -313,7 +324,7 @@ function StageBox({
         stage.querySelector<HTMLElement>(FAILED_READ_RETRY) ??
         stage.querySelector<HTMLElement>(TAB_STOP_ROW) ??
         stage.querySelector<HTMLElement>(SLOT_TREE);
-      if (to !== null) focusOn(to);
+      to?.focus({ preventScroll: true });
     });
   }, [box]);
   return (

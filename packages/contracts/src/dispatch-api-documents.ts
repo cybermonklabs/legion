@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { ASK_TURNS } from "./dispatch-api-constants";
 import { ActorSchema, InboundWriterSchema } from "./dispatch-api-core";
-import { ASK_TURNS } from "./dispatch-api-limits";
 import { referenceChangesFields } from "./dispatch-api-refs";
 
 /**
@@ -320,9 +320,10 @@ export const DecisionKeptEventPayloadSchema = z
 
 export type DecisionKeptEventPayload = z.output<typeof DecisionKeptEventPayloadSchema>;
 
-/** `document.retired`: `docs.RetireDocument` retired the document, once, on its owner: the
+/** `document.retired`: one event on the document's owner per retirement by `docs.RetireDocument`: the
  *  document, the role it played until its retirement cleared it (absent where it had none), why
- *  it was retired, and the standing approval the retirement superseded (null where none stood). */
+ *  it was retired, the standing approval the retirement superseded (null where none stood), and
+ *  `versions_through`, the document's newest version number when it was retired. */
 export const DocumentRetiredEventPayloadSchema = z
   .strictObject({
     artifact_id: z.string(),
@@ -339,6 +340,7 @@ export const DocumentRetiredEventPayloadSchema = z
       })
       .readonly()
       .nullable(),
+    versions_through: z.number().int(),
   })
   .readonly();
 

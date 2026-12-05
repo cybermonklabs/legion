@@ -8,18 +8,20 @@ import type {
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
-import { type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { declinedAskLines, relatedCheckLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
+  legionRunsPostedIssue,
   movedApprovalClauses,
   movedApprovalDocuments,
   otherAdviceLines,
   renderAdvice,
   standingReviewLines,
 } from "./advice";
+import { leftOutWords } from "./as-of";
 import { askQuestionWithRef } from "./check";
 import {
   asObject,
@@ -27,6 +29,7 @@ import {
   type DispatchToolResult,
   optionalBoolean,
   optionalString,
+  type ReadingContext,
   type ResolvedArtifact,
   type SessionContext,
   stringArg,
@@ -44,15 +47,18 @@ function askUrgency(args: ToolArguments): AskUrgency | undefined {
 const askHintLimit = 8;
 
 /** The open asks a refused `reply_to_ask` lists, each by the 8 characters that name it — a
- *  prefix this flag resolves — and the head of its question, at most askHintLimit of them. */
+ *  prefix this flag resolves — and the head of its question, at most askHintLimit of them. A
+ *  question the issue's answer left out, as one under a token that carries a cut leaves out a
+ *  question the records at the cut cannot give, is named as left out (`leftOutWords`). */
 function openAskChoices(
   asks: readonly Pick<AskWithTrees, "id" | "question">[],
   owner: string
 ): string {
   if (asks.length === 0) return `${owner} holds no open ask.`;
-  const hints = asks
-    .slice(0, askHintLimit)
-    .map((ask) => `${ask.id.slice(0, 8)}… ${textHead(ask.question)}`);
+  const hints = asks.slice(0, askHintLimit).map((ask) => {
+    const question: string | undefined = ask.question;
+    return `${ask.id.slice(0, 8)}… ${question === undefined ? leftOutWords(undefined) : textHead(question)}`;
+  });
   return `The open asks of ${owner} are: ${hints.join(", ")}.`;
 }
 
@@ -173,7 +179,8 @@ export async function resolveReplyToAsk(
 const askIdShapeProblem = "ask ids are uuids (a prefix of at least 8 hex characters works)";
 
 /**
- * The ask `dispatch read` of `dispatch://…/ask/<id>` names, read. An ask in a document has two
+ * The ask `dispatch read` of `dispatch://…/ask/<id>` names, read, at `read`'s cut where it names
+ * one. An ask in a document has two
  * ids: its own uuid and the id of its `:::ask{#<id>}` block, which can look like a uuid too.
  * Either names it, whole or as an 8+ hex prefix exactly one of `list()`, the owner's asks, carries.
  * A full uuid is read as an ask id first; the list is read only when no ask has that id.
@@ -183,17 +190,18 @@ export async function readAskRef(
   id: string,
   ownerName: string,
   client: DispatchClient,
-  list: () => Promise<readonly Pick<AskWithTrees, "id" | "block_id">[]>
+  list: () => Promise<readonly Pick<AskWithTrees, "id" | "block_id">[]>,
+  read: AsOfRead = {}
 ): Promise<AskRead> {
   const fullID = normalizeUUID(id);
   if (fullID !== undefined) {
     try {
-      return await client.getAsk(fullID);
+      return await client.getAsk(fullID, read);
     } catch (error) {
       if (!(error instanceof DispatchServiceError) || error.status !== 404) throw error;
       const blocks = (await list()).filter((ask) => ask.block_id?.toLowerCase() === fullID);
       if (blocks.length !== 1 || blocks[0] === undefined) throw error;
-      return client.getAsk(blocks[0].id);
+      return client.getAsk(blocks[0].id, read);
     }
   }
   const asks = await list();
@@ -211,7 +219,9 @@ export async function readAskRef(
         (ask.block_id?.toLowerCase().startsWith(prefix) ?? false)
     );
   }
-  if (matches.length === 1 && matches[0] !== undefined) return client.getAsk(matches[0].id);
+  if (matches.length === 1 && matches[0] !== undefined) {
+    return client.getAsk(matches[0].id, read);
+  }
   throw new ToolInputError(tool, [
     matches.length === 0
       ? `ask id ${id} matches none of the asks on ${ownerName}; use the full id`
@@ -219,14 +229,14 @@ export async function readAskRef(
   ]);
 }
 
-/** The open asks this session authored: the read `dispatch_open_asks` reports. */
+/** The open asks this session authored: the read `dispatch_open_asks` reports. `sessionId` is the
+ *  context's `hostSession`, already trimmed as Dispatch trims it. */
 async function sessionOpenAsks(
   client: DispatchClient,
   sessionId: string | undefined
 ): Promise<readonly Pick<OpenAsk, "id" | "question">[]> {
-  const session = sessionId?.trim();
-  if (!session) throw new Error("host session id is required to read this session's open asks");
-  return (await client.openAsks(session)).asks ?? [];
+  if (!sessionId) throw new Error("host session id is required to read this session's open asks");
+  return (await client.openAsks(sessionId)).asks ?? [];
 }
 
 /** The asks a refused ask id can be corrected to, in the server's own hint shape. */
@@ -239,7 +249,8 @@ function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string
 }
 
 /**
- * The ask uuid `dispatch_edit_ask`, `dispatch_resolve_ask`, and `dispatch_follow` write to.
+ * The ask uuid `dispatch_edit_ask`, `dispatch_resolve_ask`, `dispatch_follow` and
+ * `dispatch_unfollow` write to.
  * A full uuid passes through; an 8+ hex prefix resolves against this session's own open asks;
  * anything else is refused before the write, naming those asks so the next call carries a real
  * id. An open-asks read that fails never masks that rule. An ask named by a dispatch:// reference
@@ -273,19 +284,34 @@ async function resolveAskArgument(
   return { id: resolved, read };
 }
 
-/** `dispatch open-asks`: the open asks this session, or one project, is waiting on. */
-export async function openAsksCommand(context: SessionContext): Promise<DispatchToolResult> {
-  const { input, linkBase, ownerArguments, newClient: dispatchClient } = context;
+/** `dispatch open-asks`: the open asks this session, or one project, is waiting on; at a cut, the
+ *  asks that were open then. */
+export async function openAsksCommand(
+  context: ReadingContext<SessionContext>
+): Promise<DispatchToolResult> {
+  const {
+    hostSession: sessionId,
+    linkBase,
+    ownerArguments,
+    newClient: dispatchClient,
+    reading,
+  } = context;
   const client = dispatchClient();
   const project = optionalString(ownerArguments.args, "project");
+  const asOf = reading.cut?.asOf;
   if (project !== undefined) {
-    const response = await client.openAsksForProject(project);
-    return { text: formatOpenAsksSummary(response, linkBase, project), details: { ...response } };
+    const response = await client.openAsksForProject(project, reading.cut);
+    return {
+      text: formatOpenAsksSummary(response, linkBase, { project, asOf }),
+      details: { ...response },
+    };
   }
-  const sessionId = input.sessionId?.trim();
   if (!sessionId) throw new Error("host session id is required for dispatch open-asks");
-  const response = await client.openAsks(sessionId);
-  return { text: formatOpenAsksSummary(response, linkBase), details: { ...response } };
+  const response = await client.openAsks(sessionId, undefined, reading.cut);
+  return {
+    text: formatOpenAsksSummary(response, linkBase, { asOf }),
+    details: { ...response },
+  };
 }
 
 /** `dispatch ask`: open an ask on the issue, or on a passage of a document. */
@@ -350,8 +376,10 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   // for a write that does, so there is nothing to print there.
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
-  const adviceLines = await otherAdviceLines(() =>
-    renderAdvice(input.tool, askOwner.label, ask.advice, {})
+  const adviceLines = await otherAdviceLines(async () =>
+    renderAdvice(input.tool, askOwner.label, ask.advice, {
+      legionRunsIssue: await legionRunsPostedIssue(client, input.tool, ask.issue_key, ask.advice),
+    })
   );
   // The person the question reaches is on the line that names the ask, so an agent learns
   // who reads it without a second command.
@@ -374,12 +402,12 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
 
 /** `dispatch edit-ask`: reword an open ask, or change its options, urgency or multiple. */
 export async function editAskCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+  const { args, client, actor, input, hostSession } = context;
   const question = optionalString(args, "question");
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const { id } = await resolveAskArgument(input.tool, args, client, input.sessionId);
+  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.editAsk(id, {
     ...(question === undefined ? {} : { question }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
@@ -395,9 +423,9 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
 
 /** `dispatch resolve-ask`: close an ask nobody needs to answer, with the reason. */
 export async function resolveAskCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input } = context;
+  const { args, client, actor, input, hostSession } = context;
   const kind = stringArg(args, "kind") as "retracted" | "resolved";
-  const { id } = await resolveAskArgument(input.tool, args, client, input.sessionId);
+  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.resolveAsk(id, {
     kind,
     reason: stringArg(args, "reason"),
@@ -410,14 +438,17 @@ export async function resolveAskCommand(context: CommandContext): Promise<Dispat
   };
 }
 
-/** `dispatch follow`: have an ask's answer and replies reach this session, or stop them. */
-export async function followCommand(context: CommandContext): Promise<DispatchToolResult> {
+/** `dispatch follow --ask` and `dispatch unfollow --ask`: have an ask's answer and replies reach
+ *  this session, or stop them. `followCommand` and `unfollowCommand` (conversation.ts) read the
+ *  session and send a call that names a comment thread elsewhere. */
+export async function setAskFollow(
+  context: CommandContext,
+  sessionId: string,
+  follow: boolean
+): Promise<DispatchToolResult> {
   const { args, client, actor, input } = context;
-  const sessionId = input.sessionId?.trim();
-  if (!sessionId) throw new Error("host session id is required for dispatch follow");
   const { id: ask, read: refRead } = await resolveAskArgument(input.tool, args, client, sessionId);
-  const action = stringArg(args, "action");
-  if (action === "unfollow") {
+  if (!follow) {
     await client.unfollowAsk(ask, sessionId, actor);
     return { text: `Unfollowed ask ${ask}.`, details: { ask } };
   }

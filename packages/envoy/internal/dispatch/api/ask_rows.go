@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,8 +55,19 @@ const lastReplyJoin = `
 // first of them is the pair approval.version and approval.requested_version repeat.
 // waitingOnExpression and describeAsk, which reads it for a reply's
 // waiting_on (commentThreadTarget.waitingOnAfter), share it.
+//
+// An approval with no documents is a request as a build before requests held their documents
+// wrote it (migration 20261102110100 filled them in each row with no event). Its one pair is
+// approval.version and approval.requested_version, and it is moved when the second is below the
+// first, as that build read it. Every stored row holds its documents (asks_approval_kind_check),
+// so only a read at a cut meets such an approval, in the payload of an older event (the asks
+// shadow), and every present read reads the documents alone: the case tests the key first, so a
+// present read runs one path query for each row. A pair with no requested_version is from before
+// migration 0064, which set it to the version the request named, so that request is not moved.
 const approvalMoved = `(a.kind = 'approval'
-		and jsonb_path_exists(a.approval, '$.documents[*] ? (@.requested_version < @.version)'))`
+		and case when a.approval ? 'documents'
+			then jsonb_path_exists(a.approval, '$.documents[*] ? (@.requested_version < @.version)')
+			else jsonb_path_exists(a.approval, '$ ? (@.requested_version < @.version)') end)`
 
 // waitingOnExpression is the one turn rule every open-ask read, the Inbox order, a document's
 // awaiting approval and the approval route's hand-back decision share; a reply's own waiting_on
@@ -164,9 +176,9 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 // invariant and fails the scan rather than answering a missing field.
 //
 // It is deliberately not the whole of askReadColumns: a write's answer needs this one field,
-// and the two handlers that call it (createAskFor in api/asks.go, requestArtifactApproval in
-// api/reviews.go) already hold the ask they wrote. A route whose answer is a full ask read
-// back - the hand-on's - reads it through loadAsk instead.
+// and the two functions that call it (openAsk in api/asks.go, requestApproval in api/reviews.go)
+// already hold the ask they wrote. A route whose answer is a full ask read back - the hand-on's -
+// reads it through loadAsk instead.
 func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, error) {
 	var person string
 	if err := q.QueryRow(ctx, `select `+askedOfPersonExpression+`
@@ -319,14 +331,20 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // beside its other reads (readIssueDetails), and a read of its own sends them as a batch of its
 // own (loadAskDetails). No ask queues nothing and its apply stamps nothing. A node kind refs
 // declares no counting arms for is refused as the count is queued, which queues nothing and
-// answers nothing itself, so the apply reports that refusal.
-func queueAskDetails(b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
+// answers nothing itself, so the apply reports that refusal. A read at a cut, which ctx carries,
+// queues its identity event alone and stamps nothing else: the reference graph keeps no history,
+// no record gives an ask's parts at a cut (reason P, leaveOutAskParts), and a past-time answer
+// leaves out the count and the parts (askFieldsAtTheCut, eventPageAtTheCut).
+func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
+	events.QueueOpenedEventIDs(b, askIDs, openedEventIDs)
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
+	}
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	events.QueueOpenedEventIDs(b, askIDs, openedEventIDs)
-	countsErr := refs.QueueBacklinkCounts(b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	countsErr := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() error {
 		if countsErr != nil {
@@ -346,7 +364,7 @@ func queueAskDetails(b *pgx.Batch, who model.Actor, asks []*model.Ask) func() er
 // holds q's connection until its results close, so nothing else reads the database in between.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	batch := &pgx.Batch{}
-	apply := queueAskDetails(batch, who, asks)
+	apply := queueAskDetails(ctx, batch, who, asks)
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -398,7 +416,11 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 // graph-edge count (attachAskBacklinkCounts), then the part ids of its options and of its answer
 // with its part revision (attachAskPartIDs). A write attaches neither. A list of asks reads the
 // same fields, with their identity events, in one batch instead (queueAskDetails, loadAskDetails).
+// A read at a cut reads neither, as queueAskDetails reads neither.
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return nil
+	}
 	if err := attachAskBacklinkCounts(ctx, q, who, asks); err != nil {
 		return err
 	}
@@ -510,16 +532,22 @@ type askReach struct {
 // nowhere else: the ask rows of GET /api/v1/inbox (listInbox) and of GET /api/v1/me/inbox (an
 // Ask entry's row, readAsks and meInboxAsks), and the rows of GET /api/v1/asks/open
 // (listOpenAsks), which carry what that read has always carried beside it (openAsk). It is the
-// ask shaped for display, the issue or project document it stands on, the issue's priority, the
-// newest reply in its thread, the reader's own snooze and the thread a card renders.
-// scanOpenAskRow reads one out of openAskRowColumns, and finishOpenAskRows adds its details and
-// its thread for a read that reads them on the pool.
+// ask shaped for display, the issue or project document it stands on, the issue's priority and the
+// priority that issue resolves to, the newest reply in its thread, the reader's own snooze and the
+// thread a card renders. scanOpenAskRow reads one out of openAskRowColumns, and finishOpenAskRows
+// adds its details and its thread for a read that reads them on the pool.
 type openAskRow struct {
 	shapedAsk
-	Issue     *askOwnerIssue      `json:"issue,omitempty"`
-	Document  *askOwnerDocument   `json:"document,omitempty"`
-	Priority  *int                `json:"priority"`
-	LastReply *model.AskLastReply `json:"last_reply"`
+	Issue    *askOwnerIssue    `json:"issue,omitempty"`
+	Document *askOwnerDocument `json:"document,omitempty"`
+	Priority *int              `json:"priority"`
+	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's): the priority it
+	// resolves to (refs.IssuePriorityTerms: its own, else the nearest issue's above it) and the
+	// issue that priority comes from. Both are null on a project document's ask, which has no
+	// issue. The Inbox page bands its rows by the first.
+	ResolvedPriority *int                `json:"resolved_priority"`
+	PriorityFrom     *string             `json:"priority_from"`
+	LastReply        *model.AskLastReply `json:"last_reply"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's list including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -528,12 +556,15 @@ type openAskRow struct {
 }
 
 // openAskRowColumns are askReadColumns plus what an open-ask row carries beside the ask: its
-// issue's key, title, assignee and priority, its project document's project, slug and name, and
-// the reader's snooze, in the order scanOpenAskRow reads them. A statement selecting them reads
-// from openAskRowFrom.
+// issue's key, title, assignee and priority, its project document's project, slug and name, the
+// reader's snooze, and the priority its issue resolves to with that priority's source
+// (refs.IssuePriorityColumns), in the order scanOpenAskRow reads them. A statement selecting them
+// reads from openAskRowFrom and refs.IssuePriorityJoin, over refs.IssuePriorityTerms climbed from
+// a `subjects` that holds the issue of every ask it can select, so the walk climbs once for the
+// statement and no listed ask reads a resolved priority of null for want of a climb.
 var openAskRowColumns = askReadColumns + `,
 		       i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name,
-		       sn.snoozed_until`
+		       sn.snoozed_until, ` + refs.IssuePriorityColumns
 
 // openAskRowFrom is askReadFrom and the snooze of the reader whose canonical login the statement
 // binds at snoozer, which an empty login finds none of. The issue and the document
@@ -553,6 +584,7 @@ func scanOpenAskRow(row pgx.Row, extra ...any) (openAskRow, error) {
 	var snoozedUntil *time.Time
 	ask, reply, err := scanAskRead(row, append([]any{
 		&issueKey, &issueTitle, &issueAssignee, &listed.Priority, &documentProject, &documentSlug, &documentName, &snoozedUntil,
+		&listed.ResolvedPriority, &listed.PriorityFrom,
 	}, extra...)...)
 	if err != nil {
 		return openAskRow{}, err

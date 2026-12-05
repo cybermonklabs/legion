@@ -320,7 +320,7 @@ check "a -slim suffix on the ARG tag passes" "$(is "$status" 0)"
 # by digest, so the version it carries is the `upstream` its row in .github/ci-images.yaml names. The
 # digests below are made up: nothing pulls them, and what each case reads is the row they match.
 echo "case: rule 6 — a Bun base in the mirror package"
-mirror_row() { # mirror_row <root> <upstream>
+mirror_row() {
   cat > "$1/.github/ci-images.yaml" <<YAML
 registry: ghcr.io/cybermonklabs/legion/ci
 images:

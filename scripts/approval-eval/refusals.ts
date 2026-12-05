@@ -517,6 +517,7 @@ const WRITTEN_ROOT: RefusalFixture = {
 
 /** The facts of the root case written here: a root on the backlog, carrying the `legion` label. */
 const WRITTEN_ROOT_FACTS: IssueFacts = {
+  key: null,
   parent: null,
   labels: ["legion"],
   status: "backlog",

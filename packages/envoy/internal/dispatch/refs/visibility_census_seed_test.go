@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func init() { refs.SeedStoreThroughItsWriters = seedStoreThroughItsWriters }
@@ -72,7 +73,7 @@ func sendTargetedMessage(t *testing.T, database *store.Store, key, session strin
 	}))
 	t.Cleanup(listener.Close)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, ServerURL: "https://dispatch.example", Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -84,7 +85,7 @@ func sendTargetedMessage(t *testing.T, database *store.Store, key, session strin
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:     database,
-		Identity:  identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
+		Identity:  identity.HeaderIdentity{People: people},
 		ServerURL: "https://dispatch.example",
 		EnvoyURL:  listener.URL,
 		Docs:      documents,

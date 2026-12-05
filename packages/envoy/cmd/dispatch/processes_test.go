@@ -1,12 +1,12 @@
 // What the two suites that start more than one envoy-dispatch process on one Postgres and one NATS
-// share: the pair and its database, the API calls a row makes, the notification stream's head and
-// its full publication, and which process holds a delivery durable. The multiprocess suite
-// (multiprocess_test.go) starts two processes of this tree; the two-build suite (twobuild_test.go)
-// starts one of this tree and one of an earlier build. The processes' own logs, the stream read by
-// sequence, the delivery durables and settings, and the GitHub App a process boots with are in
-// nats_unreachable_test.go, which every build of the tests compiles. A row that needs only the
-// registry to list a second build beside this tree's processes - the multiprocess, memory and
-// basebuild suites' - registers one here (registerOtherBuild).
+// share: the pair and its database, the API calls a row makes, and the notification stream's head
+// and its full publication. The multiprocess suite (multiprocess_test.go) starts two processes of
+// this tree; the two-build suite (twobuild_test.go) starts one of this tree and one of an earlier
+// build. The processes' own logs, the stream read by sequence, the delivery durables and settings,
+// and the GitHub App a process boots with are in nats_unreachable_test.go, which every build of the
+// tests compiles. A row that needs only the registry to list a second build beside this tree's
+// processes - the multiprocess, memory and basebuild suites' - registers one here
+// (registerOtherBuild).
 //
 // This file carries no build constraint, so every build of the tests compiles it too. It holds no
 // test, only what the tagged suites call: a constraint naming two tags (`multiprocess ||
@@ -32,9 +32,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── the pair ─────────────────────────────────────────────────────────────
@@ -93,7 +97,9 @@ func (p *dispatchPair) databaseURL(t *testing.T) string {
 // credential is written through url.UserPassword when the pool carries a password, since CI's
 // Postgres takes one (DISPATCH_TEST_DATABASE_URL) where a trust-authenticated development server
 // does not, and a URL built without it is refused with SQLSTATE 28P01 before the process can serve
-// anything.
+// anything. The child connects within the bound the test's own fixture gives its connects
+// (testdb.WithConnectDeadline: the binary's deadline), so a connect a loaded machine answers late
+// slows the child rather than failing it at pgx's two minutes.
 func databaseURLOf(t *testing.T, database *store.Store) string {
 	t.Helper()
 	config := database.Pool.Config().ConnConfig
@@ -101,8 +107,8 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	return fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
-		credential, config.Host, config.Port, config.Database)
+	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+		credential, config.Host, config.Port, config.Database))
 }
 
 // other is the process of the pair that is not one.
@@ -128,9 +134,10 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 // dashboard build, embedder, file store and owner lock protocol of the newest process of the build
 // beside, so it is admitted beside this tree's processes and leaves the owner lock out of its
 // legacy mode, as the base release, which registers store.OwnerLockProtocol too, does; and with
-// the base release's own schema numbers (earlierBuildSchemaVersion, earlierBuildSchemaCreatable),
-// as a process of it registers them. So
-// this tree's fleet guard (docs' anotherBuildServes) reads two builds: the roll window, in which
+// the schema numbers of the last release that reads an ask's answer from its markdown
+// (pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable), as a
+// process of it registers them. So this tree's fleet guard (docs' anotherBuildServes) reads two
+// builds: the roll window, in which
 // this tree keeps the server-owned attributes of each ask block in step with its asks row for the
 // earlier build's pages (docs' rollWindowAskAttributes). A page that
 // presents no schema_creatable, as a test's editor does (documentURL), stays writable beside it:
@@ -155,7 +162,7 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
 		select $1::uuid, $2, dashboard_build, signing_keys, now(), now(), $4, $5, embedder_identity, file_store, owner_lock_protocol
 		from server_processes where commit = $3 order by heartbeat_at desc limit 1
-	`, instance, commit, beside, earlierBuildSchemaVersion, earlierBuildSchemaCreatable)
+	`, instance, commit, beside, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
@@ -213,15 +220,6 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 // process of an earlier build: one no build of this tree is stamped with, as headBuildStamp is the
 // basebuild suite's head's.
 const earlierBuildStamp = "1149114911491149114911491149114911491149"
-
-// earlierBuildSchemaVersion and earlierBuildSchemaCreatable are the schema numbers a process of
-// the base release registers (its pmdoc/schema/blocks.json is version 6, below this tree's 8, and
-// creates nothing past version 5), which registerOtherBuild's row carries, so the fleet guard
-// reads the real boundary, version 6 against this tree's 8.
-const (
-	earlierBuildSchemaVersion   = 6
-	earlierBuildSchemaCreatable = 5
-)
 
 // ───── the API a row drives ─────────────────────────────────────────────────
 
@@ -292,12 +290,12 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 }
 
 // asReaderOfAsks is login's header for a read of a text route as every reader of this build that
-// reads the asks member sends it: `Dispatch-Asks: 1` (api's asksHeader), which is served markdown
-// with none of an ask block's server-owned attributes. A request without it is served the form
-// kept for one release for the readers of the release before.
+// reads the asks member sends it: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader), which is
+// served markdown with none of an ask block's server-owned attributes. A request without it is
+// served the form kept for one release for the readers of the release before.
 func asReaderOfAsks(login string) http.Header {
 	header := asUser(login)
-	header.Set("Dispatch-Asks", "1")
+	header.Set(contracts.DispatchAsksHeader, "1")
 	return header
 }
 
@@ -305,11 +303,12 @@ func asReaderOfAsks(login string) http.Header {
 
 // waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
 // A row whose payload says `pending` is a subscription command the outbox never publishes, so it
-// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL).
-func waitForEveryEventPublished(t *testing.T, database *store.Store, within time.Duration) {
+// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL). The wait
+// has no bound of its own, and one whose events stay unpublished fails by name, with the count it
+// last read, where every shared wait gives up (testwait.Until).
+func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
@@ -317,14 +316,8 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store, within time
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d events were still unpublished after %v", unpublished, within)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return unpublished, unpublished == 0
+	})
 }
 
 // streamHead is the last sequence the notification stream holds when a row begins, read before
@@ -341,26 +334,4 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	return info.State.LastSeq
-}
-
-// ───── the delivery durables ────────────────────────────────────────────────
-
-// waitForDurableHolder waits for exactly one of the pair to log that it bound durable, and
-// answers which.
-func waitForDurableHolder(t *testing.T, pair *dispatchPair, durable string, within time.Duration) *dispatchProcess {
-	t.Helper()
-	bound := `msg="dispatch delivery: NATS consumer bound"`
-	deadline := time.Now().Add(within)
-	for {
-		switch {
-		case pair.a.logged(bound, "name="+durable):
-			return pair.a
-		case pair.b.logged(bound, "name="+durable):
-			return pair.b
-		case time.Now().After(deadline):
-			t.Fatalf("neither process bound %s within %v:\nA:\n%s\nB:\n%s",
-				durable, within, pair.a.Output.String(), pair.b.Output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
 }

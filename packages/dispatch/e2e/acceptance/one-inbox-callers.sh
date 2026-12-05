@@ -35,7 +35,9 @@
 #               opt-in (its query key `one=1` and its browser preference `inbox.one_read`); a
 #               planted instance of each is found first.
 #   old_routes  the three kept reads answer every person who has signed in the same body, field for
-#               field, from this head as from the base build, the top-level `as_of` aside.
+#               field, from this head as from the base build, the top-level `as_of` aside. The
+#               Dismissed state is among them, and setup has each person dismiss a thread they
+#               wrote in that nobody answered, which both builds list there.
 #   isolation   two people each read their own comment, and not the other's, in the one read.
 #   default     a comment its person wrote and nobody answered is in that person's one read, read
 #               with no query at all, so with no opt-in, and in none of their Reply rows.
@@ -136,7 +138,7 @@ if [[ "$online" == 1 ]]; then
     usage
     exit 2
   }
-  require_commands bash curl env kill openssl sleep
+  require_commands bash curl env kill openssl psql sleep
   [[ -n "${BASELINE_BINARY:-}" ]] || require_commands flock go tar
   for variable in FAKE_ENVOY_PORT FAKE_GITHUB_PORT FAKE_BROKER_PORT; do
     [[ -z "${!variable:-}" || "${!variable}" =~ ^[0-9]+$ ]] || {
@@ -364,6 +366,29 @@ create_issue() {
   pass setup "created $key in $project, assigned to $3"
 }
 
+# dismissed_unanswered SECTION WHO ISSUE: WHO writes a second comment on ISSUE, which nobody answers,
+# and dismisses its thread by name through the one read's dismissal, so WHO's row of that thread
+# holds a dismissal and no reply time. The Dismissed state lists such a row, on the old route as on
+# the one read, as the release before lists it (`dismissed_at is not null` alone): old_routes reads
+# GET /api/v1/me/replies?state=dismissed from both builds, so a head that leaves it out fails there.
+# A named dismissal carries the version of the row the page drew, which no read of the release
+# answers for a thread nobody else wrote in, so it is read from the database the two builds share.
+dismissed_unanswered() {
+  local section="$1" who="$2" issue="$3" thread version
+  post "$section" "${!who} writes a comment on $issue that nobody answers and they dismiss" "${!who}" \
+    "/api/v1/issues/$issue/comments" "$(jq -cn --arg b "A note ${!who} wrote and dismissed, $stamp." '{body: $b}')"
+  thread="$id"
+  version="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -At -v ON_ERROR_STOP=1 \
+    -c "select version from user_threads where login = '${!who}' and thread_id = '$thread'" 2>"$work/psql")" ||
+    fail "$section" "read the version of ${!who}'s row of thread $thread" "$(<"$work/psql")"
+  [[ "$version" =~ ^[0-9]+$ ]] || fail "$section" "read the version of ${!who}'s row of thread $thread" "no row: '$version'"
+  request "${!who}" head POST /api/v1/me/inbox/dismiss \
+    "$(jq -cn --arg t "reply:$thread" --argjson v "$version" '{threads: [$t], seen_replies: {($t): {version: $v}}}')"
+  want_status 200 "$section" "${!who} dismisses the thread of the comment nobody answered"
+  printf '%s' "$thread" >"$work/seed.${who}_dismissed"
+  pass "$section" "${!who}'s row of thread $thread holds a dismissal and no reply time"
+}
+
 setup_seed() {
   local section=setup
   request agent head GET /healthz
@@ -373,7 +398,8 @@ setup_seed() {
   sign_in "$section" "$second"
 
   # One issue each person holds, a comment each person writes on their own issue and nobody
-  # answers, and an ask on each issue, which waits on that issue's assignee.
+  # answers, a second such comment whose thread the person dismisses (dismissed_unanswered), and an
+  # ask on each issue, which waits on that issue's assignee.
   create_issue first_issue "What $first holds, $stamp" "$first"
   create_issue second_issue "What $second holds, $stamp" "$second"
   local who issue
@@ -382,6 +408,7 @@ setup_seed() {
     post "$section" "${!who} comments on $issue" "${!who}" "/api/v1/issues/$issue/comments" \
       "$(jq -cn --arg b "A note ${!who} wrote, $stamp." '{body: $b}')"
     printf '%s' "$id" >"$work/seed.${who}_comment"
+    dismissed_unanswered "$section" "$who" "$issue"
     post "$section" "an ask on $issue" agent "/api/v1/issues/$issue/asks" \
       "$(as_session "$(jq -cn --arg q "Which way, ${!who}? ($stamp)" '{question: $q}')")"
     printf '%s' "$id" >"$work/seed.${who}_ask"
@@ -866,10 +893,11 @@ old_routes_section() {
     same_answer "$person" /api/v1/inbox
     same_answer "$person" "/api/v1/me/replies?kind=reply,agent"
     same_answer "$person" "/api/v1/me/replies?kind=reply,agent&state=inbox"
+    same_answer "$person" "/api/v1/me/replies?kind=reply,agent&state=dismissed"
     for agent in "${agents[@]}"; do
       same_answer "$person" "/api/v1/agents/$(q "$agent")/messages"
     done
-    count=$((count + 3 + ${#agents[@]}))
+    count=$((count + 4 + ${#agents[@]}))
   done
   pass "$section" "the three kept reads answered all ${#people[@]} people the same $count bodies from both builds"
 }

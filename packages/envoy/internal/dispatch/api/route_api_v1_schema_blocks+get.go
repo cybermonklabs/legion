@@ -10,7 +10,8 @@ var _ = declareRoute(routeDecl{
 	Auth:        authPublic,
 	Description: "The typed document block schema as JSON.",
 	Handler:     (*server).getBlockSchema,
-	Read:        readEntry{Writes: readWritesNothing},
+	Successor:   successorIs(http.MethodGet, "/block-schema"),
+	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
 		Status:             http.StatusOK,
 		Opaque:             "the block schema is pre-rendered JSON bytes (pmdoc.SchemaJSON), written as they stand",

@@ -35,7 +35,7 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 	retroCompletes := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		applyRefusingNothing(t, pool, readsAfter(150*time.Second), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: conflictHead})
+			Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
 		if got := issuePhase(t, pool); got != phase.Merging {
 			t.Fatalf("after the retro's completion the issue is in %s, want merging", got)
 		}

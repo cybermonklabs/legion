@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The drives of the inbox's writers that no site of a package importing this one runs: the
@@ -174,7 +175,7 @@ func inboxDrives(t *testing.T) []StoreDrive {
 				if source.ID != owedComment {
 					continue
 				}
-				if indexed, err := refs.ReindexOwed(ctx, abandoned.Pool, source, writersSizingURL); err != nil || !indexed {
+				if indexed, err := refs.ReindexOwed(ctx, abandoned.Pool, source, writersSizingOrigins); err != nil || !indexed {
 					t.Fatalf("re-index comment %s (indexed %v): %v", owedComment, indexed, err)
 				}
 				return
@@ -196,7 +197,7 @@ func inboxDrives(t *testing.T) []StoreDrive {
 		Name: rebuildDrive, Database: abandoned, Sites: []string{rebuildDrive},
 		Ready: func(t *testing.T) { writeAnOlderCitingComment(t, abandoned) },
 		Drive: func(t *testing.T) {
-			if _, err := refs.RebuildAll(ctx, abandoned.Pool, writersSizingURL); err != nil {
+			if _, err := refs.RebuildAll(ctx, abandoned.Pool, writersSizingOrigins); err != nil {
 				t.Fatalf("rebuild every source's references: %v", err)
 			}
 		},
@@ -205,8 +206,9 @@ func inboxDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// writersSizingURL is the server URL the re-index drives resolve a citation's link against.
-const writersSizingURL = "https://dispatch.sizing.invalid"
+// writersSizingOrigins are the server origins the re-index drives resolve a citation's link
+// against.
+var writersSizingOrigins = text.NewOrigins("https://dispatch.sizing.invalid")
 
 // writeAnOlderCitingComment writes a comment of alice's on ABAN-1 citing that issue, as an older
 // build writes one: its row alone, which owes the refs grammar its re-index, and its node, as the

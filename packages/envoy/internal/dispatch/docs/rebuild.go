@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
 // RebuildReport describes the durable history a rebuild replaced. SourceVersion is the artifact
@@ -29,8 +30,9 @@ type RebuildReport struct {
 // deliberately never a load fallback: a history that loads can contain unsettled edits newer than
 // its latest version and is refused unchanged.
 //
-// Every refusal comes before the first write: a room resident in this server or in another
-// envoy-dispatch process (a holds query, roomQueries.ask), a history that loads, a history another
+// Every refusal comes before the first write: a room resident in this server, or resident or still
+// loading in another envoy-dispatch process (a holds query, holdRoomForRebuild, which says why the
+// two differ), a history that loads, a history another
 // rebuild or an append moved past the one this rebuild loaded (RebuildTx), a closed issue (for
 // supplied markdown, which changes the document), a latest version holding an element this build
 // does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
@@ -61,38 +63,19 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
-	}
-	ledgerFrom(ctx).holdRebuild(artifactID)
 	// A room still loading is not resident yet. It reads the same history the check below reads,
-	// so it can only fail on a history that cannot load, and its successor load is refused above.
-	// A room stays resident for roomIdleTimeout after its last editor leaves, and ygo's idle
-	// sweep that then evicts it runs every 30 seconds, so the refusal names two minutes. A load
-	// that starts after this check reads the history this transaction has not yet replaced and
-	// fails on it, since it cannot load, or, once the rebuild commits, reads the rebuilt head:
-	// versions only increase, so its room holds the rebuilt update and none it would mistake for it.
-	//
-	// The other envoy-dispatch processes' rooms are asked the same through a holds query: a member
-	// that answers it holds a room of the document refuses the rebuild as this server's room does.
-	// A member that does not answer within the query's wait, or a room that loads there after it
-	// answered, is covered by room sync instead. RebuildTx replaces the whole history with one
-	// update at head+1 and announces it, so an instance over there finds its stored history
-	// replaced (historyReplaced): its catch-up closes and reloads the room
-	// (roomCatchUps.closeReplaced), and until then its settlement and its browser's append are
-	// refused (ErrRoomBehindHead) and lead to the same close, and the reload reads the rebuilt
-	// document.
-	if s.srv.GetDoc(artifactID) != nil {
-		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, roomOpenHere, askAfterTwoMinutes)
-	}
-	answers, _, err := s.roomQueries.ask(ctx, tx, artifactID, roomQueryHolds)
+	// so it can only fail on a history that cannot load, and its successor load is refused
+	// (holdRoomForRebuild). A load that starts after this check reads the history this
+	// transaction has not yet replaced and fails on it, since it cannot load, or, once the rebuild
+	// commits, reads the rebuilt head: versions only increase, so its room holds the rebuilt update
+	// and none it would mistake for it. For the same reason a member that does not answer cannot
+	// be serving this history, so the check goes on past it.
+	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
+		return RebuildReport{}, VersionResult{}, err
 	}
-	for _, answer := range answers {
-		if answer.holds {
-			return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, roomOpenElsewhere, askAfterTwoMinutes)
-		}
+	if cause != "" {
+		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
 	// The head of the history the refusal below judges. RebuildTx replaces that history only
 	// while the head is still this one, and Load answers no head when it fails, which is the
@@ -254,7 +237,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
-	seed, err := encodeDocumentTreeHolding(tree, stored)
+	seed, err := encodeDocumentTreeHolding(tree, stored, nil)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
@@ -288,7 +271,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 		// kept for one release: roll-window-attributes
-		logUnindexedAskBlocks(*owner.IssueKey, closedStates.marked)
+		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
 	// Supplied markdown whose rendering the latest version holds - byte for byte, or as another
 	// renderer version's spelling of the same tree (latestVersionRow.holds) - writes no version.
@@ -322,19 +305,101 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	return report, VersionResult{Version: written.version, Wrote: true, Changes: written.changes, Blocks: written.blocks}, nil
 }
 
-// The causes and next steps of the rebuild refusals liveRebuildRefusal builds.
+// holdRoomForRebuild marks artifactID as rebuilding for the transaction ctx joined, so every load
+// of its room in this process is refused until that transaction ends (Ledger.holdRebuild,
+// refuseIfRebuilding), and answers the cause that a room of the document may be open, or "" for
+// none: roomOpenHere where open finds one in this process, roomOpenElsewhere where another
+// envoy-dispatch process answers that it holds one, resident or loading (roomQueries.query), and,
+// where every process must be heard from (every), roomUnanswered where a member did not answer or
+// where the live processes (server_processes) outnumber the members that can be asked, and
+// roomOtherBuild where a live process serves another build. A document another rebuild holds is
+// refused, ErrDocumentLive, and leaves that rebuild's mark in place; a failed read of the members
+// or of the live processes is ErrServiceUnavailable.
+//
+// Both rebuilds take it, and their checks differ. A person's (RebuildDocument) rebuilds a history
+// that cannot load, so no room anywhere can serve it: it tests this process by resident rooms
+// alone, and goes on past a process it could not ask. An upload's (rebuildUpload) rebuilds a
+// history that loads and that a room in any process may serve, and the edits such a room
+// acknowledges after the rebuild reach no store: it tests this process by every room resident or
+// loading (roomHeld), and is refused unless every live process is a member that answered. A member
+// is a process whose room-sync listener is connected (roomSyncMembership), so a process whose
+// listener is redialing or not yet up is live and no member, and a process of another build may
+// answer by an older rule (a room it is still loading answered as none) and refuses no retired
+// client: a deploy that rolls between builds holds an upload's rebuild off until it has ended.
+// Members and live processes are compared by count, each member counted once however many listener
+// connections it holds (roomQueryMembersStatement), since a member names its document service's
+// process id and a live process its registry instance: a member that no longer counts as live (a
+// process whose heartbeat stopped while its listener stays connected) can hide one live process
+// that is no member.
+//
+// A room stays resident for roomIdleTimeout after its last editor leaves, and ygo's idle sweep
+// that then evicts it runs every 30 seconds, so a refusal names two minutes. A room that starts
+// to load in another process after that process answered reads the history this transaction has
+// not yet replaced; the rebuild does not fence it. RebuildTx replaces the whole history with one
+// update at head+1 and announces it, so that instance finds its stored history replaced
+// (historyReplaced): its catch-up closes and reloads the room (roomCatchUps.closeReplaced), and
+// until then its settlement and its browser's append are refused (ErrRoomBehindHead) and lead to
+// the same close, and the reload reads the rebuilt document. An edit such a room takes from that
+// process's answer until the close is not stored.
+func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
+	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
+		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
+	}
+	ledgerFrom(ctx).holdRebuild(artifactID)
+	if open(artifactID) {
+		return roomOpenHere, nil
+	}
+	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
+	if err != nil {
+		return "", fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
+	}
+	for _, answer := range answers {
+		if answer.holds {
+			return roomOpenElsewhere, nil
+		}
+	}
+	if !every {
+		return "", nil
+	}
+	if len(unanswered) > 0 {
+		return roomUnanswered, nil
+	}
+	live, err := processes.Live(ctx, tx)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+	}
+	for _, process := range live {
+		if process.Commit != s.buildCommit {
+			return roomOtherBuild, nil
+		}
+	}
+	if len(live) > len(members) {
+		return roomUnanswered, nil
+	}
+	return "", nil
+}
+
+// The causes and next steps of the rebuild refusals: liveRebuildRefusal's, a person's rebuild's,
+// and uploadRebuildRefused's, an upload's.
 const (
 	roomOpenHere       = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere  = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
+	roomUnanswered     = "may be open in another Dispatch process, which did not answer whether it holds it"
+	roomOtherBuild     = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
+	roomRebuilding     = "is being rebuilt by another request now"
 	askAfterTwoMinutes = "Stop. Ask a person whether to rebuild the document after two minutes"
 	readAgainFirst     = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
+	closeThenUpload    = "Close it in every browser, then upload again after two minutes"
+	uploadAfterAnswer  = "Upload again after two minutes"
+	uploadAfterDeploy  = "Upload again once the deploy has ended, in a few minutes"
+	readThenUpload     = "Read the document again, then upload again"
 )
 
 // liveRebuildRefusal is every ErrDocumentLive refusal of a rebuild that names what a rebuild would
 // discard: why Dispatch refused (cause), the latest saved version a rebuild from it would go back
 // to, read on tx, and what the caller does next (next). One builder, so no refusal keeps advice
 // another has dropped. The one ErrDocumentLive refusal it does not build is "already being
-// rebuilt" (RebuildDocument), which says only that a rebuild is running and offers no repair.
+// rebuilt" (holdRoomForRebuild), which says only that a rebuild is running and offers no repair.
 func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next string) error {
 	latest, err := savedVersionNumber(ctx, tx, artifactID)
 	if err != nil {

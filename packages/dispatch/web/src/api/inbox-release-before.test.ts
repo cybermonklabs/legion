@@ -20,7 +20,7 @@ import {
   meInboxThreads,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 

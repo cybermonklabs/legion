@@ -13,7 +13,8 @@ var _ = declareRoute(routeDecl{
 	Auth:        authAny,
 	Description: "A session's targeted messages, newest first: the rows GET /api/v1/agents/{session_id}/conversation answers, kept for the clients of the release before it.",
 	Handler:     (*server).listAgentMessages,
+	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
-	Read:        readEntry{Writes: readWritesNothing},
+	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape:       routeShape{Status: http.StatusOK, Response: []messageRead{}},
 })

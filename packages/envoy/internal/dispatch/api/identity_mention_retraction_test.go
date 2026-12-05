@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -351,7 +353,7 @@ func commentAsTheReleaseBefore(t *testing.T, database *store.Store, issueKey, bo
 		`, id, mention.Target, mention.Delivery); err != nil {
 			return err
 		}
-		created, err = appendAsTheReleaseBefore(ctx, tx, issueKey, "comment.created", writer, model.CommentEventPayload{Comment: model.Comment{
+		created, err = appendEventAsTheReleaseBefore(ctx, tx, issueKey, "comment.created", writer, model.CommentEventPayload{Comment: model.Comment{
 			ID: id, IssueKey: &issueKey, Author: writer, Body: body, CreatedAt: at, Mentions: []model.Mention{mention},
 		}})
 		return err
@@ -384,7 +386,7 @@ func editAsTheReleaseBefore(t *testing.T, database *store.Store, comment model.C
 		}
 		comment.Body, comment.EditedAt = body, timestampPtr(&editedAt)
 		var err error
-		edited, err = appendAsTheReleaseBefore(ctx, tx, *comment.IssueKey, "comment.edited", comment.Author, model.CommentEventPayload{Comment: comment})
+		edited, err = appendEventAsTheReleaseBefore(ctx, tx, *comment.IssueKey, "comment.edited", comment.Author, model.CommentEventPayload{Comment: comment})
 		return err
 	}); err != nil {
 		t.Fatalf("edit comment %s as the release before edits it: %v", comment.ID, err)
@@ -392,11 +394,11 @@ func editAsTheReleaseBefore(t *testing.T, database *store.Store, comment model.C
 	return edited
 }
 
-// appendAsTheReleaseBefore appends in tx the event of eventType on issueKey, made by actor, with
+// appendEventAsTheReleaseBefore appends in tx the event of eventType on issueKey, made by actor, with
 // payload, as a build of the release before this one appends it: at the issue's next seq, read
 // under the issue's owner lock tx holds. On an older build's connection the trigger of migration
 // 20261122100123 queues it where its type is one the backfill catches up.
-func appendAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, issueKey, eventType string, actor model.Actor, payload any) (int64, error) {
+func appendEventAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, issueKey, eventType string, actor model.Actor, payload any) (int64, error) {
 	event, err := events.NewBroker().Append(ctx, tx, issueOwner(issueKey).event(eventType, actor, payload))
 	return event.ID, err
 }
@@ -445,11 +447,13 @@ func requireRelationStands(t *testing.T, database *store.Store, what, fromKind, 
 // poller reads it as it reads them: the edge's source_seq is the event of the write that stated it
 // (graph_edges' identity arm answers the tuple's legacy_source_seq, which refs' stateMention and
 // graphstore.QueueCaused give it), so a ?since= read of the comment whose window holds that event
-// lists the mention, and a read since that event itself lists it no more. awaitSinceRead settles
-// which answer of the read after the write is final.
+// lists the mention, and a read since that event itself lists it no more. The server runs on a
+// clocktest.Held fake the test never moves, so each since read waits out a held-back horizon
+// rather than answering short at referencesSinceWait, and its one answer is final
+// (wholeSinceRead).
 func TestASinceReadListsTheIdentityMentionTheWriteInItsWindowStated(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SINC", "Mentions since", "before")
 	// The log's head is a safe since here, unlike for a live poller: the comment draws its event
 	// id after this read, so that id stands above every id the read could see.
@@ -461,22 +465,25 @@ func TestASinceReadListsTheIdentityMentionTheWriteInItsWindowStated(t *testing.T
 	commentRef := "dispatch://" + issue.Key + "/comment/" + comment.ID
 
 	since := url.Values{"from": {commentRef}, "since": {strconv.FormatInt(beforeTheComment, 10)}}
-	awaitSinceRead(t, database, "?from= the comment since the log's head before it, wanting its mention of "+mentionedPerson+
-		" stamped with event "+strconv.FormatInt(created, 10),
-		func() model.GraphReferences { return graphEdges(t, handler, since) },
+	wholeSinceRead(t, "?from= the comment since the log's head before it, wanting its mention of "+mentionedPerson+
+		" stamped with event "+strconv.FormatInt(created, 10), handler,
+		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, since) },
 		func(read model.GraphReferences) bool {
 			return slices.ContainsFunc(read.Edges, func(edge model.GraphEdge) bool {
 				return edge.Kind == graphstore.TupleMentions && edge.Node.Kind == graphstore.KindPerson && edge.Node.ID == mentionedPerson &&
 					edge.SourceSeq != nil && *edge.SourceSeq == created
 			})
 		})
-	// The awaited read listed the mention, so the horizon had passed the comment's event; the
-	// horizon only grows, so a read since that same event answers no mention because of the since
-	// filter and not because of a stale horizon.
-	if edges := graphEdges(t, handler, url.Values{"from": {commentRef}, "since": {strconv.FormatInt(created, 10)}}).Edges; slices.ContainsFunc(edges,
-		func(edge model.GraphEdge) bool { return edge.Node.Kind == graphstore.KindPerson }) {
-		t.Fatalf("?from= the comment since its own event lists %#v, want no mention of a person", edges)
-	}
+	// The read since that same event, the poller's own next read, waits for a horizon past every
+	// event before it as the read above did, so it answers no mention because of the since filter
+	// and not because of a stale horizon.
+	wholeSinceRead(t, "?from= the comment since its own event, wanting no mention of a person", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return graphEdges(t, bounded, url.Values{"from": {commentRef}, "since": {strconv.FormatInt(created, 10)}})
+		},
+		func(read model.GraphReferences) bool {
+			return !slices.ContainsFunc(read.Edges, func(edge model.GraphEdge) bool { return edge.Node.Kind == graphstore.KindPerson })
+		})
 }
 
 // R5's delivery route is a mention as a name in the comment's text is: a session the request's
@@ -490,7 +497,7 @@ func TestASinceReadListsTheIdentityMentionTheWriteInItsWindowStated(t *testing.T
 // writes the session's node first, as the write that first reached it would have.
 func TestASinceReadListsTheRouteOnlyTheRequestsMentionsName(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "ROUT", "Routes since", "before")
 	const session = "s-routed"
 	ctx := context.Background()
@@ -520,17 +527,19 @@ func TestASinceReadListsTheRouteOnlyTheRequestsMentionsName(t *testing.T) {
 	}
 
 	since := url.Values{"from": {commentRef}, "since": {strconv.FormatInt(beforeTheComment, 10)}}
-	awaitSinceRead(t, database, "?from= the comment since the log's head before it, wanting its route to "+session+
-		" stamped with event "+strconv.FormatInt(created, 10),
-		func() model.GraphReferences { return graphEdges(t, handler, since) },
+	wholeSinceRead(t, "?from= the comment since the log's head before it, wanting its route to "+session+
+		" stamped with event "+strconv.FormatInt(created, 10), handler,
+		func(bounded http.Handler) model.GraphReferences { return graphEdges(t, bounded, since) },
 		func(read model.GraphReferences) bool {
 			return slices.ContainsFunc(read.Edges, func(edge model.GraphEdge) bool {
 				return routed(edge) && edge.SourceSeq != nil && *edge.SourceSeq == created
 			})
 		})
-	// The awaited read listed the route, so the horizon had passed the comment's event, and a read
-	// since that same event answers no route because of the since filter alone.
-	if edges := graphEdges(t, handler, url.Values{"from": {commentRef}, "since": {strconv.FormatInt(created, 10)}}).Edges; slices.ContainsFunc(edges, routed) {
-		t.Fatalf("?from= the comment since its own event lists %#v, want no route to session %s", edges, session)
-	}
+	// The read since that same event waits for the horizon as the read above did, and answers no
+	// route because of the since filter alone.
+	wholeSinceRead(t, "?from= the comment since its own event, wanting no route", handler,
+		func(bounded http.Handler) model.GraphReferences {
+			return graphEdges(t, bounded, url.Values{"from": {commentRef}, "since": {strconv.FormatInt(created, 10)}})
+		},
+		func(read model.GraphReferences) bool { return !slices.ContainsFunc(read.Edges, routed) })
 }

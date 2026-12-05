@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -54,6 +55,13 @@ func (c *socketClient) subscribeAgent(t *testing.T, sub, session string) {
 	t.Helper()
 	c.send(t, liveSubscribe(sub, agentView(session), ""))
 }
+
+// refusedViewWhy is the why of the span a test holds after the socket refused an agent view
+// (testwait.Span).
+const refusedViewWhy = "a view the kind refused yet started would send from a goroutine of its own, which no state the test reads " +
+	"reports before it runs, no later frame of the page is ordered after (the socket answers a page's frame on the hub's queue, " +
+	"which its writer sends ahead of the stream's, and another view's frames come from a goroutine of their own), " +
+	"and synctest cannot wait for, since the socket's server does real network I/O"
 
 func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	t.Parallel()
@@ -110,28 +118,56 @@ func TestAgentStreamReportsASessionNobodyAnswersFor(t *testing.T) {
 // restarted onto a plugin that streams - so every re-arm asks for its replay again, and the first
 // answer delivers the history without the page subscribing again. Once it has answered, a re-arm
 // only tells the session the viewer is still there.
+//
+// The re-arm runs on the server's clock, a fake the test moves to each re-arm only once the view
+// has armed it, agentStreamWatchInterval past the one before.
 func TestAgentStreamRearmsTheSessionAndDeliversItsReplayOnItsFirstAnswer(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
 	source.SetResponder(plannerSessionID, false)
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, agentWatchInterval: 50 * time.Millisecond}, nil)
+	fake := clocktest.New(time.Now())
+	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, clock: fake}, nil)
+	// rearm moves the server's clock to the view's next re-arm once the view has armed it, and
+	// waits for that re-arm's watch of the session. The view's re-arms fall on a grid one
+	// agentStreamWatchInterval apart from the moment the view started, which is the fake's start,
+	// since nothing moves the fake before the first re-arm, and the view arms each once the one
+	// before has done its work. Each move reaches a re-arm's grid moment exactly, so the next is
+	// armed agentStreamWatchInterval past the moment the last move reached.
+	rearm := func() {
+		t.Helper()
+		watched := source.Watches(plannerSessionID)
+		at := fake.Now().Add(agentStreamWatchInterval)
+		fake.AwaitArmedAt(t, "the view's next re-arm of the session", at)
+		fake.Set(at)
+		waitUntil(t, "the re-arm's watch of the session", func() bool { return source.Watches(plannerSessionID) > watched })
+	}
 	client := rig.dial(t, asUser("alice"))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":false}` {
 		t.Fatalf("the first frame's data is %s, want the no-responder verdict", data)
 	}
-	waitUntil(t, "the view re-arms the session", func() bool { return source.Watches(plannerSessionID) >= 3 })
+	rearm()
+	rearm()
 
 	source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"late-replay"}`))
+	rearm()
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the frame after the session answered has data %s, want it responding", data)
 	}
 	if data := client.agentFrame(t, "agent", "replay"); data != `{"v":1,"kind":"late-replay"}` {
 		t.Fatalf("the frame after the responder has data %s, want the session's replay", data)
 	}
-	armed := source.Watches(plannerSessionID)
-	waitUntil(t, "a re-arm of the session after it answered", func() bool { return source.Watches(plannerSessionID) > armed })
-	client.quiet(t, 300*time.Millisecond, "after the session answered: a re-arm asks for no second replay")
+	// A re-arm after the session answered asks for no second replay. The view re-arms and relays
+	// the session's frames on its one goroutine, a re-arm's replay sent before the goroutine takes
+	// anything else, and the socket writes its frames in the order the view queued them. Once the
+	// view has watched the session twice more, a frame the session publishes reaches the page only
+	// behind whatever those two re-arms sent, so the page reads it next only if they sent nothing.
+	rearm()
+	rearm()
+	source.Publish(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
+	if data := client.agentFrame(t, "agent", "frame"); data != `{"v":1,"kind":"message","seq":1}` {
+		t.Fatalf("the frame after two re-arms has data %s, want the frame the session published: a re-arm after the session answered sent the page more", data)
+	}
 }
 
 func TestAgentStreamWritesNothingToPostgres(t *testing.T) {
@@ -209,11 +245,11 @@ func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 	} {
 		client := rig.dial(t, withBearer(token))
 		client.subscribeAgent(t, "agent", reviewerSessionID)
-		refusal := client.refusal(t, "agent", codeScopeRequired)
+		refusal := client.refusal(t, "agent", apicode.OAuthScopeRequired.V1Name())
 		if !strings.Contains(refusal.Message, model.ScopePerson) {
 			t.Fatalf("%s was refused %q, which does not name the %s scope", name, refusal.Message, model.ScopePerson)
 		}
-		client.quiet(t, 300*time.Millisecond, "after the agent view of "+name+" was refused")
+		client.quiet(t, 300*time.Millisecond, refusedViewWhy, "after the agent view of "+name+" was refused")
 		if got := source.Watches(reviewerSessionID); got != 0 {
 			t.Fatalf("%s armed the session %d times, want 0", name, got)
 		}
@@ -248,7 +284,7 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	}
 	client.send(t, liveSubscribe("no-session", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveAgentView}}, ""))
 	client.refusal(t, "no-session", "SESSION_ID_INPUT")
-	client.quiet(t, 300*time.Millisecond, "after every refused session id")
+	client.quiet(t, 300*time.Millisecond, refusedViewWhy, "after every refused session id")
 	for _, id := range ids {
 		if got := source.Watches(id); got != 0 {
 			t.Fatalf("a refused session id %q reached the bus %d times, want 0", id, got)
@@ -318,7 +354,7 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := newGatedStream()
 			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
-			t.Cleanup(running.stop)
+			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 			waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
 			for index := range test.frames {
@@ -347,7 +383,7 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 	stream := newGatedStream()
 	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
-	t.Cleanup(running.stop)
+	t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
 	waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
 	// The whole budget, and then one frame more than it holds.
@@ -399,9 +435,17 @@ func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 	if reason := client.endedAs(t, "agent"); reason != "dropped" {
 		t.Fatalf("the dropped view ended %q, want dropped", reason)
 	}
+	// The view leaves the session's frames only once its last send has returned (relayAgentConversation
+	// defers stopRelay), so once it has no viewer left, everything it sent is on the socket's stream,
+	// and a frame the session publishes from then reaches no subscription. A probe view of another
+	// session, subscribed now, queues its frames behind all of that, from a goroutine of its own, and
+	// the socket writes its stream in order: the page reads the probe's first frame next only if
+	// nothing of the ended view reached it after its end. The probe is under a sub of its own, so no
+	// replacement of agent passes a stray frame of the ended view over before the page could read it.
 	waitUntil(t, "the dropped view leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 	source.Publish(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
-	client.quiet(t, 300*time.Millisecond, "after the relay dropped the view")
+	client.subscribeAgent(t, "probe", reviewerSessionID)
+	client.agentFrame(t, "probe", "responder")
 	if !client.open() {
 		t.Fatalf("the socket ended with the view: %v", client.err)
 	}
@@ -496,12 +540,16 @@ func TestTwoAgentViewsShareOneSocket(t *testing.T) {
 	if got := source.Viewers(reviewerSessionID); got != 1 {
 		t.Fatalf("the reviewer's frames have %d viewers after the planner's view stopped, want 1", got)
 	}
+	// Leaving the session's frames is the planner's view's last act, so from here it sends nothing,
+	// and seq 3 reaches no subscription. What the view sent before is on the socket's stream ahead
+	// of seq 4, which the reviewer's view queues next, or is passed over as a frame of a view the
+	// page unsubscribed (endLive); the socket writes its stream in order. So the page reads seq 4
+	// next only if nothing of the planner's view reached it after the unsubscribe.
 	source.Publish(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":3}`))
 	source.Publish(reviewerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":4}`))
 	if data := client.agentFrame(t, "reviewer", "frame"); data != `{"v":1,"kind":"message","seq":4}` {
 		t.Fatalf("the frame after the planner's view stopped has data %s, want the reviewer's", data)
 	}
-	client.quiet(t, 300*time.Millisecond, "after the planner's view stopped")
 }
 
 // heldReplaySource is the in-memory relay but for one session whose replay request waits until it
@@ -590,22 +638,26 @@ func TestAnAgentViewAsksForItsReplayOffTheReadLoop(t *testing.T) {
 	if cancelled := replay.endedWith(); !errors.Is(cancelled, context.Canceled) {
 		t.Fatalf("the planner's replay ended %v, want it cancelled by its unsubscribe", cancelled)
 	}
-	client.quiet(t, 300*time.Millisecond, "after the waiting view was unsubscribed")
+	// Leaving the session's frames is the planner's view's last act, so from here it sends nothing.
+	// What it sent before is on the socket's stream ahead of a frame the reviewer's view queues now,
+	// or is passed over as a frame of a view the page unsubscribed (endLive); the socket writes its
+	// stream in order. So the page reads the reviewer's frame next only if nothing of the planner's
+	// view reached it after the unsubscribe.
+	memory.Publish(reviewerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
+	if data := client.agentFrame(t, "reviewer", "frame"); data != `{"v":1,"kind":"message","seq":1}` {
+		t.Fatalf("the frame after the waiting view was unsubscribed has data %s, want the reviewer's", data)
+	}
 }
 
 // failingSource is the in-memory relay whose subscribe or watch fails, as a NATS connection that is
-// closed or reconnecting fails them. It records when it answered a call with its failure.
+// closed or reconnecting fails them.
 type failingSource struct {
 	*agentstream.Memory
 	subscribe, watch error
-
-	mu     sync.Mutex
-	failed time.Time
 }
 
 func (s *failingSource) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {
 	if s.subscribe != nil {
-		s.fail()
 		return nil, s.subscribe
 	}
 	return s.Memory.Subscribe(sessionID, deliver)
@@ -613,57 +665,17 @@ func (s *failingSource) Subscribe(sessionID string, deliver func(agentstream.Fra
 
 func (s *failingSource) Watch(sessionID string) error {
 	if s.watch != nil {
-		s.fail()
 		return s.watch
 	}
 	return s.Memory.Watch(sessionID)
 }
 
-// fail records the moment the relay answers a call with its failure.
-func (s *failingSource) fail() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.failed = time.Now()
-}
-
-// failedAt is the moment the relay last answered a call with its failure, zero before it has.
-func (s *failingSource) failedAt() time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.failed
-}
-
-// sendStampedStream is a gatedStream that records when the subscription first asked it to send a
-// frame, before its gate lets the frame through.
-type sendStampedStream struct {
-	*gatedStream
-	mu    sync.Mutex
-	asked time.Time
-}
-
-func (s *sendStampedStream) SendWait(ctx context.Context, frame any) error {
-	s.mu.Lock()
-	if s.asked.IsZero() {
-		s.asked = time.Now()
-	}
-	s.mu.Unlock()
-	return s.gatedStream.SendWait(ctx, frame)
-}
-
-// firstAsked is when the subscription first asked the stream to send a frame, zero before it has.
-func (s *sendStampedStream) firstAsked() time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.asked
-}
-
 // A relay that cannot subscribe the view or tell the session it is attached ends the subscription
 // as dropped, so its page subscribes again rather than watching a session that never hears of it;
-// and it waits a second first, so a relay that keeps failing is asked again at that pace rather than
-// as fast as the page can subscribe. The view leaves the session's frames before its end: the
-// stream's gate holds the end until the test has read that the relay failed and the session has no
-// viewer. The second is read off the view's own calls, from the relay's answer of its failure to
-// the view's ask to send its end.
+// and it waits agentStreamRetry on the server's clock first, so a relay that keeps failing is asked
+// again at that pace rather than as fast as the page can subscribe. The server's clock is a fake
+// the test moves to the retry only once the view has armed it, having read that the view holds no
+// subscription to the session's frames and has sent nothing.
 func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 	t.Parallel()
 	for name, source := range map[string]*failingSource{
@@ -671,20 +683,33 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 		"its watch":     {Memory: agentstream.NewMemory(), watch: errors.New("nats: connection reconnecting")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
-			stream := &sendStampedStream{gatedStream: newGatedStream()}
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
-			t.Cleanup(running.stop)
-			waitUntil(t, "the failed view leaves the session's frames while the gate holds its end", func() bool {
-				return !source.failedAt().IsZero() && source.Viewers(plannerSessionID) == 0
-			})
+			fake := clocktest.New(time.Now())
+			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake})
+			stream := newGatedStream()
 			close(stream.gate)
+			retry := fake.Now().Add(agentStreamRetry)
+			// A timer of the server's own due at the same moment would answer a wait for one armed
+			// there, so the wait counts the view's retry past those armed before the view started.
+			before := 0
+			for _, at := range fake.Armed() {
+				if at.Equal(retry) {
+					before++
+				}
+			}
+			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			t.Cleanup(func() { testwait.Returns(t, "the agent view's goroutine to return once stopped", running.stop) })
+			fake.AwaitArmedCountAt(t, "the failed view's retry", retry, before+1)
+			// The view waits out its retry having let go of the session's frames and sent nothing.
+			if got := source.Viewers(plannerSessionID); got != 0 {
+				t.Fatalf("the failed view holds %d subscriptions to the session's frames while it waits its retry, want 0", got)
+			}
+			if queued := len(stream.frames); queued != 0 {
+				t.Fatalf("the failed view sent %d frames before the server's clock reached its retry (%s)", queued, agentStreamRetry)
+			}
+			fake.Set(retry)
 			ended, ok := stream.next(t, "agent's end").(LiveEnded)
 			if !ok || ended.Sub != "agent" || ended.Reason != "dropped" {
 				t.Fatalf("the first frame of a view whose relay failed = %+v, want its end, dropped", ended)
-			}
-			if waited := stream.firstAsked().Sub(source.failedAt()); waited < agentStreamRetry {
-				t.Fatalf("the view asked to send its end %s after its relay failed, before the relay's retry (%s)", waited, agentStreamRetry)
 			}
 			waitUntil(t, "the failed view leaves the session's frames", func() bool {
 				return source.Viewers(plannerSessionID) == 0

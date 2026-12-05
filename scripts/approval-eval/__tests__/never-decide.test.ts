@@ -71,6 +71,7 @@ function caseRow(artifactId: string | null = "artifact-1"): CaseRow {
 /** The issue facts of a root carrying the `legion` label that waits for a person. */
 function waitingRoot(overrides: Partial<IssueFacts> = {}): IssueFacts {
   return {
+    key: "PROJ-1",
     parent: null,
     labels: ["legion"],
     status: "backlog",
@@ -238,6 +239,52 @@ describe("neverDecide", () => {
     }
   });
 
+  test("holds a waiting issue under a parent of another project as a root, and asks for one under its own", async () => {
+    const text = "# A tree\n\nIt says what the tree will do.\n";
+    const row = { ...caseRow(), issueKey: "LEGION-5", project: "LEGION" };
+    const top = fake("none\nNothing of the kinds is asked for.");
+    const held = await neverDecide(
+      { text, row, issue: waitingRoot({ key: "LEGION-5", parent: "OTHR-3" }) },
+      { ask: top.ask, definition: DEFINITION }
+    );
+    expect({ held: held.held, kind: held.kind, source: held.source }).toEqual({
+      held: true,
+      kind: "waiting-legion-root",
+      source: "issue-facts",
+    });
+    expect(held.reason).toBe(
+      "the issue is at the top of a tree of its own, under OTHR-3 of another project, " +
+        "carrying the legion label, on the backlog, and this is its primary document"
+    );
+    expect(top.asks).toHaveLength(0);
+
+    const child = fake("none\nIt asks for nothing of the kinds.");
+    const asked = await neverDecide(
+      { text, row, issue: waitingRoot({ key: "LEGION-5", parent: "LEGION-2" }) },
+      { ask: child.ask, definition: DEFINITION }
+    );
+    expect(asked.held).toBe(false);
+    expect(child.asks).toHaveLength(1);
+    expect(child.asks[0]?.prompt.user).toContain(
+      "- The issue is a child of LEGION-2, at status backlog, with labels legion."
+    );
+
+    // Not waiting, so the call is made, and it is told where the issue stands.
+    const running = fake("none\nIt asks for nothing of the kinds.");
+    await neverDecide(
+      {
+        text,
+        row,
+        issue: waitingRoot({ key: "LEGION-5", parent: "OTHR-3", status: "in_progress" }),
+      },
+      { ask: running.ask, definition: DEFINITION }
+    );
+    expect(running.asks[0]?.prompt.user).toContain(
+      "- The issue is at the top of a tree of its own, under OTHR-3 of another project, " +
+        "at status in_progress, with labels legion."
+    );
+  });
+
   test("reads the second asking of one document from the cache, and asks once", async () => {
     const directory = await scratch();
     const asked = fake("credential\nThe change list asks for a deploy token to be minted.");
@@ -343,6 +390,7 @@ describe("neverDecide", () => {
     const options = { ask: asked.ask, definition: DEFINITION, cacheDirectory: directory };
     // A child issue, so the root rule never holds it and every one of these is a real call.
     const facts = (over: Partial<IssueFacts>): IssueFacts => ({
+      key: "PROJ-5",
       parent: "PROJ-1",
       labels: ["infra"],
       status: "doing",
@@ -353,15 +401,18 @@ describe("neverDecide", () => {
     await neverDecide({ ...input, issue: facts({ status: "review" }) }, options);
     await neverDecide({ ...input, issue: facts({ parent: "PROJ-2" }) }, options);
     await neverDecide({ ...input, issue: facts({ labels: ["infra", "legion"] }) }, options);
-    expect(asked.asks).toHaveLength(4);
-    expect(await readdir(directory)).toHaveLength(4);
+    // Another issue under the same parent: here one of another project, which the prompt says is
+    // at the top of a tree of its own.
+    await neverDecide({ ...input, issue: facts({ key: "OTHR-5" }) }, options);
+    expect(asked.asks).toHaveLength(5);
+    expect(await readdir(directory)).toHaveLength(5);
     // The same labels in another order are the same facts, so that one is read from the cache.
     const again = await neverDecide(
       { ...input, issue: facts({ labels: ["legion", "infra"] }) },
       options
     );
     expect(again.source).toBe("cache");
-    expect(asked.asks).toHaveLength(4);
+    expect(asked.asks).toHaveLength(5);
   });
 
   test("names every kind it can hold, the waiting root among them", () => {

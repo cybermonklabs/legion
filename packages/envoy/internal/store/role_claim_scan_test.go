@@ -200,6 +200,22 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 	})
 }
 
+// The bounds the rows below hold the scan to. scanDeadline is a fifth of roleClaimScanDeadline,
+// which each row that waits the deadline out sets for its own Open (roleScanSeams.deadline, through
+// scanProbe): those rows wait it on the real clock, and at 70 s the five of them held
+// TestARoleClaimScanThatNeverCompletesFailsTheStart to 145 s, the longest test of internal/store in
+// envoy-go-race. What each row proves does not rest on the length: the scan ends at the deadline it
+// was built with, and the rows that hold no deadline keep the production one. scanPace is how often
+// a paced watch hands a run an entry, well inside the scan's idle bound (kvwatch.ScanIdleTimeout,
+// 10 s, which no row replaces), so a paced run ends only by completing or by the scan's own ending
+// of it; pacedEntries makes such a run last past the deadline by the margin the slow healthy row
+// requires (5 s) and 5 s more.
+const (
+	scanDeadline = roleClaimScanDeadline / 5
+	scanPace     = time.Second
+	pacedEntries = int(scanDeadline/scanPace) + 10
+)
+
 // A run that meets a reconnect is made again, and the scan that never ends cleanly must still end
 // the start: at most four runs (roleClaimScanRuns), and a deadline 70 s after the first run started
 // (roleClaimScanDeadline) for the reconnect path alone. Each case holds one bound and the line it
@@ -212,12 +228,15 @@ func TestARoleClaimScanThatSpansAReconnectRunsAgain(t *testing.T) {
 // connection lock, which the teardown of the run's watch needs: the start must fail at the
 // deadline, not when the handshake lets the lock go.
 func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
-	const watchdog = 120 * time.Second
-	// paced is the watch of the cases whose runs last past the deadline: one entry every 8 s, inside
-	// the idle bound (kvwatch.ScanIdleTimeout, 10 s), so a run ends only by completing or by the
-	// scan's own ending of it.
+	// The rows' own bounds on one Open, past every bound they hold. The switch row keeps the
+	// production deadline, which must hold four whole runs of a 20,000-entry bucket, so its own is
+	// the longer one; the rows that scale the deadline (scanDeadline) end well inside 40 s.
+	const watchdog, switchWatchdog = 40 * time.Second, 120 * time.Second
+	// paced is the watch of the cases whose runs last past the deadline: one entry every scanPace,
+	// inside the idle bound (kvwatch.ScanIdleTimeout, 10 s), so a run ends only by completing or by
+	// the scan's own ending of it.
 	paced := func(kv bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(kv.Legacy(), pacedKV{KeyValue: kv.WatchHandle(), every: 8 * time.Second}, kv.Streams())
+		return bus.NewKeyValue(kv.Legacy(), pacedKV{KeyValue: kv.WatchHandle(), every: scanPace}, kv.Streams())
 	}
 
 	t.Run("every run spans a switch between two servers", func(t *testing.T) {
@@ -227,7 +246,7 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		conn := connectForScan(t, forwarder.url())
 		probe := &scanProbe{}
 		servers := []string{a.address, b.address}
-		result := openWithin(t, watchdog, conn, probe.seams(nil, func(run, claims int) {
+		result := openWithin(t, switchWatchdog, conn, probe.seams(nil, func(run, claims int) {
 			if claims == 1 {
 				before := conn.Stats().Reconnects
 				forwarder.switchTo(servers[run%2])
@@ -242,10 +261,10 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 
 	t.Run("a reconnect in a run that no idle bound ends", func(t *testing.T) {
 		t.Parallel()
-		server := startRoleScanServer(t, claimsOnly(20))
+		server := startRoleScanServer(t, claimsOnly(pacedEntries))
 		conn := connectForScan(t, server.uri)
 		force := idleTimer(t, func() { _ = conn.ForceReconnect() })
-		probe := &scanProbe{onRun: func(int) { force.Reset(2 * time.Second) }}
+		probe := &scanProbe{deadline: scanDeadline, onRun: func(int) { force.Reset(2 * time.Second) }}
 		result := openWithin(t, watchdog, conn, probe.seams(paced, nil))
 		requireDeadline(t, result, probe)
 		if runs := probe.count(); runs >= roleClaimScanRuns {
@@ -277,9 +296,9 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 
 	t.Run("a long healthy scan past the deadline", func(t *testing.T) {
 		t.Parallel()
-		server := startRoleScanServer(t, claimsOnly(11))
+		server := startRoleScanServer(t, claimsOnly(pacedEntries))
 		conn := connectForScan(t, server.uri)
-		probe := &scanProbe{}
+		probe := &scanProbe{deadline: scanDeadline}
 		result := openWithin(t, watchdog, conn, probe.seams(paced, nil))
 		if result.err != nil {
 			t.Fatalf("Open over a slow scan that met no reconnect failed after %d runs: %v", probe.count(), result.err)
@@ -287,8 +306,8 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		if runs := probe.count(); runs != 1 {
 			t.Fatalf("Open made %d runs of a scan that met no reconnect; want 1", runs)
 		}
-		if lasted := result.at.Sub(probe.firstRunAt()); lasted < roleClaimScanDeadline+5*time.Second {
-			t.Fatalf("the scan lasted %s, not past the deadline (%s): this case tests nothing", lasted, roleClaimScanDeadline)
+		if lasted := result.at.Sub(probe.firstRunAt()); lasted < scanDeadline+5*time.Second {
+			t.Fatalf("the scan lasted %s, not past the deadline (%s): this case tests nothing", lasted, scanDeadline)
 		}
 		requireRevisions(t, result.registry.restoredRoleRevisions, server.revisions, "the bucket's")
 	})
@@ -328,7 +347,7 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		server := startRoleScanServer(t, claimsOnly(3000))
 		forwarder := startScanForwarder(t, server.address)
 		conn := connectForScan(t, forwarder.url())
-		probe := &scanProbe{}
+		probe := &scanProbe{deadline: scanDeadline}
 		result := openWithin(t, watchdog, conn, probe.seams(nil, func(run, claims int) {
 			if run == 1 && claims == 2000 {
 				before := conn.Stats().Reconnects
@@ -344,15 +363,15 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 
 	t.Run("a reconnect after the deadline", func(t *testing.T) {
 		t.Parallel()
-		server := startRoleScanServer(t, claimsOnly(11))
+		server := startRoleScanServer(t, claimsOnly(pacedEntries))
 		conn := connectForScan(t, server.uri)
-		const forceAt = 80 * time.Second
+		const forceAt = scanDeadline + 2*time.Second
 		forced := make(chan time.Time, 1)
 		force := idleTimer(t, func() {
 			forced <- time.Now()
 			_ = conn.ForceReconnect()
 		})
-		probe := &scanProbe{onRun: func(run int) {
+		probe := &scanProbe{deadline: scanDeadline, onRun: func(run int) {
 			if run == 1 {
 				force.Reset(forceAt)
 			}
@@ -378,17 +397,17 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 
 	t.Run("a deadline while a reconnect's handshake holds the connection", func(t *testing.T) {
 		t.Parallel()
-		server := startRoleScanServer(t, claimsOnly(20))
+		server := startRoleScanServer(t, claimsOnly(pacedEntries))
 		hold := testnats.StartHandshakeHold(t, server.uri)
 		// A connect Timeout far past the hold's release, so the held attempt holds nats.go's lock
 		// from the hold to its release; and the release registered after the connection's close, so
 		// it runs first and the close does not wait that Timeout out.
 		conn := connectForScan(t, hold.URL(), natsgo.Timeout(time.Minute))
 		t.Cleanup(hold.Release)
-		// The hold begins 8 s before the deadline, so the reconnect's handshake holds the lock across
-		// it, and is released 10 s after it, which is when a scan that waits for its watch's
+		// The hold begins 4 s before the deadline, so the reconnect's handshake holds the lock across
+		// it, and is released 6 s after it, which is when a scan that waits for its watch's
 		// teardown, which needs that lock, would end the start.
-		const holdAt, releaseAt = roleClaimScanDeadline - 8*time.Second, roleClaimScanDeadline + 10*time.Second
+		const holdAt, releaseAt = scanDeadline - 4*time.Second, scanDeadline + 6*time.Second
 		heldAt := make(chan time.Time, 1)
 		begin := idleTimer(t, func() {
 			select {
@@ -398,7 +417,7 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 			}
 		})
 		release := idleTimer(t, hold.Release)
-		probe := &scanProbe{onRun: func(run int) {
+		probe := &scanProbe{deadline: scanDeadline, onRun: func(run int) {
 			if run == 1 {
 				begin.Reset(holdAt)
 				release.Reset(releaseAt)
@@ -411,11 +430,11 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		default:
 			t.Fatalf("no reconnect's handshake was held before Open returned %s after the first run started: %v", result.at.Sub(probe.firstRunAt()), result.err)
 		}
-		if since := held.Sub(probe.firstRunAt()); since >= roleClaimScanDeadline {
+		if since := held.Sub(probe.firstRunAt()); since >= scanDeadline {
 			t.Fatalf("the reconnect's handshake was held only %s after the first run started, past the deadline, so this run cannot show what the deadline does while a handshake holds the connection", since)
 		}
 		requireDeadline(t, result, probe)
-		if late := result.at.Sub(probe.firstRunAt()) - roleClaimScanDeadline; late > time.Second {
+		if late := result.at.Sub(probe.firstRunAt()) - scanDeadline; late > time.Second {
 			t.Fatalf("Open failed %s after the deadline while a reconnect's handshake held the connection; want within 1s", late)
 		}
 		// Open answered while the handshake still held the lock its watch's teardown needs.
@@ -629,6 +648,10 @@ func idleTimer(t *testing.T, fire func()) *time.Timer {
 // row's two checks, and the slow healthy scan's check that it lasted past the deadline.
 type scanProbe struct {
 	onRun func(run int)
+	// deadline is the deadline the probe's Open holds the scan to (roleScanSeams.deadline), which
+	// scanDeadline says why a row sets; the zero value leaves the production one
+	// (roleClaimScanDeadline), which requireDeadline and the rows then measure against.
+	deadline time.Duration
 
 	mu        sync.Mutex
 	runs      int
@@ -641,7 +664,8 @@ type scanProbe struct {
 // it as it is), and handed runs at each claim a run is handed, after the probe records it.
 func (p *scanProbe) seams(watch func(bus.KeyValue) bus.KeyValue, handed func(run, claims int)) roleScanSeams {
 	return roleScanSeams{
-		watch: watch,
+		deadline: p.deadline,
+		watch:    watch,
 		run: func(n int, started time.Time) {
 			p.mu.Lock()
 			p.runs++
@@ -759,15 +783,19 @@ func requireScanFailure(t *testing.T, err error) {
 }
 
 // requireDeadline fails the test unless Open failed naming the scan's deadline, between the
-// deadline and five seconds after it, counted from the first run's start.
+// deadline the probe held it to and five seconds after it, counted from the first run's start.
 func requireDeadline(t *testing.T, result openResult, probe *scanProbe) {
 	t.Helper()
 	requireScanFailure(t, result.err)
 	if !errors.Is(result.err, errRoleClaimScanDeadline) || !strings.Contains(result.err.Error(), "deadline") {
 		t.Fatalf("Open's error does not name the scan's deadline: %v", result.err)
 	}
-	if took := result.at.Sub(probe.firstRunAt()); took < roleClaimScanDeadline || took > roleClaimScanDeadline+5*time.Second {
-		t.Fatalf("Open failed %s after the first run started; want between %s and %s", took, roleClaimScanDeadline, roleClaimScanDeadline+5*time.Second)
+	deadline := probe.deadline
+	if deadline == 0 {
+		deadline = roleClaimScanDeadline
+	}
+	if took := result.at.Sub(probe.firstRunAt()); took < deadline || took > deadline+5*time.Second {
+		t.Fatalf("Open failed %s after the first run started; want between %s and %s", took, deadline, deadline+5*time.Second)
 	}
 }
 

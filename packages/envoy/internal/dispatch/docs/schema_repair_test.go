@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -17,10 +18,10 @@ import (
 
 func newSchemaRepairService(database *store.Store) *Service {
 	return New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		ServerURL: "https://dispatch.example",
-		Settle:    20 * time.Millisecond,
+		Store:   database,
+		Events:  events.NewBroker(),
+		Origins: testOrigins,
+		Settle:  20 * time.Millisecond,
 	})
 }
 
@@ -43,13 +44,13 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 		t.Fatalf("read crafted tree: %v, want ErrDocSchema", err)
 	}
-	if err := first.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
-		if err := second.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
@@ -62,13 +63,13 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if text, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
 		t.Fatalf("read repaired document: %q (%v), want repaired markdown", text, err)
 	}
-	if err := second.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 		t.Fatalf("shutdown repaired service: %v", err)
 	}
 
 	third := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
-		if err := third.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), third); err != nil {
 			t.Errorf("shutdown third service: %v", err)
 		}
 	})
@@ -89,13 +90,13 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	first := newSchemaRepairService(database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
-	if err := first.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
-		if err := second.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
@@ -132,13 +133,13 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 		t.Fatalf("read open ask: %v", err)
 	}
 	writeSchemaInvalidElement(t, first, artifactID)
-	if err := first.Shutdown(context.Background()); err != nil {
+	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
-		if err := second.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
 	})
@@ -166,6 +167,7 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 // Proof schema, and an agent's session repairs it. A repair dropping q-kept too is refused for
 // q-kept alone, and one keeping q-kept is taken.
 func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *testing.T) {
+	t.Parallel()
 	const head = "# Spec\n\nThe corpus is written once.\n\n"
 	kept := removedRestoreAsk("q-kept", "Which build writes the corpus?")
 	issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)
@@ -206,11 +208,12 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 		{"repairing an unreadable document", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
 			service := newSchemaRepairService(database)
 			testcleanup.Add(t, func() {
-				if err := service.Shutdown(context.Background()); err != nil {
+				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
 			})
@@ -247,7 +250,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	}
 	service := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown render-only service: %v", err)
 		}
 	})
@@ -272,6 +275,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 			return err
 		}},
 	} {
+		// One after another: the reads share one service, and each reads that nothing was cached.
 		t.Run("cold/"+read.name, func(t *testing.T) {
 			if err := read.read(); !errors.Is(err, ErrDocOutsideSchema) {
 				t.Fatalf("cold read render-only violation: %v, want ErrDocOutsideSchema", err)

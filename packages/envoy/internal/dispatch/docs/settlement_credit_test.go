@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,7 +52,7 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // process restart between the close and the reopen, where the old service's room state is
 // unavailable. The restarted service's resumption settles the document on the closed issue, unless
 // the old service's shutdown drain already did: either way the block gets no ask, the version
-// holds it with no state, as a fleet of one build saves every ask block, and
+// holds it with no state, as a fleet of one build saves an ask block that has no ask, and
 // doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
 // document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
 // credited to that recorded author.
@@ -488,6 +490,20 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 // finished with the same update.
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
+	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
+	defer unsubscribe()
+	select {
+	case <-recorded:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the room did not record the browser's edit within roomWait")
+	}
+}
+
+// sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
+// editAsBrowser waits on - closed once the room's update observer has run for that update - and
+// what removes that observer.
+func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
+	t.Helper()
 	// These take the copy's lock themselves, so they are read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
 	client := browser.Doc.ClientID()
@@ -503,7 +519,6 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 			once.Do(func() { close(recorded) })
 		}
 	})
-	defer unsubscribe()
 	var changeErr error
 	if _, err := browser.Send(func(txn *crdt.Transaction) {
 		current, err := treeOfTransaction(txn, fragment)
@@ -518,13 +533,10 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 		}
 		changeErr = pmdoc.Update(txn, fragment, target)
 	}); err != nil || changeErr != nil {
+		unsubscribe()
 		t.Fatalf("send the browser's edit: %v %v", err, changeErr)
 	}
-	select {
-	case <-recorded:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room did not record the browser's edit within roomWait")
-	}
+	return recorded, unsubscribe
 }
 
 // roomWait bounds a wait on a document room's own work - sending a browser the document,
@@ -796,15 +808,28 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 // rolling deploy's overlap.
 func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
-	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    time.Hour,
-	})
+	return newTestServiceInstanceTo(t, database, nil)
+}
+
+// newTestServiceInstanceTo is newTestServiceInstanceOnClock on the real clock.
+func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
+	t.Helper()
+	return newTestServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -1348,12 +1373,12 @@ func closeTestIssue(t *testing.T, service *Service) {
 // after the reopen has to reconcile (MarkReopenOwedAskDocuments): one that holds an ask block no
 // settlement has indexed, the block document of an open ask, or one holding the block of an ask
 // a settlement retracted. It then follows the versions a settlement wrote while the issue was
-// closed (FollowClosedIssueVersions): it moves an open approval request to its document's latest
-// version, carries a standing approval to that version, and forgets the editor a closed issue's
-// settlement kept for each document that owes no settlement. It restores no ask: a test that
-// wants an ask the close withdrew open again writes its row itself. The commit publishes the
-// events the follow appended (Ledger.Commit), and the reopen is then recorded on this service's
-// rooms, as room sync records it on the reopen's notification.
+// closed (ClosedIssueVersions, FollowClosedIssueVersions): it moves an open approval request to its
+// document's latest version, carries a standing approval to that version, and forgets the editor a
+// closed issue's settlement kept for each document that owes no settlement. It restores no ask: a
+// test that wants an ask the close withdrew open again writes its row itself. The commit publishes
+// the events the follow appended (Ledger.Commit), and the reopen is then recorded on this
+// service's rooms, as room sync records it on the reopen's notification.
 func reopenTestIssue(t *testing.T, service *Service) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -1364,7 +1389,11 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
 			return err
 		}
-		return service.FollowClosedIssueVersions(ctx, "DOC-1")
+		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
+		if err != nil {
+			return err
+		}
+		return service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	}); err != nil {
 		t.Fatalf("reopen the issue, mark owed its documents whose ask blocks wait for the reopen and follow its closed versions: %v", err)
 	}

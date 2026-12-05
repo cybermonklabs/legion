@@ -49,10 +49,11 @@ func (w *Watcher) Stop() {
 // ordered consumer outright, and a disconnect past its inactive threshold lets the server delete
 // it) is what the delete was for, so it is logged at WARN, and so is a delete the connection was
 // lost before (lostConnection): the server deletes a consumer whose interest is gone on its own.
-// Any other failure, and a delete still unanswered when ctx's deadline passes, is an ERROR. A watch
-// that arms its watcher after End has taken them stops that watcher itself (watch). End does its
-// work once: a later End, or one beside it, waits for the first to finish, within the first's ctx,
-// and ends nothing more.
+// Any other failure, and a delete still unanswered when ctx's deadline passes, is an ERROR. A
+// watcher retire took out of service while a re-read waits has its stop under way already: End
+// waits for that stop the same way, logs how it ended and counts it. A watch that arms its watcher
+// after End has taken them stops that watcher itself (watch). End does its work once: a later End,
+// or one beside it, waits for the first to finish, within the first's ctx, and ends nothing more.
 //
 // Once every watcher it stopped has returned from its stop, whatever the deletes found, and no
 // watch was left starting, End logs `<name> watcher ended` at INFO, with the number it stopped.
@@ -95,15 +96,25 @@ func (w *Watcher) end(ctx context.Context) {
 	w.mu.Lock()
 	retired := w.retired
 	w.retired = nil
+	// The stops retire began that have not returned yet: End waits for each, within ctx, as for
+	// the stops it makes itself, and counts and logs it the same way.
+	stopping := make([]chan error, 0, len(w.stopping))
+	for _, done := range w.stopping {
+		stopping = append(stopping, done)
+	}
+	w.stopping = nil
 	w.ended = true
 	w.endCause = gaveUp
 	w.mu.Unlock()
-	results := make(chan error, len(retired))
+	results := make(chan error, len(retired)+len(stopping))
 	for _, watcher := range retired {
 		go func() { results <- watcher.stop() }()
 	}
+	for _, done := range stopping {
+		go func() { results <- <-done }()
+	}
 	stopped := 0
-	for range retired {
+	for range len(retired) + len(stopping) {
 		if err, returned := takeWithin(ctx, results); returned {
 			w.logEnd(err)
 			stopped++
@@ -111,7 +122,7 @@ func (w *Watcher) end(ctx context.Context) {
 			w.logEnd(fmt.Errorf("delete its consumer: %w", context.Cause(ctx)))
 		}
 	}
-	if gaveUp == nil && stopped == len(retired) {
+	if gaveUp == nil && stopped == len(retired)+len(stopping) {
 		w.logger().Info(w.name+" watcher ended", slog.String("bucket", w.bucket), slog.Int("stopped", stopped))
 	}
 }
@@ -177,8 +188,10 @@ func (w *Watcher) logEnd(err error) {
 		w.logger().Warn(w.name+" watcher's consumer was already gone at its end",
 			slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 	case lostConnection(err):
+		// A delete refused while nats.go reconnects is logged by name (bus.Reconnecting), not as
+		// nats.go's "outbound buffer limit exceeded".
 		w.logger().Warn(w.name+" watcher's consumer was left to the server: the connection was lost before its delete",
-			slog.String("bucket", w.bucket), slog.String("error", err.Error()))
+			slog.String("bucket", w.bucket), slog.String("error", bus.Reconnecting(err).Error()))
 	default:
 		w.logger().Error(w.name+" watcher end failed",
 			slog.String("bucket", w.bucket), slog.String("error", err.Error()))
@@ -192,7 +205,7 @@ func (w *Watcher) logUnfinished(message string, cause error) {
 	if lostConnection(cause) {
 		level = slog.LevelWarn
 	}
-	w.logger().Log(context.Background(), level, message, slog.String("bucket", w.bucket), slog.String("error", cause.Error()))
+	w.logger().Log(context.Background(), level, message, slog.String("bucket", w.bucket), slog.String("error", bus.Reconnecting(cause).Error()))
 }
 
 // watchDone counts a watch out (watching), and wakes End once none is left.

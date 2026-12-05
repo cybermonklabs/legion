@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // graphEdgesArm is one arm of graph_edges as this test reads it back: the relation the arm reads
@@ -1015,7 +1015,7 @@ func backlinkTargets(t *testing.T, database *store.Store, kind string) []string 
 
 // requireBacklinkCountsAsThePreviousRelease fails unless refs.BacklinkCounts answers, for every
 // node kind its arm table declares and at every id backlinkTargets reads for that kind, what the
-// previous release's count statement (docstest.ViewBacklinkCountSQL) answers over
+// previous release's count statement (refstest.ViewBacklinkCountSQL) answers over
 // previousGraphEdges, naming the reading, the kind, the id and both counts at each id the two
 // differ at. It answers this build's counts, kind by kind.
 func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Store, stage string) map[string]map[string]int {
@@ -1031,7 +1031,7 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 		if err != nil {
 			t.Fatalf("%s: count %s backlinks: %v", stage, kind, err)
 		}
-		previous := docstest.ViewBacklinkCounts(t, database.Pool, previousGraphEdges, kind, ids, kinds, nil)
+		previous := refstest.ViewBacklinkCounts(t, database.Pool, previousGraphEdges, kind, ids, kinds, nil)
 		if !maps.Equal(count, previous) {
 			named := false
 			for _, id := range ids {
@@ -1107,23 +1107,21 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 	}
 	defer func() { _ = registration.Deregister(context.Background()) }()
 	running, stop := context.WithCancel(ctx)
+	defer stop()
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		startup.New(startup.Deps{Pool: database.Pool, Commit: thisBuild, TupleKinds: refs.TupleKinds}).Run(running)
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	var announced int
-	for announced == 0 && time.Now().Before(deadline) {
+	testwait.Until(t, "this build's announcement", func() (int, bool) {
+		var announced int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from server_build_announcements where commit = $1`, thisBuild).Scan(&announced); err != nil {
 			t.Fatalf("read the announcements: %v", err)
 		}
-		if announced == 0 {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
+		return announced, announced != 0
+	})
 	stop()
-	<-stopped
+	testwait.Receive(t, "the announcer to return once its context ended", stopped)
 	rows, err := database.Pool.Query(ctx, `select commit, tuple_kinds from server_build_announcements order by seq`)
 	if err != nil {
 		t.Fatalf("read the announcements: %v", err)
@@ -1630,10 +1628,6 @@ func writeItemsAsAnOlderBuild(t *testing.T, database *store.Store, thread, reply
 // which its body block holds as a link and the item holds as a citation.
 const graphEdgeItemCitation = ", after dispatch://CORE-2"
 
-// graphEdgeServer is the server the fixture's items are indexed with; a dispatch:// reference
-// reads the same whichever server reads it.
-const graphEdgeServer = "https://dispatch.example"
-
 // indexItemAsThisBuild indexes the body of a comment or a message in its write's transaction, as
 // this build's writers do, from one reading of the body for author, who wrote it: its blocks and
 // their links (refs.IndexItem) and the item's citations (planReplacement, refs.PlanItemReplace),
@@ -1642,8 +1636,8 @@ const graphEdgeServer = "https://dispatch.example"
 func indexItemAsThisBuild(t *testing.T, tx pgx.Tx, kind refs.ItemKind, id, body string, author model.Actor, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	located := refs.NewReader(ctx, tx, author, string(kind), id, graphEdgeServer).Mentions(body)
-	_, indexed, err := refs.IndexItem(ctx, tx, kind, id, body, graphEdgeServer, at, located, nil)
+	located := refs.NewReader(ctx, tx, author, string(kind), id, testOrigins).Mentions(body)
+	_, indexed, err := refs.IndexItem(ctx, tx, kind, id, body, testOrigins, at, located, nil)
 	if err != nil {
 		t.Fatalf("index the blocks of the %s %q: %v", kind, body, err)
 	}
@@ -1829,7 +1823,7 @@ func writeAskAsThisBuild(t *testing.T, database *store.Store, question string) s
 	`, id, issueKey, question, at, nodeKind, nodeAddress); err != nil {
 		t.Fatalf("write the ask %q: %v", question, err)
 	}
-	reader := refs.NewReader(ctx, tx, author, "ask", id, graphEdgeServer)
+	reader := refs.NewReader(ctx, tx, author, "ask", id, testOrigins)
 	changes, writeRefs, cited, err := planAskReferences(ctx, tx, reader, id, question, nil)
 	if err != nil {
 		t.Fatalf("index the question of the ask %q: %v", question, err)

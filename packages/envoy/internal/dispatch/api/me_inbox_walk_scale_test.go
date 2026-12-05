@@ -173,9 +173,9 @@ func TestTheOneReadsInboxStatesDoNotGrowWithTheDismissedHistory(t *testing.T) {
 		}
 		for _, shape := range shapes {
 			sorted := slices.Sorted(slices.Values(taken[shape]))
-			medians[read.name+" @ "+shape.name] = percentileOfDismissedScale(sorted, 0.50)
+			medians[read.name+" @ "+shape.name] = nearestRank(sorted, 0.50)
 			t.Logf("walk-scale: %s @ %s: median %.2f ms, p95 %.2f ms over %d runs", read.name, shape.name,
-				msOf(percentileOfDismissedScale(sorted, 0.50)), msOf(percentileOfDismissedScale(sorted, 0.95)), len(sorted))
+				msOf(nearestRank(sorted, 0.50)), msOf(nearestRank(sorted, 0.95)), len(sorted))
 		}
 	}
 

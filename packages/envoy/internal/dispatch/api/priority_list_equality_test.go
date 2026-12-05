@@ -14,80 +14,29 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainListFilteredTerm keeps the merge base's query shape: the `advances` filter joins
-// `advancing` and `advances_originating` to each issue, and the query reads rows straight
-// from that scan. The optimized query tests each key's membership and reads the matched
-// rows back from an array. The oracle uses the current label-fold map at $16 and $17,
-// with the pinned login at $18, so both statements accept the same arguments and match
-// labels the same way. The term is written out independently so a change to the production
-// priority query cannot change both sides of the comparison.
-func mainListFilteredTerm(pinned bool) string {
-	pinnedJoin := ""
-	if pinned {
-		pinnedJoin = "\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $18 and s.pinned"
-	}
-	return `filtered as (
-		select i.key, i.status, i.rank, i.created_at
-		from issues i` + pinnedJoin + `
-		left join advancing on advancing.key = i.key
-		left join advances_originating originating on originating.key = i.key
-		where ($1 = '' or i.project_key = $1)
-		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
-		  and ($3 = '' or i.parent_key = $3)
-		  and ($4::timestamptz is null or i.updated_at >= $4)
-		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
-		  and (not $6::boolean or i.closed_at is null)
-		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
-		       or i.priority = any($7::smallint[])
-		       or ($8::boolean and i.priority is null))
-		  and ($9::timestamptz is null or i.closed_at >= $9)
-		  and ($10::timestamptz is null or i.closed_at < $10)
-		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
-		       or (not $15::boolean and (coalesce(advancing.named, false)
-		           or ($12::boolean and advancing.key is null)
-		           or ($13::boolean and advancing.key is not null)))
-		       or ($15::boolean and (coalesce(originating.named, false)
-		           or ($13::boolean and originating.key is not null))))
-	)`
-}
-
-// mainListStatement answers the merge base's text of sent, one of the four listing statements:
-// sent with its terms from `matched` up to the term after `filtered`, the page or the subjects,
-// replaced by mainListFilteredTerm (explaintest.Spliced, which stops the test where the text does
-// not change: at the merge base itself, which has no `matched` term, the comparison stops there).
-func mainListStatement(t *testing.T, sent string) string {
-	t.Helper()
-	pinned := sent == listPinnedIssuesQuery || sent == listPinnedIssuesPageQuery
-	closes := ", subjects as ("
-	if sent == listIssuesPageQuery || sent == listPinnedIssuesPageQuery {
-		closes = ", page as ("
-	}
-	return explaintest.Spliced(t, sent, explaintest.Part{
-		Name: "the merge base's filtered term", Opens: "matched as (", Closes: closes, Text: mainListFilteredTerm(pinned),
-	})
-}
-
 // TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
-// same bytes as the merge base's query shape, with both queries using the current label matching.
-// Over the corpus of production's counts (seedListCorpus), each request below is made of the
-// server, and the listing statement it sends is run again with the same arguments twice: in the
-// oracle's text on a connection that plans each run for its arguments, and in its own text on one
+// same bytes as the merge base's text. Over the corpus of production's counts (seedListCorpus),
+// with component attachments of every kind (attachListCorpusComponents), each request below is
+// made of the server, and the listing statement it sends is run again with the same arguments
+// twice: in main's text of the same statement at 8d354c25, the commit this change is built on
+// (mainListingText, frozen in testdata letter for letter, so no part of this change is on both
+// sides), on a connection that plans each run for its arguments, and in its own text on one
 // generic plan. The answer the server wrote, and the generic plan's answer encoded as the server
-// encodes it, must each be the bytes of the merge base's answer.
+// encodes it, must each be the bytes of main's answer.
 //
 // The requests are the `advances` filter in every form the route takes (one id, two, none, any, a
 // keyword beside an id, the id of a priority that is gone and one no priority carries) and every
 // filter the existing listIssues tests drive, each alone and beside it, unpaged and on two pages,
 // and a page past the end. A comparison of two empty answers proves nothing, so each request
-// whose filter can match must answer an issue in the merge base's text, and the counts the corpus
-// was built to must hold there: 598 issues under the largest priority, 7,677 under any and the
-// rest under none.
+// whose filter can match must answer an issue in main's text, and the counts the corpus was built
+// to must hold there: listCorpusLargest issues under the largest priority, listCorpusLargestOpen
+// of them open, 7,677 under any and the rest under none.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
+	attachListCorpusComponents(t, corpus)
 	t.Log(corpus.String())
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
@@ -120,6 +69,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 		{query: "priority=0&priority=none"},
 		{query: "closed_since=" + moment(listCorpusIssues/3) + "&closed_before=" + moment(2*listCorpusIssues/3)},
 		{query: "advances=" + largest, total: listCorpusLargest},
+		{query: "advances=" + largest + "&open=true", total: listCorpusLargestOpen},
 		{query: "advances=" + largest + "&advances=" + second},
 		{query: "advances=none", total: listCorpusIssues - listCorpusAdvancing},
 		{query: "advances=any", total: listCorpusAdvancing},
@@ -150,7 +100,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 				continue
 			}
 			target := "/api/v1/issues?" + strings.Trim(filter.query+"&"+paging, "&")
-			want := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
+			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
 			switch {
 			case filter.empty && want.total != 0:
 				t.Errorf("%s answers %d issues in the merge base's text, want none", target, want.total)
@@ -161,9 +111,67 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			}
 		}
 	}
-	if want := compareWithMergeBase(t, handler, trace, mergeBase, generic,
+	if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic,
 		fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
 		t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
+	}
+}
+
+// attachListCorpusComponents gives the corpus's issues component attachments of each kind the
+// listing's component terms resolve (issueComponentsTermsWith), so the comparison covers those
+// terms, which seedListCorpus leaves empty: each project a component model of four components,
+// and every fifth issue of a project an attachment of its own, which each issue below it in its
+// project inherits unless an issue between them has one. The corpus's parents are often of
+// another project, where the walk stops. Every tenth issue's attachment is `none` and the others'
+// explicit: with one to three of the model's components, but every thirty-fifth with none of
+// them, and every fifteenth with a component a re-import retired besides, an `unknown` id. Two of
+// the ids, web-ui and webapp, sort one way in byte order and the other way under a collation that
+// weighs punctuation last, such as glibc's en_US (CI's and production's), so an array sorted in the
+// wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
+// server's collation, where webapp does not sort first: there the pair cannot show an array sorted
+// in byte order. It vacuums and analyzes the five tables it writes, which seedListCorpus settled
+// empty, as settleSpeedCorpus does every table.
+func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
+	t.Helper()
+	var weighsPunctuationLast bool
+	var collate, provider string
+	if err := corpus.database.Pool.QueryRow(context.Background(), `
+		select 'webapp' < 'web-ui', datcollate::text, datlocprovider::text
+		from pg_database where datname = current_database()`).Scan(&weighsPunctuationLast, &collate, &provider); err != nil {
+		t.Fatalf("read how the corpus's database sorts web-ui and webapp: %v", err)
+	}
+	if !weighsPunctuationLast {
+		t.Fatalf("the corpus's database (datcollate %s, datlocprovider %s) sorts web-ui before webapp, as byte order does, so the pair cannot show an array sorted in byte order", collate, provider)
+	}
+	t.Logf("the corpus's database (datcollate %s, datlocprovider %s) sorts webapp before web-ui, and byte order the other way", collate, provider)
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			select key, 1, 'acme/' || lower(key), 'main', 1, '{"kind":"system","id":"test"}'::jsonb from projects`,
+		`insert into architecture_snapshots (project_key, commit, files) select key, 'c1', '{}'::jsonb from projects`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+			select s.project_key, c.id, 'Component ' || c.id, '', null, s.id, 1
+			from architecture_snapshots s cross join unnest(array['api', 'daemon', 'web-ui', 'webapp']) c(id)`,
+		`insert into issue_components (issue_key, mode, reason)
+			select key, case when number % 10 = 0 then 'none' else 'explicit' end,
+			       case when number % 10 = 0 then 'not architectural' end
+			from issues where number % 5 = 0`,
+		`insert into issue_component_members (issue_key, project_key, component_id)
+			select i.key, i.project_key, c.id
+			from issues i join issue_components ic on ic.issue_key = i.key and ic.mode = 'explicit'
+			cross join unnest(array['webapp', 'web-ui', 'daemon']) with ordinality c(id, place)
+			where c.place <= i.number % 3 + 1 and i.number % 35 <> 0
+			union all
+			select i.key, i.project_key, 'retired-part'
+			from issues i join issue_components ic on ic.issue_key = i.key and ic.mode = 'explicit'
+			where i.number % 15 = 0`,
+	} {
+		if _, err := corpus.database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("write the corpus's component attachments: %v", err)
+		}
+	}
+	if _, err := corpus.database.Pool.Exec(context.Background(),
+		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members"); err != nil {
+		t.Fatalf("vacuum and analyze the corpus's component tables: %v", err)
 	}
 }
 
@@ -175,11 +183,11 @@ type listAnswer struct {
 	total int
 }
 
-// compareWithMergeBase makes one request of the server, runs the listing statement it sent in the
-// merge base's text (on mergeBase's connections) and in its own text under the generic plan (on
-// generic's), and holds the server's answer and the generic plan's to the merge base's, byte for
-// byte. It answers the merge base's.
-func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, target string) listAnswer {
+// compareWithMergeBase makes one request of the server, runs the listing statement it sent in
+// main's text at 8d354c25 (mainListingText, on mergeBase's connections) and in its own text under
+// the generic plan (on generic's), and holds the server's answer and the generic plan's to main's,
+// byte for byte. It answers main's answer, and the statement the server sent with its arguments.
+func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, target string) (listAnswer, speedStatement) {
 	t.Helper()
 	response, listing := listingRequest(t, handler, trace, target)
 	parsed, err := url.Parse(target)
@@ -190,12 +198,12 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	want := listStatementAnswer(t, mergeBase, mainListStatement(t, listing.sql), listing.arguments, page)
+	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
 	served := listAnswer{body: response.Body.Bytes()}
 	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
 	holdToMergeBase(t, target, "the server's answer", served, want)
 	holdToMergeBase(t, target, "the answer of its text under the generic plan", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
-	return want
+	return want, listing
 }
 
 // listStatementAnswer runs one listing statement on s's connections, through the scan the route

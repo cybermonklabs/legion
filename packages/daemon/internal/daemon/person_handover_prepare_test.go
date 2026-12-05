@@ -144,36 +144,48 @@ func TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) {
 
 // A review event is prepared with Dispatch's view of the issue it is on
 // (intake.DispatchArtifact.Issue) only for an approval a person made that is not Dispatch's carry
-// of an earlier one, in one read of the issue: a session's approval, a carried approval, a changes
-// request and a version event read nothing and carry no view, and a read that fails fails the
-// preparation, so the event is delivered again. The issue's Dispatch event log is read, once, only
-// for such an approval that carries a sequence and that the view shows can queue its root
-// (intake.DispatchArtifact.MayQueueHandover: here a parked labelled root whose primary document is
-// the one approved): a person's approval of a root Dispatch shows in todo, and one with no
-// sequence, read the issue alone, and a failed read of the log fails the preparation, naming the
-// issue. The log served here is empty, so it leaves StatusChangedSeq at 0, and every prepared fact
-// is the decoded one apart from its view.
-func TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval(t *testing.T) {
+// of an earlier one, in one read of the listing of the issue's project's parked labelled issues
+// (dispatch.Client.ParkedLabelled), and never from a read of the issue alone: a session's approval, a
+// carried approval, a changes request and a version event read nothing and carry no view, and a
+// read that fails fails the preparation, so the event is delivered again. The view is the issue's
+// own row of the listing, and no view where the listing holds no row of it: a root Dispatch shows
+// in todo, or one that carries no label. The listing always holds another parked labelled root,
+// listed first, so a view taken from any row but the issue's own fails each case. The issue's
+// Dispatch event log is read, once, only for such an approval that carries a sequence and that the
+// view shows can queue its root (intake.DispatchArtifact.MayQueueHandover: here a parked labelled
+// root whose primary document is the one approved): a person's approval of an issue the listing
+// does not hold, and one with no sequence, read the listing alone, and a failed read of the log
+// fails the preparation, naming the issue. The log served here is empty, so it leaves
+// StatusChangedSeq at 0, and every prepared fact is the decoded one apart from its view.
+func TestPrepareArtifactReadsTheParkedListingOnlyForAPersonsOwnApproval(t *testing.T) {
 	t.Parallel()
-	const key = "LEGION-755"
+	const project, key, other = "LEGION", "LEGION-755", "LEGION-100"
 	person := dispatch.Actor{Kind: "user", ID: "sami"}
 	approval := intake.DispatchArtifact{Key: key, ArtifactID: "art-1", Kind: intake.DispatchArtifactApproved, Version: 9, Actor: person,
 		Mark: record.EventMark{Seq: 9}}
-	shown := dispatch.Issue{Key: key, Status: "backlog", Title: key, Rank: "A", HandedOver: true, PrimaryArtifactID: "art-1", LastSeq: 40}
+	shown := dispatch.Issue{Key: key, Status: "backlog", Title: key, Rank: "A", HandedOver: true, Labels: []string{dispatch.LegionLabel},
+		PrimaryArtifactID: "art-1", LastSeq: 40}
+	// otherRoot is another parked labelled root of the project, whose key sorts before key's, so the
+	// listing names it first.
+	otherRoot := dispatch.Issue{Key: other, Status: "icebox", Title: other, Rank: "B", HandedOver: true, Labels: []string{dispatch.LegionLabel},
+		PrimaryArtifactID: "art-2", LastSeq: 12}
 	for _, tc := range []struct {
 		name string
 		fact func(fact intake.DispatchArtifact) intake.DispatchArtifact
 		// status is the status Dispatch shows the issue at, shown's when empty.
-		status   string
-		failing  bool
-		logErr   error
-		reads    int
+		status     string
+		unlabelled bool
+		failing    bool
+		logErr     error
+		// listings is how many times the listing is read, and listed whether it holds the issue.
+		listings int
+		listed   bool
 		logReads int
 		fails    bool
 	}{
-		{name: "a person's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, reads: 1, logReads: 1},
+		{name: "a person's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, listings: 1, listed: true, logReads: 1},
 		{name: "a person's approval with a reason of their own", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { a.Reason = "Ship it."; return a },
-			reads: 1, logReads: 1},
+			listings: 1, listed: true, logReads: 1},
 		{name: "a session's approval", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact {
 			a.Actor = dispatch.Actor{Kind: "session", ID: "architect-1"}
 			return a
@@ -190,21 +202,26 @@ func TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval(t *testing.T) {
 			a.Kind, a.Actor = intake.DispatchArtifactVersion, dispatch.Actor{}
 			return a
 		}},
-		{name: "a failed read of the issue", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, failing: true, reads: 1, fails: true},
+		{name: "a failed read of the listing", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, failing: true, listings: 1, fails: true},
 		{name: "a person's approval of a root Dispatch shows in todo", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, status: "todo",
-			reads: 1},
+			listings: 1},
+		{name: "a person's approval of a parked root with no label", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, unlabelled: true,
+			listings: 1},
 		{name: "a person's approval with sequence 0", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { a.Mark = record.EventMark{}; return a },
-			reads: 1},
+			listings: 1, listed: true},
 		{name: "a failed read of the log", fact: func(a intake.DispatchArtifact) intake.DispatchArtifact { return a }, logErr: errors.New("Dispatch is restarting"),
-			reads: 1, logReads: 1, fails: true},
+			listings: 1, listed: true, logReads: 1, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := shown
 			if tc.status != "" {
 				view.Status = tc.status
 			}
+			if tc.unlabelled {
+				view.HandedOver, view.Labels = false, nil
+			}
 			client := &eventLogDispatch{logErrs: map[string]error{key: tc.logErr}}
-			client.issues = map[string]dispatch.Issue{key: view}
+			client.issues = map[string]dispatch.Issue{key: view, other: otherRoot}
 			if tc.failing {
 				client.failing = key
 			}
@@ -218,8 +235,11 @@ func TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval(t *testing.T) {
 			case !tc.fails && err != nil:
 				t.Fatalf("prepareArtifact: %v", err)
 			}
-			if client.reads[key] != tc.reads {
-				t.Fatalf("%s was read %d times, want %d", key, client.reads[key], tc.reads)
+			if client.reads[key] != 0 {
+				t.Fatalf("%s was read alone %d times, want none: the listing holds what the decision reads", key, client.reads[key])
+			}
+			if client.parkedReads[project] != tc.listings {
+				t.Fatalf("the parked labelled issues of %s were read %d times, want %d", project, client.parkedReads[project], tc.listings)
 			}
 			if client.logReads[key] != tc.logReads {
 				t.Fatalf("the event log of %s was read %d times, want %d", key, client.logReads[key], tc.logReads)
@@ -227,18 +247,18 @@ func TestPrepareArtifactReadsTheIssueOnlyForAPersonsOwnApproval(t *testing.T) {
 			if tc.fails {
 				return
 			}
-			if tc.reads == 0 {
+			if !tc.listed {
 				if got.Issue != nil {
 					t.Fatalf("Issue = %#v, want no view for a review that queues nothing", *got.Issue)
 				}
-				got.Issue = nil
 				if got != fact {
 					t.Fatalf("prepareArtifact = %#v, want the fact unchanged, %#v", got, fact)
 				}
 				return
 			}
-			if got.Issue == nil || got.Issue.Key != key || got.Issue.Status != view.Status || got.Issue.PrimaryArtifactID != view.PrimaryArtifactID || !got.Issue.HandedOver {
-				t.Fatalf("Issue = %#v, want Dispatch's view of %s", got.Issue, key)
+			if got.Issue == nil || got.Issue.Key != key || got.Issue.Status != view.Status || got.Issue.PrimaryArtifactID != view.PrimaryArtifactID ||
+				!got.Issue.HandedOver || got.Issue.Parent != nil {
+				t.Fatalf("Issue = %#v, want the listing's row of %s", got.Issue, key)
 			}
 			got.Issue = nil
 			if got != fact {
@@ -301,7 +321,7 @@ func TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot(t *testing.T) 
 		t.Fatalf("the boot read the event logs %v, want one read of %s alone", client.logReads, unrecorded)
 	}
 	if len(client.reads) != 0 {
-		t.Fatalf("the boot read %v from Dispatch, want no issue detail: its listing shows every row it prepares", client.reads)
+		t.Fatalf("the boot read %v from Dispatch, want no read of an issue alone: its listing shows every row it prepares", client.reads)
 	}
 
 	client.logErrs = map[string]error{unrecorded: errors.New("Dispatch is restarting")}

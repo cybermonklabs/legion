@@ -11,8 +11,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,6 +59,30 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.afterSettleLock = hook
 }
 
+// SettlementApplicationName is the application_name a settlement's transaction shows in
+// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
+// name comes back when the transaction ends.
+const SettlementApplicationName = "dispatch-settlement"
+
+// AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
+// queued that version, past its last check of the room's generation and before its write phase
+// (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
+// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
+// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
+// abandons the settlement.
+func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
+	s.afterSettleVersionWrite = hook
+}
+
+// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
+// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
+// settlement there until the room's own append has landed, which that settlement's lock would
+// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
+// reads it unlocked.
+func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
+	s.beforeSettleStart = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
@@ -66,6 +90,104 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 // with age 0 to settle a document that nothing else settles, whether or not its issue is closed.
 func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Duration) error {
 	return s.resumeOwedSettlements(ctx, age)
+}
+
+// IdleForTest waits until the service runs no document work a caller could measure a request
+// beside: no resident room's record counts an update its persistence has not taken or an append
+// that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
+// before ctx ends. For the first two it waits on the service's own signals: the evictions' group
+// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
+// and it looks the rooms over again after each wait, since an eviction or an append can leave work
+// behind it. Nothing signals a settlement's end - settleWG counts the armed timers too, and a
+// service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
+// not wait for a settlement: it answers an error naming the document one runs on
+// (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
+// its settlement has returned), and a caller that waits at a pace of its own asks again, as
+// package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
+// deadline (settlesBeforeForTest): one armed an hour out is no work a test with a deadline meets.
+// It answers ctx's error if ctx ends first.
+func (s *Service) IdleForTest(ctx context.Context) error {
+	for {
+		s.waitEvictions(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		busy, settling, armed, left := s.roomWorkForTest(ctx)
+		switch {
+		case settling != "":
+			return fmt.Errorf("a settlement of document %s is running", settling)
+		case armed != "":
+			return fmt.Errorf("a settlement of document %s is armed to run in %s", armed, left.Round(time.Millisecond))
+		case len(busy) == 0:
+			return nil
+		}
+		for _, room := range busy {
+			if err := s.waitForPendingUpdates(ctx, room); err != nil {
+				return err
+			}
+			if err := s.waitForDurableAppends(ctx, room); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// roomWorkForTest answers every room whose record counts an update its persistence has not taken
+// or an append that has not landed (IdleForTest), a room a settlement runs on, and a room whose
+// settlement timer is armed and due before ctx's deadline (settlesBeforeForTest) with what is left
+// of its delay on the service's clock, "" when none is. Each record is read under its own lock, as
+// every lookup reads one.
+func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling, armed string, left time.Duration) {
+	var rooms []string
+	s.rooms.Range(func(key, _ any) bool {
+		rooms = append(rooms, key.(string))
+		return true
+	})
+	for _, room := range rooms {
+		state := s.lockExistingState(room)
+		if state == nil {
+			continue
+		}
+		if state.settling > 0 && settling == "" {
+			settling = room
+		}
+		if armed == "" && s.isSettleTimerArmed(state.settle) {
+			if remaining := state.settleDue.Sub(s.clock.Now()); settlesBeforeForTest(ctx, remaining) {
+				armed, left = room, remaining
+			}
+		}
+		if state.pendingLocked() || state.appendingLocked() {
+			busy = append(busy, room)
+		}
+		s.unlockState(room, state)
+	}
+	return busy, settling, armed, left
+}
+
+// noDeadlineWindowForTest is how far ahead of a read settlesBeforeForTest looks under a ctx with
+// no deadline (go test -timeout 0): 10 minutes, go test's default -timeout, the deadline a run
+// that names no -timeout has.
+const noDeadlineWindowForTest = 10 * time.Minute
+
+// settlesBeforeForTest reports whether a settlement due in left counts as work for IdleForTest:
+// what is left of its delay, read on the service's clock (Deps.Clock) as its due time
+// (roomState.settleDue) less that clock's now. It does when that span ends before ctx's deadline,
+// the test binary's deadline less testwait's margin for a ctx testwait.Context gives, which is a
+// wall-clock moment. The due time is when the timer was armed plus its delay, so a timer armed
+// earlier counts though now plus its delay is past the deadline. Under go test -timeout 0 ctx has
+// no deadline, and it counts when left is less than noDeadlineWindowForTest: a 20 ms settlement
+// counts in every mode, and one a fixture arms a day out (package api's xidFixtureSettlesNothing)
+// in none. Under a clocktest.Fake the span is the fake's, which only the test moves. An armed
+// settlement is counted at all because ignoring it let a wait return beside one about to run: in
+// 2 of 5 runs of the setup of package api's route window row for an issue reopen
+// (readyIssueReopen), the settlement the close armed took its owner lock after a wait that counted
+// only running settlements had returned.
+func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
+	deadline, bounded := ctx.Deadline()
+	if !bounded {
+		return left < noDeadlineWindowForTest
+	}
+	return time.Now().Add(left).Before(deadline)
 }
 
 // AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
