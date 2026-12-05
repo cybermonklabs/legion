@@ -1005,20 +1005,43 @@ for (const surface of ["document", "priority description", "issue-page row"] as 
         surface === "issue-page row"
           ? page.getByRole("article", { exact: true, name: "Document" })
           : page;
-      await editorBox.getByRole("button", { exact: true, name: "List keyboard help" }).click();
-      await expect(page.getByRole("dialog", { name: "List keyboard help" })).toContainText(
-        "Ctrl+M"
-      );
-      await page.keyboard.press("Escape");
-      if (row !== undefined) {
-        await row.focus();
-        await page.keyboard.press("Enter");
+      const help = editorBox.getByText("Ctrl+M", { exact: false }).filter({ visible: true });
+      const bounds = () =>
+        editor.evaluate((element) => {
+          const box = element.closest(".dispatch-doc");
+          if (box === null) throw new Error("The editor has no document box");
+          return [
+            element,
+            box,
+            box.parentElement,
+            box.previousElementSibling,
+            box.nextElementSibling,
+          ].map((part) => {
+            if (part === null) return null;
+            const { x, y, width, height } = part.getBoundingClientRect();
+            return { height, width, x, y };
+          });
+        });
+      await place("Plain paragraph");
+      await expect(help).toBeHidden();
+      // The help is hidden in plain text and shown in a list without changing any measured box.
+      const plainBounds = await bounds();
+      await place("Target");
+      await expect(help).toBeVisible();
+      await expect(help).toContainText("Ctrl+M");
+      expect(await bounds()).toEqual(plainBounds);
+      if (row === undefined) {
+        // These editors stay mounted on blur, so hiding help must keep their bounds too.
+        await editor.blur();
+        await expect(help).toBeHidden();
+        expect(await bounds()).toEqual(plainBounds);
       }
       // Shift+Tab exits toward the row on the outline, and natively toward the previous control elsewhere.
       await place("Target");
       await page.keyboard.press("Control+m");
       await page.keyboard.press("Shift+Tab");
       await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
+      await expect(help).toBeHidden();
       if (row !== undefined) {
         await expect(row).toBeFocused();
         await page.keyboard.press("Enter");

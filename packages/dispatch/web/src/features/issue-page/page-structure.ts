@@ -120,9 +120,6 @@ export const MARGIN_SECTION_NAMES = freeze({
   references: "References",
 } as const satisfies Record<MarginSection, string>);
 
-/** The shared list-help control's name, also registered in `CONTROL_LABELS`. */
-export const LIST_TAB_HELP_LABEL = "List keyboard help";
-
 /**
  * What the page says of a box once the reader opens its editor, and never on load: what the
  * box takes, as its description and as the refusal of a draft Dispatch would not take. One
@@ -135,13 +132,6 @@ export const HELP_LINES = freeze({
    *  issues with a space or a comma between them, which is what `issueKeysIn` splits on. */
   blocked_by:
     "Type the issues this one waits on, with a space or a comma between them, or save an empty box to remove them all.",
-  /** The list keys, read as the writing box's description and shown when help is opened.
-   *  `textarea-list-tab.ts` joins these sentences for every writing surface. */
-  list_tab_indent: "Tab indents a list item.",
-  list_tab_outdent: "Shift+Tab outdents it.",
-  list_tab_exit: "Press Ctrl+M, then immediately Tab or Shift+Tab to leave the box.",
-  list_tab_cancel: "Another key or leaving the box cancels the exit.",
-  list_tab_plain: "Outside a list, Tab moves focus.",
   /** What the route box takes, beside it (`IssueFieldForms.tsx`): drawn as a refusal while the
    *  box holds a route Dispatch would not take, and read as the box's description otherwise.
    *  It says in words what `useIssueDrafts.ts`'s `routePattern` accepts - `role:` and a name of

@@ -10,7 +10,7 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { LIST_TAB_HELP } from "../conversation/textarea-list-tab";
+import { LIST_TAB_HELP } from "../conversation/list-tab-help";
 
 /** A prefix a person types at the start of a message, as the panel shows it. */
 function Prefix({ children }: { children: string }): ReactNode {

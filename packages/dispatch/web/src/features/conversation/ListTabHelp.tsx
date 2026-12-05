@@ -2,8 +2,7 @@ import { type ReactNode, useState } from "react";
 
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { usePageWords } from "../../components/tooltips";
-import { LIST_TAB_HELP_LABEL } from "../issue-page/page-structure";
-import { LIST_TAB_HELP } from "./textarea-list-tab";
+import { LIST_TAB_HELP, LIST_TAB_HELP_LABEL } from "./list-tab-help";
 
 /** The box's keyboard help, kept within the viewport by the shared panel. */
 export function ListTabHelp(): ReactNode {

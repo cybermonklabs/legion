@@ -9,7 +9,9 @@ import type {
 } from "@legion/proof-editor";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import { ListTabHelp } from "../conversation/ListTabHelp";
+import { usePageWords } from "../../components/tooltips";
+import { pageMutedText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { LIST_TAB_HELP } from "../conversation/list-tab-help";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -40,6 +42,17 @@ function documentInsertion(insertion: RefPickerInsertion): ReferenceInsertion {
  *  (`useRefPicker`, a document's links being marks). */
 function opensDoor(caret: ReferencePickerCaret | undefined): boolean {
   return caret !== undefined && readTrigger(caret.text, caret.text.length, "marks") !== undefined;
+}
+
+/** Read list ancestry at the editor boundary without loading the editor into this bundle. */
+function focusedListItem(editor: EditorHandle | undefined): boolean {
+  const view = editor?.view;
+  if (view?.hasFocus() !== true) return false;
+  const { $head } = view.state.selection;
+  for (let depth = $head.depth; depth > 0; depth--) {
+    if ($head.node(depth).type.name === "list_item") return true;
+  }
+  return false;
 }
 
 /**
@@ -76,7 +89,10 @@ export function DocumentRefPicker({
    *  document's body where it is left out. */
   writing?: DispatchWritingBoxRow;
 }): ReactNode {
+  const pageWords = usePageWords();
   const [caret, setCaret] = useState<ReferencePickerCaret | undefined>(undefined);
+  const [listHelp, setListHelp] = useState(false);
+  const listHelpNow = useRef(false);
   const picker = useRefPicker({
     caret: caret?.text.length ?? 0,
     delivers: writing.delivers,
@@ -93,15 +109,18 @@ export function DocumentRefPicker({
   pickerNow.current = picker;
   const editorNow = useRef(editor);
   editorNow.current = editor;
-  // The caret the picker last drew. A report draws the picker again only where it may change
-  // what the picker shows: a door open at the caret drawn, or at the one reported
-  // (`readTrigger`). Between two carets with no door the picker draws nothing either way, so a
-  // keystroke of plain words, or the focus coming to the editor, draws nothing again.
+  // Only a list/focus eligibility change redraws the help. The picker still redraws only when
+  // its old or reported caret opens a door (`readTrigger`), not for every plain-text keystroke.
   const drawn = useRef<ReferencePickerCaret | undefined>(undefined);
 
   const bridge = useMemo<EditorReferencePicker>(
     () => ({
       onCaret: (reported) => {
+        const showHelp = reported !== undefined && focusedListItem(editorNow.current);
+        if (showHelp !== listHelpNow.current) {
+          listHelpNow.current = showHelp;
+          setListHelp(showHelp);
+        }
         if (!opensDoor(drawn.current) && !opensDoor(reported)) return;
         drawn.current = reported;
         setCaret(reported);
@@ -125,13 +144,21 @@ export function DocumentRefPicker({
       editor?.setReferencePicker(null);
       drawn.current = undefined;
       setCaret(undefined);
+      listHelpNow.current = false;
+      setListHelp(false);
     };
   }, [bridge, editor, enabled]);
 
   if (!enabled) return null;
   return (
     <>
-      <ListTabHelp />
+      {/* Keep the writable editor's own help space stable, including when the words wrap. */}
+      <p
+        className={`mt-2 text-xs ${pageWords ? pageMutedText : textSecondaryOnCanvas}${listHelp ? "" : " invisible"}`}
+        {...pageWords?.pageChrome}
+      >
+        {LIST_TAB_HELP}
+      </p>
       {caret === undefined || !picker.open ? null : (
         // Fixed at the caret, which can be far from the document's foot.
         <div

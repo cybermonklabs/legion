@@ -64,8 +64,9 @@ import {
   useDraftUploadWithCounter,
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
+import { LIST_TAB_HELP } from "../conversation/list-tab-help";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
-import { LIST_TAB_HELP, textareaListKey } from "../conversation/textarea-list-tab";
+import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";

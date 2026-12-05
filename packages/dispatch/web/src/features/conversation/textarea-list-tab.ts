@@ -5,17 +5,8 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
-import { HELP_LINES } from "../issue-page/page-structure";
 
 boundBlockNesting();
-
-export const LIST_TAB_HELP = [
-  HELP_LINES.list_tab_indent,
-  HELP_LINES.list_tab_outdent,
-  HELP_LINES.list_tab_exit,
-  HELP_LINES.list_tab_cancel,
-  HELP_LINES.list_tab_plain,
-].join(" ");
 
 type Block = Parameters<Transform>[0]["children"][number];
 type Item = Extract<Block, { type: "listItem" }>;

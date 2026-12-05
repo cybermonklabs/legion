@@ -204,4 +204,5 @@ These list keys work in documents, priority descriptions, issue-page row editors
 A new numbered sublist starts at 1.
 Outside a list, `Tab` and `Shift+Tab` move focus as before.
 Typing, moving the caret or leaving the box cancels a pending `Control+M` exit.
-The box's own `?` help describes the keyboard exit.
+Rich editors show this exit below the text only while the editor has focus and the caret is in a list item.
+Textarea writing boxes describe it in their own `?` help.
