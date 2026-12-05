@@ -3223,10 +3223,14 @@ test("every list of options a reader picks from holds a text box that narrows it
       if (boxes === 1) {
         await expect(box, `${at}: the open list left the focus outside its text box`).toBeFocused();
         if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
+          // Under a finger the box keeps the 16 px floor `styles.css` gives a field below 80 rem,
+          // the guard that keeps a phone's browser from zooming into it as it takes the focus;
+          // under a mouse it is the design's 14 px (INFRA-6758's second picture round, item 62).
+          const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
           expect(
             await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
-            `${at}: the list's text box is not an input of 16 px`
-          ).toBe("INPUT 16px");
+            `${at}: the list's text box is not an input of ${coarse ? "16 px under a finger" : "14 px under a mouse"}`
+          ).toBe(coarse ? "INPUT 16px" : "INPUT 14px");
         }
         // A row that takes the typed text as it is (the Repository list's `Use "…"`, a single
         // pick's `onCreate`, drawn with a leading `+`) is no option the list holds.

@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { issueQuery } from "../../api/queries";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
@@ -464,10 +466,25 @@ export function AskFrameHead({
   // questions, and a control named after the issue alone says the same thing twice.
   const { name: label } = useControlName(ask, undefined);
   const snoozedUntil = isSnoozed(row) ? (row.snoozed_until ?? null) : null;
+  // Whether the ask's issue is closed: its own read where the page holds one - an issue page
+  // always does, and a close or a reopen there redraws the card with it - and read nowhere
+  // else, so a card of the Inbox's adds no read; else the status the row or the host carries.
+  // A closed issue's priority is a value to read, as the header draws it there (the design's
+  // Part 2, 11.1 row 4): held, so a press opens no list (the triage's item 71, "P1 ⌄" on a
+  // closed issue).
+  const heldIssue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: false }).data;
+  const issueClosed =
+    heldIssue === undefined ? issue?.status === "done" : heldIssue.closed_at !== null;
   const priorityControl =
     priority === undefined || issueKey === null ? null : (
       <span className="inline-flex shrink-0" data-ask-priority="">
-        <PriorityControl compact issueKey={issueKey} priority={priority} variant="design" />
+        <PriorityControl
+          compact
+          disabled={issueClosed}
+          issueKey={issueKey}
+          priority={priority}
+          variant="design"
+        />
       </span>
     );
   // Assign to me, which stands at the end of the issue's part of the head: beside the issue at

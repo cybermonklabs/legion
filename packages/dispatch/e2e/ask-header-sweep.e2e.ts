@@ -49,6 +49,8 @@ import {
   asker,
   CARD_BYLINE,
   CARD_HEAD,
+  CARD_INSET,
+  cardBodyWidths,
   containerWidth,
   DEFAULT_FONT,
   planner,
@@ -549,7 +551,8 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
     await page.getByRole("tab", { name: "Spec" }).click();
     await expectRootFont(page, DEFAULT_FONT);
     /** What every byline this row reads draws, and the width of its body. */
-    const drawn = async (byline: Locator, createdAt: string, what: string): Promise<number> => {
+    const drawn = async (card: Locator, createdAt: string, what: string): Promise<number> => {
+      const byline = card.locator("[data-ask-byline]").first();
       // The asker is the session, drawn as its name linking to its live conversation
       // (`SessionName`'s inline variant), inside the byline's one-line chip.
       await expect(byline.locator("[data-agent-name]")).toBeVisible();
@@ -567,15 +570,22 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
           useInnerText: true,
         });
       // The margin draws the card's body under 32rem, the one width at which this byline's
-      // layout switches (`AskBody`'s `@max-[32rem]/ask-body`). `main` also held it at 20rem or
-      // wider, where its header stood the kind beside who asked rather than over them
-      // (`CardAskHeader`'s `@max-[20rem]/ask-body`); the byline draws no kind and switches at
-      // no 20rem, and the card's body is 16 px in from its frame as its head is (`AskCard`'s
-      // `px-4`; the design's Part 5, 21.2 rule 1), so at the margin's default 384 px it is
-      // 317 px. The sweep reads it from there up, and the margin card's own row reads it from
-      // 216 px.
+      // layout switches (`AskBody`'s `@max-[32rem]/ask-body`). `main` held it at 20rem or wider
+      // as well, where its header stood the kind beside who asked rather than over them
+      // (`CardAskHeader`'s `@max-[20rem]/ask-body`). The byline draws no kind and switches at
+      // no 20rem, and the card's body stands 16 px inside its frame on each side, as its head
+      // does (`AskCard`'s `px-4`; the design's Part 5, 21.2 rule 1), so at the margin's default
+      // 384 px it is 317 px. What the row holds it to is that width: the card's frame less its
+      // two 16 px content edges, read from the page, so a body narrowed inside its card fails
+      // here as one narrowed under 20rem failed `main`'s row. The sweep reads it from there up,
+      // and the margin card's own row reads it from 216 px.
       const own = await hostWidth(byline, CARD_BYLINE);
       expect(own, `${what}: the margin card's body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
+      const { body, designed } = await cardBodyWidths(card, CARD_INSET.desktop);
+      expect(
+        Math.abs(body - designed),
+        `${what}: the margin card's body is ${body} px, where its frame less its two 16 px content edges is ${designed} px`
+      ).toBeLessThanOrEqual(1);
       return Math.floor(own);
     };
 
@@ -583,7 +593,7 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
       const card = marginCard(page, ask.id);
       await expect(card.locator("[data-ask-card-head] [data-ask-urgency]")).toBeVisible();
       const byline = card.locator("[data-ask-byline]").first();
-      const own = await drawn(byline, ask.created_at, `asked ${age}`);
+      const own = await drawn(card, ask.created_at, `asked ${age}`);
       await holds(byline, ONE_LINE_BYLINE, `the margin card asked ${age}, from its ${own} px`, own);
     }
 
@@ -591,7 +601,7 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
     await expect(card.locator("[data-ask-card-head] [data-ask-state]")).toHaveText("Answered");
     const what = "the margin card while its answer changes";
     const byline = card.locator("[data-ask-byline]").first();
-    const own = await drawn(byline, answered.created_at, what);
+    const own = await drawn(card, answered.created_at, what);
     // At the card's own width: one line. The state stands in the head, so the byline draws
     // what it draws on an open ask - the avatar, the name and the time, each on that line.
     const reading = await readAtHostWidth(byline, CARD_BYLINE);

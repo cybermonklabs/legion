@@ -29,6 +29,13 @@ export interface RowDismiss {
  */
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
+/** How a row's own control stands on a row that is not the selected one: unseen until the
+ *  reader's hand is on the row - the pointer over it, or the focus in it - and always where the
+ *  device has no hover or a coarse pointer, so a touch reaches it with one press and the
+ *  keyboard with one Tab. Dismiss and Copy reference both stand so. */
+export const ROW_HAND_REVEAL =
+  "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100";
+
 /**
  * A thread row's **Dismiss**, which takes it out of the Inbox - or, in the Dismissed view, the
  * **Move to Inbox** that puts it back. An Ask or an Approval row draws none: a question leaves the
@@ -87,9 +94,7 @@ export function DismissControl({
           // Blue is for links, focus, the selected item and the unread dot alone (the design's
           // Part 5, 21.2 rule 7; the triage's item 35).
           className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${textMutedHoverToSecondary} ${
-            shown
-              ? ""
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
+            shown ? "" : ROW_HAND_REVEAL
           }`}
           data-inbox-dismiss={named.id}
           onClick={(event) => {

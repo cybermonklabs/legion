@@ -94,6 +94,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   buildReferencePath,
+  type DispatchReferenceRoute,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SORTS,
@@ -135,7 +136,7 @@ import { askOrdinals } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
-import { DismissControl, RowDismissContext } from "./DismissControl";
+import { DismissControl, ROW_HAND_REVEAL, RowDismissContext } from "./DismissControl";
 import { DoneControl } from "./DoneControl";
 import { DoneAskCard, DoneContext } from "./DonePane";
 import { type DoneList, doneList, type Handled } from "./done";
@@ -572,6 +573,7 @@ function AskShortRow({
             className="inline"
             fullTitle
             lines={1}
+            pictures="line"
             markdown={ask.question}
             source={textSourceOf("ask", ask.id, ask.issue_key)}
             surface="inbox-ask-row"
@@ -638,6 +640,25 @@ function AskShortRow({
   );
 }
 
+/** A row's Copy reference, as its Dismiss stands (`ROW_HAND_REVEAL`): on the selected row
+ *  always, and on any other only while the reader's hand is on it, or where the device has no
+ *  hover, so a list of rows draws no copy icon on every one of them while staying one press away
+ *  under a finger and from the keyboard (the design's Part 5, 21.2 rule 8; the Inbox list's
+ *  item 6). */
+function RowCopyReference({
+  route,
+  selected,
+}: {
+  route: DispatchReferenceRoute;
+  selected: boolean;
+}): ReactNode {
+  return (
+    <span className={`inline-flex ${selected ? "" : ROW_HAND_REVEAL}`} data-row-copy="">
+      <CopyRefButton route={route} />
+    </span>
+  );
+}
+
 /** A Reply or an Agent row on the Inbox page beside the reading column: the thread's subject as
  *  a link to the thread itself, when it was last written in, whose it is, and - in the Actions
  *  group - its Copy reference and the **Dismiss** that takes it out of the list, drawn while the
@@ -671,7 +692,9 @@ function ThreadShortRow({
     <ShortRowFrame
       actions={
         <>
-          {reference === undefined ? null : <CopyRefButton route={reference} />}
+          {reference === undefined ? null : (
+            <RowCopyReference route={reference} selected={selected} />
+          )}
           <DismissControl shown={selected} thread={thread} />
         </>
       }
@@ -729,7 +752,11 @@ function AnsweredShortRow({
   const reference = answeredReferenceRoute(answered);
   return (
     <ShortRowFrame
-      actions={reference === undefined ? undefined : <CopyRefButton route={reference} />}
+      actions={
+        reference === undefined ? undefined : (
+          <RowCopyReference route={reference} selected={selected} />
+        )
+      }
       age={<Timestamp at={handled?.at ?? newest.at} />}
       check={<AnsweredMarkCheckbox answered={answered} marked={marked} onMark={onMark} />}
       group={groupKey}
@@ -746,6 +773,7 @@ function AnsweredShortRow({
             className="inline"
             fullTitle
             lines={1}
+            pictures="line"
             markdown={newest.question}
             source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
             surface="answers-subject"

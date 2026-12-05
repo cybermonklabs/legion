@@ -94,6 +94,9 @@ export const ASK_LINE_WORDS = Object.freeze({
 
 /** An approval request's words: its mark, its document's link, and the approval it follows. */
 export const ASK_APPROVAL_WORDS = Object.freeze({
+  /** Between the last two documents one request covers: "spec.md, version 19 and
+   *  verification.md, version 3". */
+  and: "and",
   /** "Approved at version N on <date> by <who>", with no full stop at its end. */
   approved: Object.freeze({ at_version: "Approved at version", by: "by", on: "on" } as const),
   /** While the reader's Approve is out. */

@@ -5,6 +5,8 @@
 // seed. A helper one of those files needs stays in that file.
 import { readFileSync } from "node:fs";
 
+import type { Locator } from "@playwright/test";
+
 import { type FakeSession, setLiveSessions } from "./agents";
 import { answerAsk, createIssue, createProject } from "./api";
 import type { Drawn, Lines } from "./ask-header-reader";
@@ -71,6 +73,30 @@ export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
  *  lines; the kind's line keeps the label and the copy control (`@max-[20rem]/ask-body` in
  *  `CardAskHeader`, whose comment says why the width is there). */
 export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
+
+/** The content edge of a card on each side (the design's Part 5, 21.2 rule 1): 16 px inside its
+ *  frame on a desktop, 12 px on a phone, the same in its head and its body. */
+export const CARD_INSET = { desktop: 16, phone: 12 } as const;
+
+/** A card's ask body as the page draws it, and the width the design gives it: the card frame's
+ *  own width inside its border less the content edge on each side (`CARD_INSET`), both read
+ *  from the page. `card` is the card's frame (`[data-ask-card]`) or a host's box around it. A
+ *  body that draws narrower than its frame allows - a deeper inset, a box around it - reads
+ *  less than its designed width, and the rows that hold a host's body to a width of its own
+ *  hold it to this one. */
+export async function cardBodyWidths(
+  card: Locator,
+  inset: number
+): Promise<{ body: number; designed: number }> {
+  return card.evaluate((root, edge) => {
+    const frame = root.matches("[data-ask-card]") ? root : root.querySelector("[data-ask-card]");
+    const body = frame?.querySelector("[data-ask-body]");
+    if (frame === null || body === null || body === undefined) {
+      throw new Error("the card draws no frame with an ask body in it");
+    }
+    return { body: body.getBoundingClientRect().width, designed: frame.clientWidth - 2 * edge };
+  }, inset);
+}
 
 /** The lines the card's byline draws (the design's Part 2, 9.2 row 4, "one line above it for
  *  who asked, for whom and when"): one, at every width. The asker's avatar, their name,

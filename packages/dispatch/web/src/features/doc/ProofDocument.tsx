@@ -1447,9 +1447,12 @@ export function ProofDocument({
                   const count = block.references.comments + block.references.asks;
                   return (
                     <li key={block.id}>
+                      {/* Its count centred in the circle at every width: below 80 rem under a
+                          finger every button is an inline flex box (`styles.css`), which set the
+                          count at the circle's left (the triage's item 68). */}
                       <button
                         aria-label={`${count} references on block`}
-                        className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
+                        className={`pointer-events-auto absolute right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}`}
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);

@@ -3828,11 +3828,12 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       before: { issue: withNotes(2) },
       focused: async () => {
         // The row draws its count as the control that opens its files (the design's 11.2,
-        // Code; step 9's review, fix 29), so the link stands one press from it.
+        // Code; step 9's review, fix 29), so the link stands one press from it. Its name is
+        // the row's label and the bare count (the triage's item 57: no brackets).
         const row = await drawnRow(PROPERTY_LABELS.files);
         if (within(row).queryByRole("link", { name: /^notes-02\.md/ }) === null) {
           const count = within(row).getByRole("button", {
-            name: new RegExp(`^${PROPERTY_LABELS.files} \\(`),
+            name: new RegExp(`^${PROPERTY_LABELS.files} \\d+$`),
           });
           // The press opens the list, which is a state change: inside `act`, so React's render
           // lands before the link is read and the row prints no act message.

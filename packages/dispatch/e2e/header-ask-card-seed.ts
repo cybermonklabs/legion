@@ -894,6 +894,18 @@ async function settledAsk(
   return seed;
 }
 
+/** Two rows of the reader's Inbox: an open question, and her own thread under a question she
+ *  declined - a reply row (`reply:<askId>`), which draws Copy reference among its actions (row
+ *  79). */
+export async function seedReplyRow(): Promise<{ open: OpenAskSeed; thread: OpenAskSeed }> {
+  // One after the other: the first seed makes the rows' project, which two at once both make.
+  const open = await seedOpenAsk({ title: "The cap's next review, while the vendor waits" });
+  const thread = await settledAsk(await seedOpenAsk({ replies: 1 }), (ask) =>
+    declineAsk(ask.askId, { note: SETTLED_WORDS.declined })
+  );
+  return { open, thread };
+}
+
 /** The reader's answer to `seedOpenAsk`'s question: `option`, with `text`. */
 function answerWith(seed: OpenAskSeed, option: string, text: string) {
   return answerAsk(seed.askId, { expected_edited_at: null, selected: [option], text });

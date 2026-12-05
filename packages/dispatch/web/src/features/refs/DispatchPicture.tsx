@@ -111,9 +111,13 @@ function BlockPicture({
  * without `@vN` shows its newest picture and follows a new version when one is uploaded. `block`
  * shows it at its own size, scaled down to the column's width, and opens it at full size on a
  * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
- * beside its caption. Until a version-less source's summary is read, and for a target that is no
- * picture the browser can draw - a document or another file referenced with the picture syntax,
- * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
+ * beside its caption; `line` shows a thumbnail the height of the line it stands in, so a line of
+ * text that holds one keeps its own height: an Inbox row or a phone row whose preview held a
+ * screenshot stood taller than its neighbours (the second picture round's triage, item 65 and the
+ * Inbox list's item 4; the design's Part 5, 21.2 rule 2). Until a version-less source's summary
+ * is read, and for a target that is no picture the browser can draw - a document or another file
+ * referenced with the picture syntax, a version whose bytes fail - it reads as a plain reference
+ * to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
  */
 export function DispatchPicture({
@@ -123,7 +127,7 @@ export function DispatchPicture({
 }: {
   caption: string;
   route: DispatchReferenceRoute;
-  variant: "block" | "inline";
+  variant: "block" | "inline" | "line";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
@@ -145,18 +149,22 @@ export function DispatchPicture({
     // its artifact by its address.
     return <RefLink address reads="name" route={route} text={caption} />;
   }
-  return variant === "inline" ? (
+  return variant === "block" ? (
+    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+  ) : (
     <>
       <img
         alt=""
-        className={pictureThumbnailClassName}
+        className={variant === "line" ? LINE_THUMBNAIL : pictureThumbnailClassName}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
       />{" "}
       {caption}
     </>
-  ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
   );
 }
+
+/** `line`'s thumbnail: a square the height of the line (`1lh`), cut to fill it, standing on the
+ *  line's top so the line box takes it without growing. */
+const LINE_THUMBNAIL = `not-prose inline-block size-[1lh] shrink-0 rounded border object-cover align-top ${borderDefault}`;

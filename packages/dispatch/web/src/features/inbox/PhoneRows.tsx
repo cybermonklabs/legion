@@ -11,7 +11,6 @@ import { isPlainClick } from "../refs/picture-lightbox";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
 import { formatAskAge } from "./ask-age";
@@ -60,8 +59,9 @@ function PhoneRowFrame({
   text,
 }: Pick<InboxRowProps, "group" | "onRelease" | "row" | "section"> &
   ShortRowProps & {
-    /** When the row was last written in, as its own kind reads a time. */
-    age: ReactNode;
+    /** When the row was last written in, in the list's one short form ("1h"): reply rows said
+     *  "2 hours ago" beside the asks' "1h" (the Inbox list's item 5). */
+    age: string;
     /** Who wrote what the row shows; null where the reader wrote it, who reads as "You": an
      *  answered ask's row in Done. */
     author: Actor | null;
@@ -209,6 +209,7 @@ export function PhoneAskRow({
           className=""
           fullTitle
           lines={2}
+          pictures="line"
           markdown={ask.question}
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="inbox-ask-row"
@@ -238,7 +239,7 @@ export function PhoneThreadRow({
   const place = ownerPlace(threadOwner(thread), thread.ref);
   return (
     <PhoneRowFrame
-      age={<Timestamp at={rowLastActivityAt(row)} />}
+      age={formatAskAge(rowLastActivityAt(row))}
       author={thread.reply.author}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
@@ -286,7 +287,7 @@ export function PhoneAnsweredRow({
   const to = askOwnerPath(newest.owner, answered.id);
   return (
     <PhoneRowFrame
-      age={<Timestamp at={rowLastActivityAt(row)} />}
+      age={formatAskAge(rowLastActivityAt(row))}
       author={null}
       check={<AnsweredMarkCheckbox answered={answered} marked={marked} onMark={onMark} />}
       group={groupKey}
@@ -305,6 +306,7 @@ export function PhoneAnsweredRow({
             className="inline"
             fullTitle
             lines={2}
+            pictures="line"
             markdown={newest.question}
             source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
             surface="answers-subject"
@@ -340,6 +342,7 @@ function PhoneThreadText({ thread }: { thread: MyReplyRow }): ReactNode {
       className={tone}
       fullTitle
       lines={2}
+      pictures="line"
       markdown={thread.reply.first_line}
       source={textSourceOf(replyRecord(thread), thread.reply.id, thread.issue?.key)}
       surface="inbox-phone-reply"

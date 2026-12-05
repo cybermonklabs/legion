@@ -32,7 +32,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { getAsk, getIssue, patchIssue } from "./api";
+import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { documentEditor } from "./editor";
 import { listOf, listTrigger } from "./filters";
@@ -100,6 +100,7 @@ import {
   seedOpenAsk,
   seedR1Shapes,
   seedReferenceInProse,
+  seedReplyRow,
   seedReviewStates,
   seedRootIssue,
   seedRootWithLinks,
@@ -11668,4 +11669,138 @@ test("row 76: a child's row draws its status mark, its key and then its title @p
       ).toEqual([]);
     }
   }
+});
+
+// The triage's item 71 (CIA; CTA 14): "The card's priority is a live control" on a closed issue
+// (`ask-withdrawn-6251-1440x900.png`: "P1 ⌄" on the card, where the header over it reads the
+// priority as a value). The design's Part 2, 11.1 row 4: on a closed issue the priority is a
+// value to read. The card's head holds it as the header does - `aria-disabled`, so it keeps the
+// reader's focus, and a press opens no list - on today's Conversation and on the question's
+// Threads record, the two places of the issue's own page that draw the card with its head.
+test("row 77: on a closed issue the card's priority is a value to read, and a press opens no list @phone", async ({
+  page,
+}) => {
+  const seed = await seedOpenAsk({ replies: 0 });
+  // The close withdraws the open question, whose record the card then draws under its head.
+  await patchIssue(seed.issueKey, { status: "done" });
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    await at(page, width);
+    for (const [place, address] of [
+      ["today's Conversation", `/issues/${seed.issueKey}/conversation`],
+      ["the Threads record", `/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`],
+    ] as const) {
+      const named = `${place} at ${width} px`;
+      await page.goto(address);
+      const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
+      await expect(card, `${named}: the withdrawn question's card`).toBeVisible({
+        timeout: INBOX_READ_WAIT,
+      });
+      const priority = card.locator("[data-ask-card-head] [data-ask-priority] button").first();
+      await expect(priority, `${named}: the card's priority`).toBeVisible();
+      await expect(priority, `${named}: the priority is held on a closed issue`).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      // A held control fails Playwright's own wait for an enabled one (`aria-disabled`), so
+      // the press is made without it: a click at the control's centre, then Enter on it.
+      await priority.click({ force: true });
+      await expect(priority, `${named}: a click on the priority opens no list`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      await priority.focus();
+      await page.keyboard.press("Enter");
+      await expect(priority, `${named}: Enter on the priority opens no list`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      await expect(
+        page.getByRole("listbox", { name: `Priority of ${seed.issueKey}` }),
+        `${named}: the priority's list`
+      ).toHaveCount(0);
+    }
+  }
+});
+
+// The triage's item 70 (CIA; CTA 8) and CR-21, which this part took: "an approval request that
+// covers two documents (`spec.md` v19 and `verification.md` v3 on INFRA-455) links `spec.md`
+// alone", on its open card and on its record once it is settled (`AskApprovalLink`, which both
+// draw). The card names each document the one request covers, as a link to that document.
+test("row 78: an approval of two documents links both, on its open card and on its settled record @phone", async ({
+  page,
+}) => {
+  const seed = await seedApprovalOfTwo();
+  const covered = (await getAsk(seed.askId)).ask.approval?.documents ?? [];
+  const documents = await Promise.all(
+    covered.map(async (document) => ({
+      name: `${document.name}, ${ASK_APPROVAL_WORDS.version} ${document.version}`,
+      slug: (await getArtifact(document.artifact_id)).slug,
+    }))
+  );
+  expect(documents.length, "the request covers two documents").toBe(2);
+  /** Reads the card on the question's own Threads record at each width of this run. */
+  const linksBoth = async (state: string) => {
+    for (const width of widths().filter((read) => read !== 1024)) {
+      const named = `the ${state} approval at ${width} px`;
+      await at(page, width);
+      await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+      const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
+      await expect(card, `${named}: the request's card`).toBeVisible({ timeout: INBOX_READ_WAIT });
+      for (const document of documents) {
+        // By its words: below 80 rem under a finger a link is an inline flex box (`styles.css`),
+        // and its name is read from its parts there.
+        const link = card.locator("a[data-ask-approval-link]").filter({ hasText: document.name });
+        await expect(link, `${named}: the link to ${document.name}`).toBeVisible();
+        await expect(link, `${named}: where ${document.name} goes`).toHaveAttribute(
+          "href",
+          new RegExp(`/${document.slug}(?:[/?#]|$)`)
+        );
+      }
+    }
+  };
+  await linksBoth("open");
+  await answerAsk(seed.askId, { expected_edited_at: null, selected: ["Approve"] });
+  await linksBoth("settled");
+});
+
+// The Inbox list's item 6 (VI 25): "a copy icon on every row". The design's Part 5, 21.2 rule
+// 8: a row draws its own control where the reader's hand is - the selected row, the row under
+// the pointer, the row that holds the focus - as its Dismiss stands, and the control stays one
+// press away: a Tab reaches it whether it is shown or not, and it shows as it takes the focus.
+test("row 79: a row's Copy reference stands on the selected row and where the reader's hand is, and a Tab reaches it", async ({
+  page,
+}) => {
+  const { open, thread } = await seedReplyRow();
+  await at(page, 1440);
+  await page.goto("/");
+  const rowOf = (id: string) => page.locator(`[data-inbox-row="${id}"]`).first();
+  await expect(rowOf(open.askId), "the open question's row").toBeVisible({
+    timeout: INBOX_READ_WAIT,
+  });
+  await selectRow(page, open.askId);
+  const row = rowOf(`reply:${thread.askId}`);
+  const copy = row.locator("[data-row-copy] button").first();
+  /** How much of the control is drawn: its own opacity times every box's around it. */
+  const drawn = () =>
+    copy.evaluate((button) => {
+      let shown = 1;
+      for (let at: Element | null = button; at !== null; at = at.parentElement) {
+        shown *= Number(getComputedStyle(at).opacity);
+      }
+      return shown;
+    });
+  await page.mouse.move(0, 0);
+  await expect.poll(drawn, { message: "a row that is not selected, at rest" }).toBe(0);
+  await row.hover();
+  await expect.poll(drawn, { message: "the row under the pointer" }).toBe(1);
+  await page.mouse.move(0, 0);
+  await expect.poll(drawn, { message: "the row, the pointer gone" }).toBe(0);
+  await copy.focus();
+  await expect(copy, "the control takes the focus").toBeFocused();
+  await expect.poll(drawn, { message: "the control that holds the focus" }).toBe(1);
+  await selectRow(page, `reply:${thread.askId}`);
+  await page.mouse.move(0, 0);
+  await page.locator("body").focus();
+  await expect.poll(drawn, { message: "the selected row" }).toBe(1);
 });
