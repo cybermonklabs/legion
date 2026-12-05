@@ -2699,6 +2699,9 @@ type passWaits struct {
 	// none where it waits on nothing. Of a candidate two rounds of the loop reached, the later
 	// round's reading stands.
 	on map[string][]string
+	// order is each candidate the loop reached, in the order it first reached it: the line's rank,
+	// which the pass's commit logs their waits in (logWaits).
+	order []string
 	// unreached is each candidate a hold kept every round of the loop from reaching (stop): the
 	// pass read nothing of its wait, so it neither logs that wait nor ends it.
 	unreached map[string]struct{}
@@ -2714,8 +2717,11 @@ func (a *Admission) readWaits() *passWaits {
 }
 
 // reach records the issues the candidate key waits on, none where it waits on nothing, as the
-// loop reaches it.
+// loop reaches it, and, the first time the loop reaches it, its place in order.
 func (w *passWaits) reach(key string, on []string) {
+	if _, reached := w.on[key]; !reached {
+		w.order = append(w.order, key)
+	}
 	w.on[key] = on
 }
 
@@ -2738,11 +2744,13 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 // in no line of the pass — is logged as ended, naming the issues it waited on, and dropped; the
 // wait of a candidate a hold kept the loop from reaching stands as it was. Each wait the pass
 // read whose issues differ from the ones the memory holds for its candidate, or of a candidate
-// the memory holds nothing for, is logged and kept. A pass rolled back writes neither lines nor
-// memory, since its hook never runs, so the next pass that commits writes those lines once. The
-// hook writes only while no later pass has begun (readWaits), as rememberHeldRetro's does: one
-// the commit watcher runs late writes nothing, since the later pass's own hook judges its lines
-// against the memory this one left unwritten.
+// the memory holds nothing for, is logged and kept. The ends are logged in the order of their
+// candidates' keys and the waits in the line's rank (passWaits.order), so the lines of a pass come
+// in one order whatever the maps'. A pass rolled back writes neither lines nor memory, since its
+// hook never runs, so the next pass that commits writes those lines once. The hook writes only
+// while no later pass has begun (readWaits), as rememberHeldRetro's does: one the commit watcher
+// runs late writes nothing, since the later pass's own hook judges its lines against the memory
+// this one left unwritten.
 func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 	store.OnCommit(ctx, func() {
 		a.mu.Lock()
@@ -2750,14 +2758,15 @@ func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 		if a.waitsPass != waits.pass {
 			return
 		}
-		for key, logged := range a.waitsLogged {
+		for _, key := range slices.Sorted(maps.Keys(a.waitsLogged)) {
 			if _, unreached := waits.unreached[key]; unreached || len(waits.on[key]) > 0 {
 				continue
 			}
-			a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", logged)
+			a.log.Info("admission no longer waits for what this issue waited on", "issue", key, "blockers", a.waitsLogged[key])
 			delete(a.waitsLogged, key)
 		}
-		for key, on := range waits.on {
+		for _, key := range waits.order {
+			on := waits.on[key]
 			if logged, seen := a.waitsLogged[key]; len(on) == 0 || seen && sameIssues(logged, on) {
 				continue
 			}
