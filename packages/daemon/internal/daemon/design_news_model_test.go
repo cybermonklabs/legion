@@ -290,6 +290,25 @@ func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, 
 	return nil
 }
 
+// MarkDeliveryRan logs the delivery the mark left on the row, read back from the claim store: the
+// mark writes one column of the row, and the model reads each write as the whole delivery it
+// leaves. A mark the store refused (supervise.ErrNoSuchDelivery, supervise.ErrOtherDelivery) wrote
+// nothing, and logs nothing.
+func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
+	if err := s.take(token); err != nil {
+		return err
+	}
+	if err := s.Store.MarkDeliveryRan(ctx, token, id); err != nil {
+		return err
+	}
+	marked, found, err := s.Store.ReadClaim(ctx, token)
+	if err != nil || !found || marked.Pending == nil {
+		return fmt.Errorf("read back the delivery %s marked on %s: found %t, %v", id, token, found, err)
+	}
+	s.land(token, marked.Pending)
+	return nil
+}
+
 // newsModelUnknown is the version a record started its run from where nothing has said it yet
 // (newsModelRecord.base), and the version a closure reaches from it while no credit reaches it.
 const newsModelUnknown = -1

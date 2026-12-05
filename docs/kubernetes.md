@@ -3368,6 +3368,7 @@ A suspension of a running process, a stop and a close ask the runtime to stop or
 The daemon's next observation of the claim finds the process gone and recovers the claim as a daemon start over the same row would.
 A failure, an exit and every other end write the claim first, so a refusal of their write stops nothing.
 The claim's writes wait one probe interval after that read.
+Where that row holds a pending task confirmed with no recorded result of its prompt, the task waits for its own result, and goes out again if none comes by the end of that wait or `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the read itself, for a claim whose turn had ended before it), whichever is later (`supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes` at the read, and `supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again` when it goes out again, both at Info, with `event=refused claim write`).
 The daemon tells the issue's architect and the project's controller of the refusal once, in a `claim-write-refused` notice.
 
 **Who can write the set.**
@@ -4338,7 +4339,12 @@ The task's text still holds that news, and a delivery that carries no copy holds
 A confirmed delivery's copy goes too.
 Where its turn's result had not yet said the turn ran, that copy was the delivery's credit, the only record that the holder took that news, so the fourth statement gives that credit back, and this release tells that news again after the roll forward: told twice, never lost.
 Where the result had come (`carried_ran`), the write that recorded it folded the copy into `design_news_told`, and that stands.
-The earlier release writes neither `carried_news` nor `carried_ran`, so after the fourth statement no row holds a copy for a roll forward to count, and a `carried_ran` it leaves standing on a row with no copy counts for nothing.
+The earlier release writes neither `carried_news` nor `carried_ran`, so after the fourth statement no row holds a copy for a roll forward to count.
+From the release whose daemon waits for a task's own result after it builds a claim from the store, `carried_ran` records that the result of the prompt whose turn confirmed the delivery said the turn ran with no provider error, for every task, news or none, and that daemon reads a confirmation that holds it as backed by that result (`supervise.Delivery.Ran`).
+A rollback from that release to this one, or to another release that names the column, leaves no stale mark: such a release writes the column at every delivery write and sets it only where a result made a copy's credit final, so it writes `false` for each task it sends with no news, and no mark outlives the delivery it was written for.
+A release before `20261119203047` does not name the column, and the fourth statement leaves the column as it stands, so the earlier release can leave a `true` standing on a later delivery that it writes over the same claim's row.
+That mark counts for no news, since the row holds no copy for it to make final.
+After a roll forward, such a delivery that the earlier release confirmed reads as backed by a result, so its turn's end retires it, as every release before the one that waits for the result does; one it left unconfirmed loses the mark at its acknowledgement or its confirmation.
 
 The four statements leave the two keys that the project pause adds to a `start` row, `wakeKind` and `pause`, where they stand: a news-only start carries neither, and the release of the project pause decodes both.
 A rollback that also goes past the project pause, to a release before both, runs these four statements first.
@@ -12553,6 +12559,7 @@ It keeps the pod, unless the pod cannot run the role, such as one whose init con
 Replacing a live pod ends every role still running in it, and the daemon resumes each of them without charging a launch failure.
 A phase worker gets its dead turn's task again, behind a sentence saying what the relaunch ended, or its phase's task where it held none.
 An architect, a root's or a child's, is sent its catch-up at its ready.
+A daemon restart ends no role's turn: the restarted daemon asks a role it restored working whether that turn still runs, and a pending task whose stored confirmation records no result of its prompt, or that the restarted daemon confirms on the agent's word that it is in a turn, waits for the task's own result, and goes out again if none comes within `worker_rpc_timeout_seconds` after that turn's end as the daemon sees it, which is the hello for a claim whose turn ended while the daemon was down (the same two lines as after a refused claim write, with `event=daemon restart` or `event=restart question`).
 The death is seen twice over: at once, when the role's connection to the worker stream closes and the daemon's one reconnect (`connect` awaiting a fresh registration for `worker_rpc_timeout_seconds`) finds none;
 and, for a death the stream never reported, on the next resync tick, which probes every located, ready-confirmed worker claim with the rules above.
 Either judgement is a probe's, never the closed stream by itself — a daemon restart closes every stream while the agents run on — and when a probe says the process is gone the daemon reads that session's registration from the Envoy listener (`GET /v1/registry/<the session the claim registered>?include=unresponsive&view=registration`) and then sends `DELETE /v1/sessions/<that session>?if_not_registered_after=<the moment that probe judged, in unix milliseconds>&client_instance_id=<the client instance that read named>`.
