@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
@@ -378,4 +378,39 @@ test("at the side panel's width, a place narrower than its label's longest word 
   expect(
     Array.from(labelRow(host).querySelectorAll("[title]"), (label) => label.getAttribute("title"))
   ).toEqual(SEVEN_LABELS);
+});
+
+// Where the page has a canvas, each label's words are measured on it in the labels' face, 12 px
+// of the chart's family, and the widest word decides. At 720 px each of the seven places has
+// 96 px, 88 px inside its padding: a face that draws 10 px a character draws "progress" 80 px
+// wide, which fits, so the labels sit level. Once a face that draws 12 px a character arrives
+// (the document's fonts' `loadingdone`), "progress" is measured again, 96 px, and they slant.
+test("each label's words are measured in the labels' face, again as a face arrives, and the widest decides whether the labels slant", () => {
+  let character = 10;
+  const context = {
+    font: "",
+    measureText: (text: string) => ({ width: text.length * character }),
+  };
+  const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+    (() => context) as unknown as HTMLCanvasElement["getContext"]
+  );
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  document.documentElement.style.fontFamily = "Inter, sans-serif";
+  try {
+    const { host, resize } = drawChart(sevenStatuses);
+    resize(720);
+    expect(context.font).toBe("12px Inter, sans-serif");
+    expect(labelRow(host).getAttribute("data-labels")).toBe("level");
+
+    character = 12;
+    act(() => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+    });
+    expect(labelRow(host).getAttribute("data-labels")).toBe("slanted");
+  } finally {
+    canvas.mockRestore();
+    Reflect.deleteProperty(document, "fonts");
+    document.documentElement.style.removeProperty("font-family");
+  }
 });

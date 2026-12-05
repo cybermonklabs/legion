@@ -2,6 +2,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -74,6 +75,13 @@ const TICK_GAP = 8;
  *  12 px faces the app draws in. */
 const TICK_CHARACTER = 8;
 
+/** The width, in pixels, a category label is given for each character of a word where the page
+ *  has no canvas to measure the word on: a letter of the app's 12 px faces, rounded up. */
+const LABEL_CHARACTER = 7;
+
+/** The size, in rem, of the face the category labels are drawn in: their row's `text-xs`. */
+const LABEL_SIZE = 0.75;
+
 /** How many steps the value axis aims for between its lowest tick and its highest. */
 const TICK_STEPS = 4;
 
@@ -84,10 +92,12 @@ const BAR_MAX = 48;
 /** The radius, in pixels, of a point of a line. */
 const POINT_RADIUS = 4;
 
-/** The narrowest place along the axis, in pixels, whose label still sits level under it, wrapped
- *  at its words to that place's width. A narrower place slants its label instead: a label broken
- *  into a letter or two a line reads as nothing. */
-const LEVEL_LABEL_MIN = 48;
+/** The padding, in pixels, on each side of a level label (`px-1`). The labels sit level under
+ *  their places, each wrapped at its words to its place's width, only where a level place holds
+ *  the widest word of every label inside that padding. Otherwise they all slant: a level label
+ *  wrapped to a place narrower than one of its words breaks inside that word ("In progres" over
+ *  "s"), and a word broken into a letter or two a line reads as nothing. */
+const LEVEL_LABEL_PADDING = 4;
 
 /** How long a slanted label runs, in pixels, before it is cut with an ellipsis. */
 const SLANTED_LABEL_MAX = 96;
@@ -129,7 +139,8 @@ interface ChartLayout {
   readonly left: number;
   /** The width of each point's place along the category axis. */
   readonly place: number;
-  /** Whether a place is too narrow for a word, so the category labels slant. */
+  /** Whether a level place is narrower than the widest word of a label, so the category labels
+   *  slant. */
   readonly slanted: boolean;
   /** The value axis's ticks, the lowest first. */
   readonly ticks: readonly number[];
@@ -138,13 +149,20 @@ interface ChartLayout {
 }
 
 /** How `points` are laid out across a chart `width` pixels wide: the value axis's ticks and the
- *  room their labels take at the left, and each place's share of what is left. */
-function chartLayout(points: readonly ChartPoint[], width: number): ChartLayout {
+ *  room their labels take at the left, each place's share of what is left, and whether the
+ *  category labels slant, where `widestWord` is the width, in pixels, of the widest word of all
+ *  the points' labels in the labels' face. */
+function chartLayout(
+  points: readonly ChartPoint[],
+  width: number,
+  widestWord: number
+): ChartLayout {
   const ticks = valueTicks(points.map((point) => point.value));
   const widest = Math.max(...ticks.map((tick) => String(tick).length));
   const axisRoom = TICK_GAP + widest * TICK_CHARACTER + TICK_GAP;
   const count = Math.max(points.length, 1);
-  const slanted = (width - axisRoom - RIGHT_ROOM) / count < LEVEL_LABEL_MIN;
+  const levelPlace = (width - axisRoom - RIGHT_ROOM) / count;
+  const slanted = levelPlace - 2 * LEVEL_LABEL_PADDING < widestWord;
   const left = slanted ? Math.max(axisRoom, SLANTED_REACH + TICK_GAP) : axisRoom;
   const place = Math.max(width - left - RIGHT_ROOM, 0) / count;
   const bottom = ticks[0] ?? 0;
@@ -171,13 +189,58 @@ function tipPlace(centre: number, reach: number, width: number): CSSProperties {
   return { maxWidth: width - right - TIP_GAP, right };
 }
 
+/** How wide a category label's `text` is drawn, in pixels. */
+type LabelWidth = (text: string) => number;
+
+/**
+ * How wide the chart in `host` draws a category label's words: measured on a canvas, which lays
+ * out nothing on the page, in the labels' face, `LABEL_SIZE` rem of the root's font size in the
+ * host's `font-family`; `LABEL_CHARACTER` a character where the page has no canvas. The chart
+ * makes its canvas once, and sets the canvas's font, which parses it, only when the font changes.
+ *
+ * The face is read as the chart is first laid out, and again on each `loadingdone` of the
+ * document's fonts: a face the document was loading has arrived, or failed, so the same family
+ * now draws other widths, and each reading gives a new function, so the labels' words are
+ * measured again in the face that now draws them.
+ */
+function useLabelWidth(host: RefObject<HTMLElement | null>): LabelWidth {
+  const [labelWidth, setLabelWidth] = useState<LabelWidth>(
+    () => (text: string) => text.length * LABEL_CHARACTER
+  );
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (element === null) {
+      return;
+    }
+    const context = document.createElement("canvas").getContext("2d");
+    if (context === null) {
+      return;
+    }
+    let set = "";
+    const read = () => {
+      const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+      const font = `${LABEL_SIZE * rem}px ${window.getComputedStyle(element).fontFamily}`;
+      if (font !== set) {
+        context.font = font;
+        set = font;
+      }
+      setLabelWidth(() => (text: string) => context.measureText(text).width);
+    };
+    read();
+    const fonts = "fonts" in document ? document.fonts : undefined;
+    fonts?.addEventListener("loadingdone", read);
+    return () => fonts?.removeEventListener("loadingdone", read);
+  }, [host]);
+  return labelWidth;
+}
+
 /**
  * A chart: one series, the spec's `x` along a category axis and its `y` on a value axis from 0, as
  * bars or a line, drawn as SVG at the width its box has and drawn again as that width changes
  * (a `ResizeObserver`). Each place is labelled in Dispatch's words under the axis: level and
- * wrapped at its words where it is wide enough, slanted and cut with an ellipsis where it is not.
- * Each bar or point has its value written above it, and shows its place and its value in a tip
- * while the pointer is over its place or it has the focus.
+ * wrapped at its words where a place holds the widest word of every label, slanted and cut with
+ * an ellipsis where it does not. Each bar or point has its value written above it, and shows its
+ * place and its value in a tip while the pointer is over its place or it has the focus.
  *
  * The drawing is named by the chart's caption, and is one stop of the tab order however many
  * points it has: the focus enters on one point, and the arrow keys, Home and End move it along
@@ -198,6 +261,16 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
   const [focused, setFocused] = useState<number | null>(null);
   const { mark, x, y } = block.spec;
   const points = useMemo(() => chartPoints(block), [block]);
+  const labelWidth = useLabelWidth(host);
+  // The widest word of all the labels: a level label wraps at whitespace.
+  const widestWord = useMemo(
+    () =>
+      Math.max(
+        0,
+        ...points.flatMap((point) => point.label.split(/\s+/)).map((word) => labelWidth(word))
+      ),
+    [points, labelWidth]
+  );
   const xWords = columnWords(x);
   const yWords = columnWords(y);
   // What the chart counts: the chart and the table under it are named by it.
@@ -216,7 +289,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
     return () => observer.disconnect();
   }, []);
 
-  const layout = width > 0 ? chartLayout(points, width) : undefined;
+  const layout = width > 0 ? chartLayout(points, width, widestWord) : undefined;
   const tabStop = Math.min(stop, points.length - 1);
   const shown = pointed ?? focused;
 
