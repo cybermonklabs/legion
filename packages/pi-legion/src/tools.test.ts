@@ -1817,7 +1817,11 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     },
   });
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });
-  const run = (parameters: Record<string, unknown>, sessionIssue = "LEGION-208", client = daemon) =>
+  const run = (
+    parameters: Record<string, unknown>,
+    sessionIssue = "LEGION-208",
+    client: () => LegionDaemonClient = daemon
+  ) =>
     createLegionTool({
       pi,
       daemon: client,
