@@ -24,9 +24,9 @@ import { z } from "zod"
 import { cleanEndedSharedRegistrations, sharedToolCall } from "../src/codex/codex-server"
 import {
   markSharedCodexThreadEnded,
-  processStarted,
   readCodexSessionRecord,
   readSharedCodexState,
+  reclaimEndedSharedCodexRecords,
   recordSharedCodexRegistration,
   sharedCodexRecordFile,
   writeSharedCodexRecord,
@@ -34,6 +34,7 @@ import {
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
+import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -864,6 +865,14 @@ describe("cleanup of ended shared registrations", () => {
     }
     const backoff = new ThreadStartBackoff()
     return {
+      threadFile,
+      collect: async () => {
+        const state = await readSharedCodexState(stateDirectory, pid, started)
+        await reclaimEndedSharedCodexRecords(stateDirectory, pid, started, state, {
+          owns: async () => true,
+          hasRuntime: () => false,
+        })
+      },
       attempts,
       clients: () => clients.mock.calls.length,
       leave: async (instance: string) => {
@@ -884,6 +893,21 @@ describe("cleanup of ended shared registrations", () => {
       warnings,
     }
   }
+
+  test("a failed DELETE retains cleanup evidence and the ended record until a successful retry", async () => {
+    const run = await cleanupFixture("cleanup-before-collection")
+    const registration = await run.leave("f".repeat(32))
+    await run.scan()
+    await run.collect()
+    expect(existsSync(registration)).toBe(true)
+    expect(existsSync(run.threadFile)).toBe(true)
+    run.recover()
+    run.time(60_000)
+    await run.scan()
+    await run.collect()
+    expect(existsSync(registration)).toBe(false)
+    expect(existsSync(run.threadFile)).toBe(false)
+  })
 
   test("backs off failed DELETEs through repeated scans, caps the delay, and recovers when the listener returns", async () => {
     const run = await cleanupFixture("cleanup-pressure")

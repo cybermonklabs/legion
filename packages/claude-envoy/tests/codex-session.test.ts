@@ -1,5 +1,6 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
@@ -12,6 +13,7 @@ import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
+import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { callingThread } from "../src/codex/codex-server"
 import {
   codexHome,
@@ -20,19 +22,25 @@ import {
   codexSessionRecordFile,
   codexSubcommand,
   markSharedCodexThreadEnded,
-  processStarted,
   pruneCodexSessionRecords,
+  publishSharedCodexRegistration,
   readCodexSessionRecord,
   readSharedCodexState,
+  reclaimEndedSharedCodexRecords,
   recordOfProcess,
   recordSharedCodexRegistration,
+  type SharedCodexState,
   sharedAppServer,
+  sharedCodexEndedFile,
+  sharedCodexMutationDirectory,
   sharedCodexRecordActive,
   sharedCodexRecordFile,
+  sharedCodexThreadEnded,
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
 
@@ -786,5 +794,403 @@ describe("the Codex thread a tool call comes from", () => {
     expect(callingThread({ progressToken: 1 })).toBeUndefined()
     expect(callingThread(undefined)).toBeUndefined()
     expect(callingThread({ threadId: "" })).toBeUndefined()
+  })
+})
+
+describe("collection of shared Codex records", () => {
+  async function fixture(name: string) {
+    const state = join(directory, name)
+    const pid = process.pid
+    const started = processStarted(pid) ?? "test-start"
+    const file = sharedCodexRecordFile(state, pid, "collect-thread")
+    const record = {
+      codex_executable: null,
+      codex_home: state,
+      codex_started: started,
+      cwd: state,
+      generation: "load-a",
+      session_id: "collect-thread",
+      source: "startup",
+      transcript_path: null,
+    }
+    await writeSharedCodexRecord(file, record)
+    const scan = () => readSharedCodexState(state, pid, started)
+    const collect = (
+      candidates: SharedCodexState,
+      options: Partial<Parameters<typeof reclaimEndedSharedCodexRecords>[4]> = {},
+    ) =>
+      reclaimEndedSharedCodexRecords(state, pid, started, candidates, {
+        owns: async () => true,
+        hasRuntime: () => false,
+        ...options,
+      })
+    return { state, pid, started, file, record, scan, collect }
+  }
+
+  test("repeated resumes and late ends reclaim historical markers while the current load stays live and registered", async () => {
+    const run = await fixture("collect-live-history")
+    const instance = "9".repeat(32)
+    const registration = `${run.file}.${instance}.registration`
+    expect(
+      await publishSharedCodexRegistration(
+        run.file,
+        run.record.generation,
+        run.started,
+        instance,
+        new AbortController().signal,
+      ),
+    ).toBe(true)
+    const recordsDirectory = join(run.state, "codex-sessions", String(run.pid))
+    const baseline = (await readdir(recordsDirectory)).sort()
+    const historicalMarkers: string[] = []
+    let generation = run.record.generation
+    for (let cycle = 0; cycle < 16; cycle++) {
+      const captured = (await readCodexSessionRecord(run.file))?.generation
+      if (captured === undefined) throw new Error("the current generation is missing")
+      const release = Promise.withResolvers<void>()
+      const lateEnd = release.promise.then(() => markSharedCodexThreadEnded(run.file, captured))
+      generation = `resumed-${cycle}`
+      await writeSharedCodexRecord(run.file, { ...run.record, generation })
+      expect(
+        await publishSharedCodexRegistration(
+          run.file,
+          generation,
+          run.started,
+          instance,
+          new AbortController().signal,
+        ),
+      ).toBe(true)
+      release.resolve()
+      await lateEnd
+      historicalMarkers.push(sharedCodexEndedFile(run.file, captured))
+    }
+    const candidates = await run.scan()
+    expect(candidates.orphanMarkers).toHaveLength(16)
+    expect(candidates.live.get(run.record.session_id)?.generation).toBe(generation)
+    await run.collect(candidates, { owns: async () => false, hasRuntime: () => true })
+    expect(historicalMarkers.every((marker) => existsSync(marker))).toBe(true)
+    await run.collect(candidates, {
+      hasRuntime: () => true,
+      removeRecord: async () => {
+        throw new Error("a live record must not be removed")
+      },
+    })
+    expect((await readdir(recordsDirectory)).sort()).toEqual(baseline)
+    expect(historicalMarkers.some((marker) => existsSync(marker))).toBe(false)
+    expect((await readCodexSessionRecord(run.file))?.generation).toBe(generation)
+    expect(await sharedCodexRecordActive(run.file, generation)).toBe(true)
+    expect(readFileSync(registration, "utf8")).toBe(generation)
+    const live = await run.scan()
+    expect(live.live.get(run.record.session_id)?.generation).toBe(generation)
+    expect(live.orphanMarkers).toEqual([])
+  })
+
+  test("historical cleanup preserves the current end marker and registration while its runtime stops", async () => {
+    const run = await fixture("collect-stopping-history")
+    const instance = "8".repeat(32)
+    await writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
+    expect(
+      await publishSharedCodexRegistration(
+        run.file,
+        "load-b",
+        run.started,
+        instance,
+        new AbortController().signal,
+      ),
+    ).toBe(true)
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    await markSharedCodexThreadEnded(run.file, "load-b")
+    await run.collect(await run.scan(), { hasRuntime: () => true })
+    expect(existsSync(sharedCodexEndedFile(run.file, run.record.generation))).toBe(false)
+    expect(existsSync(sharedCodexEndedFile(run.file, "load-b"))).toBe(true)
+    expect((await readCodexSessionRecord(run.file))?.generation).toBe("load-b")
+    expect(readFileSync(`${run.file}.${instance}.registration`, "utf8")).toBe("load-b")
+  })
+
+  test("a resume published before GC acquires the gate survives a stale candidate", async () => {
+    const run = await fixture("collect-resume-first")
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    const candidates = await run.scan()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const held = withSharedCodexMutation(
+      sharedCodexMutationDirectory(run.file, run.started),
+      async () => {
+        entered.resolve()
+        await release.promise
+      },
+    )
+    await entered.promise
+    const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
+    const collected = run.collect(candidates)
+    release.resolve()
+    await Promise.all([held, resumed, collected])
+    expect((await run.scan()).live.get(run.record.session_id)?.generation).toBe("load-b")
+    expect(await sharedCodexRecordActive(run.file, "load-b")).toBe(true)
+  })
+
+  test("a resume waits for the record unlink and publishes after GC releases the gate", async () => {
+    const run = await fixture("collect-resume-last")
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const collected = run.collect(await run.scan(), {
+      removeRecord: async (file) => {
+        entered.resolve()
+        await release.promise
+        await rm(file)
+      },
+    })
+    await entered.promise
+    const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
+    release.resolve()
+    await Promise.all([collected, resumed])
+    expect((await readCodexSessionRecord(run.file))?.generation).toBe("load-b")
+    expect(await sharedCodexRecordActive(run.file, "load-b")).toBe(true)
+  })
+
+  test("an old end captured before resume cannot overwrite the newer end or be erased by publication", async () => {
+    const run = await fixture("collect-delayed-end")
+    const captured = (await readCodexSessionRecord(run.file))?.generation
+    expect(captured).toBe("load-a")
+    const release = Promise.withResolvers<void>()
+    const delayedEnd = release.promise.then(() =>
+      markSharedCodexThreadEnded(run.file, captured ?? ""),
+    )
+    await writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
+    await markSharedCodexThreadEnded(run.file, "load-b")
+    release.resolve()
+    await delayedEnd
+    // Re-publication must not erase an end already published for this generation either.
+    await writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
+    const state = await run.scan()
+    expect(state.live.size).toBe(0)
+    expect(state.endedRecords.map(({ generation }) => generation)).toEqual(["load-b"])
+    expect(existsSync(sharedCodexEndedFile(run.file, "load-a"))).toBe(true)
+    expect(existsSync(sharedCodexEndedFile(run.file, "load-b"))).toBe(true)
+  })
+
+  test("registration that passed its live check before end fences GC's fresh directory listing", async () => {
+    const run = await fixture("collect-registration-first")
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const instance = "d".repeat(32)
+    const registration = publishSharedCodexRegistration(
+      run.file,
+      run.record.generation,
+      run.started,
+      instance,
+      new AbortController().signal,
+      async () => {
+        entered.resolve()
+        await release.promise
+      },
+    )
+    await entered.promise
+    // End never waits for the gate, even while registration holds it.
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    const candidates = await run.scan()
+    expect(candidates.endedRegistrations).toEqual([])
+    const collected = run.collect(candidates)
+    release.resolve()
+    expect(await registration).toBe(true)
+    await collected
+    expect(existsSync(run.file)).toBe(true)
+    expect(existsSync(`${run.file}.${instance}.registration`)).toBe(true)
+    await rm(`${run.file}.${instance}.registration`)
+    await run.collect(candidates)
+    expect(existsSync(run.file)).toBe(false)
+  })
+
+  test("collection that wins refuses a delayed registrar without metadata or a new POST", async () => {
+    const run = await fixture("collect-registration-last")
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const collected = run.collect(await run.scan(), {
+      removeRecord: async (file) => {
+        entered.resolve()
+        await release.promise
+        await rm(file)
+      },
+    })
+    await entered.promise
+    let posts = 0
+    const registrar = (async () => {
+      if (
+        await publishSharedCodexRegistration(
+          run.file,
+          run.record.generation,
+          run.started,
+          "e".repeat(32),
+          new AbortController().signal,
+        )
+      )
+        posts++
+    })()
+    release.resolve()
+    await Promise.all([collected, registrar])
+    expect(posts).toBe(0)
+    expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])
+  })
+
+  test("a stopping runtime, lost authority or changed incarnation prevents collection", async () => {
+    const run = await fixture("collect-authority")
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    const candidates = await run.scan()
+    const stopped = Promise.withResolvers<void>()
+    let present = true
+    const done = stopped.promise.then(() => {
+      present = false
+    })
+    await run.collect(candidates, { hasRuntime: () => present })
+    expect(existsSync(run.file)).toBe(true)
+    stopped.resolve()
+    await done
+    await run.collect(candidates, { owns: async () => false })
+    expect(existsSync(run.file)).toBe(true)
+    await writeSharedCodexRecord(run.file, { ...run.record, codex_started: "new-incarnation" })
+    await run.collect(candidates)
+    expect((await readCodexSessionRecord(run.file))?.codex_started).toBe("new-incarnation")
+  })
+
+  test("a crash after record deletion leaves an orphan that a successor removes without revival", async () => {
+    const run = await fixture("collect-crash")
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    await expect(
+      run.collect(await run.scan(), {
+        removeRecord: async (file) => {
+          await rm(file)
+          throw new Error("killed after unlink")
+        },
+      }),
+    ).rejects.toThrow("killed after unlink")
+    expect(existsSync(sharedCodexEndedFile(run.file, run.record.generation))).toBe(true)
+    const successor = await run.scan()
+    expect(successor.live.size).toBe(0)
+    expect(successor.orphanMarkers).toHaveLength(1)
+    await run.collect(successor)
+    expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])
+    // A delayed end can leave another orphan; it still cannot recreate a record.
+    await markSharedCodexThreadEnded(run.file, run.record.generation)
+    await run.collect(await run.scan())
+    expect(await readdir(join(run.state, "codex-sessions", String(run.pid)))).toEqual([])
+  })
+
+  test("an end never recreates a missing state directory and safely encodes its generation", async () => {
+    const run = await fixture("collect-no-resurrection")
+    const generation = "../load/with % separators"
+    await markSharedCodexThreadEnded(run.file, generation)
+    expect(existsSync(sharedCodexEndedFile(run.file, generation))).toBe(true)
+    await rm(join(run.state, "codex-sessions"), { recursive: true })
+    await markSharedCodexThreadEnded(run.file, generation)
+    expect(existsSync(join(run.state, "codex-sessions"))).toBe(false)
+  })
+
+  test("a held first record bounds a large scan to one outstanding read and I/O errors fail it", async () => {
+    const run = await fixture("collect-bounded-scan")
+    for (let index = 0; index < 64; index++) {
+      const thread = `bounded-${index}`
+      await writeSharedCodexRecord(sharedCodexRecordFile(run.state, run.pid, thread), {
+        ...run.record,
+        session_id: thread,
+      })
+    }
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let reads = 0
+    let active = 0
+    let maximum = 0
+    const scan = readSharedCodexState(run.state, run.pid, run.started, async (file) => {
+      reads++
+      active++
+      maximum = Math.max(maximum, active)
+      if (reads === 1) {
+        entered.resolve()
+        await release.promise
+      }
+      try {
+        return await readCodexSessionRecord(file)
+      } finally {
+        active--
+      }
+    })
+    await entered.promise
+    expect(reads).toBe(1)
+    release.resolve()
+    expect((await scan).live.size).toBe(65)
+    expect(maximum).toBe(1)
+    await expect(
+      readSharedCodexState(run.state, run.pid, run.started, async () => {
+        throw Object.assign(new Error("record I/O failed"), { code: "EIO" })
+      }),
+    ).rejects.toThrow("record I/O failed")
+  })
+})
+
+describe("shared Codex marker scan I/O", () => {
+  test("a held marker bounds later record and marker reads, and marker I/O errors fail the scan", async () => {
+    const state = join(directory, "bounded-markers")
+    const pid = process.pid
+    const started = processStarted(pid) ?? "test-start"
+    for (let index = 0; index < 16; index++) {
+      const thread = `marker-${index}`
+      await writeSharedCodexRecord(sharedCodexRecordFile(state, pid, thread), {
+        codex_executable: null,
+        codex_home: state,
+        codex_started: started,
+        cwd: state,
+        generation: "marker-load",
+        session_id: thread,
+        source: "startup",
+        transcript_path: null,
+      })
+    }
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let reads = 0
+    let markers = 0
+    let active = 0
+    let maximum = 0
+    const readEnded = async (file: string, generation: string) => {
+      markers++
+      active++
+      maximum = Math.max(maximum, active)
+      if (markers === 1) {
+        entered.resolve()
+        await release.promise
+      }
+      try {
+        return await sharedCodexThreadEnded(file, generation)
+      } finally {
+        active--
+      }
+    }
+    const scanning = readSharedCodexState(
+      state,
+      pid,
+      started,
+      async (file) => {
+        reads++
+        return readCodexSessionRecord(file)
+      },
+      readEnded,
+    )
+    try {
+      await entered.promise
+      expect(reads).toBe(1)
+      expect(markers).toBe(1)
+      release.resolve()
+      expect((await scanning).live.size).toBe(16)
+      expect(maximum).toBe(1)
+      await expect(
+        readSharedCodexState(state, pid, started, readCodexSessionRecord, async () => {
+          throw Object.assign(new Error("marker I/O failed"), { code: "EIO" })
+        }),
+      ).rejects.toThrow("marker I/O failed")
+    } finally {
+      release.resolve()
+      await scanning.catch(() => undefined)
+    }
   })
 })

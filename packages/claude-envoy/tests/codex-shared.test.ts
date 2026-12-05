@@ -27,11 +27,12 @@ import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner } from "../src/codex/codex-owner"
 import {
   markSharedCodexThreadEnded,
-  processStarted,
+  readSharedCodexState,
   recordSharedCodexRegistration,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
+import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
@@ -696,9 +697,10 @@ describe("under Codex's shared app server", () => {
 })
 
 describe("the SessionStart and SessionEnd hooks under Codex's shared app server", () => {
-  test("record each thread on its own, leave its marker at its end, remove it at its load again, and record no fork", async () => {
+  test("record each thread on its own, end only its captured load, resume it, and record no fork", async () => {
     const root = makeDirectory()
     const state = join(root, "state")
+    const endedState = join(root, "ended-state")
     const work = join(root, "work")
     mkdirSync(join(root, ".config", "legion"), { recursive: true })
     mkdirSync(work, { recursive: true })
@@ -715,16 +717,19 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     writeFileSync(join(root, "fork.json"), input(B, "startup", null))
     // Every hook runs as a child of one stand-in app server, as Codex runs them as its own: `$$`
     // is that shell, whose pid names the directory of its thread records.
+    const liveOwner = JSON.stringify({
+      pid: process.pid,
+      started: processStarted(process.pid) ?? null,
+    })
     const script = [
       'cd "$1"',
+      `mkdir -p "$6/$$"; printf '%s' '${liveOwner}' > "$6/$$/1.json"`,
       '"$2" "$3" session-start < start.json > start.out',
-      'ls "$4/$$" > after-start',
+      `cp "$4/$$/${A}.json" before-end.json`,
       '"$2" "$3" session-end < end.json',
-      'ls "$4/$$" > after-end',
+      'mkdir -p "$5/codex-sessions"; cp -R "$4/$$" "$5/codex-sessions/$$"',
       '"$2" "$3" session-start < resume.json > resume.out',
-      'ls "$4/$$" > after-resume',
       '"$2" "$3" session-start < fork.json > fork.out',
-      'ls "$4/$$" > after-fork',
       "echo $$ > pid",
     ].join("; ")
     const hooks: Subprocess = Bun.spawn(
@@ -737,6 +742,8 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
         process.execPath,
         hookEntry,
         join(state, "codex-sessions"),
+        endedState,
+        join(state, "codex-servers"),
       ],
       {
         env: {
@@ -751,18 +758,25 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     )
     expect(await hooks.exited).toBe(0)
     const read = (name: string): string => readFileSync(join(root, name), "utf8")
-    const listed = (name: string): string[] => read(name).split("\n").filter(Boolean)
-    expect(listed("after-start")).toEqual([`${A}.json`])
-    expect(listed("after-end")).toEqual([`${A}.json`, `${A}.json.ended`])
-    expect(listed("after-resume")).toEqual([`${A}.json`])
-    // A fork keeps no transcript and is never recorded.
-    expect(listed("after-fork")).toEqual([`${A}.json`])
     expect(read("fork.out")).toContain("keeps no transcript")
     expect(read("start.out")).not.toContain("does not register")
     const pid = read("pid").trim()
     const recorded = JSON.parse(
       readFileSync(join(state, "codex-sessions", pid, `${A}.json`), "utf8"),
     ) as Record<string, unknown>
+    const beforeEnd = JSON.parse(read("before-end.json")) as {
+      codex_started: string
+      generation: string
+    }
+    const ended = await readSharedCodexState(endedState, Number(pid), beforeEnd.codex_started)
+    expect(ended.live.size).toBe(0)
+    expect(ended.endedRecords.map(({ generation }) => generation)).toEqual([beforeEnd.generation])
+    const resumed = await readSharedCodexState(state, Number(pid), beforeEnd.codex_started)
+    expect([...resumed.live.keys()]).toEqual([A])
+    expect(resumed.live.get(A)?.generation).not.toBe(beforeEnd.generation)
+    expect(resumed.endedRecords).toEqual([])
+    // The unrecorded fork has not moved or added any live session.
+    expect(resumed.live.has(B)).toBe(false)
     expect(recorded).toMatchObject({
       cwd: work,
       session_id: A,
@@ -771,5 +785,65 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     })
     // No record of the process as a whole: that is a process of its own's.
     expect(readdirSync(join(state, "codex-sessions"))).toEqual([pid])
+  })
+})
+
+describe("shared-record reclamation after runtime shutdown", () => {
+  test("distinct load/end/cleanup cycles return record, marker and registration counts to baseline", async () => {
+    const run = await startSharedAppServer(1)
+    await run.record(B, "retained")
+    await until(run, () => run.live(B), "the retained sibling registered")
+    const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
+    const baseline = readdirSync(threads).sort()
+    for (let cycle = 0; cycle < 8; cycle++) {
+      const thread = `churn-${cycle}`
+      await run.record(thread, `work-${cycle}`)
+      await until(run, () => run.live(thread), `churn thread ${cycle} registered`)
+      await run.end(thread)
+      await until(
+        run,
+        () => !readdirSync(threads).some((name) => name.startsWith(`${thread}.json`)),
+        `churn thread ${cycle} fully reclaimed`,
+      )
+      expect(readdirSync(threads).sort()).toEqual(baseline)
+    }
+    expect(run.deregistrations.filter(({ session }) => session === B)).toEqual([])
+  })
+
+  test("a runtime held in its DELETE keeps its record and markers without blocking other loads", async () => {
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let held = false
+    const run = await startSharedAppServer(1, {
+      beforeDeregister: async (thread) => {
+        if (thread !== A || held) return
+        held = true
+        entered.resolve()
+        await release.promise
+      },
+    })
+    try {
+      await run.record(A, "stopping")
+      await until(run, () => run.live(A), "thread A registered")
+      await run.end(A)
+      await entered.promise
+      const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
+      expect(readdirSync(threads)).toContain(`${A}.json`)
+      const started = processStarted(run.app.pid)
+      if (started === undefined) throw new Error("the app server start cannot be read")
+      const ended = await readSharedCodexState(join(run.root, "state"), run.app.pid, started)
+      expect(ended.endedRecords.map(({ session_id }) => session_id)).toContain(A)
+      await run.record(B, "while-stopping")
+      await until(run, () => run.live(B), "thread B registered while A's DELETE is held")
+      expect(readdirSync(threads)).toContain(`${A}.json`)
+      release.resolve()
+      await until(
+        run,
+        () => !readdirSync(threads).some((name) => name.startsWith(`${A}.json`)),
+        "thread A reclaimed after its runtime and DELETE finished",
+      )
+    } finally {
+      release.resolve()
+    }
   })
 })

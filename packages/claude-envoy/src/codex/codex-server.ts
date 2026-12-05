@@ -49,7 +49,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { SessionIdentity } from "../session-identity"
+import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
@@ -60,6 +60,7 @@ import {
   acceptingCodexOwner,
   type CodexServerEntry,
   codexServersDirectory,
+  currentOwner,
   hasStandbyServer,
   markCodexServerStopping,
   stillOwner,
@@ -72,11 +73,11 @@ import {
   codexHome,
   codexPluginDataDirectory,
   codexSessionRecordFile,
-  processStarted,
+  publishSharedCodexRegistration,
   readCodexSessionRecord,
   readSharedCodexState,
+  reclaimEndedSharedCodexRecords,
   recordOfProcess,
-  recordSharedCodexRegistration,
   type SharedCodexState,
   sessionEnded,
   sharedAppServer,
@@ -752,9 +753,29 @@ async function runSharedCodexOwner(
             cleanupBackoff = undefined
           }
         }
+        const collect = () =>
+          reclaimEndedSharedCodexRecords(stateDirectory, codexPid, started, state, {
+            owns: async () => {
+              if (signal.aborted || processStarted(codexPid) !== started) return false
+              const elected = await currentOwner(serversDirectory)
+              return (
+                elected?.seq === owner.seq &&
+                elected.pid === owner.pid &&
+                elected.started === owner.started
+              )
+            },
+            hasRuntime: (thread) => threads.has(thread),
+            signal,
+          })
+        await collect().catch((error: unknown) => {
+          if (!signal.aborted) warn(`could not collect ended Codex records: ${messageFor(error)}`)
+        })
         if (standbyFor !== undefined && state.live.size === 0 && threads.size === 0) {
           idleExit = true
           await cleanup
+          await collect().catch((error: unknown) => {
+            if (!signal.aborted) warn(`could not collect ended Codex records: ${messageFor(error)}`)
+          })
           return
         }
       }
@@ -1083,11 +1104,19 @@ function startCodexThreadRuntime(
       // Learn the turn state before accepting forwarded deliveries through the listener.
       follow(bound.transcript_path)
       if (generation !== undefined) {
-        await recordSharedCodexRegistration(
-          sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id),
-          generation,
-          clientInstanceID,
-        )
+        const published =
+          bound.codex_started !== null &&
+          (await publishSharedCodexRegistration(
+            sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id),
+            generation,
+            bound.codex_started,
+            clientInstanceID,
+            stopping.signal,
+          ))
+        if (!published) {
+          stop()
+          return
+        }
         await requireActive()
       }
       const started = await startChannelSession({

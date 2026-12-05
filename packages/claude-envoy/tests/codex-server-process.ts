@@ -16,9 +16,9 @@ import { join, resolve } from "node:path"
 import type { Subprocess } from "bun"
 import {
   codexSessionRecordFile,
-  processStarted,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")

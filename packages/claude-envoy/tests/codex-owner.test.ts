@@ -24,17 +24,19 @@ import {
   stillOwner,
   unregisterServer,
   waitForOwnership,
+  withSharedCodexMutation,
 } from "../src/codex/codex-owner"
 import {
   codexEndedFile,
   codexSessionRecordFile,
   markSessionEnded,
-  processStarted,
   sessionEnded,
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const ownerModule = resolve(import.meta.dir, "../src/codex/codex-owner.ts")
 
@@ -596,4 +598,173 @@ describe("watching the record", () => {
     },
     WAITING_ROW_TIMEOUT_MS,
   )
+})
+
+describe("the shared Codex mutation gate", () => {
+  const root = temporaryDirectory("codex-mutations")
+
+  test("same-process acquisitions serialize and a throwing mutation leaves no ticket", async () => {
+    const directory = join(root, "same-process")
+    let active = 0
+    let maximum = 0
+    await Promise.all(
+      Array.from({ length: 24 }, () =>
+        withSharedCodexMutation(directory, async () => {
+          active++
+          maximum = Math.max(maximum, active)
+          await Promise.resolve()
+          active--
+        }),
+      ),
+    )
+    expect(maximum).toBe(1)
+    expect(await readdir(directory)).toEqual([])
+    await expect(
+      withSharedCodexMutation(directory, async () => {
+        throw new Error("mutation failed")
+      }),
+    ).rejects.toThrow("mutation failed")
+    expect(await readdir(directory)).toEqual([])
+    expect(await withSharedCodexMutation(directory, async () => "next")).toBe("next")
+  })
+
+  test("cancellation settles a paused ticket publication and removes only that acquisition", async () => {
+    const directory = join(root, "cancel-publication")
+    const publishing = heldListing()
+    const abort = new AbortController()
+    let mutated = false
+    let settled = false
+    const operation = withSharedCodexMutation(
+      directory,
+      async () => {
+        mutated = true
+      },
+      abort.signal,
+      publishing.list,
+    )
+    void operation.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    try {
+      await publishing.reached
+      abort.abort()
+      await Promise.resolve()
+      expect(settled).toBe(false)
+    } finally {
+      publishing.release()
+    }
+    await expect(operation).rejects.toMatchObject({ name: "AbortError" })
+    expect(mutated).toBe(false)
+    expect(await readdir(directory)).toEqual([])
+    await withSharedCodexMutation(directory, async () => {
+      mutated = true
+    })
+    expect(mutated).toBe(true)
+  })
+
+  test("a live paused publisher's incomplete ticket is not stolen by age", async () => {
+    const directory = join(root, "paused-partial")
+    const partial = await registerServer(directory, 401, "s401")
+    writeFileSync(join(directory, `${partial.seq}.json`), "{")
+    utimesSync(join(directory, `${partial.seq}.json`), new Date(0), new Date(0))
+    writeFileSync(join(directory, ".401.1.tmp"), JSON.stringify({ pid: 401, started: "s401" }))
+    const waiting = await registerServer(directory, 402, "s402")
+    expect(
+      await currentOwner(directory, probeOf({ 401: "s401", 402: "s402" }), true),
+    ).toBeUndefined()
+    // A killed partial publisher has no live temporary ticket and blocks no successor by age.
+    expect(await currentOwner(directory, probeOf({ 402: "s402" }), true)).toEqual(waiting)
+  })
+
+  test(
+    "a live mutation holder is not stolen and SIGKILL cannot block the next process",
+    async () => {
+      const directory = join(root, "killed-holder")
+      const entered = join(root, "holder-entered")
+      const source = `
+        import { writeFileSync } from "node:fs";
+        import { withSharedCodexMutation } from ${JSON.stringify(ownerModule)};
+        await withSharedCodexMutation(${JSON.stringify(directory)}, async () => {
+          writeFileSync(${JSON.stringify(entered)}, "entered");
+          await Bun.stdin.text();
+        });
+      `
+      const holder = Bun.spawn([process.execPath, "-e", source], {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "pipe",
+        stdout: "ignore",
+        stderr: "pipe",
+      })
+      let next: Promise<string> | undefined
+      try {
+        const left = rowBudget()
+        await waitFor(
+          async () => existsSync(entered),
+          "the mutation holder's critical section",
+          () => `holder ${holder.pid}, exit ${holder.exitCode}`,
+          left(),
+        )
+        const ticket = (await readdir(directory)).find((name) => /^\d+\.json$/.test(name))
+        if (ticket === undefined) throw new Error("the holder published no numbered ticket")
+        utimesSync(join(directory, ticket), new Date(0), new Date(0))
+        expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
+        const publishing = heldListing()
+        next = withSharedCodexMutation(
+          directory,
+          async () => "acquired after death",
+          undefined,
+          publishing.list,
+        )
+        await publishing.reached
+        publishing.release()
+        await waitFor(
+          async () =>
+            (await readdir(directory)).filter((name) => /^\d+\.json$/.test(name)).length === 2,
+          "the successor's mutation ticket",
+          () => `holder ${holder.pid}, exit ${holder.exitCode}`,
+          left(),
+        )
+        expect((await currentOwner(directory, undefined, true))?.pid).toBe(holder.pid)
+        holder.kill("SIGKILL")
+        await holder.exited
+        expect(await next).toBe("acquired after death")
+        // The dead ticket remains; no stale-lock unlink can race a replacement acquisition.
+        expect(await readdir(directory)).toEqual([ticket])
+        expect(await withSharedCodexMutation(directory, async () => "again")).toBe("again")
+      } finally {
+        if (holder.exitCode === null) {
+          holder.stdin.end()
+          holder.kill("SIGKILL")
+        }
+        await holder.exited
+        await next?.catch(() => undefined)
+      }
+    },
+    WAITING_ROW_TIMEOUT_MS,
+  )
+})
+
+describe("failed shared Codex mutation publication", () => {
+  const root = temporaryDirectory("codex-mutation-publication")
+
+  test("a failed listing removes its live temporary ticket before a future hook acquires", async () => {
+    const directory = join(root, "failed-listing")
+    await expect(
+      withSharedCodexMutation(
+        directory,
+        async () => undefined,
+        undefined,
+        async () => {
+          throw Object.assign(new Error("listing failed"), { code: "EIO" })
+        },
+      ),
+    ).rejects.toThrow("listing failed")
+    expect(await readdir(directory)).toEqual([])
+    expect(await withSharedCodexMutation(directory, async () => "future hook")).toBe("future hook")
+  })
 })

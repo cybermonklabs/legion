@@ -32,7 +32,6 @@ import {
   codexSessionRecordFile,
   markSessionEnded,
   markSharedCodexThreadEnded,
-  processStarted,
   pruneCodexSessionRecords,
   readCodexSessionRecord,
   recordOfProcess,
@@ -42,7 +41,7 @@ import {
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
-import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
@@ -74,9 +73,9 @@ const SessionEndInput = z.object({ session_id: z.string().min(1) })
  *
  * - In a process of its own, the marker is the process's, so the server delivers nothing more to
  *   the session until the next `SessionStart` names the session that follows.
- * - In a shared app server, each thread has its own record, and the marker (`<thread>.json.ended`)
- *   holds the generation of the load that ended, so the owner ends that thread's session alone,
- *   and a resume that has already written a new generation is never taken for ended.
+ * - In a shared app server, each thread has its own record and immutable generation-addressed
+ *   markers. A delayed end cannot overwrite a resumed load's end, and publishing that load
+ *   cannot remove an end its hook has already captured.
  *
  * It writes a file of its own and never the record, which a `SessionStart` may be writing at that
  * moment. The end of a fork leaves nothing.
@@ -159,6 +158,7 @@ async function sessionStart(raw: unknown): Promise<void> {
             })
           }
         } else {
+          // Remove the old marker first so no watcher sees the new record beside that marker.
           await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
           await writeCodexSessionRecord(codexSessionRecordFile(pluginData, pid), record)
           await writeSessionHandoff(sessionHandoffFile(pluginData, pid), input.session_id)

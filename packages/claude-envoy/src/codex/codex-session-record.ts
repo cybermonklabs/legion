@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
+import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { processExists } from "../session-identity"
+import { processExists, processStarted } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
+import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -49,34 +50,60 @@ export function sharedCodexRecordFile(stateDirectory: string, pid: number, threa
   return join(sharedCodexRecordsDirectory(stateDirectory, pid), `${thread}.json`)
 }
 
+/** All reusable thread paths are changed under the same app-server-incarnation gate. */
+export function sharedCodexMutationDirectory(file: string, started: string): string {
+  const pid = Number(basename(dirname(file)))
+  const stateDirectory = dirname(dirname(dirname(file)))
+  return join(
+    codexServersDirectory(stateDirectory, pid),
+    `mutations-${encodeURIComponent(started)}`,
+  )
+}
+
 export async function writeSharedCodexRecord(
   file: string,
   record: CodexSessionRecord & { generation: string },
 ): Promise<void> {
-  // Publish the new generation first so a scan cannot wake the previous load on resume.
-  await writeCodexSessionRecord(file, record)
-  await rm(`${file}.ended`, { force: true })
+  if (record.codex_started === null)
+    throw new Error("a shared Codex record must name its process start")
+  // Never remove markers here: this load's end hook may already have captured its generation.
+  await withSharedCodexMutation(sharedCodexMutationDirectory(file, record.codex_started), () =>
+    writeCodexSessionRecord(file, record),
+  )
 }
 
-/** The shared marker belongs to one load, even if a resume crosses a scan of the records. */
+export function sharedCodexEndedFile(file: string, generation: string): string {
+  return `${file}.${Buffer.from(generation).toString("hex")}.ended`
+}
+
+/** SessionEnd takes no gate or remote dependency, and cannot resurrect a pruned directory. */
 export async function markSharedCodexThreadEnded(file: string, generation: string): Promise<void> {
-  await writeAtomicStateFile(`${file}.ended`, generation)
+  try {
+    await writeFile(sharedCodexEndedFile(file, generation), "", { flag: "wx", mode: 0o600 })
+  } catch (error) {
+    if (!hasErrnoCode(error, "EEXIST") && !hasErrnoCode(error, "ENOENT")) throw error
+  }
 }
 
-function sharedCodexEndedGeneration(file: string): Promise<string | undefined> {
-  return readFile(`${file}.ended`, "utf8").catch((error: unknown) => {
+export async function sharedCodexThreadEnded(file: string, generation: string): Promise<boolean> {
+  try {
+    await access(sharedCodexEndedFile(file, generation))
+    return true
+  } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) throw error
-    return undefined
-  })
+    return false
+  }
 }
 
 export async function sharedCodexRecordActive(file: string, generation: string): Promise<boolean> {
-  const ended = await sharedCodexEndedGeneration(file)
-  return ended !== generation && (await readCodexSessionRecord(file))?.generation === generation
+  return (
+    (await readCodexSessionRecord(file))?.generation === generation &&
+    !(await sharedCodexThreadEnded(file, generation))
+  )
 }
 
-/** Record the instance before its first registry write. A successor must be able to remove the
- *  old route after an unload, even if Codex stopped the owner before it could deregister it. */
+/** Persist one instance's cleanup evidence. Runtime callers must use the fenced publication
+ * below; this primitive also lets recovery tests plant evidence left by a previous owner. */
 export async function recordSharedCodexRegistration(
   threadFile: string,
   generation: string,
@@ -85,48 +112,99 @@ export async function recordSharedCodexRegistration(
   await writeAtomicStateFile(`${threadFile}.${clientInstanceID}.registration`, generation)
 }
 
+/** A late registrar cannot recreate cleanup metadata or POST after collection won. No network
+ * work runs here; the registration file fences collection until a successful guarded DELETE. */
+export async function publishSharedCodexRegistration(
+  threadFile: string,
+  generation: string,
+  started: string,
+  clientInstanceID: string,
+  signal: AbortSignal,
+  beforePublish?: () => Promise<void>,
+): Promise<boolean> {
+  return withSharedCodexMutation(
+    sharedCodexMutationDirectory(threadFile, started),
+    async () => {
+      signal.throwIfAborted()
+      const record = await readCodexSessionRecord(threadFile)
+      if (
+        record?.codex_started !== started ||
+        record.generation !== generation ||
+        basename(threadFile) !== `${record.session_id}.json` ||
+        (await sharedCodexThreadEnded(threadFile, generation))
+      )
+        return false
+      await beforePublish?.()
+      signal.throwIfAborted()
+      await recordSharedCodexRegistration(threadFile, generation, clientInstanceID)
+      return true
+    },
+    signal,
+  )
+}
+
 interface SharedRegistration {
   readonly record: CodexSessionRecord
   readonly clientInstanceID: string
   readonly file: string
 }
 
+interface SharedEndedMarker {
+  readonly thread: string
+  readonly generation: string
+}
+
 export interface SharedCodexState {
   readonly live: Map<string, CodexSessionRecord & { generation: string }>
   readonly endedRegistrations: readonly SharedRegistration[]
+  readonly endedRecords: readonly (CodexSessionRecord & { generation: string })[]
+  readonly orphanMarkers: readonly SharedEndedMarker[]
 }
 
-/** Only this app server's records count. Each instance has its own file so a failed replacement
- *  never overwrites the id of an earlier instance that still holds the listener route. */
+function endedMarker(name: string): SharedEndedMarker | undefined {
+  const match = /^([0-9A-Za-z-]+)\.json\.((?:[0-9a-f]{2})*)\.ended$/.exec(name)
+  if (match?.[1] === undefined || match[2] === undefined || !threadIdShape(match[1]))
+    return undefined
+  return { thread: match[1], generation: Buffer.from(match[2], "hex").toString() }
+}
+
+async function sharedNames(directory: string): Promise<string[]> {
+  return readdir(directory).catch((error: unknown) => {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return []
+  })
+}
+
+/** Read-only, with at most one record or marker I/O in flight. Failed I/O is not an empty scan.
+ * Each instance has its own cleanup file, including instances from older loads of this thread. */
 export async function readSharedCodexState(
   stateDirectory: string,
   pid: number,
   started: string,
+  readRecord = readCodexSessionRecord,
+  readEnded = sharedCodexThreadEnded,
 ): Promise<SharedCodexState> {
   const directory = sharedCodexRecordsDirectory(stateDirectory, pid)
-  const names = await readdir(directory).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) throw error
-    return []
-  })
+  const names = await sharedNames(directory)
   const live: SharedCodexState["live"] = new Map()
-  const ended = new Map<string, CodexSessionRecord>()
-  await Promise.all(
-    names.map(async (name) => {
-      const thread = name.slice(0, -".json".length)
-      if (!name.endsWith(".json") || !threadIdShape(thread)) return
-      const file = join(directory, name)
-      const record = await readCodexSessionRecord(file)
-      const generation = record?.generation
-      if (
-        record?.session_id !== thread ||
-        record.codex_started !== started ||
-        generation === undefined
-      )
-        return
-      if ((await sharedCodexEndedGeneration(file)) === generation) ended.set(thread, record)
-      else live.set(thread, { ...record, generation })
-    }),
-  )
+  const ended = new Map<string, CodexSessionRecord & { generation: string }>()
+  const generations = new Map<string, string>()
+  for (const name of names) {
+    const thread = name.slice(0, -".json".length)
+    if (!name.endsWith(".json") || !threadIdShape(thread)) continue
+    const file = join(directory, name)
+    const record = await readRecord(file)
+    const generation = record?.generation
+    if (
+      record?.session_id !== thread ||
+      record.codex_started !== started ||
+      generation === undefined
+    )
+      continue
+    generations.set(thread, generation)
+    if (await readEnded(file, generation)) ended.set(thread, { ...record, generation })
+    else live.set(thread, { ...record, generation })
+  }
   const endedRegistrations = names.flatMap((name) => {
     const match = /^([0-9A-Za-z-]+)\.json\.([0-9a-f]{32})\.registration$/.exec(name)
     const thread = match?.[1]
@@ -136,7 +214,87 @@ export async function readSharedCodexState(
       ? []
       : [{ record, clientInstanceID, file: join(directory, name) }]
   })
-  return { live, endedRegistrations }
+  const orphanMarkers = names.flatMap((name) => {
+    const marker = endedMarker(name)
+    return marker === undefined || generations.get(marker.thread) === marker.generation
+      ? []
+      : [marker]
+  })
+  return { live, endedRegistrations, endedRecords: [...ended.values()], orphanMarkers }
+}
+
+/** Called only in the owner's reconcile chain. A stopping runtime still counts until done.
+ * Recheck every destructive precondition under the publication gate, with a fresh registration
+ * listing. Remove a record before its own marker: a crash must never revive an ended record.
+ * removeRecord is a boundary seam for a paused unlink or a crash immediately after it. */
+export async function reclaimEndedSharedCodexRecords(
+  stateDirectory: string,
+  pid: number,
+  started: string,
+  state: Pick<SharedCodexState, "endedRecords" | "orphanMarkers">,
+  options: {
+    readonly owns: () => Promise<boolean>
+    readonly hasRuntime: (thread: string) => boolean
+    readonly signal?: AbortSignal
+    readonly removeRecord?: (file: string) => Promise<void>
+  },
+): Promise<void> {
+  const candidates = new Map<string, string | undefined>(
+    state.orphanMarkers.map(({ thread }) => [thread, undefined]),
+  )
+  for (const record of state.endedRecords) candidates.set(record.session_id, record.generation)
+  for (const [thread, generation] of candidates) {
+    const file = sharedCodexRecordFile(stateDirectory, pid, thread)
+    await withSharedCodexMutation(
+      sharedCodexMutationDirectory(file, started),
+      async () => {
+        if (!(await options.owns())) return
+        const record = await readCodexSessionRecord(file)
+        if (
+          record !== undefined &&
+          (record.session_id !== thread ||
+            record.codex_started !== started ||
+            record.generation === undefined)
+        )
+          return
+        const names = await sharedNames(dirname(file))
+        if (record !== undefined) {
+          // A different generation's marker cannot end the current record. Remove only those
+          // historical markers even while this generation has a runtime or registrations.
+          for (const name of names) {
+            const marker = endedMarker(name)
+            if (marker?.thread === thread && marker.generation !== record.generation)
+              await rm(join(dirname(file), name), { force: true })
+          }
+        }
+        if (options.hasRuntime(thread)) return
+        if (
+          record !== undefined &&
+          (generation === undefined ||
+            record.generation !== generation ||
+            !(await sharedCodexThreadEnded(file, generation)))
+        )
+          return
+        const prefix = `${basename(file)}.`
+        if (names.some((name) => name.startsWith(prefix) && name.endsWith(".registration"))) return
+        if (record !== undefined) {
+          if (options.removeRecord !== undefined) await options.removeRecord(file)
+          else await rm(file, { force: true })
+        }
+        // The gate prevents a replacement record while its own marker is removed. An end
+        // arriving after this listing can leave an orphan for the next scan.
+        for (const name of names) {
+          const marker = endedMarker(name)
+          if (
+            marker?.thread === thread &&
+            (record === undefined || marker.generation === record.generation)
+          )
+            await rm(join(dirname(file), name), { force: true })
+        }
+      },
+      options.signal,
+    )
+  }
 }
 
 /**
@@ -301,31 +459,6 @@ const PS_OPTIONS = {
   env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
   timeout: 1_000,
 } as const
-
-/** When process `pid` started by `/proc/<pid>/stat` alone: its 22nd field (clock ticks since
- *  boot); undefined where that file cannot be read (no /proc, or no such process). */
-export function procStarted(pid: number): string | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
-  } catch {
-    return undefined
-  }
-}
-
-/** When process `pid` started: `procStarted`, or where that cannot be read (macOS has no /proc),
- *  `ps`'s start time to the second, prefixed `ps:`; undefined where neither can be read. Two
- *  processes that had one id never share it. */
-export function processStarted(pid: number): string | undefined {
-  const started = procStarted(pid)
-  if (started !== undefined) return started
-  // No /proc (macOS): `ps` names the start to the second, which a reused pid does not repeat
-  // within a second of the process it replaced exiting, and the hook and the server read it the
-  // same way.
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], PS_OPTIONS)
-  const fromPs = ps.status === 0 ? ps.stdout.trim() : ""
-  return fromPs === "" ? undefined : `ps:${fromPs}`
-}
 
 /** Whether `record` belongs to the `codex` process `pid` now runs, rather than to an earlier
  *  process that had the same id. A record or a process whose start cannot be read is not taken:

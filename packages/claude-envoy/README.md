@@ -349,6 +349,17 @@ and does not register.
   or Codex stops the app server.
   This also applies when an ephemeral first thread started the MCP process: unloading that
   thread leaves every recorded, loaded thread registered and receiving messages.
+  Shared-record scans read one record or end marker at a time. Only the elected owner's
+  reconciliation loop collects ended records, after the runtime has finished and every saved
+  registration has been removed by a successful, client-instance-guarded DELETE. Failed or
+  disabled cleanup retains those files and the record. Record replacement, final registration
+  publication and collection share a short cross-process gate for that app-server incarnation;
+  a stopped process cannot leave the gate locked. SessionEnd never waits for it: it publishes
+  an immutable marker for the generation it captured, without recreating a missing directory.
+  Collection rechecks the generation and removes the record before its matching marker, so a
+  concurrent resume survives and a crash cannot make an ended record appear live.
+  Markers for older generations can be removed while the current generation remains loaded;
+  its record, its own marker and every registration file remain untouched.
 - In a process of its own, `/new` moves the registration at the new thread's first prompt.
   The new thread can receive messages and call `dispatch` while its MCP server waits for ownership.
   Its Envoy tools become available when its MCP server takes over.
