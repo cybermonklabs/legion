@@ -52,16 +52,21 @@ tagged a release, dispatches ci-caches.yaml on main with `only: dispatch-builds`
 dispatch-builds jobs alone: every other job's `if:` leaves that run out, since a release changes
 none of their keys.
 
+A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-units, bazel-repository, bazel and bazel-superseded jobs.
+It fills a branch other than main before a measured run of ci.yaml on that branch, such as the paired runs of dispatch://INFRA-6699 that compare the jobs Bazel selects with the ones the path filters selected.
+Such a run must restore the go-*, elan, architecture-check and spec-check entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
+A push counts as `all`.
+Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets; the Bazel jobs carry `inputs.only != 'dispatch-builds'`, and the Dispatch build jobs `inputs.only != 'bazel'` beside their `github.ref == 'refs/heads/main'`.
+envoy-infra-superseded calls no status function and needs envoy-infra, so it is skipped with it.
+
 ## One fill at a time per ref, and no cancellation
 
-One fill at a time per ref, and no cancellation: a cancelled run saves nothing, so cutting the
-running fill short would leave the caches where the fill before it left them, and the next fill
-would compile both commits' changes. One at a time also keeps a superseded job's deletes from
-meeting another fill's save. The default queue holds the newer run until this one ends, and a push
-after it replaces the one waiting, since the newer commit's fill holds what the waiting one's would.
-A dispatch-builds run has a group of its own, so it never replaces a waiting push fill, whose Go
-families it would not fill; it can run beside a push fill, and dispatch-builds-superseded deletes no
-main entry newer than the one it keeps, so neither run's deletes take the other's new entry.
+One fill at a time per ref, and no cancellation: a cancelled run saves nothing, so cutting the running fill short would leave the caches where the fill before it left them, and the next fill would compile both commits' changes.
+One at a time also keeps a superseded job's deletes from meeting another fill's save.
+The default queue holds the newer run until this one ends, and a push after it replaces the one waiting, since the newer commit's fill holds what the waiting one's would.
+A dispatch-builds run has a group of its own, so it never replaces a waiting push fill, whose Go families it would not fill; it can run beside a push fill, and dispatch-builds-superseded deletes no main entry newer than the one it keeps, so neither run's deletes take the other's new entry.
+A bazel run has a group of its own for the same reason.
+It fills another branch, where no push fill runs; beside a push fill on main, bazel-superseded too deletes only the entries created before the one it keeps.
 
 ## Why the superseded jobs alone may delete entries
 
@@ -899,3 +904,82 @@ one the changes job's restore picks, as it takes the newest entry by prefix, and
 what that entry lacks, so a run that stays on an earlier commit's objects costs it only a larger
 fetch. ci-caches.yaml's fills run one at a time, so there no entry is newer than the kept one and
 the same mode deletes every other.
+
+## The Bazel caches
+
+Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) and a disk cache (`--disk_cache`) under `$RUNNER_TEMP` and restores both from the Actions cache without saving.
+`.github/workflows/ci-caches.yaml` fills both on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in four jobs: `bazel-units`, `bazel-repository`, `bazel` and `bazel-superseded`.
+
+The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`), while the disk cache stays per job and architecture (`bazel-disk-<os>-<arch>-[<job>]-<sha>`, restored with prefix `bazel-disk-<os>-<arch>-[<job>]-`).
+Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so saving 49 per-job repository caches repeated the same archives across 49 keys (~7.62 GB saved).
+Sharing one repository cache per OS and architecture replaces those 49 entries with two (`Linux/ARM64` and `Linux/X64`, ~0.46 GB saved together), saving ~7.16 GB on main with no loss of warmth.
+A job whose build needs an external repository the shared entry lacks still downloads it, as before.
+
+`bazel-units` runs `bazel/cache-fill.sh matrix` (the 48 `(job, runner, os, arch)` pairs that restore a disk cache; `changes` runs only queries with `restore-disk-cache: 'false'` and gets no disk leg) and `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across those jobs and `changes`).
+`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
+Running configured `--nobuild` analysis was chosen over `bazel fetch --all` (which pulls foreign-platform toolchains no Linux runner uses) and over unioning artifacts from the 48 disk legs (which would upload and download ~9 GB of workflow artifacts on every push): `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps exactly what the platform needs.
+
+`bazel` needs both `bazel-units` and `bazel-repository` (with `!cancelled() && inputs.only != 'dispatch-builds' && needs.bazel-units.result == 'success'`), so on a cold branch fill or after a dependency bump all 48 disk legs restore this commit's shared repository cache instead of downloading the same archives in parallel; if one platform of `bazel-repository` fails, the disk legs still run on main's previous repository entry.
+`bazel-superseded` needs `bazel-units`, `bazel-repository` and `bazel`, and pipes the per-platform repository bases and per-job disk bases to `.github/scripts/cache-superseded.sh commit-batch bazel-`.
+For the shared keys (`bazel-repository-<os>-<arch>`), the trailing `-` separates architectures; for the disk keys (`bazel-disk-<os>-<arch>-[<job>]`), the brackets stop one job's id from starting another's (such as `envoy-go` and `envoy-go-race`).
+
+## Cache footprint on main and the storage limit
+
+The table below lists every cache family on `refs/heads/main`, measured directly with `gh cache list --ref refs/heads/main --limit 1000` at 2026-12-05T05:37:56Z (118 entries, 18.572 GB total; excluding the four `ci-filters` entries totaling 130 KB that the Bazel cutover removes, 114 entries and 18.572 GB).
+The Bazel families are estimated from build-Job compression measurements (`actions/cache` v6.1.0 archives with `tar --posix ... --use-compress-program zstdmt`, level 3 and no `--long`, giving bytes-weighted ratios of **0.260** of `du` for a Bazel disk cache and **0.843** of `du` for a repository cache; measured on `daemon-go` and `lint` in build Job `infra-6699-cachefp-8ln8k` at commit `17bb941`) applied to the per-job `du` sizes recorded by the build-Job pair runs at commit `60d4095b` (55.726 GB disk `du` across 48 entries; 9.038 GB repository `du` across 49 entries).
+Caveat on the Bazel estimate: the `60d4095b` pair Jobs ran both build and test, whereas `bazel/cache-fill.sh build` at `17bb941` kept `daemon-go` at 6.6 GiB against 4.9 GiB there (+33%) and `lint` at 295 MiB against 4.3 GiB there (-93%), so the Bazel total is uncertain in both directions until every fill leg is measured directly.
+For the two shared repository caches, the estimate uses the largest single-job repository `du` on each platform (`changes` at 264.0 MiB on ARM64 and `dispatch-browser` at 259.0 MiB on X64, matching a shared X64 repository cache of 266.6 MiB in the pod): 523.0 MiB (0.548 GB) `du` at 0.843 gives ~0.463 GB.
+All GB figures below use decimal gigabytes (`10^9` bytes).
+
+| Family | Workflow | Entries | Size (GB) | Source |
+| --- | --- | ---: | ---: | --- |
+| `go-envoy-infra` | `ci-caches.yaml` | 2 | 2.855 | measured 2026-12-05T05:37Z |
+| `go-notices` | `ci-caches.yaml` | 1 | 2.757 | measured 2026-12-05T05:37Z |
+| `go-envoy-test` | `ci-caches.yaml` | 2 | 2.001 | measured 2026-12-05T05:37Z |
+| `go-daemon` | `ci-caches.yaml` | 2 | 1.828 | measured 2026-12-05T05:37Z |
+| `elan` | `ci-caches.yaml` | 1 | 0.779 | measured 2026-12-05T05:37Z |
+| `go-envoy-smoke` | `ci-caches.yaml` | 1 | 0.610 | measured 2026-12-05T05:37Z |
+| `go-envoy-race` | `ci-caches.yaml` | 1 | 0.530 | measured 2026-12-05T05:37Z |
+| `go-envoy-darwin-vet` | `ci-caches.yaml` | 1 | 0.472 | measured 2026-12-05T05:37Z |
+| `go-browser-binaries` | `ci-caches.yaml` | 1 | 0.433 | measured 2026-12-05T05:37Z |
+| `go-envoy` | `ci-caches.yaml` | 2 | 0.259 | measured 2026-12-05T05:37Z |
+| `spec-check` | `ci-caches.yaml` | 1 | 0.083 | measured 2026-12-05T05:37Z |
+| `architecture-check` | `ci-caches.yaml` | 1 | 0.059 | measured 2026-12-05T05:37Z |
+| `dispatch-previous-build` | `ci-caches.yaml` | 1 | 0.053 | measured 2026-12-05T05:37Z |
+| `dispatch-first-rollout-build` | `ci-caches.yaml` | 1 | 0.038 | measured 2026-12-05T05:37Z |
+| `buildkit-blob` | `worker-image.yaml` | 84 | 4.686 | measured 2026-12-05T05:37Z |
+| `go-docs` | `docs-pages.yaml` | 1 | 0.834 | measured 2026-12-05T05:37Z |
+| `changes-git` | `ci-caches-changes.yaml` | 1 | 0.124 | measured 2026-12-05T05:37Z |
+| `bun` | `setup-bun` | 2 | 0.101 | measured 2026-12-05T05:37Z |
+| `codeql-trap` | CodeQL | 5 | 0.071 | measured 2026-12-05T05:37Z |
+| `index-worker-image` | `worker-image.yaml` | 3 | 0.000 | measured 2026-12-05T05:37Z |
+| Non-Bazel subtotal (excluding removed `ci-filters`) | all above | 114 | 18.572 | measured 2026-12-05T05:37Z |
+| `bazel-disk` (per job and arch) | `ci-caches.yaml` | 48 | ~14.483 | estimated (55.73 GB du x 0.260) |
+| `bazel-repository` before sharing (per job) | `ci-caches.yaml` | 49 | ~7.622 | estimated (9.04 GB du x 0.843) |
+| `bazel-repository` after sharing (per platform) | `ci-caches.yaml` | 2 | ~0.463 | estimated (0.55 GB du x 0.843) |
+
+Totals at steady state:
+
+- Before sharing the repository cache: ~40.68 GB (18.57 GB non-Bazel + 22.11 GB Bazel; ~39.06 GB using the 2026-12-05T03:09Z baseline of 16.96 GB when `buildkit-blob` held fewer layers).
+
+- After sharing the repository cache: ~33.52 GB (18.57 GB non-Bazel + 14.95 GB Bazel; ~31.91 GB at the 03:09Z baseline), saving ~7.16 GB and 47 entries.
+
+- Against the repository's former 25 GB limit, the steady total stayed over the limit (by ~6.9–8.5 GB even after sharing), and cutting further would mean dropping Bazel disk caches or Go caches that runs restore.
+
+- Against the current **50 GB limit**, the ~32–33.5 GB steady total leaves a **~16.5–18 GB margin** for pull-request entries and in-flight refills.
+
+The storage limit, who can raise it, and what it costs:
+
+- Current limit: **50 GB** on both the repository and the organization (`GET /repos/cybermonklabs/legion/actions/cache/storage-limit` and `GET /orgs/cybermonklabs/actions/cache/storage-limit` both read `{"max_cache_size_gb": 50}` after an organization owner raised them from 25 GB at 2026-12-05T05:47Z, when repository usage stood at 18.7 GB in 114 caches; dispatch://INFRA-6699/comment/0cf0a148-8c94-4a03-8694-02f509abd056).
+
+- Retention limit: 7 days on both (`GET .../actions/cache/retention-limit` reads `{"max_cache_retention_days": 7}`, read 2026-12-05T04:21Z).
+
+- Who can raise it: a repository `PUT /repos/{owner}/{repo}/actions/cache/storage-limit` (requiring repository Administration write permission, or classic `admin:repository`) cannot exceed the organization's limit (GitHub REST API docs, "Set GitHub Actions cache storage limit for a repository"; GitHub Docs, "Managing GitHub Actions settings for a repository", "Cache size eviction limit").
+
+- Raising the ceiling requires raising the organization's limit first via `PUT /organizations/{org}/actions/cache/storage-limit` (requiring organization Administration write permission, or classic `admin:organization`, and a payment method on file), and on an enterprise-owned organization an enterprise setting caps the organization's limit (GitHub Docs, "Disabling or limiting GitHub Actions for your organization", "Configuring GitHub Actions cache settings for your organization"; "Dependency caching", "Increasing cache size").
+
+- No workflow or agent holds organization Administration write on `cybermonklabs`, so an organization owner makes that change.
+
+- Price: every repository gets 10 GB of Actions cache storage included on all plans, and storage past 10 GB costs **$0.07 USD per GB-month**, metered on each hour's peak usage whenever the configured limit exceeds 10 GB (GitHub Docs, "GitHub Actions billing"; GitHub changelog, 2025-11-20).
+
+- At full use, the formula `(limit - 10) * $0.07` puts the former 25 GB limit at at most $1.05 per month and the 50 GB limit at at most $2.80 per month.

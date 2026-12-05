@@ -14,10 +14,12 @@
 #                          last stays, whichever commit it is: the one the readers' restore picks,
 #                          as it takes the newest entry by prefix.
 #   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
-#                          (each ending in its job's id in brackets, so no job's key starts
-#                          another's), lists every entry of REF under `<prefix>` in one paginated
-#                          call, and applies the commit-mode rule to each `<base>` (keeping
-#                          `<base>-$SHA`).
+#                          (shared platform keys `bazel-repository-<os>-<arch>`, where the `-`
+#                          after `<arch>` separates platforms, and per-job keys
+#                          `bazel-disk-<os>-<arch>-[<job>]`, where brackets stop one job's key from
+#                          starting another's), lists every entry of REF under `<prefix>` in one
+#                          paginated call, and applies the commit-mode rule to each `<base>`
+#                          (keeping `<base>-$SHA`).
 #   hash <family>          envoy-infra-superseded: KEEP is a key holding a 64-hex hash of module
 #                          files. Deletes every other entry of REF of the family whose key is KEEP
 #                          but for that hash, whatever its age: the same runner and Go, other

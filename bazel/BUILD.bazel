@@ -49,6 +49,18 @@ harness_test(
     ] + glob(["testdata/coverage-list/**"]),
 )
 
+# Job test: bazel/cache-fill.sh's matrix, platforms, repository and build verbs over fixture units
+# and a stand-in Bazel, holding one shared repository cache per OS and architecture and per-job
+# disk caches.
+harness_test(
+    name = "cache_fill_test",
+    src = "cache-fill.test.sh",
+    data = [
+        "cache-fill.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

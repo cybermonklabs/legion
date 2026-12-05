@@ -633,23 +633,30 @@ def restores_of(documents: dict) -> dict:
     return restores
 
 
-def action_restores(documents: dict) -> set:
-    """The families the composite actions of this repository that a job of the given workflows
-    uses restore: setup-bazel's bazel-repository and bazel-disk, for each job of ci.yaml's run
-    that sets Bazel up. They count as read by that run, so the fill that saves them is no fill
-    nobody reads; their keys are not paired with the save's, since an action writes its key from
-    its inputs (the job id the caller passes it) and the fill from its matrix, so the two texts
-    differ while the keys they evaluate to are one. An action another action uses is not
-    followed."""
+def action_restores(documents: dict) -> dict:
+    """Every restore of the composite actions of this repository that a job of the given workflows
+    uses, as family -> [(where it is, its with:)]: setup-bazel's bazel-repository and bazel-disk,
+    for each job of ci.yaml's run that sets Bazel up. They count as read by that run, so the fill
+    that saves them is no fill nobody reads; their paths are paired with the save's, and their key
+    is paired too whenever it holds no `inputs.` (such as the shared bazel-repository key; a key
+    holding `inputs.`, like bazel-disk's job id, differs in text from the fill's matrix expression
+    while evaluating to the same key). An action another action uses is not followed."""
     used = {str((step or {}).get("uses", "")).removeprefix("./").rstrip("/")
             for document in documents.values()
             for job in (document.get("jobs") or {}).values()
             for step in ((job or {}).get("steps") or [])}
-    return {cache_family(str((step.get("with") or {}).get("key", "")))
-            for path, action in local_actions().items() if path.rsplit("/", 1)[0] in used
-            for step in ((action.get("runs") or {}).get("steps") or [])
-            if str((step or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"}
-
+    restores = defaultdict(list)
+    for path, action in local_actions().items():
+        if path.rsplit("/", 1)[0] not in used:
+            continue
+        for step in ((action.get("runs") or {}).get("steps") or []):
+            if str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore":
+                continue
+            given = step.get("with") or {}
+            family = cache_family(str(given.get("key", "")))
+            if family:
+                restores[family].append((f"action {path}", given))
+    return restores
 
 def saves_of(caches: dict, where: str, problems: list) -> list:
     """Every save of the fill workflow `where`, as (its job, its family, its key as its restores
@@ -736,8 +743,8 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     and a restore there that drifts from the save misses as silently as one of ci.yaml's. Only
     the existence check above stays ci.yaml's: a fill is for ci.yaml's run, so a family only
     another workflow restores is still a fill ci.yaml does not read. A family a composite action
-    restores for a job of ci.yaml's run counts as read there (action_restores says why its key is
-    not paired)."""
+    restores for a job of ci.yaml's run counts as read there, with its paths paired and its key
+    paired too where it holds no `inputs.` (action_restores)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -784,9 +791,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                               f"restore as an exact match, so the fills under the commit reach nobody"))
     for where, job_id, family, key, given in saves:
         paths = path_lines(given.get("path", ""))
-        if family in read_by_actions and family not in restores:
-            continue
-        if family not in restores:
+        if family not in restores and family not in read_by_actions:
             problems.append(error(where, f"job {job_id} saves cache family {family}, which no "
                                          f"actions/cache/restore of {WORKFLOW} or of a workflow it calls "
                                          f"reads; this workflow exists to fill what {WORKFLOW} restores, so a "
@@ -809,6 +814,22 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                              f"`{key}`, but {restore_where} restores it under "
                                              f"`{restored_key}`: a save's key must be the restore's, or the "
                                              f"restore's followed by `{COMMIT_SUFFIX}`; {why}"))
+            if paths != restored_paths:
+                problems.append(error(where, f"job {job_id} saves family {family} from "
+                                             f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
+                                             f"it into {', '.join(restored_paths) or '(no path)'}: the "
+                                             f"entry then holds other directories than the job reads, and the job rebuilds what "
+                                             f"the fill already built"))
+        for restore_where, restored in read_by_actions.get(family, []):
+            restored_key = str(restored.get("key", "")).rstrip()
+            restored_paths = path_lines(restored.get("path", ""))
+            if "inputs." not in restored_key and key not in (restored_key, restored_key + COMMIT_SUFFIX):
+                problems.append(error(where, f"job {job_id} saves family {family} under key "
+                                             f"`{key}`, but {restore_where} restores it under "
+                                             f"`{restored_key}`: a save's key must be the restore's, or the "
+                                             f"restore's followed by `{COMMIT_SUFFIX}`; a restore whose key "
+                                             f"is not the save's misses every time, and nothing fails - the "
+                                             f"job rebuilds from nothing instead"))
             if paths != restored_paths:
                 problems.append(error(where, f"job {job_id} saves family {family} from "
                                              f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
@@ -996,14 +1017,14 @@ def check_binaries_fill(fills: list, problems: list) -> None:
     miss on every run, with nothing failing.
 
     What this rule does not compare: a job's `if:` - the fill job's is
-    `inputs.only != 'dispatch-builds'`, the selection every fill job of ci-caches.yaml but
-    dispatch-builds carries, and no rule holds a fill job's `if:` for any family; the runner,
-    whose OS and architecture the readers' restore-keys carry too, so an entry another OS or
-    architecture filled is never restored - the binaries job then compiles everything, and its
-    restore step shows the miss as "Cache not found" - and no rule holds the runner of any other
-    fill family either; and GOPROXY, which decides where a module comes from and enters no key. A
-    tree with no ci-caches.yaml fills nothing, and so has nothing to hold, and one with neither the
-    fill job nor the reader's workflow holds neither side of the pair.
+    `(inputs.only || 'all') == 'all'`, the selection every fill job of ci-caches.yaml but the
+    Bazel and Dispatch build ones carries, and no rule holds a fill job's `if:` for any family;
+    the runner, whose OS and architecture the readers' restore-keys carry too, so an entry another
+    OS or architecture filled is never restored - the binaries job then compiles everything, and
+    its restore step shows the miss as "Cache not found" - and no rule holds the runner of any
+    other fill family either; and GOPROXY, which decides where a module comes from and enters no
+    key. A tree with no ci-caches.yaml fills nothing, and so has nothing to hold, and one with
+    neither the fill job nor the reader's workflow holds neither side of the pair.
 
     The table is an argument, so a test can hold the rule to an entry of its own; check() passes
     BINARIES_FILLS."""

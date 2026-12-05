@@ -10,18 +10,20 @@ description: >-
   It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
   among them), with a repository cache and a disk cache under the runner's temporary directory,
   and restores both from the Actions cache: neither where `restore-cache` is 'false', and the
-  repository cache alone where `restore-disk-cache` is 'false'. It restores and never saves: the
-  caches are saved on a push to main only, by the workflow that builds each job's targets there,
-  per architecture and job, so no pull request or merge group writes what another run reads.
-  `.bazelrc`'s ci configuration runs every reached test again
-  (--nocache_test_results), so a restored disk cache holds builds and no test result a run would
-  replay.
+  shared repository cache alone where `restore-disk-cache` is 'false'. It restores and never
+  saves: the caches are saved on a push to main only, by .github/workflows/ci-caches.yaml (one
+  shared repository cache per OS and architecture, and one disk cache per job and architecture),
+  so no pull request or merge group writes what another run reads. `.bazelrc`'s ci configuration
+  runs every reached test again (--nocache_test_results), so a restored disk cache holds builds
+  and no test result a run would replay.
 inputs:
   job:
     description: >-
-      The id of the job of .github/workflows/ci.yaml this step runs in: the caches are kept per
-      job and per architecture, so the restore asks for this job's.
-    required: true
+      The id of the job of .github/workflows/ci.yaml this step runs in: the disk cache is kept per
+      job and per architecture, so the restore asks for this job's. Required unless
+      `restore-cache` or `restore-disk-cache` is 'false'.
+    required: false
+    default: ""
   bazel-diff:
     description: >-
       'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
@@ -53,8 +55,15 @@ runs:
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
         EXPORT_GO_ENV: ${{ inputs.export-go-env }}
+        JOB: ${{ inputs.job }}
+        RESTORE_CACHE: ${{ inputs.restore-cache }}
+        RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
       run: |
         set -euo pipefail
+        if [ "$RESTORE_CACHE" != false ] && [ "$RESTORE_DISK_CACHE" != false ] && [ -z "$JOB" ]; then
+          echo "::error::setup-bazel: inputs.job is required when restoring the disk cache" >&2
+          exit 1
+        fi
         # shellcheck source=.github/scripts/ci-tools.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
         # The rows by name, one assignment each, so a reader of the manifest finds each row read
@@ -129,19 +138,22 @@ runs:
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under $RUNNER_TEMP"
 
-    # The two caches as the push to main saved them for this job and this architecture
-    # (.github/workflows/ci-caches.yaml's bazel job, which saves under these keys). The key names
-    # this commit, which no save writes, so the restore takes the newest entry of the prefix:
-    # main's latest save of this job's caches. The job id stands in brackets, since one job's id
-    # starts another's (envoy-go, envoy-go-race): a prefix that ended in the bare id would also
-    # take the newest entry of every job whose id it starts.
+    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
+    # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
+    # disk-cache legs that run after bazel-repository, or a branch filled by `only: bazel`), the
+    # key hits directly; on every other commit the restore-keys prefix takes main's latest save
+    # for this platform. Any external repository the shared entry lacks is still downloaded.
     - if: inputs.restore-cache != 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/bazel-repository-cache
-        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
-        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
 
+    # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
+    # saves it under this key). The job id stands in brackets, since one job's id starts another's
+    # (envoy-go, envoy-go-race): a prefix that ended in the bare id would also take the newest
+    # entry of every job whose id it starts.
     - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

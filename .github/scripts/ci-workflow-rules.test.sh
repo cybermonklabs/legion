@@ -1152,6 +1152,86 @@ check "fails" "$(is "$status" 1)"
 check "names the called workflow's job and both keys" \
   "$(contains "$out" 'job fill saves family go-suite under key .*, but job rows of .github/workflows/suite.yaml restores it under .*-v2')"
 
+
+# action_cache_fixture <root>: cache_workflow's fixture with a local composite action
+# (.github/actions/setup-bazel) that restores one shared bazel-repository cache per OS and
+# architecture (no job in the key) and a per-job bazel-disk cache (carrying inputs.job), beside
+# ci-caches.yaml jobs that fill both.
+action_cache_fixture() {
+  cache_workflow "$1"
+  mkdir -p "$1/.github/actions/setup-bazel"
+  cat > "$1/.github/actions/setup-bazel/action.yml" <<'YAML'
+name: Set up Bazel
+description: Restores the shared repository cache and the job's disk cache.
+inputs:
+  job:
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/bazel-repository-cache
+        key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/bazel-disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+YAML
+  replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
+    $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n      - name: Test the app'
+  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+  bazel-repository:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/setup-bazel
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-repository-cache
+          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+  bazel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: ${{ matrix.job }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}
+YAML
+}
+
+echo "case: a composite action restores one shared repository cache per platform and per-job disk caches"
+root=$(fixture cache-action-shared-repo)
+action_cache_fixture "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: a fill saving the shared repository cache under a per-job key drifts from setup-bazel"
+root=$(fixture cache-action-shared-repo-key-drift)
+action_cache_fixture "$root"
+replace "$root/.github/workflows/ci-caches.yaml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-[${{ matrix.job }}]-${{ github.sha }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fill job, the action and both keys" \
+  "$(contains "$out" 'job bazel-repository saves family bazel-repository under key .*\[.*matrix\.job.*\].*, but action .github/actions/setup-bazel/action.yml restores it under')"
+
+echo "case: a fill saving a composite action's cache from another path drifts from the action"
+root=$(fixture cache-action-shared-repo-path-drift)
+action_cache_fixture "$root"
+replace "$root/.github/workflows/ci-caches.yaml" \
+  'path: ${{ runner.temp }}/bazel-repository-cache' \
+  'path: ${{ runner.temp }}/other-repo-cache'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the fill job, the action and both paths" \
+  "$(contains "$out" 'job bazel-repository saves family bazel-repository from .*other-repo-cache, but action .github/actions/setup-bazel/action.yml restores it into .*bazel-repository-cache')"
 echo "case: the merge-group trigger belongs to ci.yaml alone"
 # ci-ok-report.sh POSTs the failing ci-ok of a merge-group run the reporting job's own result
 # decides, and a POSTed check run joins the Actions App's first check suite at that commit
