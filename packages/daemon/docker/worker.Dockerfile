@@ -993,9 +993,11 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # release of that version, since Alpine's musl ships none.
 # Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
 # TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
-# one more attempt (--retry 1 --retry-all-errors), a second after the first, so a file's three
-# addresses take at most about six minutes, and the stage's three files about 18, of the 30 minutes
-# of worker-image.yaml's build job.
+# one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
+# server's Retry-After header asks for, which no curl option of this curl bounds. So `timeout 125`
+# ends each address's two attempts and that wait, and fetch() tries the next address on its exit
+# 124. A file's three addresses take at most about 6¼ minutes, and the stage's three files about
+# 19, of the 30 minutes of worker-image.yaml's build job.
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
@@ -1054,7 +1056,7 @@ RUN set -eu; \
     fetch() { \
       dest=$1; name=$2; shift 2; \
       for url in "$@"; do \
-        rc=0; curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
+        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
         rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
       done; \
@@ -1089,7 +1091,7 @@ RUN set -eu; \
     fetch() { \
       dest=$1; name=$2; shift 2; \
       for url in "$@"; do \
-        rc=0; curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
+        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
         rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
       done; \
