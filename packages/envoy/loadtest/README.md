@@ -1597,7 +1597,7 @@ No existing route answers those, which is what a run on this mix is for.
 
 `--editors N` adds browser editors: N Yjs peers that type into the seeded specs over Dispatch's
 document websocket, as the dashboard's editor does
-(`packages/dispatch/web/src/features/doc/connection.ts`).
+(`packages/proof-editor/src/transport.ts`, `createDocumentConnection`).
 
 - Editor i edits spec i mod D of the first D seeded specs in key order (`--editor-docs`), as the
   person `person-<i>`: the request carries `X-Dispatch-User: person-<i>`, the stack's header
