@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -99,7 +100,9 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == g.secondaryPath {
 		header.Set("X-RateLimit-Used", "10")
 		header.Set("X-RateLimit-Remaining", "4990")
-		githubtest.WriteSecondaryLimit(w, "90")
+		header.Set("Retry-After", "90")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
 		return
 	}
 	header.Set("X-RateLimit-Used", "10")
@@ -117,7 +120,7 @@ func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	t.Helper()
 	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve})
-	_, pemText := githubtest.Key(t)
+	_, pemText := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -293,7 +296,7 @@ func TestAListedInstallationHoldsEveryPermissionGitHubNamed(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, listed)
 	}})
-	_, pemText := githubtest.Key(t)
+	_, pemText := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -334,7 +337,7 @@ func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pemText := githubtest.Key(t)
+	_, pemText := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -460,9 +463,9 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 
 // A token can expire and be removed by another mint while its last request is still in flight.
 // The refusal belongs to the installation that sent the request even after that cache cleanup.
-// GitHub holds the request while the row mints anew, however long that takes.
-// githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
-// RequestTimeout would end the held request as GitHub's failure.
+// GitHub holds the request while the row mints anew, however long a loaded machine takes over
+// that, so the client's calls end at the test's give-up (githubapptest.RequestDeadlineAtTheGiveUp)
+// and not at RequestTimeout, which would end the held request as GitHub's failure.
 func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	limits := &holdingLimits{}
 	fake := &rateGitHub{limitedPath: "/repos/acme/web/actions/workflows", reset: time.Now().Add(time.Hour).Unix()}
@@ -480,9 +483,9 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 		}
 		fake.serve(w, r)
 	}})
-	_, pemText := githubtest.Key(t)
+	_, pemText := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, WithLimits(limits),
-		WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

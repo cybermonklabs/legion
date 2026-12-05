@@ -9,9 +9,7 @@ import type { Socket, TCPSocketListener } from "bun"
 
 interface Client {
   buffer: Buffer
-  /** A PUB whose payload has not fully arrived yet. */
   pending: { readonly subject: string; readonly size: number } | null
-  /** sid → subject */
   readonly subscriptions: Map<string, string>
 }
 
@@ -49,7 +47,6 @@ export function fakeHost(literal: string): string {
   return process.platform === "linux" ? literal : "127.0.0.1"
 }
 
-/** How many FakeNatsServers this process has given an address of nextFakeHost's. */
 let fakesMade = 0
 
 /**
@@ -63,18 +60,12 @@ function nextFakeHost(): string {
 }
 
 export class FakeNatsServer {
-  /** SUB subjects in arrival order, across every client connection. */
   readonly subscribed: string[] = []
-  /** How many CONNECTs the hub had read when each SUB in `subscribed` arrived, by index: which
-   *  credential the connection that sent it presented is `connects[subscribedAfter[i] - 1]`. */
   readonly subscribedAfter: number[] = []
-  /** Subjects whose SUB was later UNSUBed, in arrival order. */
   readonly unsubscribed: string[] = []
-  /** PUB frames from clients, in arrival order. */
   readonly published: PublishedFrame[] = []
   /** Each client's CONNECT options, in arrival order: an nkey sign-in carries `nkey` and `sig`. */
   readonly connects: Record<string, unknown>[] = []
-  /** The port each CONNECT came from (its socket's remote port), by index into `connects`. */
   readonly connectPorts: number[] = []
   /** Client connections accepted so far. A count a stray client inflates: the fake's address is
    *  its own (`host`), so a client dialing 127.0.0.1 at its port never reaches it. */
@@ -93,7 +84,6 @@ export class FakeNatsServer {
   private readonly clients = new Set<Socket<Client>>()
   private waiters: Waiter[] = []
   private readonly listener: TCPSocketListener<Client>
-  /** Connections accepted while `holdNext()` is in force, with their INFO frames withheld. */
   private held: Socket<Client>[] | null = null
 
   /** `nonce`, when given, goes in INFO, as a server that asks for nkey sign-in sends one. `host` is
@@ -123,7 +113,6 @@ export class FakeNatsServer {
     })
   }
 
-  /** Client sockets currently open. */
   get liveConnections(): number {
     return this.clients.size
   }
@@ -132,7 +121,6 @@ export class FakeNatsServer {
     return `nats://${this.listener.hostname}:${this.listener.port}`
   }
 
-  /** Send a message to every live subscription matching `subject`. */
   deliver(subject: string, payload: string): void {
     for (const socket of this.clients) {
       for (const [sid, pattern] of socket.data.subscriptions) {
@@ -181,7 +169,6 @@ export class FakeNatsServer {
     }
   }
 
-  /** Resolves once `predicate` holds; re-checked after every frame and connection change. */
   until(predicate: () => boolean): Promise<void> {
     if (predicate()) return Promise.resolve()
     const { promise, resolve } = Promise.withResolvers<void>()
@@ -244,7 +231,6 @@ export class FakeNatsServer {
     this.listener.stop(true)
   }
 
-  /** The broker goes away mid-flight: every socket is dropped without a word and the port refuses from now on. */
   vanish(): void {
     this.listener.stop(true)
   }

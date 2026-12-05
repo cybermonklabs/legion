@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // A repository is read as Dispatch stores it: lower-cased, and one trailing `.git` trimmed off the
@@ -80,17 +78,6 @@ func TestParseExternalRefReadsItsRepositoryAsParseExternalRepoDoes(t *testing.T)
 // refuses `acme/<100 characters>.git`, and a reading refusal that wraps ErrNotGitHubRepo.
 func TestParseGitHubRepoHoldsTheStoredFormToGitHubsNames(t *testing.T) {
 	t.Parallel()
-	for _, row := range githubtest.NameCases(t) {
-		owner, name, err := ParseGitHubRepo(row.Raw)
-		if row.Refused {
-			if !errors.Is(err, ErrNotGitHubRepo) {
-				t.Errorf("ParseGitHubRepo(%q) = %q, %q, %v; want ErrNotGitHubRepo", row.Raw, owner, name, err)
-			}
-		} else if err != nil || owner+"/"+name != row.Raw {
-			t.Errorf("ParseGitHubRepo(%q) = %q, %q, %v; want the same repository", row.Raw, owner, name, err)
-		}
-	}
-
 	hundred := strings.Repeat("a", 100)
 	for _, row := range []struct {
 		raw, owner, name string
@@ -102,6 +89,7 @@ func TestParseGitHubRepoHoldsTheStoredFormToGitHubsNames(t *testing.T) {
 		{raw: "acme/x.git.git", owner: "acme", name: "x.git"},
 		{raw: "acme/.git.git", ruled: true},
 		{raw: "acme/...git", ruled: true},
+		{raw: "acme/" + hundred + "a", ruled: true},
 		{raw: "-acme/x", ruled: true},
 		{raw: " acme/x"},
 		{raw: "acme/widgets#5"},

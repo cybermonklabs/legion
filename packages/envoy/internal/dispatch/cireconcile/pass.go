@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/go-github/v93/github"
-
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -186,9 +184,18 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // pass of a process, or one whose last such read began more than MarkWindow before, the metadata of
 // every record and the records written in the last MarkWindow (cistore's ReadMarks).
 //
+// A pass that took up its heads with no rate limit ending it then reads each CI-results run an
+// event missed (readCIResultsRuns): the completed runs of the two CI-results workflows of each
+// repository a project defaults to, created since the listing's watermark, or once each
+// CIResultsSweepInterval since CIResultsSweepReach ago, the longest a run can hold a fresh report,
+// resumed from the sweep's own position where a pass cut it short (readRunsOf), whose latest
+// attempt no read is recorded of, at most CIResultsReadsPerPass of them, each read with the reader
+// of CI-results runs (CIResults) under the same bound, pace and limits as the heads. Its counts are
+// on the pass's one line (report).
+//
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that
-// bound, and the heads it did not reach stay for the next.
+// bound, and the heads and the runs it did not reach stay for the next.
 //
 // Each pass is one attempt at reading GitHub (githubreads), recorded through GitHubReads when it
 // ends: the GitHub client notes on it each request and each failure no caller takes as data, and
@@ -244,6 +251,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	c.marks = r.besideMarks(now)
 	var where string
 	at, where = r.takeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now))
+	if at == nil {
+		at, where = r.readCIResultsRuns(ctx, &c)
+	}
 	if at != nil {
 		// A limit GitHub answered is noted already by the client, and stays the cause; a limit
 		// the pass read from the shared ledger is noted here alone.
@@ -462,9 +472,10 @@ func (r *Reconciler) githubName(row string) string {
 // head's read -- each carries its repository's full_name, in GitHub's case -- remembers it for
 // the row's later heads, and answers it split into owner and name. A read that answered no suite
 // names nothing, and the row's own name stands.
-func (r *Reconciler) learnGitHubName(row string, suites []github.CheckSuite) (owner, name string, ok bool) {
-	for i := range suites {
-		fullName := suites[i].Repository.GetFullName()
+func (r *Reconciler) learnGitHubName(row string, suites []object) (owner, name string, ok bool) {
+	for _, suite := range suites {
+		repository, _ := suite["repository"].(map[string]any)
+		fullName, _ := repository["full_name"].(string)
 		owner, name, err := refs.SplitGitHubRepo(fullName)
 		if err != nil {
 			continue

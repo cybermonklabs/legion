@@ -62,9 +62,14 @@ func newForkHarnessFormat(t *testing.T, format string) *forkHarness {
 		}
 	}
 	h.run(root, fixturegit.InitWorkTree(h.clone, "main")[1:]...)
+	// Each repository is pinned before the first commit in it or push into it: a test walks the
+	// clone's .git/objects (cloneState), where an unpinned commit's detached maintenance makes and
+	// removes objects/maintenance.lock under it (noAutoMaintenance).
+	noAutoMaintenance(h.fixture, h.git, h.clone)
 	h.base = h.commit(t, h.clone, "base.md", "the shared base\n")
 	for _, bare := range []string{h.fork, h.parent, h.library} {
 		h.run(root, fixturegit.InitBare(bare, "main")[1:]...)
+		noAutoMaintenance(h.fixture, h.git, bare)
 		h.run(h.clone, "push", "--quiet", bare, "main")
 	}
 	h.run(h.parent, "config", "uploadpack.allowFilter", "true")
@@ -95,6 +100,7 @@ func (h *forkHarness) advanceParent(t *testing.T, name, line string) string {
 	t.Helper()
 	work := filepath.Join(t.TempDir(), "parent-work")
 	h.run(h.root, "clone", "--quiet", "--no-local", "--no-tags", h.parent, work)
+	noAutoMaintenance(h.fixture, h.git, work)
 	tip := h.commit(t, work, name, line)
 	h.run(work, "push", "--quiet", "origin", "main")
 	if out, err := h.fixture.Try(h.clone, h.git, "cat-file", "-t", tip); err == nil {

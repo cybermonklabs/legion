@@ -108,9 +108,14 @@ type issueResults struct {
 	Checks                 []model.CheckBlock `json:"checks"`
 }
 
-// resultBody is a well-formed record body with the given check and verdict.
+// resultBody is a well-formed record body with the given check and verdict. It states a negative
+// control, since a pass of a before_merge check that states none is refused (recordCheckResult); a
+// test of a body without one deletes the field or sets it in fields.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
-	body := map[string]any{"check": check, "role": "implementer", "verdict": verdict, "commit": commit}
+	body := map[string]any{
+		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"negative_control": "Broke what the check proves and the run failed.",
+	}
 	for name, value := range fields {
 		body[name] = value
 	}
@@ -793,7 +798,7 @@ type gitHubRoute struct {
 }
 
 // fixtureAppKey is the App key the test servers share: the PEM text of an RSA-2048 key in the
-// PKCS1 form githubtest.Key writes, generated once per test binary rather than once per server,
+// PKCS1 form githubapptest.Key writes, generated once per test binary rather than once per server,
 // since generating one costs more under -race than many of the tests that build such a server. No
 // server needs a key of its own: no stand-in GitHub checks a signature, each minting an
 // installation token for any request to its token route, so the key need only be one the App
@@ -3739,9 +3744,6 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
-	if to < len(runs) {
-		githubtest.LinkNextPage(w, r, page+1)
-	}
 	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs[from:to]})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

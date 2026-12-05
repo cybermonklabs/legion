@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // TestReconcileCatchesAMissedPullRequest proves the plan's "a missed event appears by the next
@@ -1398,7 +1397,6 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 		"GET /repos/acme/widgets/pulls/20": storedPullRequestAnswer(t, 20),
 		"GET /repos/acme/widgets/pulls/20/commits": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("page") == "1" {
-				githubtest.LinkNextPage(w, r, 2)
 				encodeCommitPage(t, w, firstPage)
 				return
 			}

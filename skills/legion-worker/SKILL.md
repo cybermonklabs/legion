@@ -95,9 +95,11 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 They override this skill, except: no deferrals;
 the base merged forward only as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` allows;
 the implementer's own result for every `before_merge` check with no `ci_check` (`skill://legion-worker/references/results.md#what-a-result-is`);
-and the production check after the close.
+and the production check after the merge.
 
 ## References
+
+- A repository's guides for each kind of change, its agent files and its review checks, at the first step of every phase: `skill://legion-worker/references/repository-guides.md`.
 
 - The PR body, its `Thermo` line, the simplify pass: `skill://legion-worker/references/pr-body.md`.
 

@@ -69,7 +69,7 @@ func closeMintClient(t *testing.T, granted map[string]string, response map[strin
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pem := githubtest.Key(t)
+	_, pem := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -157,14 +157,12 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
+		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"ListWorkflowRunArtifacts": true, "ListWorkflowRunAttemptJobs": true, "ListWorkflowRunJobs": true, "ListWorkflowRuns": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
+		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"Ref": true, "RequestDeadline": true, "SecondaryUntil": true, "TokenScope": true, "UpdateCheckRunOutput": true,
 	}
 	minting := []struct {

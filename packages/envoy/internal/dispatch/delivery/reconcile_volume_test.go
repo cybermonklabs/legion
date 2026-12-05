@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // fastPageRetries shrinks the wait between page retries for a test that means to exercise one.
@@ -125,9 +124,6 @@ func runsPage(t *testing.T, w http.ResponseWriter, r *http.Request, runs []map[s
 	end := min(start+perPage, len(inWindow))
 	if start > len(inWindow) {
 		start = len(inWindow)
-	}
-	if end < len(inWindow) {
-		githubtest.LinkNextPage(w, r, page+1)
 	}
 	mustEncode(t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }

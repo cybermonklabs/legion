@@ -21,9 +21,9 @@ const githubPageAttempts = 3
 // just made (1 s, then 2 s). A var rather than a const so a test can shrink it; nothing outside
 // a test writes it.
 //
-// The REST transport (githubapp.Client.buildREST) applies the attempt's deadline
-// from callTimeout. This file adds none of its own, so a page has one deadline
-// however it is read.
+// One attempt's own deadline is githubapp.RequestTimeout, which githubapp.Client.request applies
+// to every call it makes. This file adds none of its own, so a page has one deadline however it
+// is read.
 var githubPageRetryWait = time.Second
 
 // readGitHubPage performs one GET of a list page, retrying a timeout or one of GitHub's own
@@ -45,6 +45,15 @@ var githubPageRetryWait = time.Second
 func readGitHubPage(ctx context.Context, client *githubapp.Client, token, path string) ([]byte, int, http.Header, error) {
 	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.Read(asked, token, path)
+	})
+}
+
+// readGitHubPageWithin is readGitHubPage with the caller's own body limit in place of the
+// client's generic one (githubapp.Client.ReadWithin), for a list whose page can be larger and
+// whose caller decodes only part of it (commitPageLimit).
+func readGitHubPageWithin(ctx context.Context, client *githubapp.Client, token, path string, limit int64) ([]byte, int, http.Header, error) {
+	return askGitHubPage(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
+		return client.ReadWithin(asked, token, path, limit)
 	})
 }
 
