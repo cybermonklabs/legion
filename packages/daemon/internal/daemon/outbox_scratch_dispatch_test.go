@@ -1023,6 +1023,8 @@ func TestScratchDispatchTemplateMatchesFreshMigration(t *testing.T) {
 			t.Errorf("the fresh migration seeded no row of %s", seeded)
 		}
 	}
+	// These tables hold nothing until a client writes. Dispatch's table of server processes is
+	// server_processes: it has no table named processes, so the check names that one.
 	for _, empty := range []string{"server_processes", "issues", "projects", "events", "artifacts"} {
 		if rows, ok := want.rows[empty]; !ok || len(rows) != 0 {
 			t.Errorf("the fresh migration left %s with %d rows (a table of public: %t), want the table there and empty", empty, len(rows), ok)
