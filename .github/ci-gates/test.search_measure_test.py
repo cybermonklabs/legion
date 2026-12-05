@@ -15,6 +15,7 @@ GATE = gate("search_measure_test", "test", step=SEARCH_MEASURE_STEP, reads=reads
                                   "quality_score_test.py checks measures, comparisons and item exclusions; "
                                   "quality_judge_test.py checks judge prompts, gateway calls and judgments versions; "
                                   "quality_outcome_test.py checks the production command, baseline comparisons and date exclusions; "
-                                  "quality_gate_test.py checks both modes, verdict thresholds, rank losses and record history"),
+                                  "quality_gate_test.py checks both modes, verdict thresholds, rank losses and record history; "
+                                  "quality_candidates_test.py runs quality_candidates.py against a stand-in Dispatch and a stand-in dispatch command"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', SEARCH_MEASURE_STEP)}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
 ))
