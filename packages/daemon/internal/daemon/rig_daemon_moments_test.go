@@ -49,7 +49,11 @@ func (r *rigDaemon) treeKey() string {
 }
 
 func (r *rigDaemon) fixtureIssue(key, title, rank string, seq int64, status string, at phase.Phase) record.Issue {
-	return record.Issue{Key: key, Repo: r.githubRepository, DefaultBranch: "main", GitHubRepo: r.githubRepository, Tree: r.treeKey(), Project: r.cfg.Project,
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
+	return record.Issue{Key: key, Repo: repository, DefaultBranch: "main", GitHubRepo: repository, Tree: r.treeKey(), Project: r.cfg.Project,
 		Title: title, Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, LastDispatchSeq: seq,
 		HandedOver: key == r.key || key == r.treeKey()}
 }
