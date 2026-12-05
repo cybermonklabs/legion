@@ -139,6 +139,7 @@ It prints one line for each repository, commit and merge the clones given do not
 - `merge <owner>/<repo> <a> <b>`: a merge the collection's git phase will make in a clone made without file contents, whose blobs the fetch below brings in.
   Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and the tool refuses the clone without it.
   `--merges-left` names them for every clone given, one holding its file contents and one made without them alike, and counts them on standard error by repository, the merges of a head with a base commit of its chain apart from those of a pair of heads: the merges the git phase of the `--raw` directory still has to make, which are the merges a `--resume` of it runs.
+  With `--merges <N>` beside it, it names only the merges a collection of that directory under that cap makes, so a cap is counted before it is chosen (step 6).
 
 Clone each repository it names and fetch the heads of its pull requests:
 
@@ -286,7 +287,8 @@ What each flag of the window means:
 - `--skip-repository` reads nothing of a repository, which is how a window skips one whose history is huge and whose pull requests the project never queued.
 
 - `--merges none` has the git phase make no merge at all, for a window wanted before the hours of its merges are; the default, `--merges all`, makes each of them.
-  What such a collection writes, and the `--resume` that makes those merges, is below.
+  `--merges <N>`, a whole number of at least 1, makes at most N of each head's merges with the base commits of its chain, for a window whose merges would take longer than its readers can wait.
+  What each of those collections writes, and the `--resume` that makes the merges it left, is below.
 
 The collection prints what it read and wrote: the files, the lines, the issues, the repositories, the pull requests, the heads, the verdicts, the pairs it merged, every input the window lacks, and the reads it sent each system.
 It takes hours on a window of several days, mostly waiting on GitHub's quota.
@@ -344,6 +346,17 @@ A head no run reads the merge state at is written as it is under `--merges all`,
 So the window is built and run while those merges are made beside it: a run decides each read that wants one of them by the model, counts it under `the-model` and names it among the reads git could not answer, with that reason.
 A `--resume` without the flag reads again every block of `collect-git/` and every pair of `collect-git-pairs/` holding that reason, and a whole `git/<owner>__<repo>.jsonl` or `git-pairs/<owner>__<repo>.jsonl` holding one, as it does one of `git-error`.
 It keeps in its memo the verdicts those records hold, so it makes the merges that collection left and no others, and the directory it leaves is the one an uninterrupted collection leaves.
+
+A collection run with `--merges <N>` makes at most N merges of each head a run reads the merge state at, with the commits of its chain that touch it.
+A run that moves no read asks git for one verdict of each read: the one at the last commit of the chain that touches the head at or before the commit the branch stood at when the read was made, which is git's merge of the head with the branch as it stood.
+So the cap gives every read of a head that verdict first, the earliest read first, which is the read a cap of 1 keeps; then each read in turn, the earliest first, gets the nearest commit it has not got, until N merges are chosen.
+A commit is nearer a read the fewer commits of the chain the read's branch must move for that commit's verdict to answer it, and on a tie the later commit comes first, since a rule that holds the read's work back reads it at a later commit.
+The merges of a pair of pull requests take no cap: the bound of twenty thousand pairs alone bounds them.
+Every merge past the cap is an input the window lacks of the reason `merge-capped`, whose detail names N; a verdict the records the collection takes already hold is no merge to make, and the head keeps it, past the cap or not.
+A run decides a read whose verdict the cap left by the model, counts it under `the-model` and names it among the reads git could not answer, with that reason: git's verdict at an earlier commit is its merge with a branch the read does not stand at, and no answer to that read.
+Count a cap before you choose it: `collect git-wants --merges-left --merges <N> --raw <the raw directory>` names the merges a collection of that directory under that cap makes, and counts them by repository on standard error, as step 3 has it.
+A `--resume` under a larger N, or with `--merges all`, reads again every block of `collect-git/` holding a merge past a smaller cap, and a whole `git/<owner>__<repo>.jsonl` holding one, and makes the merges its own cap adds and no others; a resume under the same N or a smaller one makes none of them.
+So a window is collected under a cap, built and run, and its cap raised by resumes while those runs go on, and the resume with every merge on leaves the directory an uncapped collection leaves.
 
 A file of a repository that a collector before this one left under a part name is taken the same way, up to the last `done` line that ends, and then removed: such a file was written through a buffer of a megabyte, so the stop cut it wherever that buffer stood.
 A resume takes `collect-verdicts/<owner>__<repo>.jsonl`, the record the section after this one describes, in the same way: git's verdict of every merge the run that stopped made stands, the batches it had made past the last block it finished among them, and none of those merges is made again.

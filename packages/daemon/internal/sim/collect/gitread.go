@@ -390,8 +390,9 @@ func (g *cloneReads) ask(ctx context.Context, shas []string) {
 // paths of each head git read, which the pairs are chosen by.
 //
 // A head a read of a merge state names is read against every commit of its chain that touches
-// it, up to the tip of the base branch; every other head gets its reading with no verdict at
-// all and no merge of its own (readHeads).
+// it, up to the tip of the base branch, and under a cap on each head's merges against those
+// cappedBases chooses; every other head gets its reading with no verdict at all and no merge of
+// its own (readHeads).
 //
 // The blocks kept are written first and read no more: the commits' block they hold, and each
 // pull request's. Every other block goes into the file and into the repository's git record once
@@ -403,6 +404,9 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 	noClone := fmt.Sprintf("no clone of %s was given, so git read nothing of it", r.name)
 	paths, headPaths := kept.paths, kept.headPaths
 	reads := c.readHeads(r, pulls)
+	// The moment each base commit merged into each branch, which a cap chooses the bases of a
+	// head by (cappedBases), read once a branch.
+	mergedOn := map[string]map[string]time.Time{}
 	record := rawPath(CollectGitDir, raw.RepoDir(r.name)+".jsonl")
 	var block []byte
 	add := func(value any) error {
@@ -467,6 +471,11 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 		if err := c.readTip(ctx, git, pull); err != nil {
 			return nil, err
 		}
+		merged, read := mergedOn[pull.base]
+		if c.mergeCap > 0 && !read {
+			merged = mergedAt(r.merges, pull.base)
+			mergedOn[pull.base] = merged
+		}
 		for _, head := range pull.heads {
 			if !git.holds[head.SHA] {
 				detail := noClone
@@ -490,7 +499,8 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 				}
 				continue
 			}
-			reading, missing, err := c.readHead(ctx, git.clone, pull, head, reads[headKey{pull: pull.number, sha: head.SHA}], paths)
+			reading, missing, err := c.readHead(ctx, git.clone, pull, head, reads[headKey{pull: pull.number, sha: head.SHA}],
+				paths, merged)
 			if err != nil {
 				return nil, err
 			}
@@ -581,9 +591,9 @@ func (c *collection) writeCommits(ctx context.Context, r *repoReads, git *cloneR
 // another rule than this collection's, which a collector that merged every head wrote; one a
 // collection with no clone of the repository wrote where this collection was given one
 // (readsGitAgain); one holding a merge this collection makes (makesAgain), a reading git failed
-// to give or one a collection that made no merge left; and one naming a commit as one no clone
-// held that the clone given holds now, which an operator fetched by its sha since
-// (holdsUnreachable).
+// to give, one a collection that made no merge left or one a smaller cap than this collection's
+// left; and one naming a commit as one no clone held that the clone given holds now, which an
+// operator fetched by its sha since (holdsUnreachable).
 func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit) (bool, error) {
 	name := rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl")
 	content, held, err := c.held(name)
@@ -599,7 +609,8 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads
 	if again := c.blockMergesToMake(blocks); why == "" && again > 0 {
 		why = fmt.Sprintf("%d of its inputs are merges this collection makes and no facts of the window: a reading "+
 			"git failed to give (%s) is a failure of the collection that wrote it, and a merge a collection that "+
-			"made none left (%s) is one this collection makes", again, raw.GitError, raw.GitMergeDeferred)
+			"made none left (%s), or one a smaller cap than this collection's left (%s), is one this collection "+
+			"makes", again, raw.GitError, raw.GitMergeDeferred, raw.GitMergeCapped)
 	}
 	if why == "" {
 		if now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks, pullMerges(pulls))); len(now) > 0 {
@@ -760,16 +771,22 @@ func gitHadClone(blocks []gitBlock) bool {
 
 // makesAgain says whether a missing input of this reason is a merge this collection makes
 // rather than a fact of the window that stands: one git failed to give (raw.GitError), which is
-// a failure of the collection that met it and no fact of the window, and one a collection that
-// made no merge left (raw.GitMergeDeferred), which this collection makes where it makes merges
-// at all. Every other reason is a fact of the clone or a bound the collection states, and
-// stands.
-func (c *collection) makesAgain(reason string) bool {
+// a failure of the collection that met it and no fact of the window; one a collection that made
+// no merge left (raw.GitMergeDeferred), which this collection makes where it makes merges at
+// all; and one past a cap of capped merges on each head (raw.GitMergeCapped), which this
+// collection makes where it makes more of each head's merges than that, every one of them or a
+// larger cap: a merge past a cap is past every smaller one too (cappedBases), so a resume under
+// the same cap or a smaller one reads none of those again. Every other reason is a fact of the
+// clone or a bound the collection states, and stands. capped is the cap the input names, 0 for
+// an input of another reason, and of every pair of heads, which no cap bounds.
+func (c *collection) makesAgain(reason string, capped int) bool {
 	switch reason {
 	case raw.GitError:
 		return true
 	case raw.GitMergeDeferred:
 		return !c.defersMerges()
+	case raw.GitMergeCapped:
+		return !c.defersMerges() && (c.mergeCap == 0 || c.mergeCap > capped)
 	default:
 		return false
 	}
@@ -780,7 +797,7 @@ func (c *collection) makesAgain(reason string) bool {
 func (c *collection) mergesToMake(lines []raw.GitLine) int {
 	again := 0
 	for _, line := range lines {
-		if line.Kind == raw.GitMissingLine && c.makesAgain(line.Missing.Reason) {
+		if line.Kind == raw.GitMissingLine && c.makesAgain(line.Missing.Reason, line.Missing.Cap) {
 			again++
 		}
 	}
@@ -963,14 +980,14 @@ func (c *collection) takeGitLines(lines []raw.GitLine, kept *gitKept) {
 //
 // A block holding a merge this collection makes is read again by itself (makesAgain): a
 // reading git failed to give is a failure of the collection that made it and no fact of the
-// window, and a merge a collection that made none left is one this collection makes; the
-// verdicts of the block stand in the memo, so only the merges it lacks are made. So is one
-// naming a commit as one no clone held that the clone given holds now, which an operator
-// fetched by its sha since that collection ran (holdsUnreachable); a block whose commit the
-// clone still lacks stands as it is, that being a fact of the clone. The blocks the record
-// holds after a block read again are kept all the same and written at their own place, and the
-// record is cut back to the blocks before the first of those read again, which this collection
-// writes into it as it writes each block into the file.
+// window, and a merge a collection that made none left, or one a smaller cap than this
+// collection's left, is one this collection makes; the verdicts of the block stand in the memo,
+// so only the merges it lacks are made. So is one naming a commit as one no clone held that the
+// clone given holds now, which an operator fetched by its sha since that collection ran
+// (holdsUnreachable); a block whose commit the clone still lacks stands as it is, that being a
+// fact of the clone. The blocks the record holds after a block read again are kept all the same
+// and written at their own place, and the record is cut back to the blocks before the first of
+// those read again, which this collection writes into it as it writes each block into the file.
 func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit) (*gitKept, error) {
 	kept := newGitKept()
 	name := rawPath(CollectGitDir, raw.RepoDir(r.name)+".jsonl")
@@ -1015,10 +1032,10 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 		}
 	}
 	if toMake > 0 {
-		fmt.Fprintf(c.stderr(), "collect: %d inputs of the git record of %s are merges this collection makes (%s or "+
-			"%s) and no facts of the window, so each block holding one is read again; git's verdict of every merge "+
-			"the record holds stands, so only the merges it lacks are made.\n",
-			toMake, r.name, raw.GitError, raw.GitMergeDeferred)
+		fmt.Fprintf(c.stderr(), "collect: %d inputs of the git record of %s are merges this collection makes (%s, "+
+			"%s or %s) and no facts of the window, so each block holding one is read again; git's verdict of every "+
+			"merge the record holds stands, so only the merges it lacks are made.\n",
+			toMake, r.name, raw.GitError, raw.GitMergeDeferred, raw.GitMergeCapped)
 	}
 	if len(now) > 0 {
 		fmt.Fprintf(c.stderr(), "collect: the clone of %s holds %d of the commits its git record names as ones no "+
@@ -1043,11 +1060,11 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 // whose base branch those merges name no commit of, and left every head of it unread, where
 // this collection reads the tip from the commit GitHub records it merged as (readTip). Reading
 // such a block again costs no merge: the verdicts it holds are git's own (takeVerdictLines).
-func fitsPulls(blocks []gitBlock, pulls []prGit, reads map[headKey]bool) string {
+func fitsPulls(blocks []gitBlock, pulls []prGit, reads map[headKey][]time.Time) string {
 	for at, block := range blocks {
 		for _, line := range block.lines {
 			if line.Kind == raw.GitReadingLine && len(line.Head.Verdicts) > 0 &&
-				!reads[headKey{pull: line.PR, sha: line.Head.SHA}] {
+				len(reads[headKey{pull: line.PR, sha: line.Head.SHA}]) == 0 {
 				return fmt.Sprintf("#%d's head %s is read against %d base commits, and no read of a merge state "+
 					"names that head, so this collection merges it with none of them",
 					line.PR, line.Head.SHA, len(line.Head.Verdicts))
@@ -1111,28 +1128,30 @@ type headKey struct {
 }
 
 // readHeads is each head of the repository's pull requests that a run reads the merge state at,
-// which this collection merges with the base commits of its chain; of every other head it
-// writes the reading and no verdict. A run decides a read of a merge state on the head the read
-// itself names (R2), so a verdict of a head no read reaches is one no rule, seed or slowdown
-// can read, and the merges that make it are hours of work thrown away.
+// which this collection merges with the base commits of its chain, with the moment of each read
+// of it; of every other head it writes the reading and no verdict. A run decides a read of a
+// merge state on the head the read itself names (R2), so a verdict of a head no read reaches is
+// one no rule, seed or slowdown can read, and the merges that make it are hours of work thrown
+// away. The moments are what a cap on each head's merges chooses its bases by (cappedBases).
 //
 // A head is one a read reaches where a read of the window's log names it, by the head GitHub
 // answered for or the head the record stood at, and where a read names neither, the head
 // standing at the moment of the read. A window whose log holds no read of a merge state at all
 // is one the reader of the raw directory builds a read for at the end of each stretch of an
 // issue's recorded work in which its pull request stood on a head that could conflict with its
-// base (raw.StretchEnds), so the heads standing at those ends are the heads its runs read, and
-// this collection merges those.
-func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
-	reads := make(map[headKey]bool)
+// base (raw.StretchEnds), so the heads standing at those ends are the heads its runs read, at
+// those ends, and this collection merges those.
+func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey][]time.Time {
+	reads := make(map[headKey][]time.Time)
 	repo := c.windowRepository(r, pulls)
 	byNumber := make(map[int]*window.PullRequest, len(repo.PullRequests))
 	for i := range repo.PullRequests {
 		byNumber[repo.PullRequests[i].Number] = &repo.PullRequests[i]
 	}
-	reaches := func(pull *window.PullRequest, sha string) {
+	reaches := func(pull *window.PullRequest, sha string, at time.Time) {
 		if pull != nil && sha != "" {
-			reads[headKey{pull: pull.Number, sha: sha}] = true
+			key := headKey{pull: pull.Number, sha: sha}
+			reads[key] = append(reads[key], at)
 		}
 	}
 	for _, read := range r.reads {
@@ -1144,7 +1163,7 @@ func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
 		if !raw.IsCommitSHA(sha) {
 			sha = pull.HeadAt(read.at)
 		}
-		reaches(pull, sha)
+		reaches(pull, sha, read.at)
 	}
 	if len(c.lines.reads) > 0 {
 		return reads
@@ -1152,7 +1171,7 @@ func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
 	for _, key := range c.issuesOf(r) {
 		for _, end := range c.work.Ends[key] {
 			if pull := repo.PullAt(key, end.Move.At); pull != nil {
-				reaches(pull, pull.HeadAt(end.Move.At))
+				reaches(pull, pull.HeadAt(end.Move.At), end.Move.At)
 			}
 		}
 	}
@@ -1191,19 +1210,26 @@ func (c *collection) windowRepository(r *repoReads, pulls []prGit) *window.Repos
 }
 
 // readHead is git's reading of one head: its merge base with the tip its verdicts run to, the
-// paths it changes since that base, and, for a head a read of a merge state reaches, its
-// verdict at each first-parent commit of the base branch after the merge base whose paths share
-// one of its own, oldest first, up to the tip (the paths given hold each base commit of the
-// window's merges the clone holds, and no other). A head no read reaches is merged with
-// nothing, and the reading of it holds its paths, which the pair verdicts are chosen by, and no
-// verdict at all.
+// paths it changes since that base, and, for a head a read of a merge state reaches (reads, the
+// moment of each), its verdict at each first-parent commit of the base branch after the merge
+// base whose paths share one of its own, oldest first, up to the tip (the paths given hold each
+// base commit of the window's merges the clone holds, and no other). A head no read reaches is
+// merged with nothing, and the reading of it holds its paths, which the pair verdicts are chosen
+// by, and no verdict at all.
 //
 // A merge base, paths or chain git does not give leave the head unread; a verdict git does not
 // give ends its verdicts and is a missing input of its own. A collection that makes no merge
 // (Config.Merges) keeps the verdicts the records it takes hold, names each merge it leaves as
 // a missing input of its own (raw.GitMergeDeferred), and runs on to the end of the chain.
+//
+// A collection that makes at most n of each head's merges merges the head with the bases
+// cappedBases chooses by the reads' moments and merged, the moment each base commit merged into
+// the branch, and keeps the verdicts the records it takes hold of the others; every other base
+// that touches the head is a missing input of its own that names n (raw.GitMergeCapped), and
+// the verdicts run on past it. A verdict git does not give of a base it chose ends its verdicts
+// as it ends them with every merge on.
 func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit, head raw.GitHead,
-	reaches bool, paths map[string][]string,
+	reads []time.Time, paths map[string][]string, merged map[string]time.Time,
 ) (*raw.GitHead, []raw.GitMissingFields, error) {
 	failed := func(run gitRun, base, what string) (*raw.GitHead, []raw.GitMissingFields, error) {
 		return nil, []raw.GitMissingFields{missingLine(pull.number, head.SHA, base, raw.GitError, run, what)}, nil
@@ -1219,7 +1245,7 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 		return failed(run, mergeBase, "git diff of the head since its merge base")
 	}
 	read := raw.GitHead{SHA: head.SHA, At: head.At, From: head.From, Tip: pull.tip, MergeBase: mergeBase, Paths: changed}
-	if !reaches {
+	if len(reads) == 0 {
 		return &read, nil, nil
 	}
 	run = clone.read(ctx, nil, "rev-list", "--first-parent", "--reverse", pull.tip, "^"+head.SHA)
@@ -1233,9 +1259,17 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 			bases = append(bases, base)
 		}
 	}
+	// keeps is each base commit this collection merges the head with under a cap (cappedBases),
+	// and nil with no cap, under which it merges the head with every one.
+	var keeps map[string]bool
+	if c.mergeCap > 0 {
+		keeps = cappedBases(chain, bases, reads, merged, c.mergeCap)
+	}
 	pairs := make([]commitPair, 0, len(bases))
 	for _, base := range bases {
-		pairs = append(pairs, commitPair{one: base, two: head.SHA})
+		if keeps == nil || keeps[base] {
+			pairs = append(pairs, commitPair{one: base, two: head.SHA})
+		}
 	}
 	refused, err := c.mergePairs(ctx, clone, pairs, true)
 	if err != nil {
@@ -1247,6 +1281,13 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 		verdict, given := c.verdicts[pair]
 		if given {
 			read.Verdicts = append(read.Verdicts, verdict.verdictOf(base))
+			continue
+		}
+		if keeps != nil && !keeps[base] {
+			// A merge past the cap: named with the cap, and the verdicts run on past it.
+			missing = append(missing, raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pull.number,
+				Head: head.SHA, Base: base, Reason: raw.GitMergeCapped, Detail: mergeCappedDetail(c.mergeCap),
+				Cap: c.mergeCap})
 			continue
 		}
 		if !c.defersMerges() {
@@ -1278,14 +1319,20 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 // here and reads it as clean: the phase then runs on as it will once the blobs those merges
 // read are fetched, since what a merge gives changes none of the merges that follow it. It
 // takes the verdicts of the collections beside it as the phase does, so a pair one of them has
-// merged while the naming ran is no merge it names.
+// merged while the naming ran is no merge it names. Under a cap on each head's merges the pairs
+// it is given are the ones the cap keeps (readHead), so it names those alone.
 //
 // A collection that makes no merge (Config.Merges) makes none here either, and reads none as
 // anything: the verdicts the records it takes hold stand, and each pair it leaves is a missing
-// input of the reading or the pair line that asked for it.
+// input of the reading or the pair line that asked for it. One that names the merges it would
+// make under none names none of them.
 func (c *collection) mergePairs(ctx context.Context, clone *gitClone, pairs []commitPair,
 	endAtFirstRefusal bool,
 ) (map[commitPair]gitRun, error) {
+	if c.defersMerges() {
+		c.takeVerdicts()
+		return nil, nil
+	}
 	if c.listing != nil {
 		c.takeVerdicts()
 		for _, pair := range pairs {
@@ -1295,10 +1342,6 @@ func (c *collection) mergePairs(ctx context.Context, clone *gitClone, pairs []co
 			c.verdicts[pair] = mergeVerdict{}
 			c.listing.add(pair)
 		}
-		return nil, nil
-	}
-	if c.defersMerges() {
-		c.takeVerdicts()
 		return nil, nil
 	}
 	refused := map[commitPair]gitRun{}
@@ -1569,7 +1612,7 @@ func (c *collection) takePairs(r *repoReads, asked []pairRead) (*pairKept, error
 					c.counts.PairConflicts++
 				}
 			}
-		case !c.makesAgain(verdict.Reason) && verdict.Reason != raw.GitPairBoundReason:
+		case !c.pairMakesAgain(verdict.Reason) && verdict.Reason != raw.GitPairBoundReason:
 			kept.refusals[pair] = pairRefusal{reason: verdict.Reason, detail: verdict.Detail}
 		}
 	}
@@ -1582,13 +1625,17 @@ func (c *collection) takePairs(r *repoReads, asked []pairRead) (*pairKept, error
 	return kept, nil
 }
 
+// pairMakesAgain is makesAgain of a pair of heads whose line holds no verdict: a pair of heads is
+// no head's, and no cap on each head's merges bounds its merge.
+func (c *collection) pairMakesAgain(reason string) bool { return c.makesAgain(reason, 0) }
+
 // pairMergesToMake is how many of the pair verdicts are merges this collection makes rather
 // than facts that stand (makesAgain). A pair past the bound a collection merges, and one the
 // guard killed the merge of, are the collection's own bounds and stand.
 func (c *collection) pairMergesToMake(verdicts []raw.PairVerdictLine) int {
 	again := 0
 	for _, verdict := range verdicts {
-		if verdict.Kind == raw.GitPairMissingKind && c.makesAgain(verdict.Reason) {
+		if verdict.Kind == raw.GitPairMissingKind && c.pairMakesAgain(verdict.Reason) {
 			again++
 		}
 	}
@@ -1601,7 +1648,7 @@ func (c *collection) pairMergesToMake(verdicts []raw.PairVerdictLine) int {
 func (c *collection) pairsBeforeAMergeToMake(whole []byte, verdicts []raw.PairVerdictLine) (int, int) {
 	at := 0
 	for took, verdict := range verdicts {
-		if verdict.Kind == raw.GitPairMissingKind && c.makesAgain(verdict.Reason) {
+		if verdict.Kind == raw.GitPairMissingKind && c.pairMakesAgain(verdict.Reason) {
 			return took, at
 		}
 		// Each verdict is one line of whole, which ends at the line break after it.

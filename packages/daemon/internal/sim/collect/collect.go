@@ -13,11 +13,13 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +38,8 @@ const DefaultConcurrency = 8
 
 // The merges a collection's git phase makes (Config.Merges): each one it has to make, which is
 // what a collection given no value makes, and none at all, which leaves each of them an input
-// the window lacks (raw.GitMergeDeferred).
+// the window lacks (raw.GitMergeDeferred). The third form, a whole number, caps the merges of
+// each head (mergeCapOf).
 const (
 	MergesAll  = "all"
 	MergesNone = "none"
@@ -126,9 +129,9 @@ type Config struct {
 	// Resume carries on the collection the output directory holds: every file of it that is
 	// whole is reused, and no request is sent for what one of them holds (resume.go). A
 	// collection that finished is carried on too, and reads again what git failed to give,
-	// each merge a collection that made none left (Merges), each repository a clone is given
-	// for now and each commit a clone holds now that none held then; a directory whose marker
-	// is another collection's is refused.
+	// each merge a collection that made none left or a smaller cap than this one's left
+	// (Merges), each repository a clone is given for now and each commit a clone holds now that
+	// none held then; a directory whose marker is another collection's is refused.
 	Resume bool
 	// Raw is the raw directory of a collection of this window that GitWants reads and never
 	// writes: it takes from it every file that collection wrote whole, so it sends no request
@@ -141,13 +144,22 @@ type Config struct {
 	// which the merges rest on the reading of.
 	MergesLeft bool
 	// Merges says which merges the git phase makes: MergesAll, what a collection given no value
-	// makes, is every merge it has to make, and MergesNone none at all. Under MergesNone each
-	// head a run reads the merge state at gets its reading — the paths it changes, its merge
-	// base and the tip its verdicts run to — with the verdicts the records this collection
-	// takes hold and no others, and every merge left is an input the window lacks of the reason
-	// raw.GitMergeDeferred, of a head with a base commit of its chain and of a pair of heads
-	// alike. The window is then built and run while those merges are made beside it, each read
-	// that wants one decided by the model, and a resume with the merges on makes them.
+	// makes, is every merge it has to make, MergesNone none at all, and a whole number N of at
+	// least one at most N of each head's merges with the base commits of its chain. Under
+	// MergesNone each head a run reads the merge state at gets its reading — the paths it
+	// changes, its merge base and the tip its verdicts run to — with the verdicts the records
+	// this collection takes hold and no others, and every merge left is an input the window lacks
+	// of the reason raw.GitMergeDeferred, of a head with a base commit of its chain and of a pair
+	// of heads alike. The window is then built and run while those merges are made beside it,
+	// each read that wants one decided by the model, and a resume with the merges on makes them.
+	//
+	// Under a cap N each such head is read the same way and merged with at most N of the base
+	// commits of its chain that touch it, the nearest the bases its reads stand at first
+	// (cappedBases), beside the verdicts the records this collection takes hold; every merge of it
+	// past them is an input the window lacks of the reason raw.GitMergeCapped, naming N. The
+	// merges of a pair of heads are no head's and take no cap: pairBound alone bounds them. A
+	// resume under a larger cap, or with every merge on, makes the merges the smaller cap left,
+	// and one under the same cap or a smaller one makes none of them.
 	Merges string
 
 	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
@@ -332,6 +344,10 @@ type collection struct {
 	counts  Collected
 	mu      sync.Mutex
 	files   map[string]string
+
+	// mergeCap is the most merges of each head with the base commits of its chain the git phase
+	// makes (Config.Merges), 0 where it caps none.
+	mergeCap int
 }
 
 // in is the directory this collection reads what a collection of this window left in: its own
@@ -351,6 +367,17 @@ func (c *collection) resumes() bool { return c.cfg.Raw != "" || c.cfg.Resume && 
 // raw.GitMergeDeferred, and a resume that makes merges reads each of those lines again
 // (gitread.go's makesAgain).
 func (c *collection) defersMerges() bool { return c.cfg.Merges == MergesNone }
+
+// mergeCapOf is the cap a value of Config.Merges names, the most merges of each head with the
+// base commits of its chain the git phase makes, and whether it names one: a whole number of at
+// least one, written in decimal digits alone.
+func mergeCapOf(merges string) (int, bool) {
+	n, err := strconv.ParseUint(merges, 10, 0)
+	if err != nil || n < 1 || n > math.MaxInt {
+		return 0, false
+	}
+	return int(n), true
+}
 
 // newCollection is the run of cfg, with its configuration checked and its output directory ready
 // to be written into.
@@ -372,6 +399,7 @@ func newCollection(cfg Config) (*collection, error) {
 		// resume reads the commits that wrote the one it carries on (readEarlier).
 		collectors: []string{cfg.Collector},
 	}
+	c.mergeCap, _ = mergeCapOf(cfg.Merges)
 	if err := c.openOut(); err != nil {
 		return nil, err
 	}
@@ -401,9 +429,11 @@ func (c *collection) read(ctx context.Context) error {
 // GitHub to read, a GitHub token that is empty, no collector, no tick interval, a part that
 // names no rule, a clone named for no repository, a raw directory to read beside the one the
 // collection writes, the merges a git phase has left asked for with no raw directory to count
-// them of, the merges a git phase makes given as neither all nor none, and an output directory
-// that holds files already, which only a resume carries on (readEarlier).
+// them of, the merges a git phase makes given as none of all, none and a whole number of at
+// least one, and an output directory that holds files already, which only a resume carries on
+// (readEarlier).
 func (cfg Config) check() error {
+	_, capped := mergeCapOf(cfg.Merges)
 	switch {
 	case !projectKey.MatchString(cfg.Project):
 		return fmt.Errorf("collect: %q is no Dispatch project key", cfg.Project)
@@ -431,9 +461,11 @@ func (cfg Config) check() error {
 	case cfg.MergesLeft && cfg.Raw == "":
 		return errors.New("collect: which merges a git phase still has to make rests on the window's own reading " +
 			"of the work the record holds: give --raw the raw directory whose merges left are counted")
-	case cfg.Merges != "" && cfg.Merges != MergesAll && cfg.Merges != MergesNone:
+	case cfg.Merges != "" && cfg.Merges != MergesAll && cfg.Merges != MergesNone && !capped:
 		return fmt.Errorf("collect: the merges the git phase makes are given as %q; name %q, which makes each "+
-			"merge it has to make, or %q, which makes none and names each one it leaves", cfg.Merges, MergesAll, MergesNone)
+			"merge it has to make, %q, which makes none and names each one it leaves, or a whole number of at "+
+			"least 1, which makes at most that many of each head's merges, the nearest the bases its reads stand "+
+			"at first, and names each one past them", cfg.Merges, MergesAll, MergesNone)
 	}
 	for _, part := range cfg.Parts {
 		if part.Rule == "" || part.Start.IsZero() {

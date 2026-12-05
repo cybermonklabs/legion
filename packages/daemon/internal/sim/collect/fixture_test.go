@@ -170,6 +170,13 @@ type fixture struct {
 	// commit name fixtureWalkPull, the pull request that merged as it, and has GitHub list no
 	// pull request at all of its oldest commit, an input the window lacks.
 	afterRunOut bool
+	// longChain, where set, gives the base branch four more commits after #10's merge, each
+	// changing the file #20's head changes (later, oldest first), and has the daemon's lines read
+	// #20's merge state twice: on the second base commit, and on the fifth, whose answer GitHub
+	// gave as unknown. So one head is read at two bases in force, each with several base commits
+	// of its chain touching it, which is what a cap on each head's merges chooses among.
+	longChain bool
+	later     []string
 	// refuseAt, where above zero, is the request of the fake GitHub past which it refuses every
 	// read, as a deployment's broker refuses the reads of a collection whose grant has ended.
 	refuseAt int
@@ -250,6 +257,15 @@ func newFixtureBlocked(t *testing.T, out string) *fixture {
 	return f.build(t, out)
 }
 
+// newFixtureOfALongChain is newFixture whose base branch takes four more commits after #10's
+// merge, each touching #20's head, and whose daemon's lines read #20's merge state on two of
+// its base commits (fixture.longChain).
+func newFixtureOfALongChain(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{longChain: true}
+	return f.build(t, out)
+}
+
 // newFixtureNamed is newFixtureOf whose daemon lines name acme/repo-1 by renamed, a name GitHub
 // renamed it from, where one is given: the fake GitHub answers a read of that name with the
 // repository's canonical name, as GitHub answers a read of a name it has renamed once the
@@ -274,6 +290,9 @@ func (f *fixture) build(t *testing.T, out string) *fixture {
 		f.tokens[owner] = "github-token-of-" + owner
 	}
 	f.clone, f.base1, f.base2, f.base3, f.head10, f.head20, f.head11 = buildRepository(t)
+	if f.longChain {
+		f.later = extendChain(t, f.clone)
+	}
 	if f.deletedBase != "" {
 		f.merge20 = testMerge(t, f.clone, f.base2, f.head20)
 	}
@@ -423,6 +442,31 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20, 
 	return clone, base1, base2, base3, head10, head20, head11
 }
 
+// fixtureLaterAt is the moment the base branch took each commit a fixture of a long chain gives
+// it after #10's merge, oldest first (fixture.later).
+var fixtureLaterAt = []string{
+	"2001-03-05T12:32:00Z", "2001-03-05T12:36:00Z", "2001-03-05T12:40:00Z", "2001-03-05T12:44:00Z",
+}
+
+// extendChain gives the repository's base branch four more commits after its third, each
+// changing the file #20's head changes, so each touches that head and git's merge of the head
+// with each conflicts. It answers them oldest first.
+func extendChain(t *testing.T, clone string) []string {
+	t.Helper()
+	run := fixturegit.Isolated(t, t.TempDir()).With(
+		"GIT_AUTHOR_DATE=2001-03-05T09:00:00Z", "GIT_COMMITTER_DATE=2001-03-05T09:00:00Z")
+	later := make([]string, 0, len(fixtureLaterAt))
+	for _, name := range []string{"four", "five", "six", "seven"} {
+		if err := os.WriteFile(filepath.Join(clone, "shared.txt"), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run.Run(clone, "git", "add", "--all")
+		run.Run(clone, "git", "commit", "--quiet", "--message", "base "+name)
+		later = append(later, strings.TrimSpace(run.Out(clone, "git", "rev-parse", "HEAD")))
+	}
+	return later
+}
+
 // testMerge is the commit GitHub records a pull request that did not merge as: GitHub's own
 // merge of the head with the base branch's tip, made while the two stood as they stand here,
 // whose first parent is that tip. It holds the tip's own tree, which nothing of a collection
@@ -448,7 +492,8 @@ func testMerge(t *testing.T, clone, tip, head string) string {
 // A fixture whose log holds no read of a merge state, as every window of a deployment before
 // the release that wrote those reads is, holds the issue's phase moves in their place: a
 // conflict sends it back from testing, which ends one stretch of its recorded work, and its
-// merge ends the next.
+// merge ends the next. A fixture of a long chain reads #20's merge state twice, on the second
+// base commit and on the fifth (fixture.longChain).
 func (f *fixture) daemonLog() string {
 	lines := []string{
 		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
@@ -487,15 +532,26 @@ func (f *fixture) daemonLog() string {
 				move[0], from, to, move[2]))
 		}
 	} else {
+		read20 := func(moment, baseSHA, mergeable, state string) string {
+			return fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
+				`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":%q,"baseSha":%q,`+
+				`"mergeable":%q,"mergeState":%q,"readAt":%q}`,
+				moment, f.namedRepo(), f.head20, f.head20, cmp.Or(f.deletedBase, "main"), baseSHA, mergeable, state, moment)
+		}
 		lines = append(lines,
 			fmt.Sprintf(`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
 				`"issue":"ACME-1","repo":%q,"pullRequest":10,"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,`+
 				`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:00:00Z"}`,
-				f.namedRepo(), f.head10, f.head10, f.base2),
-			fmt.Sprintf(`{"time":"2001-03-05T11:35:00Z","level":"INFO","msg":"workflow: GitHub's merge state of a pull request was read",`+
-				`"issue":"ACME-1","repo":%q,"pullRequest":20,"head":%q,"recordedHead":%q,"base":%q,"baseSha":%q,`+
-				`"mergeable":"MERGEABLE","mergeState":"clean","readAt":"2001-03-05T11:35:00Z"}`,
-				f.namedRepo(), f.head20, f.head20, cmp.Or(f.deletedBase, "main"), f.base2))
+				f.namedRepo(), f.head10, f.head10, f.base2))
+		if f.longChain {
+			// The later read comes first in the file: which read of a head is the earliest is
+			// a matter of their moments, not of the order the lines were gathered in.
+			lines = append(lines,
+				read20("2001-03-05T12:38:00Z", f.later[1], "UNKNOWN", "unknown"),
+				read20("2001-03-05T11:45:00Z", f.base2, "MERGEABLE", "clean"))
+		} else {
+			lines = append(lines, read20("2001-03-05T11:35:00Z", f.base2, "MERGEABLE", "clean"))
+		}
 	}
 	for i, repo := range f.others {
 		lines = append(lines, fmt.Sprintf(`{"time":"2001-03-05T12:36:00Z","level":"INFO",`+
@@ -745,6 +801,8 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 		fmt.Fprintf(w, `[%s]`, f.pull10())
 	case path == repo+"/commits/"+f.base2+"/pulls", path == repo+"/commits/"+f.base1+"/pulls":
 		fmt.Fprint(w, `[]`)
+	case f.longChain && slices.ContainsFunc(f.later, func(sha string) bool { return path == repo+"/commits/"+sha+"/pulls" }):
+		fmt.Fprint(w, `[]`)
 	case f.afterRunOut && path == repo+fmt.Sprintf("/pulls/%d", fixtureWalkPull):
 		fmt.Fprint(w, f.walkPull())
 	case f.afterRunOut && (path == repo+"/commits/"+fixtureAfterTheRunOut+"/pulls" ||
@@ -897,7 +955,8 @@ func (f *fixture) timeline20() string {
 // commits is GitHub's listing of the base branch's commits, newest first. No subject names a
 // pull request, so the merge of each is read from the pull requests GitHub lists of the commit,
 // unless the fixture runs past the window: then the branch took two more commits after the
-// run-out, and the second commit's subject names the pull request that merged as it.
+// run-out, and the second commit's subject names the pull request that merged as it. A fixture
+// of a long chain lists the four commits the branch took after #10's merge first.
 func (f *fixture) commits() string {
 	listed := fmt.Sprintf(
 		`{"sha":%q,"commit":{"message":"base three","committer":{"date":"2001-03-05T12:28:00Z"}},"parents":[{"sha":%q}]},`+
@@ -910,6 +969,14 @@ func (f *fixture) commits() string {
 				`{"sha":%q,"commit":{"message":"base four","committer":{"date":%q}},"parents":[{"sha":%q}]},`,
 			fixturePastTheBound, fixturePastTheBoundAt, fixtureAfterTheRunOut,
 			fixtureAfterTheRunOut, fixtureAfterTheRunOutAt, f.base3) + listed
+	}
+	for at, sha := range f.later {
+		parent := f.base3
+		if at > 0 {
+			parent = f.later[at-1]
+		}
+		listed = fmt.Sprintf(`{"sha":%q,"commit":{"message":"base %d","committer":{"date":%q}},"parents":[{"sha":%q}]},`,
+			sha, at+4, fixtureLaterAt[at], parent) + listed
 	}
 	return "[" + listed + "]"
 }

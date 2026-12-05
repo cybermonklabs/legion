@@ -48,7 +48,8 @@ const (
 // GitHub has no such pull request; GitHub still refuses to read it after the reader's tries;
 // GitHub's timeline of it does not read, or names a head it gives no commit of; the clone holds no
 // such head, or no such base commit; git failed; the guard killed git past its memory cap or
-// its time; or the collector was told to make no merge and left this one.
+// its time; the collector was told to make no merge and left this one; or the collector was told
+// to make at most so many of each head's merges and this one was past them.
 //
 // A collection told to make no merge writes GitMergeDeferred for each merge its git phase would
 // have made and no record holds the verdict of, of a head with a base commit of its chain here
@@ -56,6 +57,12 @@ const (
 // merges are made beside it, each read that wants one decided by the model, and a resume of the
 // directory with the merges on makes them. It is the reason of a merge left and of no fact of
 // the clone, so a resume reads each line of it again as it does one git failed to give.
+//
+// A collection told to make at most N of each head's merges with the base commits of its chain
+// writes GitMergeCapped for each of those merges past them that no record holds the verdict of,
+// and the line names N (GitMissing.Cap); the merges of a pair of heads are no head's and take no
+// cap. A resume of the directory that makes more of each head's merges than N reads the line
+// again and makes the merge where its own cap reaches it.
 const (
 	GitPullNotFound    = "pull-not-found"
 	GitPullUnread      = "pull-unread"
@@ -66,10 +73,11 @@ const (
 	GitMemoryCap       = "memory-cap"
 	GitTimeout         = "timeout"
 	GitMergeDeferred   = "merge-deferred"
+	GitMergeCapped     = "merge-capped"
 )
 
 // gitReasons is every reason a missing line may give.
-var gitReasons = []string{GitPullNotFound, GitPullUnread, GitTimelineUnread, GitHeadUnreachable, GitBaseUnreachable, GitError, GitMemoryCap, GitTimeout, GitMergeDeferred}
+var gitReasons = []string{GitPullNotFound, GitPullUnread, GitTimelineUnread, GitHeadUnreachable, GitBaseUnreachable, GitError, GitMemoryCap, GitTimeout, GitMergeDeferred, GitMergeCapped}
 
 // GitCommit is a first-parent commit of the base branch and the paths it changes against its first
 // parent (git diff-tree -r --no-commit-id --name-only <sha>^1 <sha>), sorted.
@@ -99,9 +107,10 @@ type GitPull struct {
 // Paths, oldest first: git's merge of the head with the base as it stands at that commit, so the
 // first one that conflicts is the cause and each later one holds the earlier commits. A verdict
 // git could not give is a missing line of the head and that base, and the verdicts stop before
-// it; a merge the collector was told not to make is such a line too (GitMergeDeferred), and the
-// verdicts of the head run on past it, so a reading of them answers at the base commit it holds
-// the verdict of and nowhere else.
+// it; a merge the collector was told not to make is such a line too (GitMergeDeferred), and so
+// is a merge past the cap on each head's merges (GitMergeCapped), and the verdicts of the head
+// run on past either, so a reading of them answers at the base commit it holds the verdict of
+// and nowhere else.
 //
 // A head no run reads the merge state at holds no verdict however many base commits touch it:
 // a run decides each read of a merge state on the head of the read itself, so the collector
@@ -130,13 +139,15 @@ type GitVerdict struct {
 
 // GitMissing is an input the collector could not get: of the pull request PR (0 for a commit of
 // the base branch), the head and the base commit it is of ("" for none), why (one of gitReasons)
-// and what failed.
+// and what failed. Cap is the most merges of each head the collection made, of a merge past them
+// (GitMergeCapped), and 0 for an input of any other reason.
 type GitMissing struct {
 	PR     int
 	Head   string
 	Base   string
 	Reason string
 	Detail string
+	Cap    int
 }
 
 // GitLine is one of the collector's git lines, read (ParseGitLine): its kind and, by its kind, the
@@ -157,7 +168,9 @@ type GitLine struct {
 
 // The lines of the collector's git file, one type of each kind: the shape the collector writes
 // and ParseGitLine reads. Every member a line of its kind holds is written, empty or not,
-// because the reader refuses a line that lacks one.
+// because the reader refuses a line that lacks one; the members the format gained later are the
+// reader's to leave empty (gitLineLater), and a missing line's cap is written on a merge past
+// the cap alone, so every other line reads as the collector wrote it before the cap was a member.
 type (
 	GitCommitFields struct {
 		Kind  string   `json:"kind"`
@@ -195,6 +208,7 @@ type (
 		Base   string `json:"base"`
 		Reason string `json:"reason"`
 		Detail string `json:"detail"`
+		Cap    int    `json:"cap,omitempty"`
 	}
 	GitDoneFields struct {
 		Kind  string `json:"kind"`
@@ -213,10 +227,10 @@ var (
 		GitPullLine:    {"kind", "pr", "merge", "base", "baseChanges", "heads"},
 		GitHeadLine:    {"kind", "pr", "sha", "at", "from"},
 		GitReadingLine: {"kind", "pr", "sha", "tip", "mergeBase", "paths", "verdicts"},
-		GitMissingLine: {"kind", "pr", "head", "base", "reason", "detail"},
+		GitMissingLine: {"kind", "pr", "head", "base", "reason", "detail", "cap"},
 		GitDoneLine:    {"kind", "pr", "rule", "clone"},
 	}
-	gitLineLater      = map[string][]string{GitDoneLine: {"rule", "clone"}}
+	gitLineLater      = map[string][]string{GitDoneLine: {"rule", "clone"}, GitMissingLine: {"cap"}}
 	gitVerdictMembers = []string{"base", "conflict", "pathCount"}
 )
 
@@ -226,10 +240,11 @@ var (
 // them), a commit that is no whole commit id, a list of paths that is not sorted or holds a path
 // twice, a pull request numbered below one, a time that is zero or base changes out of order, a
 // head of no source the format names, a clean verdict that counts a conflicting path, a conflict
-// that counts none, and a missing input of no reason the format names. A member the format
-// gained after its first release (gitLineLater) is read where the line holds it and left empty
-// where it does not, so a file an older collector wrote reads as it stands. The order of the
-// lines in a file, their blocks, is the reader's to hold.
+// that counts none, a missing input of no reason the format names, a merge past the cap on each
+// head's merges that names no cap of at least one, and a cap on an input of any other reason. A
+// member the format gained after its first release (gitLineLater) is read where the line holds
+// it and left empty where it does not, so a file an older collector wrote reads as it stands. The
+// order of the lines in a file, their blocks, is the reader's to hold.
 func ParseGitLine(line []byte) (GitLine, error) {
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(line, &members); err != nil {
@@ -383,13 +398,20 @@ func (g *GitLine) readMissing(line []byte) error {
 	if !slices.Contains(gitReasons, l.Reason) {
 		return fmt.Errorf("a missing line gives the reason %q, which is none of %s", l.Reason, strings.Join(gitReasons, ", "))
 	}
+	switch {
+	case l.Reason == GitMergeCapped && l.Cap < 1:
+		return fmt.Errorf("a missing line of the reason %s names no cap of at least 1", l.Reason)
+	case l.Reason != GitMergeCapped && l.Cap != 0:
+		return fmt.Errorf("a missing line of the reason %s names the cap %d, which only one of the reason %s names",
+			l.Reason, l.Cap, GitMergeCapped)
+	}
 	if err := checkCommit("the missing input's head", l.Head, true); err != nil {
 		return err
 	}
 	if err := checkCommit("the missing input's base", l.Base, true); err != nil {
 		return err
 	}
-	g.PR, g.Missing = l.PR, GitMissing{PR: l.PR, Head: l.Head, Base: l.Base, Reason: l.Reason, Detail: l.Detail}
+	g.PR, g.Missing = l.PR, GitMissing{PR: l.PR, Head: l.Head, Base: l.Base, Reason: l.Reason, Detail: l.Detail, Cap: l.Cap}
 	return nil
 }
 

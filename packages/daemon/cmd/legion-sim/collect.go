@@ -17,10 +17,10 @@ import (
 // collectFlags is what `legion-sim collect` and `legion-sim collect git-wants` are told: the
 // window, where each system is read from, the files and clones an operator gathered, and what
 // the raw directory records beside its inputs. Both commands take the same flags, since
-// git-wants reads the same window to say what the clones given do not answer; collect takes
-// --merges besides, which merges its git phase makes, and git-wants --raw, the raw directory it
-// reads and never writes, and --merges-left, what the git phase of that directory has left to
-// merge.
+// git-wants reads the same window to say what the clones given do not answer; both take
+// --merges besides, which merges the git phase makes and git-wants names, and git-wants --raw,
+// the raw directory it reads and never writes, and --merges-left, what the git phase of that
+// directory has left to merge.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -103,9 +103,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 		"carry on the collection --out holds, finished or not: every file of it that is whole is reused, and "+
 			"the answers of its walk of the base branches and the blocks of each repository's git readings and pair "+
 			"verdicts with them, and no request is sent and no merge made again for what one of them holds. What git "+
-			"failed to give, each merge a collection run with --merges none left, each commit the clone did not hold "+
-			"and holds now, and each repository a clone is given for now, is read again. The --collector of the run "+
-			"that stopped may differ, and a clone may be added; every other flag it was run with must be the same")
+			"failed to give, each merge a collection run with --merges none or a smaller --merges cap left, each "+
+			"commit the clone did not hold and holds now, and each repository a clone is given for now, is read "+
+			"again. The --collector of the run that stopped may differ, and a clone may be added; every other flag "+
+			"it was run with must be the same")
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
@@ -281,11 +282,14 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 	}
 	flags.bind(cmd)
 	cmd.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
-		"which merges the git phase makes: all of them, or none, under which each head a run reads the merge "+
+		"which merges the git phase makes: all of them; none, under which each head a run reads the merge "+
 			"state at is read with the paths it changes, its merge base and its tip, and every merge left is an "+
-			"input the window lacks of the reason merge-deferred: the window is built and run while those merges "+
-			"are made beside it, each read that wants one decided by the model, and a resume with the merges on "+
-			"makes them")
+			"input the window lacks of the reason merge-deferred; or a whole number N, under which each such head "+
+			"is merged with at most N base commits of its chain, every read of it first with the last base touching "+
+			"it at or before the commit its branch stood at, the earliest read first, then each read in turn with "+
+			"its next nearest, and every merge past them is an input the window lacks of the reason merge-capped. "+
+			"The merges of a pair of heads take no cap. The window is built and run while the merges left are made "+
+			"beside it, each read that wants one decided by the model, and a resume with more of them on makes them")
 	wants := &cobra.Command{
 		Use:   "git-wants",
 		Short: "print what the window needs of git that the clones given do not answer",
@@ -300,8 +304,9 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"The merges are named only for a clone made without file contents, and they rest on the window's own\n" +
 			"reading of the work the record holds, which --raw is read for. With --merges-left they are named for\n" +
 			"every clone given, and counted by repository on standard error: the merges the git phase of --raw\n" +
-			"still has to make, which are the merges a resume of it runs. It makes no merge, writes nothing\n" +
-			"anywhere, and takes no --out.",
+			"still has to make, which are the merges a resume of it runs. Under --merges it names the merges a\n" +
+			"collection given that value makes, so a cap is counted before it is chosen. It makes no merge,\n" +
+			"writes nothing anywhere, and takes no --out.",
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flags.resume {
@@ -335,6 +340,9 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		"the raw directory of a collection of this window, which git-wants reads and never writes: it takes from "+
 			"it every file that collection wrote whole, so it sends no request for one of them, and the reading of "+
 			"the work it recorded, which names the merges the collection's git phase will make")
+	wants.Flags().StringVar(&flags.merges, "merges", collect.MergesAll,
+		"the merges of the collection whose merges are named, as collect --merges takes them: all of them, none, "+
+			"or a whole number N, the most merges of each head that collection makes")
 	wants.Flags().BoolVar(&flags.mergesLeft, "merges-left", false,
 		"name every merge the git phase of --raw still has to make, in each clone given, one holding its file "+
 			"contents and one made without them alike, and count them on standard error by repository: the merges "+
