@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1118,5 +1119,87 @@ func TestGitHubConditionalStoreEmptyBodyMetadataLRU(t *testing.T) {
 		if entry := element.Value.(*githubEntry); len(entry.body) != 0 || entry.header.Get("X-Metadata") != metadata {
 			t.Fatal("metadata eviction changed an empty representation")
 		}
+	}
+}
+
+type conditionalRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f conditionalRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// R3's 64 MiB is one bound for all of the memory that the cache holds: each entry's body, its
+// stored headers, its request digests, its Vary digests and a fixed amount for each entry
+// (plan.md, task cache, the memory bound). So the heap that the cache's entries hold must not
+// pass what the cache charged for them, or at its bound the cache holds more than 64 MiB. Each
+// row stores entries until the first eviction (the bound) or its count, then reads the heap
+// the entries give back once the cache lets go of them. The caller chooses how many header
+// fields a request carries, so many fields must not pass the charge, and nor must many small
+// entries.
+func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		fields, most int
+	}{
+		{name: "answers with an ETag and an empty body", fields: 0, most: 1 << 20},
+		{name: "requests with 449 header fields", fields: 449, most: 2000},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request := http.Header{
+				"Authorization":        {"token " + workerValue},
+				"Accept":               {"application/vnd.github+json"},
+				"Accept-Encoding":      {"gzip"},
+				"User-Agent":           {"GitHub CLI"},
+				"X-Github-Api-Version": {"2022-11-28"},
+			}
+			for i := range row.fields {
+				request.Set("X-Field-"+strconv.Itoa(i), "1")
+			}
+			cache := &githubConditionalCache{}
+			upstream := conditionalRoundTrip(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK, Status: "200 OK", Request: r,
+					Header: http.Header{"Etag": {`"held"`}, "Content-Length": {"0"}},
+					Body:   http.NoBody,
+				}, nil
+			})
+			now := fakeClock()
+			for stored := 0; stored < row.most; {
+				r, err := http.NewRequest(http.MethodGet, "https://"+conditionalHost+"/held/"+strconv.Itoa(stored), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.Header = request.Clone()
+				transport := &githubConditionalTransport{base: upstream, cache: cache, clock: now, result: &boundResult{cache: "none"}, credential: workerValue}
+				answer, err := transport.RoundTrip(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				io.Copy(io.Discard, answer.Body)
+				answer.Body.Close()
+				stored++
+				cache.mu.Lock()
+				count := cache.lru.Len()
+				cache.mu.Unlock()
+				if count < stored {
+					break // the first eviction: the cache stands at its bound
+				}
+			}
+			var full, empty runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&full)
+			cache.mu.Lock()
+			charged, count := cache.bytes, cache.lru.Len()
+			cache.entries = nil
+			cache.lru.Init()
+			cache.bytes = 0
+			cache.mu.Unlock()
+			runtime.GC()
+			runtime.ReadMemStats(&empty)
+			held := int64(full.HeapAlloc) - int64(empty.HeapAlloc)
+			// One MiB of slack covers what the rest of the test binary frees between the two reads.
+			if held > int64(charged)+1<<20 {
+				t.Fatalf("the cache's %d entries hold %d bytes (%.1f MiB) of heap while it charged %d bytes (%.1f MiB) against its 64 MiB bound",
+					count, held, float64(held)/(1<<20), charged, float64(charged)/(1<<20))
+			}
+		})
 	}
 }
