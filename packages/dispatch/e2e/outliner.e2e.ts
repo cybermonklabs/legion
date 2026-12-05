@@ -12,7 +12,7 @@ import {
   selectEditorQuote,
 } from "./editor";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function keys(page: Page) {
@@ -41,7 +41,7 @@ function listItems(editor: Locator): Promise<[string, string | null][]> {
   );
 }
 
-async function blockControl(page: Page, source: Locator, name: string) {
+async function blockControl(page: Page, source: Locator, name?: string) {
   // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
   await source.click();
   await source.hover();
@@ -51,11 +51,13 @@ async function blockControl(page: Page, source: Locator, name: string) {
   );
   if (!id) throw new Error("The target block has no stable ID");
   await expect(controls).toHaveAttribute("data-outline-block-id", id);
-  return controls.getByRole("button", { name, exact: true });
+  return name === undefined
+    ? controls.locator('button[draggable="true"]')
+    : controls.getByRole("button", { name, exact: true });
 }
 
 async function dragBlock(page: Page, source: Locator, target: Locator, edge: "before" | "after") {
-  const handle = await blockControl(page, source, "Move block");
+  const handle = await blockControl(page, source);
   await expect(handle).toHaveCount(1);
   const start = await settledValue("source handle geometry", () => handle.boundingBox());
   const end = await settledValue("destination block geometry", () => target.boundingBox());
@@ -550,6 +552,91 @@ test("the Mac platform uses Cmd-Shift arrows, not Alt-Shift arrows, to move a bl
     await expect(rows).toHaveText(["Move me", "First", "Last"]);
     await page.keyboard.press("Meta+z");
     await expect(rows).toHaveText(["First", "Move me", "Last"]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): A touch editor lays out wrapped blocks, folds by its shared drag control and frees an empty margin.
+test("a coarse pointer keeps one 24 by 44 control on the caret block's first line", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice", devices["iPhone 13"]);
+  try {
+    const page = await context.newPage();
+    const headingText = "A heading long enough to wrap onto several lines on a phone";
+    const paragraphText = "A paragraph with enough words to wrap over several rendered lines. "
+      .repeat(3)
+      .trim();
+    const { editor } = await openOutliner(
+      page,
+      `# ${headingText}\n\n${paragraphText}\n\nEnd\n`,
+      "End"
+    );
+    // Context capabilities are fixed before the page opens, unlike the layout measured below.
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    const heading = editor.locator("h1", { hasText: headingText });
+    const paragraph = editor.locator(":scope > p", { hasText: paragraphText });
+    const controls = page.locator(".proof-outline-controls:visible");
+    for (const [source, name] of [
+      [heading, "Fold block"],
+      [paragraph, "Move block"],
+    ] as const) {
+      const control = await blockControl(page, source, name);
+      await expect(controls.getByRole("button")).toHaveCount(1);
+      await expect(control).toHaveAttribute("draggable", "true");
+      await expect(control).toHaveAttribute("aria-description", /drag/i);
+      const target = await settledValue("coarse control hit target", () => control.boundingBox());
+      const surface = await settledValue("coarse control surface", () => controls.boundingBox());
+      const column = await settledValue("phone page column", () =>
+        page.getByRole("main").boundingBox()
+      );
+      const text = await settledValue("wrapped block's first rendered line", () =>
+        source.evaluate((element) => {
+          const block = element.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const first = range.getClientRects()[0];
+          if (!first) throw new Error("Missing first rendered line");
+          return {
+            x: block.x,
+            width: block.width,
+            height: block.height,
+            firstTop: first.top,
+            firstBottom: first.bottom,
+          };
+        })
+      );
+      if (!target || !surface || !column) throw new Error("Missing phone control or page column");
+      expect(target.width).toBe(24);
+      expect(target.height).toBe(44);
+      expect(surface).toEqual(target);
+      expect(target.x).toBeGreaterThanOrEqual(column.x);
+      expect(target.x + target.width).toBeLessThanOrEqual(text.x);
+      expect(text.x).toBe(24);
+      expect(text.width).toBe(342);
+      expect(text.height).toBeGreaterThan(text.firstBottom - text.firstTop + 1);
+      expect(
+        Math.abs(target.y + target.height / 2 - (text.firstTop + text.firstBottom) / 2)
+      ).toBeLessThan(1);
+      if (name === "Fold block") {
+        // A hover on another block must not take a coarse-pointer control away from the caret.
+        await paragraph.hover();
+        await expect(control).toBeVisible();
+        await control.click();
+        await expect(paragraph).toHaveAttribute("hidden", "until-found");
+        const unfold = controls.getByRole("button", { name: "Unfold block", exact: true });
+        await expect(unfold).toHaveAttribute("draggable", "true");
+        await unfold.click();
+        await expect(paragraph).not.toHaveAttribute("hidden");
+      }
+    }
+    await placeCaret(page, "after", "End");
+    await page.keyboard.press("Enter");
+    await expect(editor.locator(":scope > p").last()).toHaveText("");
+    await expect(controls).toHaveCount(0);
+    await page.keyboard.type("Filled again");
+    await expect(controls.getByRole("button", { name: "Move block", exact: true })).toBeVisible();
   } finally {
     await context.close();
   }

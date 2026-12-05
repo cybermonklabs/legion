@@ -388,7 +388,7 @@ test("destroy removes outliner chrome and stale gutter controls cannot write", a
   await withMarksEditor("# Heading\n\nBody\n", async ({ handle, view, ydoc }) => {
     select(view, "Heading");
     const button = document.querySelector<HTMLButtonElement>(
-      ".proof-outline-controls .proof-outline-fold"
+      '.proof-outline-controls button[aria-label="Fold block"]'
     );
     expect(button?.getAttribute("aria-expanded")).toBe("true");
     expect(document.querySelectorAll(".proof-outline-drop-line")).toHaveLength(1);

@@ -46,10 +46,15 @@ Mod+Z undoes your own document edits without undoing another reader's changes.
 Mod+Shift+Z redoes them.
 Undo and Redo also work while the document's remaining blocks load.
 
-One control set sits in the page margin and takes no space from the text column.
-With a coarse pointer, it follows the caret's block.
-Each coarse-pointer control is 24 px wide and 44 px tall.
-Read-only documents show fold controls but no drag handle.
+One 24 px-wide control sits inside the page column's left margin without moving or narrowing text.
+Click its arrow to fold or unfold a block.
+Drag the same control to move it.
+Blocks that cannot fold show a Move block handle instead.
+With a fine pointer, the control follows the pointed-at or caret block.
+With a coarse pointer, it follows only the caret block and is 44 px tall.
+Its center aligns with the block's first rendered line, even when the text wraps.
+An empty text block leaves the margin free for the insert menu.
+Read-only documents allow local folding, but the control cannot be dragged.
 
 A move cuts and pastes the moved unit in the shared document.
 Passed blocks retain their identity and peer edits.

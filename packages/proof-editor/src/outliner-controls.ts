@@ -135,20 +135,9 @@ export const outlinerControlsPlugin = $prose(
         wrapper.className = "proof-outline-controls";
         wrapper.contentEditable = "false";
         wrapper.hidden = true;
-        // Reserve an independent slot for the insert control; this module installs no menu.
-        const insertSlot = document.createElement("span");
-        insertSlot.className = "proof-outline-insert-slot";
-        insertSlot.setAttribute("aria-hidden", "true");
-        const drag = document.createElement("button");
-        drag.type = "button";
-        drag.className = "proof-outline-drag";
-        drag.setAttribute("aria-label", "Move block");
-        drag.setAttribute("data-outline-drag", "");
-        drag.draggable = true;
-        const fold = document.createElement("button");
-        fold.type = "button";
-        fold.className = "proof-outline-fold";
-        wrapper.append(insertSlot, drag, fold);
+        const control = document.createElement("button");
+        control.type = "button";
+        wrapper.append(control);
         (view.dom.parentElement ?? document.body).append(wrapper);
         const line = document.createElement("div");
         line.className = "proof-outline-drop-line";
@@ -160,6 +149,8 @@ export const outlinerControlsPlugin = $prose(
         let frame: number | undefined;
         let closedBefore: boolean | undefined;
         let destroyed = false;
+        let dragged = false;
+        let pressing = false;
 
         const hideLine = () => {
           if (!line.hidden) line.hidden = true;
@@ -172,14 +163,12 @@ export const outlinerControlsPlugin = $prose(
         };
         const position = () => {
           frame = undefined;
-          if (destroyed || view.isDestroyed || !active) return;
+          if (destroyed || view.isDestroyed || !active || control.hidden) return;
           const dom = view.nodeDOM(active.pos);
           if (!(dom instanceof HTMLElement) || dom.closest("[data-outline-hidden]")) {
             wrapper.hidden = true;
             return;
           }
-          const text = active.node.type.name === "list_item" ? dom.querySelector("p") : dom;
-          const rect = (text ?? dom).getBoundingClientRect();
           const rootPos = view.state.doc.resolve(active.pos + 1).before(1);
           const root = view.nodeDOM(rootPos);
           if (!(root instanceof HTMLElement)) {
@@ -187,14 +176,14 @@ export const outlinerControlsPlugin = $prose(
             return;
           }
           // Nested items share the page margin, not the bullet or checkbox's own slot.
-          const left = root.getBoundingClientRect().left;
-          // The entire control surface ends before the text column, even on a phone. Coarse
-          // controls stack vertically in the existing margin instead of reserving text width.
-          const compact = String(coarse?.matches || left < 72);
-          if (wrapper.dataset.compact !== compact) wrapper.dataset.compact = compact;
-          wrapper.style.left = `${left}px`;
-          wrapper.style.top = `${rect.top}px`;
-          wrapper.hidden = drag.hidden && fold.hidden;
+          wrapper.style.left = `${root.getBoundingClientRect().left}px`;
+          // A block can wrap across many lines. Anchor to its first inline position, not the
+          // block's height; CSS centers either target height on that rendered line.
+          const firstLine = view.coordsAtPos(
+            active.pos + (active.node.type.name === "list_item" ? 2 : 1)
+          );
+          wrapper.style.top = `${(firstLine.top + firstLine.bottom) / 2}px`;
+          wrapper.hidden = false;
         };
         const schedulePosition = () => {
           if (frame === undefined) frame = window.requestAnimationFrame(position);
@@ -211,7 +200,14 @@ export const outlinerControlsPlugin = $prose(
           const readingSelection =
             !view.editable &&
             view.dom.contains(view.dom.ownerDocument.getSelection()?.anchorNode ?? null);
-          if (!target && (view.hasFocus() || controlFocused || readingSelection))
+          if (
+            !target &&
+            (pressing ||
+              (state?.drag && !state.drag.cancelled) ||
+              view.hasFocus() ||
+              controlFocused ||
+              readingSelection)
+          )
             target = caretNode(view);
           if (!target) {
             active = undefined;
@@ -219,18 +215,32 @@ export const outlinerControlsPlugin = $prose(
             return;
           }
           const changed = active?.pos !== target.pos;
+          const lineChanged =
+            active?.node.type !== target.node.type ||
+            active?.node.attrs.level !== target.node.attrs.level;
           if (active?.node.attrs.blockId !== target.node.attrs.blockId)
             wrapper.dataset.outlineBlockId = target.node.attrs.blockId ?? "";
           active = target;
-          const accessChanged = drag.hidden !== !view.editable;
-          if (accessChanged) drag.hidden = !view.editable;
+          const accessChanged = control.draggable !== view.editable;
+          if (accessChanged) {
+            control.draggable = view.editable;
+            if (view.editable) control.setAttribute("aria-description", "Drag to move block");
+            else control.removeAttribute("aria-description");
+          }
           const foldable = canFold(view.state.doc, target);
-          const foldabilityChanged = fold.hidden === foldable;
-          if (foldabilityChanged) fold.hidden = !foldable;
+          const foldabilityChanged = control.hasAttribute("aria-expanded") !== foldable;
+          const text = target.node.type.name === "list_item" ? target.node.firstChild : target.node;
+          const visible = (view.editable || foldable) && text?.content.size !== 0;
+          const visibilityChanged = control.hidden === visible;
+          if (visibilityChanged) control.hidden = !visible;
           const closed = outlineFoldsKey.getState(view.state)?.folded.has(target.pos) ?? false;
-          if (closedBefore !== closed) {
-            fold.setAttribute("aria-label", closed ? "Unfold block" : "Fold block");
-            fold.setAttribute("aria-expanded", String(!closed));
+          if (foldabilityChanged || closedBefore !== closed) {
+            control.setAttribute(
+              "aria-label",
+              foldable ? (closed ? "Unfold block" : "Fold block") : "Move block"
+            );
+            if (foldable) control.setAttribute("aria-expanded", String(!closed));
+            else control.removeAttribute("aria-expanded");
             closedBefore = closed;
           }
           const oldFolds = previous && outlineFoldsKey.getState(previous)?.folded;
@@ -247,14 +257,22 @@ export const outlinerControlsPlugin = $prose(
           }
           const changedAbove =
             previous !== undefined && controlsKey.getState(previous)?.layout !== state?.layout;
-          // Typing within the same block changes neither its first-line position nor its handle.
+          // Ordinary typing in a nonempty block leaves its first-line position and handle intact.
           // No layout read, animation frame, document walk or decoration rebuild on that path.
-          if (changed || accessChanged || foldabilityChanged || foldedLayout || changedAbove)
+          if (
+            changed ||
+            lineChanged ||
+            accessChanged ||
+            foldabilityChanged ||
+            visibilityChanged ||
+            foldedLayout ||
+            changedAbove
+          )
             schedulePosition();
-          if (!wrapper.hidden && drag.hidden && fold.hidden) wrapper.hidden = true;
+          if (!wrapper.hidden && !visible) wrapper.hidden = true;
         };
         const pointer = (event: MouseEvent) => {
-          if (coarse?.matches || controlsKey.getState(view.state)?.drag) return;
+          if (pressing || coarse?.matches || controlsKey.getState(view.state)?.drag) return;
           setPointed(pointNode(view, event)?.pos ?? null);
         };
         const leave = (event: MouseEvent) => {
@@ -263,7 +281,7 @@ export const outlinerControlsPlugin = $prose(
             wrapper.contains(event.relatedTarget)
           )
             return;
-          if (!controlsKey.getState(view.state)?.drag) setPointed(null);
+          if (!pressing && !controlsKey.getState(view.state)?.drag) setPointed(null);
         };
         const focus = () => update();
         const blur = (event: FocusEvent) => {
@@ -282,27 +300,65 @@ export const outlinerControlsPlugin = $prose(
         const resized = () => {
           if (active) schedulePosition();
         };
+        const release = (event: Event) => {
+          if (
+            destroyed ||
+            view.isDestroyed ||
+            !pressing ||
+            (event.type === "pointerup" &&
+              event.target instanceof globalThis.Node &&
+              control.contains(event.target))
+          )
+            return;
+          pressing = false;
+          if (!controlsKey.getState(view.state)?.drag) setPointed(null);
+          update();
+        };
         view.dom.addEventListener("mousemove", pointer);
         view.dom.addEventListener("mouseleave", leave);
         view.dom.addEventListener("focus", focus);
         view.dom.addEventListener("blur", blur);
         view.dom.ownerDocument.addEventListener("selectionchange", focus);
+        view.dom.ownerDocument.addEventListener("pointerup", release, true);
+        view.dom.ownerDocument.addEventListener("pointercancel", release, true);
         wrapper.addEventListener("mouseleave", leave);
         window.addEventListener("scroll", resized, true);
         window.addEventListener("resize", resized);
+        window.addEventListener("blur", release);
         coarse?.addEventListener("change", mediaChange);
-        fold.addEventListener("mousedown", (event) => event.preventDefault());
-        fold.addEventListener("click", () => {
-          if (!destroyed && active) toggleFold(view, active.pos);
+        control.addEventListener("pointerdown", (event) => {
+          if (destroyed || view.isDestroyed || event.button !== 0) return;
+          // Native focus and selection changes can precede click. Keep the target until
+          // click or cancellation without cancelling the mouse event that starts a drag.
+          pressing = true;
+          dragged = false;
         });
-        drag.addEventListener("mousedown", (event) => {
-          if (destroyed || !view.editable) event.preventDefault();
+        control.addEventListener("mousedown", (event) => {
+          dragged = false;
+          // Editable buttons must retain the browser's native drag gesture. Read-only folds
+          // keep the text selection instead of moving focus out of the document.
+          if (destroyed || view.isDestroyed || !view.editable) event.preventDefault();
         });
-        drag.addEventListener("dragstart", (event) => {
+        control.addEventListener("click", () => {
+          pressing = false;
+          if (
+            destroyed ||
+            view.isDestroyed ||
+            dragged ||
+            !active ||
+            !control.hasAttribute("aria-expanded")
+          )
+            return;
+          toggleFold(view, active.pos);
+          // Keep editor shortcuts on the text selection after a pointer click takes focus.
+          if (view.editable) view.focus();
+        });
+        control.addEventListener("dragstart", (event) => {
           if (destroyed || !view.editable || !active || !event.dataTransfer) {
             event.preventDefault();
             return;
           }
+          dragged = true;
           let from = active.pos;
           let to = from + active.node.nodeSize;
           const selected = selectedOutlineNodes(view.state);
@@ -340,6 +396,7 @@ export const outlinerControlsPlugin = $prose(
           );
         });
         const endDrag = () => {
+          pressing = false;
           view.dragging = null;
           hideLine();
           if (!destroyed && !view.isDestroyed)
@@ -347,9 +404,11 @@ export const outlinerControlsPlugin = $prose(
               view.state.tr.setMeta(controlsKey, { drag: null }).setMeta("addToHistory", false)
             );
         };
-        drag.addEventListener("dragend", endDrag);
-        drag.addEventListener("keydown", (event) => {
-          if (destroyed || !view.editable || !active || event.isComposing) return;
+        control.addEventListener("dragend", endDrag);
+        control.addEventListener("keydown", (event) => {
+          if (destroyed || view.isDestroyed) return;
+          dragged = false;
+          if (!view.editable || !active || event.isComposing) return;
           const mac = navigator.userAgent.includes("Mac");
           const modifier = mac ? event.metaKey && !event.altKey : event.altKey && !event.metaKey;
           if (
@@ -440,6 +499,7 @@ export const outlinerControlsPlugin = $prose(
           },
           destroy() {
             destroyed = true;
+            pressing = false;
             if (frame !== undefined) window.cancelAnimationFrame(frame);
             view.dragging = null;
             wrapper.remove();
@@ -449,12 +509,15 @@ export const outlinerControlsPlugin = $prose(
             view.dom.removeEventListener("focus", focus);
             view.dom.removeEventListener("blur", blur);
             view.dom.ownerDocument.removeEventListener("selectionchange", focus);
+            view.dom.ownerDocument.removeEventListener("pointerup", release, true);
+            view.dom.ownerDocument.removeEventListener("pointercancel", release, true);
             view.dom.removeEventListener("dragenter", over, true);
             view.dom.removeEventListener("dragover", over, true);
             view.dom.removeEventListener("drop", drop, true);
             view.dom.removeEventListener("dragleave", dragLeave);
             window.removeEventListener("scroll", resized, true);
             window.removeEventListener("resize", resized);
+            window.removeEventListener("blur", release);
             coarse?.removeEventListener("change", mediaChange);
           },
         };

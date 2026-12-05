@@ -3,22 +3,15 @@
   --proof-outline-height: 24px;
   position: fixed;
   z-index: 190;
-  display: grid;
-  grid-template-columns: repeat(3, var(--proof-outline-size));
-  width: calc(3 * var(--proof-outline-size));
-  transform: translateX(-100%);
+  display: flex;
+  width: var(--proof-outline-size);
+  transform: translate(-100%, -50%);
   user-select: none;
 }
 
 .proof-outline-controls[hidden],
 .proof-outline-controls button[hidden] {
   display: none;
-}
-
-/* The first, independent slot belongs to the separate insert control. */
-.proof-outline-insert-slot {
-  width: var(--proof-outline-size);
-  pointer-events: none;
 }
 
 .proof-outline-controls button {
@@ -39,48 +32,23 @@
 .proof-outline-controls button:focus-visible {
   background: var(--code-bg, #f5f5f5);
   outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 
-.proof-outline-controls .proof-outline-drag {
-  grid-column: 2;
+.proof-outline-controls button[draggable="true"] {
   cursor: grab;
 }
 
-.proof-outline-drag::before {
+.proof-outline-controls button::before {
   content: "⠿";
 }
 
-.proof-outline-controls .proof-outline-fold {
-  grid-column: 3;
-}
-
-.proof-outline-fold::before {
+.proof-outline-controls button[aria-expanded]::before {
   content: "▾";
 }
 
-.proof-outline-fold[aria-expanded="false"]::before {
+.proof-outline-controls button[aria-expanded="false"]::before {
   content: "▸";
-}
-
-/* Narrow margins use one column, never an overlay on the text. */
-.proof-outline-controls[data-compact="true"] {
-  grid-template-columns: var(--proof-outline-size);
-  grid-template-rows: repeat(3, var(--proof-outline-height));
-  width: var(--proof-outline-size);
-}
-
-.proof-outline-controls[data-compact="true"] .proof-outline-insert-slot {
-  grid-row: 3;
-}
-
-.proof-outline-controls[data-compact="true"] .proof-outline-drag {
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.proof-outline-controls[data-compact="true"] .proof-outline-fold {
-  grid-column: 1;
-  grid-row: 2;
 }
 
 /* A floating selection bar must not intercept a block's native drop target. */
@@ -143,8 +111,8 @@
   border-radius: 4px;
 }
 
-/* Margin controls use the 24px WCAG target width, rather than covering text or changing its
-   column. Coarse pointers keep 44px height and separate vertical slots for all three controls. */
+/* The single control fits the existing 24px margin without changing the text column.
+   Coarse pointers increase only its height; its center stays on the first rendered line. */
 @media (any-pointer: coarse) {
   .proof-outline-controls {
     --proof-outline-height: 44px;
