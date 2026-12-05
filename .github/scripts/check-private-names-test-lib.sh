@@ -74,8 +74,6 @@ export PRIVATE_NAME_TERMS=$planted_terms
 # reads a list again: no case waits for a read again unless it sets its own.
 export GH_RETRY_SECONDS=0
 
-# names_planted <text>: true/false for check; whether text holds a planted term, or either half of
-# the owner/repository one, in any case.
 names_planted() {
   local term
   for term in "$planted" "$planted_dotted" "$planted_owner" "${planted_owner%%/*}" "${planted_owner#*/}"; do
@@ -87,7 +85,6 @@ names_planted() {
   echo false
 }
 
-# fixture <name>: a clean repository with one tracked file. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -102,7 +99,6 @@ fixture() {
   echo "$root"
 }
 
-# run_check <root> [path...]: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   local root=$1
   shift
@@ -472,8 +468,6 @@ run_pr_text_in_job() {
 # app: who posted an item a case writes, unless the case says otherwise: an App installed on the
 # repository, which posts as a Bot, with the association every Legion App's comments carry here.
 app='{"user": {"login": "dev-app[bot]", "type": "Bot"}, "author_association": "CONTRIBUTOR"}'
-# items <id> <body> [<id> <body>...]: one page of a comment route, each item its id, body and
-# author (app) in the route's own JSON shape.
 items() {
   local list='[]'
   while [ $# -gt 0 ]; do
@@ -483,8 +477,6 @@ items() {
   done
   printf '%s\n' "$list"
 }
-# by <login> <type> <association> <page> [index]: rewrites a page's items (only the one at index,
-# when given) as posted by that author.
 by() {
   local filter='map(author)'
   if [ $# -gt 4 ]; then filter=".[$5] |= author"; fi
@@ -494,11 +486,8 @@ by() {
   mv "$4.next" "$4"
 }
 
-# clean_pr: a pull request whose title, body, branch and commit name nothing.
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
 
-# finish_self_log: the last case of a harness. It ends the tee and runs the guard over everything
-# the harness printed, under the placeholder list.
 finish_self_log() {
   local suite_status=0
   echo "case: the suite's own output never names a private thing"
