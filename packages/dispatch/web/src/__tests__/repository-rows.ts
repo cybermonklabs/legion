@@ -5,7 +5,8 @@ const answers = new Map(GITHUB_REPOSITORY_NAMES.map((row) => [row.value, row.rep
 
 /** Each row of the shared table (`GITHUB_REPOSITORY_NAMES`) as a box that trims what is typed
  *  reads it, as the server trims what it is sent: by the table's row for the trimmed value
- *  (`typed`). An emptied box clears the setting, which no rule judges, so its answer is
+ *  (`typed`); no row holds U+0085 or U+FEFF, the two characters the two trims treat apart.
+ *  An emptied box clears the setting, which no rule judges, so its answer is
  *  `"clear"`. A row whose trimmed value the table holds no row for throws as this module loads. */
 export const rowsAsTyped = GITHUB_REPOSITORY_NAMES.map(({ value }) => {
   const typed = value.trim();

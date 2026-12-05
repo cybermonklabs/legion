@@ -22,8 +22,13 @@
  * end that its pattern does not refuse, such as a vertical tab or U+00A0, which `ExternalRepo`
  * trims away, and a non-ASCII letter that Go lower-cases to an ASCII one, such as the Kelvin sign.
  * A box held by its `pattern` alone refuses both. A box that trims what is typed (RepoControl's
- * list and box, ProjectsSection's default-repository cell) refuses both inside the value, and
- * trims such a space at the value's ends before it sends it, as the server trims what it reads.
+ * list and box, ProjectsSection's default-repository cell) refuses a Kelvin sign wherever it
+ * stands, and such a space at a half's inner edge. At the value's ends it removes what
+ * JavaScript's `trim()` removes, then checks the rest and sends it where the rule takes it.
+ * `trim()` and Go's `strings.TrimSpace`, which the server reads a value through, remove the same
+ * characters but two: U+0085, which only Go removes, so a box that trims refuses `owner/name`
+ * with U+0085 at an end, which the server takes; and U+FEFF, which only `trim()` removes, so it
+ * sends `owner/name` for `owner/name` with U+FEFF at an end, a value the server refuses as typed.
  *
  * `GITHUB_REPOSITORY_NAMES` holds the rule to the server's: its JSON copy,
  * `packages/envoy/internal/dispatch/refs/testdata/github-repository-names.json`, is generated from

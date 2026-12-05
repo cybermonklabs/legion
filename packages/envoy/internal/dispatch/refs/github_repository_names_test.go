@@ -11,8 +11,8 @@ import (
 // boxes are held to. Dispatch's web app reads the repository a person types in an issue's
 // repository box, a project's default repository, an architecture source and the deploy
 // repository by the rule `@legion/contracts` exports
-// (packages/contracts/src/github-repository-names.ts), so a box refuses what the routes refuse
-// before anything is sent. testdata/github-repository-names.json is the JSON copy of that
+// (packages/contracts/src/github-repository-names.ts), so a box sends nothing the routes
+// refuse. testdata/github-repository-names.json is the JSON copy of that
 // module's GITHUB_REPOSITORY_NAMES, generated from it as the module says, and each row is a
 // value passed to ParseGitHubRepo as it is, untrimmed, with the repository ParseGitHubRepo must
 // answer, or null where it must refuse the value. So a change to this rule that the web's rule
