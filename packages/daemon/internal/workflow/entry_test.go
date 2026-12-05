@@ -235,7 +235,11 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := engine.StartPromotedWorker(ctx, tx, issue, claim.RoleImplementer, false)
+		s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+		if err != nil {
+			return err
+		}
+		_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false)
 		return err
 	})
 
@@ -335,7 +339,11 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 			seedPhase(t, pool, merger)
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return engine.SendOwedEntry(t.Context(), tx, issue, claim.RoleMerger, merger)
+				s, err := engine.PromotedScope(t.Context(), tx, issue, claim.RoleMerger)
+				if err != nil {
+					return err
+				}
+				return engine.SendOwedEntry(t.Context(), tx, s, claim.RoleMerger, merger)
 			})
 
 			starts := superviseRowsOf(t, pool, entryIssue, "start")
@@ -426,7 +434,11 @@ func phaseResumeTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	if err != nil || issue == nil {
 		t.Fatalf("read %s for its resume task: the record holds it %t, error %v", key, issue != nil, err)
 	}
-	task, err := engine.ResumeTask(ctx, tx, *issue)
+	s, err := engine.PromotedScope(ctx, tx, *issue, RoleFor(issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose %s's resume task: %v", key, err)
 	}

@@ -114,8 +114,6 @@ def main():
             path = f"/api/v1/projects/{artifact['project']}/artifacts/{artifact['slug']}/text"
         return dispatch.get(path)
 
-    # Only the ids of the documents of no issue outlive this pass: their comments and asks are read
-    # from the document's own routes below.
     standalone_ids, unread = [], 0
     with JsonlWriter(out, "documents.jsonl") as documents:
         for artifact, text in chunked(text_of, artifacts, workers, chunk, "document text"):
@@ -144,7 +142,6 @@ def main():
         except DispatchRefused as refused:
             return refused
 
-    # Every issue's rows in issue order, then the rows of each document of no issue in document order.
     unread_items = 0
     with (JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks,
           JsonlWriter(out, "messages.jsonl") as messages):

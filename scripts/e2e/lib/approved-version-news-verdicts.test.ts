@@ -312,9 +312,6 @@ describe("part two's count of each arm", () => {
       );
     });
 
-    // A pick of the retired base arm alone, the command that repeats the measurement: the arm is
-    // counted against the pick's own count of runs, no head run is owed, and a base FAIL still
-    // bites.
     test(`counts a pick of the base arm of ${word} alone against its own count of runs`, () => {
       const outcomes = [passed, failed, failed, setupFailed, passed];
       const runs = [...outcomes, failed, failed, passed, failed, failed];
@@ -456,7 +453,6 @@ describe("part two's deadline", () => {
   }
 });
 
-/** A scratch directory holding a jj that prints SAID for `jj --version`. */
 function fakeJJ(said: string) {
   const bin = scratch();
   writeFileSync(join(bin, "jj"), `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(said)}\n`);

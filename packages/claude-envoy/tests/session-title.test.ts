@@ -195,7 +195,6 @@ test("a session named only by digits lends no name in a window nobody named, so 
       })
     )(SESSION_ID),
   ).toBe("legion 3084299d")
-  // A window someone named still names it.
   expect(await paneTitle(tmuxAnswering("0", "review", "0"))).toBe("0:review")
 })
 
@@ -325,7 +324,6 @@ test("a title keeps no bidirectional override, and keeps a private-use glyph", a
       SESSION_ID,
     ),
   ).toBe("\uf121")
-  // A zero-width joiner inside an emoji sequence stays.
   expect(
     (
       await sessionTitle({ ENVOY_SESSION_TITLE: "\u{1f469}\u200d\u{1f4bb} dev" }, "/work/legion", {
@@ -377,7 +375,6 @@ test.skipIf(withoutTmux)(
       expect(
         await tmuxPaneTitle(socket, "1", pane, (candidate) => candidate === panePid, unbounded),
       ).toBeUndefined()
-      // A pane whose process is not one of this session's ancestors is not this session's.
       expect(
         await tmuxPaneTitle(socket, pid, pane, (candidate) => candidate === "1", unbounded),
       ).toBeUndefined()
