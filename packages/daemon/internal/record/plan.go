@@ -254,10 +254,10 @@ type ReturnCounts struct {
 // HoldReason is why a held task is held, "" for one whose agent's claim failed and for every task
 // that is not held. Branch is the GitHub branch the task works on, "" until its first start gives
 // it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into the branch
-// the join of its needs is made on GitHub refused as a conflict (SetJoinConflicts): the task's
+// the join of its needs is made on GitHub refused as a conflict (SetJoinResult): the task's
 // branch, or its join branch (claim.JoinBranchSuffix) where it has several needs. JoinUnmerged says
 // GitHub refused as a conflict the merge of that join branch into the task's branch
-// (SetJoinUnmerged). Needs and JoinConflicts are nil where they hold none. HeldStart is the start of
+// (SetJoinResult). Needs and JoinConflicts are nil where they hold none. HeldStart is the start of
 // the task that the open Dispatch children of its issue hold, where the plan holds several tasks
 // (SetHeldStart), and the zero HeldStart for every other task. StepWait and StepWaitSince are what
 // the step at a running task's place waits for and since when, StepWaitNone and nil where it waits

@@ -124,38 +124,21 @@ func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue s
 	return alone, nil
 }
 
-// SetJoinConflicts writes needs as the needs of task of the plan of issue at generation whose merge
-// into the branch the join of its needs is made on GitHub refused as a conflict, in place of what
-// the row held: the task's branch, or its join branch where it has several needs. Each end of a
-// join (the workflow's taskJoined) writes them, so the newest join is the one its first step
-// repairs. A task the plan does not hold is refused, naming it.
-func (s *Postgres) SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error {
-	describe := fmt.Sprintf("write the needs whose join conflicted of task %s of %s at generation %d", task, issue, generation)
+// SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
+// place of what the row held, in one write: needs, the needs whose merge into the branch the join
+// of its needs is made on GitHub refused as a conflict (the task's branch, or its join branch where
+// it has several needs), and unmerged, whether GitHub refused as a conflict the merge of the task's
+// join branch into the task's own branch. Only the task's own work on its branch makes that second
+// conflict, which a start again of the task meets, and its first step merges the join branch there
+// by hand. Each end of a join (the workflow's taskJoined) writes both, so the newest join is the one
+// its first step repairs. A task the plan does not hold is refused, naming it.
+func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error {
+	describe := fmt.Sprintf("write the end of the join of task %s of %s at generation %d", task, issue, generation)
 	if needs == nil {
 		needs = []string{}
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4 where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, needs)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
-// SetJoinUnmerged writes unmerged as whether GitHub refused as a conflict the merge of the join
-// branch of task of the plan of issue at generation into the task's own branch, in place of what
-// the row held: only the task's own work on its branch makes that conflict, which a start again of
-// the task meets, and its first step merges the join branch there by hand. Each end of a join (the
-// workflow's taskJoined) writes it, with the needs whose merge conflicted (SetJoinConflicts). A task
-// the plan does not hold is refused, naming it.
-func (s *Postgres) SetJoinUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, unmerged bool) error {
-	describe := fmt.Sprintf("write whether the join branch of task %s of %s at generation %d merged into its branch", task, issue, generation)
-	tag, err := tx.Exec(ctx, `update plan_tasks set join_unmerged = $4 where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, unmerged)
+	tag, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = $4, join_unmerged = $5 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, needs, unmerged)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

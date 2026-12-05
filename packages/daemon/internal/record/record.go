@@ -4042,12 +4042,10 @@ type Store interface {
 	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
 	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
 	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
-	// SetJoinConflicts writes the needs of task whose merge into the branch the join of its needs
-	// is made on GitHub refused as a conflict, in place of what the task held.
-	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
-	// SetJoinUnmerged writes whether GitHub refused as a conflict the merge of task's join branch
-	// into its own branch, in place of what the task held.
-	SetJoinUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, unmerged bool) error
+	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
+	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
+	// refused as a conflict the merge of task's join branch into its own branch.
+	SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)

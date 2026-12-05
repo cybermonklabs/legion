@@ -268,7 +268,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
 		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
-		must(t, NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "a", []string{"c"}))
+		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
 		assign(t, tx, planIssue, 1, "b")
 		removeTask(t, tx, planIssue, 1, "b")
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -292,7 +292,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 		}
 	})
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "z", []string{"c"})
+		return NewStore().SetJoinResult(ctx, tx, planIssue, 1, "z", []string{"c"}, false)
 	}); err == nil || !strings.Contains(err.Error(), "z") {
 		t.Fatalf("the join conflicts of a task the plan does not hold = %v, want a refusal naming it", err)
 	}
