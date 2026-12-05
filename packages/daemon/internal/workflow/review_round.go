@@ -9,7 +9,8 @@ import (
 )
 
 // namingTheReviewRound is task as role is given it, standing in phase at with row its phases row
-// and typ the type of the step row runs (stepTypeOf). For the reviewer it is task followed by the
+// and stored the plan in force of the issue's run, nil for a run with no plan rows, which gives the
+// step row runs its type (stepTypeOf). For the reviewer it is task followed by the
 // daemon's two sentences of the review round (reviewround.Sentences), always its last two, in each
 // phase. In reviewing they name the commit the daemon last recorded for the reviewer
 // (record.PhaseRow.ReviewedHead), or `none` where the row holds none, as in the first round of a
@@ -43,7 +44,7 @@ import (
 // naming the commit it was stored with, or `none`, though the row's commit has moved since, so
 // the record holds exactly what the worker is sent.
 //
-// A role the deployment or the issue's plan defines whose step at step is of the type review (typ)
+// A role the deployment or the issue's plan defines whose step at step is of the type review
 // is named the commit its row holds, read by the same rules, in its own sentence, ` Last reviewed
 // commit: <sha>.` (record.PhaseRow.ReviewedHead, which the workflow's recordStepReview writes for
 // a review step alone), and where its row holds none, the commit another agent's review step on
@@ -55,13 +56,13 @@ import (
 // submits no review of GitHub's, so it gets no entry's sentence. A step of any other type gets
 // neither sentence, though its row can hold a commit: a version of the plan that gives a stopped
 // task's role another type keeps the row of each of its steps, and the commit an earlier review
-// step of the role read with it, since only the clear of a generation empties the commit. So typ
-// is the type the plan in force gives the step as the task is named, never a type the row was
-// written under.
-func namingTheReviewRound(task string, role claim.Role, at phase.Phase, typ plan.Type, row record.PhaseRow, rows []record.PhaseRow) string {
+// step of the role read with it, since only the clear of a generation empties the commit. So the
+// type is the one stored, the plan in force as the task is named, gives the step, never a type the
+// row was written under.
+func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, rows []record.PhaseRow) string {
 	if role != claim.RoleReviewer {
 		switch {
-		case at != phase.Step || !claim.IsDeploymentRole(role) || typ != plan.TypeReview:
+		case at != phase.Step || !claim.IsDeploymentRole(role) || stepTypeOf(stored, row) != plan.TypeReview:
 			return task
 		case row.ReviewedHead != "":
 			return task + reviewround.CommitSentence(row.ReviewedHead)

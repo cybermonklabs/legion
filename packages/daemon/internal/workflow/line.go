@@ -380,6 +380,15 @@ func (w Walk) implementationStart() record.TaskPlace {
 	return record.TaskPlace{}
 }
 
+// implements says whether role runs a step of w's task of the type implementation: a role whose
+// agent implementationPlace can name, the agent a merge forward before merging is asked of
+// (implementationAgent). An ask of a role that runs none is withdrawn (withdrawStaleAsk).
+func (w Walk) implements(role claim.Role) bool {
+	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.Type == plan.TypeImplementation && claim.Role(step.Role) == role
+	})
+}
+
 // mergeForwardStands says whether a merge forward stands for issue's task on w at place, the place
 // it stands at (classify.MergeForwardStands): at its implementation step (implementationStart) or
 // a place after it, and, once the task's run has reached that step (implementationReached), at any

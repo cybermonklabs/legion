@@ -56,11 +56,14 @@ var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there 
 // directory (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it: there the files
 // are a Secret volume the manifest mounts.
 func GHConfigDir(stateDir string, token claim.Token) string {
-	return SecretFilePath(stateDir, string(token)+ghDirSuffix)
+	return SecretFilePath(stateDir, string(token)+GHDirSuffix)
 }
 
-// ghDirSuffix follows a claim's token in the name of its gh directory (GHConfigDir).
-const ghDirSuffix = "-gh"
+// GHDirSuffix follows a claim's token in the name of its gh directory (GHConfigDir): the one
+// spelling of it, which the daemon's prune reads to tell a gh directory from every other
+// subdirectory of SecretsDir, and register_plan to refuse a role whose claim's file would take the
+// name of another agent's directory (plan.Validate).
+const GHDirSuffix = "-gh"
 
 // RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
 // the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
@@ -97,7 +100,7 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	case !ok:
 		return false
 	case dir:
-		return rest == ghDirSuffix
+		return rest == GHDirSuffix
 	case rest == "":
 		return true
 	}

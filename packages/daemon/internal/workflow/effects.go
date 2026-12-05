@@ -270,7 +270,7 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 		}
 	}
 	if start.Task != "" && NamesTheRound(start.Role) && !start.RoundNamed {
-		named, err := RoundTask(ctx, tx, store, issue, start.Role, start.Task)
+		named, err := RoundTask(ctx, tx, store, issue, start.Role, start.Task, stored)
 		if err != nil {
 			return record.OutboxRow{}, err
 		}
@@ -282,12 +282,13 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 // RoundTask is task as role, the reviewer or a role of the deployment or of the plan
 // (NamesTheRound), is given it now on issue: task followed by the daemon's sentences of its review
 // round (namingTheReviewRound), read from the phase the issue stands in, the role's phases row and
-// the type the plan in force gives that row's step (stepTypeOf) as tx holds them, with the issue's
-// other rows, which the commit of another agent's review on the task is read from. The queue names
-// each such start it queues through it (queuedRow), and the daemon's start executor names such a
-// start queued for news alone through it, which carries no task for the queue to name and is
-// composed only when it runs (the daemon's newsForStart).
-func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, role claim.Role, task string) (string, error) {
+// stored, the plan in force of the issue's run, as tx holds them, with the issue's other rows,
+// which the commit of another agent's review on the task is read from. A caller that holds no plan
+// passes nil, and the plan is read here. The queue names each such start it queues through it
+// (queuedRow, with the plan of the start's scope where its caller read one), and the daemon's start
+// executor names such a start queued for news alone through it, which carries no task for the queue
+// to name and is composed only when it runs (the daemon's newsForStart).
+func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, role claim.Role, task string, stored *record.StoredPlan) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
 		return "", err
@@ -297,20 +298,18 @@ func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string,
 	var standsIn phase.Phase
 	var row record.PhaseRow
 	var rows []record.PhaseRow
-	var stored *record.StoredPlan
 	if standing != nil {
 		if rows, err = store.Phases(ctx, tx, issue); err != nil {
 			return "", err
 		}
 		standsIn, row = standing.Phase, record.PhaseRowOf(rows, role)
-		// The plan is read only where the step's type decides a sentence (namingTheReviewRound).
-		if standsIn == phase.Step && claim.IsDeploymentRole(role) {
+		if stored == nil {
 			if stored, err = store.Plan(ctx, tx, issue, standing.Generation); err != nil {
 				return "", err
 			}
 		}
 	}
-	return namingTheReviewRound(task, role, standsIn, stepTypeOf(stored, row), row, rows), nil
+	return namingTheReviewRound(task, role, standsIn, stored, row, rows), nil
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -974,7 +973,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			if err != nil {
 				return err
 			}
-			work, marks.roundNamed = namingTheReviewRound(work, role, at, stepTypeOf(s.plan, row), row, rows), true
+			work, marks.roundNamed = namingTheReviewRound(work, role, at, s.plan, row, rows), true
 		}
 	}
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
@@ -1535,7 +1534,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// force as the entry is raised.
 	raised := row
 	raised.EntryTask = sent
-	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, stepTypeOf(s.plan, raised), raised, rows)
+	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, s.plan, raised, rows)
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return 0, "", err
 	}

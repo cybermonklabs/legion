@@ -18,7 +18,6 @@ package workflow
 // after it).
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -33,71 +32,69 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // An ask of the agent of a task's implementation step belongs to that agent while the plan in force
-// gives its role a step of the type implementation. In `coder checker`, coder of that type, a
-// confirmed conflict at the checker's step asks the coder. A later version, taken while the task is
-// stopped, gives the coder the type testing and a role builder the type implementation,
-// `builder coder`, and the task restarts at the builder's step, an entry of the task's step 1
-// (startAtFirstStep, mergeForwardOnEntry). The entry tells the coder that the merge is no longer
-// its work, so it owes nothing and holds nothing, and the record keeps no ask of it: at the
-// builder's own step the merge is the builder's work (withdrawStaleAsk, then the implementation
-// step's drop). Without the withdrawal the coder is told nothing, and its session keeps an ask
-// to merge, which the review App of its new type cannot push.
+// gives its role a step of the type implementation. Version 1 of the owner's plan is
+// `coder prober implementer`, coder of the type implementation, and a confirmed conflict at the
+// prober's step asks the coder, the agent of the implementation step before it. The owner stops
+// the task and gives version 2, `builder coder implementer`, which gives the coder the type testing
+// and builder the type implementation; the version restarts the stopped task at the builder's
+// step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and then drops
+// the record's ask, since at the builder's own step the merge is the builder's work. The coder is
+// told that the merge is no longer its work, and the withdrawal is delivered (MergeForwardAt
+// gives no reason to end it) though the record holds no ask by then: the coder, whose step the
+// issue does not stand at, stops merging in the workspace the builder works. Without the
+// withdrawal the coder is told nothing; with it, but delivered only while the record holds an ask,
+// the row ends undelivered.
 func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsItsAsk(t *testing.T) {
 	t.Parallel()
-	pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("lint"))
-	coderThen(t, pool, "checker", 2)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim"), Entry: 1})
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	root := stepRoot(t, pool, phase.Admitted)
+	key, generation := root.Key, root.Generation
+	give := func(version int, words []string, roles ...plan.PlanRole) {
+		given := ownersPlan(t, key, generation, version, givenTask(t, "Build the widget.", words...))
+		given.Plan.Roles = roles
+		mustTake(t, fmt.Sprintf("version %d of the plan", version), apply(planID(key, generation, version), given))
+	}
+	give(1, []string{"coder", "prober", "implementer"},
+		plan.PlanRole{Name: "coder", Type: plan.TypeImplementation, Prompt: "Write the change."},
+		plan.PlanRole{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe the change."})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	pr := settledGreen("lint")
+	pr.State, pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.HeadSHA, pr.Failing =
+		record.PullRequestOpen, key, "sjawhar/legion", 42, claim.IssueBranch(key), "main", conflictHead, []string{}
+	seedPR(t, pool, pr)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(2), record.TaskRunning)
+	})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: "prober", Claim: claim.Token("prober-claim"), Entry: 1})
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
-	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Role != "coder" || asked.Withdrawn {
-		t.Fatalf("the conflict at the checker's step recorded %+v, want an ask of the coder", asked)
+	if asked := recordedPR(t, pool, key).MergeForward; asked == nil || asked.Role != "coder" || asked.Withdrawn {
+		t.Fatalf("the conflict at the prober's step recorded %+v, want an ask of the coder", asked)
 	}
 	before := len(mergeForwardMessages(t, pool))
 
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-			GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), GivenAt: stepClock}
-		task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 3, BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: "builder", Type: plan.TypeImplementation},
-			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 2, Role: "coder", Type: plan.TypeTesting},
-		}
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		if err := records.PutPlanRoles(t.Context(), tx, "LEGION-208", 1, 3, []record.PlanRole{
-			{Issue: "LEGION-208", Generation: 1, Role: "builder", PlanVersion: 3, Type: plan.TypeImplementation},
-			{Issue: "LEGION-208", Generation: 1, Role: "coder", PlanVersion: 3, Type: plan.TypeTesting},
-		}); err != nil {
-			return err
-		}
-		return records.MoveTask(t.Context(), tx, "LEGION-208", 1, "a", stepPlace(1), record.TaskRunning)
-	})
-	engine := readsAfter(conflictConfirmWait)
-	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-		if err != nil || issue == nil {
-			return fmt.Errorf("read LEGION-208: %v", err)
-		}
-		s, err := engine.scopeOf(ctx, tx, *issue, "a")
-		if err != nil {
-			return err
-		}
-		return engine.mergeForwardOnEntry(ctx, tx, s)
-	}); err != nil {
-		t.Fatalf("the restart's entry at the builder's step: %v", err)
-	}
+	mustTake(t, "the owner's stop of task a", apply("stop", ownersStop(t, root, "a")))
+	give(2, []string{"builder", "coder", "implementer"},
+		plan.PlanRole{Name: "builder", Type: plan.TypeImplementation, Prompt: "Write the change."},
+		plan.PlanRole{Name: "coder", Type: plan.TypeTesting, Prompt: "Check the change."})
 
 	if got, want := toldWho(mergeForwardMessages(t, pool)[before:]), []string{"coder withdrawn"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the restart's entry queued %v, want %v", got, want)
+		t.Fatalf("the restart at the builder's step queued %v, want %v", got, want)
 	}
-	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked != nil {
-		t.Fatalf("after the restart's entry the record holds the ask %+v, want none at the builder's step", asked)
+	if asked := recordedPR(t, pool, key).MergeForward; asked != nil {
+		t.Fatalf("after the restart the record holds the ask %+v, want none at the builder's step", asked)
 	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, _, why, err := MergeForwardAt(t.Context(), record.NewStore(), tx, engine.cfg.Deployment, key, 42, "coder", record.MergeForwardWithdrawn, conflictHead)
+		if err == nil && why != "" {
+			t.Errorf("the coder's withdrawal is ended undelivered (%s), want it delivered", why)
+		}
+		return err
+	})
 }
 
 func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {

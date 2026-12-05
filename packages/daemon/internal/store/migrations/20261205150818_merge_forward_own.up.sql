@@ -38,12 +38,18 @@
 -- each of those queued rows, the rows whose role is none of Legion's six, which is owed to the
 -- release before: each deleted ask or withdrawal costs its agent that message, and each deleted
 -- phase-ended row costs its worker the message that its phase ended. Its second clears the column
--- of each pull request whose ask names a role none of Legion's six, which is owed to the release
--- before too. That costs all the column records of the pull request's merge forwards: the ask, and
--- the merge forwards that landed, so the release before neither asks that role again nor holds a
--- worker for it, and no longer refuses a completion at a head one of those merge forwards replaced
--- (mergedForwardRefusal). At the next read that finds the head still conflicting, or at the task's
--- next move, the release before decides the conflict by its own rule (mergeForward,
+-- of each pull request whose open ask names a role none of Legion's six, which is owed to the
+-- release before too: an ask of the head the open pull request stands at, neither landed nor
+-- withdrawn (record.OpenMergeForward, record.MergeForwardOwedAt). It keeps every other ask of
+-- such a role, a landed one, a withdrawn one and one of an older head, which the release before
+-- neither asks again nor refuses, so a queued `landed` or `hold` row of that pull request and the
+-- merger's sentence that a landed merge forward needs no new review stay as they were. The clear
+-- costs all the column records of the pull request's merge forwards: the open ask, and the merge
+-- forwards that landed before it, so the release before neither asks that role again nor holds a
+-- worker for it, no longer refuses a completion at a head one of those merge forwards replaced
+-- (mergedForwardRefusal), and ends undelivered a queued hold or landed row of that pull request
+-- ("the record holds no merge forward"). At the next read that finds the head still conflicting,
+-- or at the task's next move, the release before decides the conflict by its own rule (mergeForward,
 -- tellConfirmedConflict): it asks the implementer before merging, or the merger in merging, only
 -- where the task's steps name the implementer at or before where the task stands
 -- (classify.MergeForwardStands), and where it asks nobody it tells the conflict to the worker of
@@ -58,7 +64,9 @@
 --   or (kind = 'phase_ended'
 --     and payload->'mergeForward'->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger'));
 -- update pull_requests set merge_forward = null
---   where merge_forward->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger');
+--   where merge_forward->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')
+--   and state = 'open' and merge_forward->>'head' = head_sha
+--   and coalesce(merge_forward->>'landed', '') = '' and coalesce(merge_forward->>'withdrawn', '') <> 'true';
 -- delete from schema_version where version = 20261205150818;
 -- commit;
 update pull_requests set merge_forward = merge_forward || '{"own": true}'::jsonb

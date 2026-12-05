@@ -128,7 +128,7 @@ func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, di
 	}
 	for _, entry := range entries {
 		isDir := entry.IsDir()
-		if (isDir && !strings.HasSuffix(entry.Name(), "-gh")) || !remove(entry.Name(), isDir) {
+		if (isDir && !strings.HasSuffix(entry.Name(), runtime.GHDirSuffix)) || !remove(entry.Name(), isDir) {
 			continue
 		}
 		path := filepath.Join(resolved, entry.Name())

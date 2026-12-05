@@ -390,7 +390,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// role's row, and the type the plan of the scope, the plan in force, gives that row's step.
 	named := NamesTheRound(role)
 	if named {
-		resume = namingTheReviewRound(resume, role, stood, stepTypeOf(scope.plan, row), row, workers.rows)
+		resume = namingTheReviewRound(resume, role, stood, scope.plan, row, workers.rows)
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
 	// of a phase worker's start (startRequest), so it names the plan task of its step and the

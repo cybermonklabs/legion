@@ -166,11 +166,11 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			typ := stepTypeOf(planOf(tc.typ), tc.row)
-			if typ != tc.typ {
+			stored := planOf(tc.typ)
+			if typ := stepTypeOf(stored, tc.row); typ != tc.typ {
 				t.Fatalf("stepTypeOf(step %d) = %q, want %q", tc.row.StepPlace, typ, tc.typ)
 			}
-			if got := namingTheReviewRound(task, "critic", phase.Step, typ, tc.row, rows); got != tc.want {
+			if got := namingTheReviewRound(task, "critic", phase.Step, stored, tc.row, rows); got != tc.want {
 				t.Errorf("the critic's task at step %d = %q, want %q", tc.row.StepPlace, got, tc.want)
 			}
 		})

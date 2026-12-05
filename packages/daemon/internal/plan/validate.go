@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // The two checks a plan passes before Legion takes it. Both run on every plan (Refusals), and each
@@ -404,12 +405,12 @@ func slotReasons(p Plan, d Deployment, found *reasons) {
 }
 
 // ghReasons adds to found, where d's runtime keeps a claim's GitHub directory beside the claim's
-// files as `<claim>-gh` (Deployment.GHDirBesideFiles), a refusal for each name of the issue that
-// would take the path of another agent's directory, since the claim of the role named so writes its
-// own file there and the later of the two to launch fails: each role p defines named `<n>-gh`
-// where `<n>` is another agent of the issue (a role of Legion's, of d's or of p's, or an agent
-// planAgents gives), in the order of its role blocks; then each agent p gives `<n>` where d defines
-// a role `<n>-gh`.
+// files as `<claim>-gh` (Deployment.GHDirBesideFiles; runtime.GHDirSuffix), a refusal for each
+// name of the issue that would take the path of another agent's directory, since the claim of the
+// role named so writes its own file there and the later of the two to launch fails: each role p
+// defines named `<n>-gh` where `<n>` is another agent of the issue (a role of Legion's, of d's or
+// of p's, or an agent planAgents gives), in the order of its role blocks; then each agent p gives
+// `<n>` where d defines a role `<n>-gh`.
 func ghReasons(p Plan, d Deployment, found *reasons) {
 	if !d.GHDirBesideFiles {
 		return
@@ -427,7 +428,7 @@ func ghReasons(p Plan, d Deployment, found *reasons) {
 		others[string(agent.name)] = true
 	}
 	for _, role := range p.Roles {
-		if n, ok := strings.CutSuffix(role.Name, "-gh"); ok && others[n] {
+		if n, ok := strings.CutSuffix(role.Name, runtime.GHDirSuffix); ok && others[n] {
 			found.add(ghDirectory, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, the name of the GitHub directory the tmux runtime keeps for the agent %s beside its files%s",
 					quoted(role.Name), quoted(n), fails)
@@ -435,7 +436,7 @@ func ghReasons(p Plan, d Deployment, found *reasons) {
 		}
 	}
 	for _, agent := range agents {
-		taken := string(agent.name) + "-gh"
+		taken := string(agent.name) + runtime.GHDirSuffix
 		if _, ok := d.Roles[taken]; ok {
 			found.add(ghDirectory, "", func() string {
 				return fmt.Sprintf("the role %s has the agent %s, whose GitHub directory the tmux runtime keeps beside its files as %s, the name of the deployment's role %s%s",
