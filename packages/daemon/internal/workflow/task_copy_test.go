@@ -125,8 +125,8 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 				return nil
 			})
 
-			// The plan is read in a fact's transaction with no boot pass before it: the boot walks
-			// each issue, and this release's walk refuses the fixture's plan of two tasks.
+			// The plan is read in a fact's transaction (factTx), with no boot pass before it, as the
+			// starts above left it.
 			var stored *record.StoredPlan
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
