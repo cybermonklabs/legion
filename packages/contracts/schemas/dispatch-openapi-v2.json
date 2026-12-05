@@ -23135,7 +23135,7 @@
             }
           },
           "304": {
-            "description": "Not Modified"
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
