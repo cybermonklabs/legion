@@ -577,6 +577,30 @@ const review: Review = {
   user: { login: "example-reviewer" },
 };
 
+test.each([
+  [
+    `h=$(gh pr view 12 --json headRefOid --jq .headRefOid); if [ "$h" = ${head} ]; then gh api --method POST repos/{owner}/{repo}/pulls/12/reviews --input body.json --jq .id; else echo moved; fi`,
+    [undefined, "POST"],
+  ],
+  [
+    "cat > body.json <<'EOF'\ngh api graphql -f 'query=mutation { example }'\nEOF\n[ -s body.json ] && gh api --method POST repos/{owner}/{repo}/pulls/12/reviews --input body.json",
+    ["POST"],
+  ],
+  [
+    "cat <<-EOF\n\tgh api -X DELETE repos/{owner}/{repo}/pulls/12/reviews/1\n\tEOF\ngh api -X POST repos/{owner}/{repo}/pulls/12/reviews --input - < body.json",
+    ["POST"],
+  ],
+] as const)("finds the review that %s submits", (command, methods) => {
+  expect([...githubSegments(command)].map(githubApiMethod)).toEqual([...methods]);
+  const turn: Turn = {
+    at,
+    entry: "submit",
+    text: "Review the pull request.",
+    commands: [{ command, at }],
+  };
+  expect(reviewTurn([turn], review, 12)?.entry).toBe("submit");
+});
+
 function exampleCandidate(): Candidate {
   return {
     role: "reviewer",

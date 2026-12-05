@@ -669,33 +669,59 @@ export function reviewFooter(review: Review): { session: string; head: string } 
 /** Inspect literal argv without expanding shell variables or executing the recorded command. */
 export function* githubSegments(command: string) {
   const tokens =
-    /\\\n|&&|\|\||[;|&()\n]|\d*(?:>>?|<<<?)|(?:\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|[^\s;|&()<>'"`\\])+/g;
+    /\\\n|&&|\|\||[;|&()\n]|\d*(?:>>?|<(?:<[-<]?)?)|(?:\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|[^\s;|&()<>'"`\\])+/g;
+  const unquote = (token: string) =>
+    token.replace(
+      /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/gs,
+      (_, single, double, bare) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? bare
+    );
   let words: string[] = [];
-  let redirect = false;
-  let heredoc = false;
+  // A redirection operator takes the next word as its target, which is not an argument.
+  let redirect: string | undefined;
+  const heredocs: { delimiter: string; tabs: boolean }[] = [];
   let comment = false;
-  for (const { 0: token } of command.matchAll(tokens)) {
+  for (let match = tokens.exec(command); match; match = tokens.exec(command)) {
+    const token = match[0];
     if (token === "\\\n") continue;
     if (comment && token !== "\n") continue;
     if (/^(?:&&|\|\||[;|&()\n])$/.test(token)) {
       if (words[0] === "gh") yield words;
       words = [];
-      redirect = false;
+      redirect = undefined;
       comment = false;
-      if (heredoc && token === "\n") return;
+      if (token !== "\n") continue;
+      // Each here-document's lines follow the line that opened it; they are input, not commands.
+      for (const { delimiter, tabs } of heredocs.splice(0)) {
+        let line: string;
+        do {
+          const start = tokens.lastIndex;
+          const end = command.indexOf("\n", start);
+          tokens.lastIndex = end < 0 ? command.length : end + 1;
+          line = command.slice(start, end < 0 ? undefined : end);
+        } while (
+          (tabs ? line.replace(/^\t+/, "") : line) !== delimiter &&
+          tokens.lastIndex < command.length
+        );
+      }
     } else if (/^\d*[<>]/.test(token)) {
-      redirect = true;
-      heredoc ||= token === "<<";
-    } else if (!redirect) {
+      redirect = token;
+    } else if (redirect) {
+      if (/^\d*<<-?$/.test(redirect))
+        heredocs.push({ delimiter: unquote(token), tabs: redirect.endsWith("-") });
+      redirect = undefined;
+    } else {
       if (token.startsWith("#")) {
         comment = true;
         continue;
       }
-      const word = token.replace(
-        /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/gs,
-        (_, single, double, bare) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? bare
-      );
-      if (!words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) continue;
+      const word = unquote(token);
+      // Reserved words such as `then` and leading assignments come before the command name.
+      if (
+        !words.length &&
+        (/^(?:!|\{|if|then|elif|else|do|while|until|time)$/.test(token) ||
+          /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
+      )
+        continue;
       words.push(word);
     }
   }
