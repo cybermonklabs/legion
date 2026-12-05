@@ -1379,8 +1379,9 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
 // compared a version's id and a graph node's with `c.id::text`, `k.id::text` and `m.id::text`, the
 // three conditions of group I the search found there, until F1 had each test compare the window's
-// own item and item_text (searchAsOfWindows); requireSearchAtACutWindowTestsKeyed holds each test
-// to a key on every table it reads.
+// own item and item_text (searchAsOfWindows). The comment arm applies the author rule in the
+// graph lookup's condition (refs.VisibleKindKeyed), keeping its primary-key read cheap on a small
+// graph too. requireSearchAtACutWindowTestsKeyed holds each test to a key on every table it reads.
 var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
