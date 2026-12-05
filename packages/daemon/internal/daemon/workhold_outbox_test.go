@@ -42,10 +42,11 @@ import (
 // (`start`) as the outbox runs the rows the workflow writes for them: the close's messages and
 // stops, every start of a phase worker of a held tree, the opening's starts, every row of a merger
 // that is not at work, which waits under either value, and the starts and wakes of a merger at
-// work, which no value of the hold holds. Each test runs the daemon's own engine, admission and
-// outbox over a database of its own, with a supervisor whose claims live in the daemon's real
-// store and whose runtime is the fake one, on a clock the test holds (heldClock): every deadline
-// the daemon names is a timer the test fires.
+// work, which go on under either value but for its start of news alone, which waits on the
+// record. Each test runs the daemon's own engine, admission and outbox over a database of its
+// own, with a supervisor whose claims live in the daemon's real store and whose runtime is the
+// fake one, on a clock the test holds (heldClock): every deadline the daemon names is a timer the
+// test fires.
 
 // holdSentence is the sentence the close message adds under `work` after today's first one, which
 // every opening task repeats after that first sentence (spec step 2). It is written out here, never
@@ -1478,10 +1479,9 @@ func TestWorkHoldStopsTheFirstStartOfADeploymentRoleUnderWayAtTheClose(t *testin
 }
 
 // mergingWithAReleasedMerger is a tree in merging under hold whose merger's pod was released
-// while its pull request sat in the merge queue, its architect at work. Its merger is at work
-// (the outbox's mergerAtWork): its issue stands in merging, and its claim took and retired the
-// task of merging entry 1 (supervise.Claim.ServedEntry) of the issue's run, past every entry its
-// phases row names.
+// while its pull request sat in the merge queue, its architect at work. Its merger, whose claim
+// took and retired the task of merging entry 1 of the issue's run (releasedMergerOfEntry1), is at
+// work (the outbox's mergerAtWork).
 func mergingWithAReleasedMerger(t *testing.T, hold config.Hold) *workHoldRig {
 	t.Helper()
 	r := newWorkHoldRig(t, legionTree(phase.Merging, hold))
@@ -1706,9 +1706,8 @@ func TestWorkHoldKeepsAnUnstartedMergerWaiting(t *testing.T) {
 // H2 (a) and I3: each writer starts a merger whose claim has not taken the merging task. Its
 // start waits while the record is closed, then still waits if Dispatch's approval does not
 // stand. The same row runs within the retry backoff once both agree. A claim that took and
-// retired an earlier entry's task serves that entry until a turn confirms the next one
-// (supervise.Claim.ServingAt), so its delivered and unconfirmed task of entry 2 leaves it behind
-// its entry.
+// retired the task of entry 1 and holds the delivered task of entry 2, which no turn has
+// confirmed, is not at work (the outbox's mergerAtWork), so its retry waits as well.
 func mergerThatHasNotStartedWaits(t *testing.T, hold config.Hold) {
 	t.Helper()
 	merger := claim.RoleMerger
@@ -2007,8 +2006,7 @@ func (r *workHoldRig) outboxRowsOf(kind record.OutboxKind) []heldRow {
 }
 
 // H2 (e): a merger whose issue moved back out of merging after its claim took its last task is
-// not at work, while the root stands out of merging and, once the root enters merging again, until
-// its claim takes the task of the current entry, so no row of it goes on while the gate is closed,
+// not at work (the outbox's mergerAtWork), so no row of it goes on while the gate is closed,
 // whatever the row's kind (mergerMovedBack: its released claim served entry 1). The gate closes
 // while the root stands in retro. Each case hands the merger one row before the root enters
 // merging again and one after, when the merger's phases row stands on entry 2 beside the start of

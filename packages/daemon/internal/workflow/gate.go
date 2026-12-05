@@ -1726,8 +1726,8 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
 // The closed message is sent to each of them, with the ending of its recipient
-// (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder
-// and the root's architect that a merger that has not started waits. The opening is decided for
+// (gateClosedSentence): a merger is told that its phase goes on, and every other holder and the
+// root's architect that a merger that has not started waits. The opening is decided for
 // each of them by openingDelivery, over what the tree owes of its approved design as this
 // transaction leaves the record (record.OwedNews): a holder owed news is sent no message, and its
 // told row records the opening as owed, so the task that carries its news leads with the opening;
@@ -1748,15 +1748,16 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 //
 // What the move does beyond telling is the deployment's hold (Config.Hold, `gates.hold`). Under
 // `start`, the default, it is what this comment says: the first phase of each issue that has not
-// started waits (record.Waiting), and so does the start of each merger that has not started;
-// every running phase goes on, a merger at work among them, and the close message says so
-// (gateClosedSentence). Its message to a role whose claim the idle release suspended wakes
-// nothing, as no role message does (record.RoleMessage): a released merger is not woken for it.
+// started waits (record.Waiting), and so does every row of a merger not at work (internal/daemon's
+// mergerAtWork); every running phase goes on, a merger at work among them, and the close message
+// says so (gateClosedSentence). Its message to a role whose claim the idle release suspended
+// wakes nothing, as no role message does (record.RoleMessage): a released merger is not woken for
+// it.
 // Each message of the close is marked as a close message (record.RoleMessage.Close), and the
 // outbox publishes none of them once the gate opened again, so no role reads "closed" after the
 // open message. Under `work` the move is the work hold's close or its opening, with recipients
-// and texts of their own (workHoldClose, workHoldOpen); that close stops no merger at work
-// either. The work hold's opening decides the opening of each holder by openingDelivery too, so
+// and texts of their own (workHoldClose, workHoldOpen); that close stops no merger either. The
+// work hold's opening decides the opening of each holder by openingDelivery too, so
 // each holder is told the opening once under either hold.
 //
 // A holder whose message token cannot be built is logged and skipped, and the rest are told. The
@@ -2081,11 +2082,11 @@ func nothingChangedSince(took int) string {
 // role message at the close, and a news task composed while the gate stood open and sent after a
 // later version closed it (RenderNews), which says closed rather than an opening that no longer
 // stands. It is the close's first sentence (gateClosedHead), which the work hold's texts begin
-// with too, and the ending of its recipient. merger is whether the recipient is a merger: a
-// merger that reads the message is at work, which no value of the hold stops, so it is told "Your
-// phase goes on." (phaseGoesOn), under `start` and under `work` (workHoldClose). Every other
-// phase holder and the root's architect are told under `start` that their phase goes on and that
-// a merger that has not started waits until every gated step stands open again (mergerWaits).
+// with too, and the ending of its recipient. merger is whether the recipient is a merger, which no
+// value of the hold stops, so it is told "Your phase goes on." (phaseGoesOn), under `start` and
+// under `work` (workHoldClose). Every other phase holder and the root's architect are told under
+// `start` that their phase goes on and that a merger that has not started waits until every gated
+// step stands open again (mergerWaits).
 func gateClosedSentence(tree string, step record.DesignStep, document string, version int, merger bool) string {
 	end := mergerWaits
 	if merger {

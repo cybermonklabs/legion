@@ -260,8 +260,7 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 // merger and the architect each took the versions before the two new ones, so each is owed their
 // news, and each is told the opening by the task that carries it, its told row recording the
 // opening as owed once the spec's approval opens the gate, and not before. At the close the merger
-// at work is told that its phase goes on, and the architect that a merger that has not started
-// waits.
+// is told that its phase goes on, and the architect that a merger that has not started waits.
 func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -380,9 +379,9 @@ func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	assertOpeningsOwed(t, pool, gatedRoot)
 }
 
-// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase: a
-// merger at work, which merges a head while a new version of the design is with its reviewer, since
-// no value of the hold stops a merger at work.
+// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase and
+// merges a head while a new version of the design is with its reviewer, since no value of the hold
+// stops a merger.
 func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -395,8 +394,8 @@ func gateMovedBody(step record.DesignStep, document string, version int, open bo
 	return gateMovedBodyOf("LEGION-208", step, document, version, open)
 }
 
-// mergerClosedBody is the whole message a merger at work is sent for a close of LEGION-208's
-// design gate, under either value of the hold: its phase goes on.
+// mergerClosedBody is the whole message a merger is sent for a close of LEGION-208's design gate,
+// under either value of the hold: its phase goes on.
 func mergerClosedBody(step record.DesignStep, document string, version int) string {
 	return gateClosedBodyOf("LEGION-208", step, document, version, true)
 }
@@ -414,9 +413,9 @@ func gateMovedBodyOf(tree string, step record.DesignStep, document string, versi
 }
 
 // gateClosedBodyOf is the close message under `start` for the design gate of tree, written out
-// here and never read from the code under test: to a merger at work (merger) it ends "Your phase
-// goes on.", and to every other phase holder and to the root's architect it says that a merger
-// that has not started waits.
+// here and never read from the code under test: to a merger (merger) it ends "Your phase goes
+// on.", and to every other phase holder and to the root's architect it says that a merger that has
+// not started waits.
 func gateClosedBodyOf(tree string, step record.DesignStep, document string, version int, merger bool) string {
 	end := "Your phase goes on; a merger that has not started waits until every gated step stands open again."
 	if merger {

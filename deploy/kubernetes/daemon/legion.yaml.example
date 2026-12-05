@@ -311,11 +311,13 @@ gates:
                                        # ancestor's approval.
                                        # Under either value, each issue's first phase and each
                                        # merger wait if they have not started. A merger at work
-                                       # goes on and merges.
+                                       # goes on and merges. A merger whose issue moved back out
+                                       # of merging waits too, until its claim takes the task of
+                                       # the current entry.
                                        # start, the default, holds nothing else.
                                        # work also prevents any phase or step from starting,
-                                       # including retro, and stops each phase worker except a
-                                       # merger at work when its turn ends or 2 minutes after
+                                       # including retro, and stops each phase worker that is
+                                       # not a merger when its turn ends or 2 minutes after
                                        # the close message. It keeps the worker's session.
                                        # The architects go on. Any other
                                        # value is refused at load. A daemon release before

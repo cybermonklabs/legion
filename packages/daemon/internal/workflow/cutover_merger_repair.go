@@ -21,10 +21,10 @@ import (
 // the slot rule gives `merging` (StartOrOwe), which is none, since merging is past the issue's
 // review (record.KeepsSlot), so admission holds nothing of it; but the daemon's outbox holds it
 // while the merger is owed news of the approved design whose change set is not recorded yet (the
-// outbox's mergerWaitsForItsNews), and, for a merger that has not taken the task of its entry,
+// outbox's mergerWaitsForItsNews), and, for a merger not at work (the outbox's mergerAtWork),
 // while the tree's design gate is closed, under either value of the hold (the outbox's
-// mergerWaitsForTheDesignGate), so the boot may give the merger nothing yet. A merger that took
-// that task is at work, and the gate holds nothing of its start.
+// mergerWaitsForTheDesignGate), so the boot may give the merger nothing yet. The gate holds
+// nothing of the start of a merger at work.
 const cutoverMergerTold = "The cutover from a Legion build with the phase `awaiting_merge` left the merger of this issue stopped. " +
 	"The idle release stopped the pod of the merger while the issue waited for its merge. " +
 	"Nothing would start the merger again. " +

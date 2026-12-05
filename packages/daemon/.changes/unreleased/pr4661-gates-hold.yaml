@@ -20,12 +20,12 @@ body: |-
   reads "closed" after the gate opened.
   Under `start`, every running phase goes on. A merge-forward message to a released worker
   wakes it while the gate is closed, but for a merger that is not at work. The close tells a
-  merger at work `Your phase goes on.`
-  and tells the other phase workers and the root's architect that their phase goes on and
-  a merger that has not started waits until every gated step stands open again.
+  merger at work `Your phase goes on.` and tells each phase worker that is not a merger, and the
+  root's architect, that their phase goes on and a merger that has not started waits until every
+  gated step stands open again.
   Under `work`, no phase or step starts, including the retro. A merge-forward message to a
   released worker that is not a merger waits until the gate opens. The daemon tells each phase
-  worker but a merger at work to end its turn, stops it when the turn ends or 2 minutes after the
+  worker that is not a merger to end its turn, stops it when the turn ends or 2 minutes after the
   close message reached it, and keeps its session. The 2 minutes count from the delivery of
   the message that the daemon confirmed. A daemon restart or a late confirmation can make the
   stop later, by the length of the restart or of a retry's backoff, but never earlier. A project

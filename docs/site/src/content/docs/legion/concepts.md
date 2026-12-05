@@ -492,11 +492,11 @@ With a Dispatch that sends a digest verdict, the gate follows Dispatch's own ver
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
 So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
 A new version can reach Legion before Dispatch's digest of it.
-While that version owes its digest, the gate holds the first phase of each issue that has not started and the start of each merger that has not started.
+While that version owes its digest, the gate holds the first phase of each issue that has not started and each merger that is not at work (below), as a closed gate holds them.
 Under `gates.hold: work` it also holds every start that the work hold holds and the architect's `owner-step`.
 It stops nobody and Legion tells nobody of a change until the digest arrives and changes the standing the tree was last told.
-Just before an unstarted issue's first phase or an unstarted merger runs, the daemon also reads the approval of each gated document from Dispatch.
-The start waits for its next try if Dispatch does not show the approval standing.
+Just before such a first phase starts, or such a merger starts or is woken, the daemon also reads the approval of each gated document from Dispatch.
+The start or the wake waits for its next try if Dispatch does not show the approval standing.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
 Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to a decision block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
@@ -525,11 +525,11 @@ A merger at work (its issue in `merging` and its claim on the current entry) goe
 A merger whose issue moved back out of `merging` after its claim took its last task is not at work until its claim takes the task of the current entry, so it waits too.
 After you approve a new version, the merger also waits for the daemon to record any design news it is owed, so it can read what changed before it merges.
 Under `start`, the default, every running phase goes on.
-The close tells a merger at work `Your phase goes on.` and tells the other phase workers and the root's architect that their phase goes on and a merger that has not started waits.
+The close tells a merger at work `Your phase goes on.` and tells each phase worker that is not a merger, and the root's architect, that their phase goes on and a merger that has not started waits.
 Under `work`, no phase or step starts, including the retro.
 The daemon tells every live architect and phase worker of the tree that the gate closed.
-It tells a merger at work that its phase goes on, and tells each other phase worker to end its turn.
-It stops those other workers, with their sessions kept, when their turns end or 2 minutes after the message reached them.
+It tells a merger at work that its phase goes on, and tells each phase worker that is not a merger to end its turn.
+It stops those workers, with their sessions kept, when their turns end or 2 minutes after the message reached them.
 The 2 minutes count from the delivery of the message that the daemon confirmed.
 A daemon restart or a late confirmation can make the stop later, by the length of the restart or of a retry's backoff, but never earlier.
 A project pause can release a worker before its close message runs.

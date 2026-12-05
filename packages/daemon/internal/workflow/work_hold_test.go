@@ -36,8 +36,8 @@ import (
 
 // The work hold (`gates.hold: work`, steps 1 to 7 of its spec under `work`) as the workflow writes
 // it: at the close, the record of the hold, a message to every live architect and phase worker of
-// the tree carrying each worker's stop but that of a merger at work, whom no value of the hold
-// stops, and the stop of a released worker that is not a merger; at the opening, today's open
+// the tree, each worker's carrying its stop but a merger's, since no value of the hold stops a
+// merger, and the stop of a released worker that is not a merger; at the opening, today's open
 // message to every live holder and one start
 // for each claim the hold stopped; at the boot, the close a tree was owed and the opening a tree no
 // longer held is owed. The rows are asserted, not the outbox's run of them, which internal/daemon's
@@ -76,7 +76,7 @@ func (w holdWords) startClose(version int) string {
 	return gateClosedBodyOf(w.tree, w.step, w.document, version, false)
 }
 
-// mergerClose is the close message to a merger at work, under `start` and under `work`: its phase
+// mergerClose is the close message to a merger, under `start` and under `work`: its phase
 // goes on (H1, H2 (b), H15).
 func (w holdWords) mergerClose(version int) string {
 	return gateClosedBodyOf(w.tree, w.step, w.document, version, true)
@@ -162,8 +162,8 @@ func holdEngine(project string, hold config.Hold, steps []record.DesignStep, log
 //     its implementer at work, its tester released with its idle pod, and its reviewer suspended
 //     by an operator;
 //   - LEGION-210, merging: its merger released while its pull request sits in the merge queue, its
-//     implementer suspended by the daemon, and its tester failed; a released merger is at work,
-//     which no value of the hold stops, so under `work` it is told nothing and woken for nothing;
+//     implementer suspended by the daemon, and its tester failed; a released merger, which no
+//     value of the hold stops, is told nothing and woken for nothing under `work`;
 //   - LEGION-211, at admitted, a member no phase of which has started, which holds no claim;
 //   - LEGION-212, closed, whose implementer is at work on the production check's look.
 type holdRig struct {
@@ -269,7 +269,7 @@ func stopByTheHold(t *testing.T, pool *pgxpool.Pool, token string) {
 }
 
 // legionStops is every claim of the rig the hold stops: the live phase workers and the released
-// tester. The released merger is none: no value of the hold stops a merger at work.
+// tester. The released merger is none: no value of the hold stops a merger.
 var legionStops = []heldClaim{
 	{"LEGION-209", claim.RolePlanner}, {"LEGION-209", claim.RoleImplementer}, {"LEGION-209", claim.RoleTester},
 }
@@ -425,16 +425,16 @@ func holdStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Super
 // I4: the hold holds for every step a deployment can gate. For each step of record.DesignSteps,
 // gated alone, a new version of the step's approved document closes the standing gate: under
 // `work` the work hold applies, under `start` the first-phase hold does, and under both a merger
-// that has not started waits and a merger at work merges. The member in merging is
-// at work: its merger is told "Your phase goes on." and nothing stops it. The predicate that holds
+// that has not started waits and a merger at work merges. The merger of the member in merging is
+// told "Your phase goes on." and nothing stops it. The predicate that holds
 // the start of a merger that has not started (record.TreeGate.Standing, which the outbox's fence
 // of that start reads, internal/daemon's mergerWaitsForTheDesignGate) stands closed from the close
 // and open from the opening; internal/daemon's tests run that start against it for every step
 // (mergerThatHasNotStartedWaits). Then the gate opens, once by a person's approval and once by
 // Dispatch's carried approval after an exact undo, in F3's shape
 // (testdata/dispatch-carried-approval.json): under `work` the claim the hold stopped is started
-// with one task, under `start` today's open message goes out, and under both the merger at work,
-// which nothing stopped, is started by nothing. A step added to DesignSteps later is in the loop.
+// with one task, under `start` today's open message goes out, and under both the merger, which
+// nothing stopped, is started by nothing. A step added to DesignSteps later is in the loop.
 func TestWorkHoldHoldsForEveryGatedStep(t *testing.T) {
 	t.Parallel()
 	for _, step := range record.DesignSteps {
@@ -678,7 +678,7 @@ func (r carriedRig) wantStartOpening() {
 	wantSupervise(r.t, r.pool, carriedRoot, "start", nil)
 }
 
-// H1, H16: under `start` the close tells each phase holder but a merger at work, and
+// H1, H16: under `start` the close tells each phase holder but a merger, and
 // the root's architect, that its phase goes on and that a merger that has not started waits until
 // every gated step stands open again; it tells the merger's holder "Your phase goes on."; each
 // text is its recipient's, word for word, and the close stops nothing. No message is marked to
@@ -745,8 +745,8 @@ func TestWorkHoldStopsNoMergerUnderEitherValue(t *testing.T) {
 // H8, H13, H15: the close stops every phase-worker claim but the merger's of every
 // in-workflow member of the tree, idle claims of finished phases too: a live worker's stop rides
 // on its message for the outbox to post once the message reached it; a released worker that is not
-// a merger is stopped at once, with no message; the released merger, which is at work, is stopped
-// by nothing. A claim an operator or the daemon suspended, or a failed one,
+// a merger is stopped at once, with no message; the released merger is stopped by nothing. A claim
+// an operator or the daemon suspended, or a failed one,
 // is stopped by nothing (H17, H27), and a closed member's look is left alone (H29).
 func TestWorkHoldStopsEveryPhaseWorkerOfTheTree(t *testing.T) {
 	t.Parallel()
@@ -814,7 +814,7 @@ func TestWorkHoldTellsEveryArchitectAndEveryWorker(t *testing.T) {
 // value, each written out here and never read from the code under test. Under `start` the close
 // tells the root's architect and a phase worker that a merger that has not started waits; under
 // `work` it tells the architect that its own work goes on and a phase worker to end its turn; and
-// under both it tells a merger at work "Your phase goes on.". Under both the open message ends "A
+// under both it tells a merger "Your phase goes on.". Under both the open message ends "A
 // merge the closed gate held is released.". Each holder took version 4 before the opening, so
 // each live one is sent the open message with the words that nothing changed since
 // (openingDelivery).

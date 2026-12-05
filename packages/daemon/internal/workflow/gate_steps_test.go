@@ -1094,8 +1094,8 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 // already running, as a new spec version does: the merger and the root architect are told it
 // closed, and the predicate the merger's start hold reads (classify.StandingGate, which the
 // outbox's readGateSnapshot asks) holds the start of a merger that has not started until a person
-// approves that version. The merger here is at work, so it is told that its phase goes on and no
-// row stops it, and the architect is told that a merger that has not started waits. The approval
+// approves that version. The merger is told that its phase goes on and no row stops it, and the
+// architect is told that a merger that has not started waits. The approval
 // opens the gate, and they are told that too: each took the version before, so each is owed the
 // new one's news, and the task that carries it leads with the opening, its told row recording the
 // opening as owed in place of the opened message (openingDelivery).

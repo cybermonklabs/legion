@@ -115,9 +115,10 @@ On a model that takes no `system` message inside the conversation, the message g
 If the spec changes after the work started, the deployment's `gates.hold` says what waits until you approve the new version.
 Under both values, the first phase of each issue that has not started and each merger that has not started wait.
 A merger at work goes on and merges.
+A merger whose issue moved back out of `merging` after its claim took its last task waits too, until its claim takes the task of the current entry.
 `start`, the default, holds nothing else.
 Under `work`, no phase or step starts, including the retro.
-The daemon stops each phase worker except a merger at work when its turn ends or 2 minutes after the close message reached it, and keeps its session.
+The daemon stops each phase worker that is not a merger when its turn ends or 2 minutes after the close message reached it, and keeps its session.
 See [The design gate](/legion/legion/concepts/#the-design-gate).
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the

@@ -37,12 +37,7 @@ import (
 // longer defines is no longer delivered, since a wake would resume a claim whose launch then
 // fails. Role-message rows run in no order of the issue's, so a hold still queued behind its
 // landed would otherwise tell the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the hold's fence on a released role
-// (startWaitsForTheHold), the wake and the publish - is deliverHeld's, as it is a merge-queue
-// removal's. Under `start` a closed design gate holds none of these messages, an ask of a released
-// implementer before merging among them, since every running phase goes on. Under `work` it holds
-// a message to a released role that the work hold holds (claim.HeldByWorkHold) until the gate
-// opens.
+// What follows is deliverHeld's, as it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of

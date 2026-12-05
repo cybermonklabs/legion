@@ -18,12 +18,12 @@ import (
 )
 
 // A new version of an approved spec closes the tree's design gate, and what may merge is what the
-// person's review of that version decides: the merger's start waits while the gate is closed and
-// runs when it opens again (dispatch://INFRA-714/spec R5). The start is held, not dropped: the row
-// stays on its backoff with nobody spawned, and the same row starts the merger once the approval
-// lands. The merger took version 3 and what changed up to version 4 is recorded, so the news it is
-// owed holds nothing back (mergerWaitsForItsNews) and the closed-gate wait is the gate's and not
-// the news's.
+// person's review of that version decides (dispatch://INFRA-714/spec R5): the start of a merger
+// that has not started waits while the gate is closed, under either hold, and runs when it opens
+// again. The start is held, not dropped: the row stays on its backoff with nobody spawned, and the
+// same row starts the merger once the approval lands. The merger took version 3 and what changed
+// up to version 4 is recorded, so the news it is owed holds nothing back (mergerWaitsForItsNews)
+// and the closed-gate wait is the gate's and not the news's.
 func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	t.Parallel()
 	underBothGateHolds(t, mergerWaitsForItsTreesDesignGate)

@@ -543,8 +543,8 @@ re-admission, whatever its architect's claim reads.
 ## A tree's work stopped after its spec changed
 
 Under `gates.hold: work`, a new version of an approved document of a gated step prevents every phase or step from starting, including the retro.
-The close message to every phase worker except a merger at work ends `End your turn now.`
-The daemon stops those other workers when their turns end or 2 minutes after the message reached them.
+The close message to every phase worker that is not a merger ends `End your turn now.`
+The daemon stops those workers when their turns end or 2 minutes after the message reached them.
 The 2 minutes count from the delivery of the message that the daemon confirmed.
 A daemon restart or a late confirmation can make the stop later, by the length of the restart or of a retry's backoff, but never earlier.
 A project pause can release a worker before its close message runs.
