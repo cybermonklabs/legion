@@ -22,12 +22,22 @@
  * load on a slow link. A reply that writes the bare key (`It is CORE-1.`, as the landing row's
  * do) drew in two waves in the same pod with the chunk held, so the replies here cite the spec.
  *
+ * The landing now carries the names of the issues and project documents its texts cite
+ * (`page.<page>.cited`), so those names need no read at all. A body also cites what no landing
+ * part carries: a block of a document (`…#b-…`) and an ask. Their names are read from the body's
+ * own text before the engine draws it (`earlyNameReads` in
+ * `web/src/features/refs/useRenderedMarkdown.tsx`), so the comment thread's reply cites a task
+ * block of a plan, and the message thread's reply and the hub's comment cite an ask of another
+ * issue. With those early reads taken out, each of those names is read only once the engine has
+ * drawn the body, after the page's other reads have answered, and the page draws a third wave.
+ *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
  * (`e2e/landing-waves.ts`): a GET whose path begins `/api/` or `/auth/`; a wave is a group of
  * reads none of which starts after the first response of that group arrives. Each landing's
  * window runs from the navigation until every locator its `content` names is visible: the reply's
- * link to the cited spec drawn with the issue's title, or the document's first block beside each
- * margin item drawn with the names the names read gives it.
+ * link to the cited spec drawn with the issue's title, each link to a block or an ask drawn with
+ * its name rather than the address written, or the document's first block beside each margin
+ * item drawn with the names the names read gives it.
  */
 import type { Locator, Page } from "@playwright/test";
 
@@ -37,6 +47,7 @@ import {
   createAgentMessage,
   createArtifactAsk,
   createArtifactComment,
+  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
@@ -104,6 +115,44 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
     inboxPane(page)
       .locator(`[data-inbox-thread-turn="${reply}"]`)
       .locator(`a[href="${spec}"]`, { hasText: cited.title });
+  // A link in `scope` to `address`, a block or an ask, drawn with its name: until the read that
+  // names it has answered it stands as the address written.
+  const namedLink = (scope: Locator, address: string): Locator =>
+    scope.locator(`a[data-dispatch-ref="${address}"]`).filter({ hasNotText: "dispatch://" });
+  const turn = (page: Page, reply: string): Locator =>
+    inboxPane(page).locator(`[data-inbox-thread-turn="${reply}"]`);
+  const inMargin = (page: Page, item: string): Locator =>
+    page.getByTestId("margin-sheet").locator(`[data-margin-item="${item}"]`);
+
+  // What the replies and the hub's comment cite that no landing part carries: a task block of
+  // a plan, and an ask of another issue than the page's.
+  const hub = await createProjectDocument("HELD", {
+    content: "# Hub\n\nThe document the others cite.\n",
+    name: "hub.md",
+  });
+  const spokes = await Promise.all(
+    ["spoke-a", "spoke-b"].map((name) =>
+      createProjectDocument("HELD", {
+        content: `# ${name}\n\nCited beside the hub.\n`,
+        name: `${name}.md`,
+      })
+    )
+  );
+  const citer = await createIssue({ project: "HELD", title: "The issue that cites the hub" });
+  await createIssueArtifact(citer.key, {
+    content:
+      `:::plan_task{#h1}\nStart from dispatch://HELD/artifact/${hub.artifact.slug}, then read ` +
+      spokes.map((spoke) => `dispatch://HELD/artifact/${spoke.artifact.slug}`).join(" and ") +
+      ".\n:::\n",
+    name: "plan.md",
+  });
+  const task = `dispatch://${citer.key}/artifact/plan-md#b-h1`;
+  const elsewhere = await createAsk(
+    cited.key,
+    { question: "Which wave reads the name of a question?" },
+    asSession()
+  );
+  const question = `dispatch://${cited.key}/ask/${elsewhere.id}`;
 
   const commentRoot = await createComment(
     host.key,
@@ -112,7 +161,10 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
   );
   const commentReply = await createComment(
     host.key,
-    { body: `Answered, see dispatch://${cited.key}/spec.`, reply_to: commentRoot.id },
+    {
+      body: `Answered, see dispatch://${cited.key}/spec and the task ${task}.`,
+      reply_to: commentRoot.id,
+    },
     asSession()
   );
   const messageRoot = await createMessage(
@@ -122,7 +174,10 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
   );
   const messageReply = await createMessage(
     host.key,
-    { body: `Answered, see dispatch://${cited.key}/spec.`, in_reply_to: messageRoot.id },
+    {
+      body: `Answered, see dispatch://${cited.key}/spec and the question ${question}.`,
+      in_reply_to: messageRoot.id,
+    },
     asSession()
   );
   const sent = await createAgentMessage(
@@ -145,26 +200,6 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
     { body: `Measured where dispatch://${cited.key} counts it.` },
     asSession()
   );
-  const hub = await createProjectDocument("HELD", {
-    content: "# Hub\n\nThe document the others cite.\n",
-    name: "hub.md",
-  });
-  const spokes = await Promise.all(
-    ["spoke-a", "spoke-b"].map((name) =>
-      createProjectDocument("HELD", {
-        content: `# ${name}\n\nCited beside the hub.\n`,
-        name: `${name}.md`,
-      })
-    )
-  );
-  const citer = await createIssue({ project: "HELD", title: "The issue that cites the hub" });
-  await createIssueArtifact(citer.key, {
-    content:
-      `:::plan_task{#h1}\nStart from dispatch://HELD/artifact/${hub.artifact.slug}, then read ` +
-      spokes.map((spoke) => `dispatch://HELD/artifact/${spoke.artifact.slug}`).join(" and ") +
-      ".\n:::\n",
-    name: "plan.md",
-  });
   const hubAsk = await createArtifactAsk(
     hub.artifact.id,
     { question: `Does the hub need dispatch://${cited.key}?` },
@@ -172,20 +207,26 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
   );
   const hubComment = await createArtifactComment(
     hub.artifact.id,
-    { body: `The hub cites dispatch://${cited.key}.` },
+    { body: `The hub cites dispatch://${cited.key} and the question ${question}.` },
     asSession()
   );
 
   const landings: readonly Landing[] = [
     {
       address: "/",
-      content: (page) => [specLink(page, commentReply.id)],
+      content: (page) => [
+        specLink(page, commentReply.id),
+        namedLink(turn(page, commentReply.id), task),
+      ],
       name: "inbox opened on an unread comment thread",
       reader: "hattie",
     },
     {
       address: "/",
-      content: (page) => [specLink(page, messageReply.id)],
+      content: (page) => [
+        specLink(page, messageReply.id),
+        namedLink(turn(page, messageReply.id), question),
+      ],
       name: "inbox opened on an unread issue message thread",
       reader: "milo",
     },
@@ -203,12 +244,14 @@ test("five cold landings draw in at most two waves when the Markdown engine's ch
     },
     {
       address: `/projects/HELD/documents/${hub.artifact.slug}`,
-      // The ask and the comment each named in the margin, and the Referenced by row's links to
-      // both spokes drawn with their filenames, which the names read gives the addresses the
-      // row's words cite; until it answers each link stands as the address written.
+      // The ask and the comment each named in the margin, the question the comment cites drawn
+      // with its name, and the Referenced by row's links to both spokes drawn with their
+      // filenames, which the names read gives the addresses the row's words cite; until it
+      // answers each link stands as the address written.
       content: (page) => [
         namedInMargin(page, hubAsk.id, citedName),
         namedInMargin(page, hubComment.id, citedName),
+        namedLink(inMargin(page, hubComment.id), question),
         ...spokes.map((spoke) =>
           page.locator(`a[data-dispatch-ref="dispatch://HELD/artifact/${spoke.artifact.slug}"]`, {
             hasText: new RegExp(`^${spoke.artifact.slug.replace(/-md$/, "")}\\.md$`),
