@@ -107,7 +107,9 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       Complete job) are left out, and the others are paired in order with the leaf job's steps,
       each pair agreeing by display name (each ${{ … }} as any text); a pair that disagrees is an
       unmatched record, printed and counted, and never read as "no successful run". A step's key
-      at a revision is its key at the head where the head has that key, else the ALIASES row's.
+      at a revision is its key at the head where the head has that key, else the ALIASES row's;
+      a frozen install whose key the head lacks then is the head's step whose key differs from
+      it in the B of `install-frozen-bun.sh <B>` alone, so a new B makes no new step.
       A successful run is a step whose conclusion is success, in a job of any conclusion; for a
       step that continues on error at that revision, its job's log decides: its samples are read
       longest first until one is kept, and one is kept when the log holds no ##[error] line from
@@ -123,14 +125,22 @@ What a reading's cache gives, read from the cache alone (but for job logs):
       readings, or 5 minutes. A step that bounds its own attempts (BOUNDS) takes ceil(bound / 60),
       or ceil((bound + 1.5 x longest) / 60) where it does other work too, at least 2; where that
       does not fit below the job's limit less 1, smaller bounds down to the least of its BOUNDS row,
-      since no job's limit rises; below that least the step is named for the architect. After the
-      rows, `#` lines: the named steps (clamped, 30-day, step-kind, same-command, 5-minute,
-      bounded), each log sample dropped or unknown, each identity with runs but no head step in a
-      job whose steps have none (the rows ALIASES may lack), each unread file, the 30-day read each
-      file needs, the unmatched records and unresolved jobs of each reading, and the counts. A row
-      is `unread`, `pending` (its 30-day read) or `unmatched` (a step with no successful run that
-      unmatched records of any reading name) until it can be computed, and limits exits 1 while
-      any is, or while any file of the reading is unread; 2 where the cache holds no such reading.
+      since no job's limit rises; below that least the step is named for the architect. A step
+      that runs install-frozen-bun.sh takes the bound 2 x (B + 5) + 10 s of its site's B, the
+      larger of 90 s and 1.5 times the nearest-rank 99th percentile of the site's successful
+      installs in the 7-day reading (each through ALIASES), rounded up to 5 s, or 90 s where it
+      has none; FROZEN_BUN_KEPT's two sites keep #6900's B. A continue-on-error install's sample
+      counts when its log keeps it, those logs read longest first down to the 99th percentile.
+      After the rows, `#` lines: the B of each frozen install's site (`# frozen-bun B`), with its
+      99th percentile, its installs and how many of them took longer than B; the named steps
+      (clamped, 30-day, step-kind, same-command, 5-minute, bounded), each log sample dropped or
+      unknown, each identity with runs but no head step in a job whose steps have none (the rows
+      ALIASES may lack), each unread file, the 30-day read each file needs, the unmatched records
+      and unresolved jobs of each reading, and the counts. A row is `unread`, `pending` (its
+      30-day read) or `unmatched` (a step with no successful run that unmatched records of any
+      reading name, a frozen install's included) until it can be computed, and limits exits 1
+      while any is, or while any file of the reading is unread; 2 where the cache holds no such
+      reading.
   audit --start <t> --end <t> --cache <dir>
       The reader of c-setup-production: reads the runs of [start, end) as `read --files ci.yaml`
       does (or takes that reading from the cache), and prints each `in` step at the head of the
@@ -161,7 +171,7 @@ TSV format for `check --limits <tsv>` (written by `limits`):
   that starts with `#` is a note. `limits` writes LIMITS_COLUMNS: the key, the final limit, the
   step, its identity, its successful runs and the longest one's run, job, step number, seconds
   and leg, the rule and the fallback used, the raw minutes, the rounding, the floor, the clamp,
-  the job's limit, the arithmetic and a note; `check` reads the first two.
+  the job's limit, a frozen install's B, the arithmetic and a note; `check` reads the first two.
   Each row's `key` is the step's stable identity key from `list`:
     `<workflow_path>::<job_id>::<identity>::<ordinal>`
   where `<identity>` is `id:<step_id>`, else `uses:<uses_without_ref>[|with=<canonical_json>]`,
@@ -436,6 +446,18 @@ BOUNDS: dict[str, dict[str, Any]] = {
                  "staged rows, + the packing"),
     },
 }
+
+# The B of each frozen install's attempt, which `limits` reads from each site's own installs (frozen_bun_b), but at
+# these two sites, whose B #6900 set and which stays whatever the reading gives: 90 s at claude-envoy, the B its
+# throttled controls proved, and 105 s at the dashboard build
+# (`.github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget`).
+FROZEN_BUN_KEPT: dict[tuple[str, str], int] = {
+    ("ci-job-claude-envoy.yaml", "claude-envoy"): 90,
+    ("dispatch-browser.yaml", "dashboard"): 105,
+}
+# The B in a frozen install's run text, which makes no new step: an install whose B changed is its site's step at the
+# head (_frozen_sites).
+_FROZEN_B_RE = re.compile(r"(\binstall-frozen-bun\.sh[\"']?\s+)\d+\b")
 
 _INSTALL_FROZEN_BUN_CMD_RE = re.compile(
     r"^\s*(?:\./)?(?:\$\{\{[^}]*\}\}/|\$GITHUB_WORKSPACE/)?\.github/scripts/install-frozen-bun\.sh\s+(\d+)(?:\s.*)?$"
@@ -3520,14 +3542,34 @@ def _pair(api_steps: list[dict[str, Any]], defs: list[_DefStep]) -> tuple[list[t
     return pairs, unmatched
 
 
-def _head_key(path: str, job_id: str, d: _DefStep, head_keys: set[str]) -> tuple[str, str]:
+def _frozen_site(key: str) -> str:
+    """A key with the B of its install-frozen-bun.sh call written as <B>: its frozen install's site, whatever its B."""
+    return _FROZEN_B_RE.sub(r"\1<B>", key)
+
+
+def _frozen_sites(head_keys: set[str]) -> dict[str, str]:
+    """The site of each frozen install at the head, to its key there; a site two steps of the head share is left out."""
+    sites: dict[str, str | None] = {}
+    for key in head_keys:
+        site = _frozen_site(key)
+        if site != key:
+            sites[site] = None if site in sites else key
+    return {site: key for site, key in sites.items() if key is not None}
+
+
+def _head_key(path: str, job_id: str, d: _DefStep, head_keys: set[str],
+              frozen: dict[str, str]) -> tuple[str, str]:
     """A step's key at the head: its own where the head has a step of that key, else the alias table's, with the
-    alias row's reason ("" where none applies)."""
+    alias row's reason ("" where none applies). A frozen install whose key the head does not hold is the head's step
+    of its site (`frozen`, from _frozen_sites), whatever B either runs: a new B makes no new step."""
     key = f"{path}::{job_id}::{d.identity}::{d.ordinal}"
-    alias = None if key in head_keys else _ALIAS_MAP.get((path, job_id, d.identity))
-    if alias is None:
+    if key in head_keys:
         return key, ""
-    return f"{path}::{job_id}::{alias[0]}::{d.ordinal}", alias[1]
+    alias = _ALIAS_MAP.get((path, job_id, d.identity))
+    why = ""
+    if alias is not None:
+        key, why = f"{path}::{job_id}::{alias[0]}::{d.ordinal}", alias[1]
+    return (key if key in head_keys else frozen.get(_frozen_site(key), key)), why
 
 
 @dataclass(frozen=True)
@@ -3566,6 +3608,7 @@ class Join:
         self.gh = ActionsReader(cache, log)
         self.reading = reading
         self.head_keys = head_keys  # the key of each step at the head, of any disposition
+        self.frozen = _frozen_sites(head_keys)
         # A steps answer holds up to RUNS_PER_QUERY runs, several MB once parsed: keep few; a blobs answer is small.
         self.answers = _Answers(cache, 3)
         self.defs = _Definitions(reading, _Answers(cache, 8))
@@ -3646,12 +3689,12 @@ class Join:
                                                [0, run["id"], check.get("databaseId") or 0, s["number"]])
             record[0] += 1
             if d is not None:
-                key = _head_key(path, job.job_id, d, self.head_keys)[0]
+                key = _head_key(path, job.job_id, d, self.head_keys, self.frozen)[0]
                 self.unmatched_keys[key] = self.unmatched_keys.get(key, 0) + 1
         for s, d in pairs:
             if not s.get("startedAt") or not s.get("completedAt"):
                 continue
-            key, alias = _head_key(path, job.job_id, d, self.head_keys)
+            key, alias = _head_key(path, job.job_id, d, self.head_keys, self.frozen)
             started, completed = _utc(s["startedAt"]), _utc(s["completedAt"])
             visit(Sample(key, f"{path}::{job.job_id}", int((completed - started).total_seconds()),
                          str(s.get("conclusion") or "").upper(), d.coe, run["id"], check.get("databaseId") or 0,
@@ -3772,6 +3815,7 @@ class LimitCalc:
     final: int
     arithmetic: str
     note: str = ""
+    attempt_bound: int | None = None  # the B of install-frozen-bun.sh the step takes, where it runs it
 
 
 def _limit(seconds: float, job_minutes: int | None, arithmetic: str) -> LimitCalc:
@@ -3798,7 +3842,8 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
     step takes smaller bounds that fit, named with its bounds before and after (a smaller B for install-frozen-bun.sh
     <B>, whose bound is 2 x (B + 5) + 10 s), down to `minimum`, the least bound that keeps a second attempt (by
     default 2 x (90 + 5) + 10 s for install-frozen-bun.sh, 90 s being the B its controls proved, and the bound itself
-    for any other). Where only a bound below that least fits, the step goes to the architect."""
+    for any other). Where only a bound below that least fits, the step goes to the architect. The calc's
+    attempt_bound is the B the step takes: `attempt_bound`, or the smaller one that fits."""
     frozen = BOUNDS["install-frozen-bun.sh"]
     if minimum is None:
         minimum = frozen["formula"](frozen["min_attempt_bound"]) if attempt_bound is not None else bound
@@ -3810,6 +3855,7 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
     else:
         second, text = 1.5 * (longest or 0), f"{bound_text} + 1.5 × {longest or 0:g} s"
     calc = _limit(bound + second, job_minutes, text)
+    calc.attempt_bound = attempt_bound
     if calc.clamp is None or job_minutes is None:
         return calc
     fit = 60 * (job_minutes - 1) - second
@@ -3830,12 +3876,74 @@ def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int
         return calc
     calc.final = min(job_minutes - 1, max(2, math.ceil((new + second) / 60 - 1e-9)))
     calc.note = f"{before} {where}: it takes {after}; {stays}"
+    if attempt_bound is not None:
+        calc.attempt_bound = smaller
     return calc
+
+
+def percentile_99(ordered: list[int]) -> int | None:
+    """The nearest-rank 99th percentile of values in ascending order: the least one that at least 99 in 100 of them do
+    not exceed; None for no value."""
+    return ordered[(99 * len(ordered) + 99) // 100 - 1] if ordered else None
+
+
+def frozen_bun_b(p99: int | None) -> int:
+    """The B of a frozen install's attempt at a site whose successful installs have this 99th percentile: the larger
+    of 90 s, the B #6900's controls proved, and 1.5 times it, rounded up to 5 s; 90 s where the site has none."""
+    least = BOUNDS["install-frozen-bun.sh"]["min_attempt_bound"]
+    return least if p99 is None else max(least, 5 * ((3 * p99 + 9) // 10))
+
+
+def successful_installs(seconds: list[int], coe: list[Sample], check: _LogCheck,
+                        events: list[tuple[str, Sample, str]]) -> list[int]:
+    """A frozen install's successful installs, in seconds, ascending: `seconds`, those of its samples that continue on
+    no error, and each of `coe`, its samples that continue on error, that its job's log keeps (_LogCheck). Their logs
+    are read longest first while one is at or above the 99th percentile of what is kept: a sample below it counts
+    unread, since a failed one there moves that percentile by one rank at most. Each sample dropped or unknown goes
+    to `events`, once."""
+    pending = sorted(coe, key=lambda s: s.seconds, reverse=True)
+    values = sorted(seconds + [s.seconds for s in pending])
+    while pending and pending[0].seconds >= (percentile_99(values) or 0):
+        top = pending.pop(0)
+        verdict, why = check.verdict(top)
+        if verdict != "kept":
+            values.remove(top.seconds)
+            if not any(e[1] is top for e in events):
+                events.append((verdict, top, why))
+    return values
+
+
+@dataclass
+class FrozenB:
+    """The B of one frozen install's site: the B it takes before the job's limit is read, the B its installs give,
+    their 99th percentile and the installs, and #6900's B where that stays (FROZEN_BUN_KEPT)."""
+    b: int
+    computed: int
+    p99: int | None
+    installs: list[int]
+    kept: int | None
+
+    def said(self, taken: int) -> str:
+        """The site's `# frozen-bun B` line, past its step's name, for the B it takes after the job's limit."""
+        least = BOUNDS["install-frozen-bun.sh"]["min_attempt_bound"]
+        if self.p99 is None:
+            gives = f"no successful install in the reading, so the least, {least} s"
+        else:
+            gives = (f"the larger of {least} s and 1.5 × {self.p99} s, the 99th percentile of its "
+                     f"{len(self.installs)} successful installs, rounded up to 5 s: {self.computed} s")
+        if self.kept is not None:
+            said = f"B {self.b} s, #6900's, which stays; the reading gives {gives}"
+        else:
+            said = f"B {self.b} s, {gives}"
+        if taken != self.b:
+            said += f"; it takes B {taken} s, to fit below its job's limit less 1"
+        over = sum(1 for s in self.installs if s > taken)
+        return f"{said}; {over} of its installs took longer than {taken} s, each to be cut once and tried again"
 
 
 LIMITS_COLUMNS = ("key", "limit_minutes", "workflow", "job", "step", "display_name", "identity", "samples",
                   "longest_seconds", "longest_run", "longest_job", "longest_step", "longest_leg", "rule", "fallback",
-                  "raw", "rounded", "floor", "clamp", "job_limit", "arithmetic", "note")
+                  "raw", "rounded", "floor", "clamp", "job_limit", "frozen_bun_b", "arithmetic", "note")
 
 
 def _cell(value: Any) -> str:
@@ -3854,19 +3962,23 @@ def _step_name(r: StepRecord) -> str:
 
 class _Pool:
     """The samples of one reading's steps by key and by command, and, with `orphans`, of the identities with no step
-    at the head."""
+    at the head; of each key of `installs`, the frozen installs, the seconds of each successful sample that continues
+    on no error too."""
 
     def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head_keys: set[str],
-                 log: Callable[[str], None], orphans: bool = False) -> None:
+                 log: Callable[[str], None], orphans: bool = False, installs: frozenset[str] = frozenset()) -> None:
         self.join = Join(cache, reading, head_keys, log)
         self.check = _LogCheck(self.join.gh)
         self.steps: dict[str, _Samples] = {}
         self.commands: dict[str, _Samples] = {}
         self.orphans: dict[str, dict[str, _Samples]] = {}
+        self.installs: dict[str, list[int]] = {}
 
         def visit(s: Sample) -> None:
             if s.key in keys:
                 _samples_of(self.steps, s.key).add(s)
+                if s.key in installs and s.conclusion == "SUCCESS" and not s.coe:
+                    self.installs.setdefault(s.key, []).append(s.seconds)
             _samples_of(self.commands, s.command).add(s)
             if orphans and s.key not in head_keys:
                 leaf = self.orphans.get(s.leaf)
@@ -3907,7 +4019,8 @@ def cmd_limits(args: argparse.Namespace) -> int:
         return None if f.get("status") == "read" else list(f.get("unread") or ["unread"])
 
     unread = {Path(r.workflow).name: unread_reasons(reading, Path(r.workflow).name) for r in records}
-    pool7 = _Pool(cache, reading, in_keys, head_keys, log, orphans=True)
+    frozen = frozenset(r.key for r in records if r.bound is not None and r.bound.attempt_bound is not None)
+    pool7 = _Pool(cache, reading, in_keys, head_keys, log, orphans=True, installs=frozen)
     events: list[tuple[str, Sample, str]] = []
     longest: dict[str, tuple[Sample | None, int, str]] = {}  # key -> (longest, samples, the reading it came from)
     for r in records:
@@ -3915,6 +4028,17 @@ def cmd_limits(args: argparse.Namespace) -> int:
             samples = pool7.steps.get(r.key)
             longest[r.key] = (samples.longest(pool7.check, events) if samples else None,
                               samples.count if samples else 0, "7-day")
+    # The B of each frozen install's site in a file the reading read, from the 7-day reading's installs alone.
+    bees: dict[str, FrozenB] = {}
+    for r in records:
+        if r.key in frozen and unread[Path(r.workflow).name] is None:
+            samples = pool7.steps.get(r.key)
+            installs = successful_installs(pool7.installs.get(r.key, []), samples.coe if samples else [],
+                                           pool7.check, events)
+            p99 = percentile_99(installs)
+            kept = FROZEN_BUN_KEPT.get((Path(r.workflow).name, r.job_id))
+            computed = frozen_bun_b(p99)
+            bees[r.key] = FrozenB(computed if kept is None else kept, computed, p99, installs, kept)
 
     def needs_run(r: StepRecord) -> bool:
         return (r.key in longest and longest[r.key][0] is None and not (r.bound and r.bound.case == "alone")
@@ -3953,6 +4077,7 @@ def cmd_limits(args: argparse.Namespace) -> int:
 
     rows: list[dict[str, Any]] = []
     named: list[tuple[str, str]] = []
+    frozen_said: list[str] = []
     status = 0
     for r in records:
         job_limit = min(r.job_limits) if r.job_limits and r.job_limit_status != "unresolved" else None
@@ -3978,13 +4103,16 @@ def cmd_limits(args: argparse.Namespace) -> int:
         if sample is not None and sample.alias:
             note.append(f"its longest run came through the alias table: {sample.alias}")
         bounded_alone = r.bound is not None and r.bound.case == "alone"
-        if sample is None and not bounded_alone:
+        # A step that runs its bounded command alone has a limit whatever its runs, but for the B of a frozen
+        # install, which its runs give: such a step whose runs are unknown is unmatched too.
+        if sample is None and (not bounded_alone or r.key in bees):
             unmatched = sum(p.join.unmatched_keys.get(r.key, 0) for p in [pool7, *pools30.values()])
             if unmatched:
                 note.append(f"{unmatched} unmatched records name this step, so its runs are unknown, not none")
                 row.update(limit_minutes="unmatched", fallback="unmatched", note="; ".join(note))
                 status = 1
                 continue
+        if sample is None and not bounded_alone:
             if Path(r.workflow).name in pending:
                 row.update(limit_minutes="pending", fallback="30-day read needed", note="; ".join(note))
                 status = 1
@@ -4001,10 +4129,13 @@ def cmd_limits(args: argparse.Namespace) -> int:
                     note.append(f"the same command's longest, in {sample.key}")
                 else:
                     fallback, other, arithmetic = "5-minute", 300.0, "5 minutes"
+        fb = bees.get(r.key)
         if r.bound is not None:
             rule = f"bounded {r.bound.case}"
-            calc = bounded_limit(r.bound.bound_seconds, r.bound.case, sample.seconds if sample else None, job_limit,
-                                 r.bound.attempt_bound, None if sample is not None else other, r.bound.min_seconds)
+            bound = BOUNDS["install-frozen-bun.sh"]["formula"](fb.b) if fb else r.bound.bound_seconds
+            calc = bounded_limit(bound, r.bound.case, sample.seconds if sample else None, job_limit,
+                                 fb.b if fb else r.bound.attempt_bound, None if sample is not None else other,
+                                 r.bound.min_seconds)
         elif sample is not None:
             rule, calc = "1.5x", rule_limit(sample.seconds, job_limit)
         else:
@@ -4013,6 +4144,11 @@ def cmd_limits(args: argparse.Namespace) -> int:
                 rule = "5-minute"
         if calc.note:
             note.append(calc.note)
+        if fb is not None:
+            row["frozen_bun_b"] = calc.attempt_bound
+            frozen_said.append(f"{_step_name(r)}: {fb.said(calc.attempt_bound)}")
+            if calc.attempt_bound != r.bound.attempt_bound:
+                note.append(f"it runs install-frozen-bun.sh {r.bound.attempt_bound}, and its B is {calc.attempt_bound}")
         if sample is not None:
             row.update(longest_seconds=sample.seconds, longest_run=sample.run, longest_job=sample.job,
                        longest_step=sample.number, longest_leg=sample.leg)
@@ -4030,6 +4166,8 @@ def cmd_limits(args: argparse.Namespace) -> int:
     print("\t".join(LIMITS_COLUMNS))
     for row in rows:
         print("\t".join(_cell(row.get(c)) for c in LIMITS_COLUMNS))
+    for said in frozen_said:
+        print(f"# frozen-bun B: {said}")
     for what, said in named:
         print(f"# named {what}: {said}")
     for verdict, s, why in events:
