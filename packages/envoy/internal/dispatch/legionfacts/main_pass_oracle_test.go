@@ -24,6 +24,10 @@ package legionfacts
 // run from the root of a workspace of this change, and the file that wrote under
 // "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings wrote the
 // same bytes.
+//
+// One statement of the file is not 6fe28d84's: legionProjects' read (scope.go's
+// legionProjectsQuery), which main rewrote after 6fe28d84 in #7062 (dispatch://INFRA-7788), is
+// main's text from that change, put in the place of 6fe28d84's when main merged into this change.
 
 import (
 	"bytes"
