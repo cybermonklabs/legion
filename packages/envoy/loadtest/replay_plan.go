@@ -89,7 +89,7 @@ var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 // replayDerived are the event types the server derives from another write: never sent.
 var replayDerived = map[string]bool{
 	evChildStatus: true, evCommentAnchorRefreshed: true, evCommentReopened: true,
-	evMessageDelivery: true, evMessageAccepted: true,
+	evMessageDelivery: true, evMessageAccepted: true, evMessageWithdrawn: true,
 }
 
 // --- inputs ----------------------------------------------------------------------------------------

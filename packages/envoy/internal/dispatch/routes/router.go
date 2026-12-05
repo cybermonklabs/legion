@@ -401,9 +401,10 @@ type router struct {
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
-// cancelled; its ResumeDeliveries is the delivery sweep's pass the maintenance loop runs
-// (api.RunMaintenanceSweep). The caller's address is resolved outside everything else
-// (resolveClientAddress), so no check reads a request before it.
+// cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
+// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
@@ -505,11 +506,12 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // state was used, yet each completes at most once: the callback clears the cookie before anything
 // else, the issuer's authorization code is single-use, and Exchange accepts only an ID token
 // carrying the nonce the cookie bound the sign-in to. An exchange that meets an issuer this
-// process has not discovered (another process started the sign-in), or a token endpoint that
-// cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer:
-// oidc.ErrIssuerUnavailable), is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token
-// endpoint - a 4xx with or without an OAuth error, a 2xx that names an error or holds no token, a
-// 3xx - and every other failure of the sign-in is answered 502.
+// process has not discovered (another process started the sign-in), a token endpoint that
+// cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
+// key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
+// is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
+// without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
+// failure of the sign-in is answered 502.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)
@@ -533,7 +535,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered or could not answer", "error", err)
+		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}

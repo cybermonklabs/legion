@@ -277,8 +277,9 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
 	go func() {
-		rig.served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
-			waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, final)
+		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
+			func(time.Time) {}, waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, final)
+		rig.served <- err
 	}()
 	t.Cleanup(cancel)
 	return rig
@@ -435,10 +436,10 @@ func TestTheFinalLinesHoldADeliveryThatEndsAfterHTTPDrained(t *testing.T) {
 	}
 }
 
-// An outbox that has not stopped by its stop budget ends the stop incomplete: shutdown answers
+// An outbox that has not stopped by the exit deadline ends the stop incomplete: shutdown answers
 // false and the end line says complete=false. The stop runs on a fake clock the row moves to the
-// budget's end once the wait for the outbox is armed.
-func TestAnOutboxThatMissesItsBudgetEndsIncomplete(t *testing.T) {
+// exit deadline once the wait for the outbox is armed.
+func TestAnOutboxThatMissesTheExitDeadlineEndsIncomplete(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
@@ -446,18 +447,19 @@ func TestAnOutboxThatMissesItsBudgetEndsIncomplete(t *testing.T) {
 	defer server.Close()
 	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
 	logged := &logtest.Buffer{}
 	final := finalMetricsStep(true, nil, metrics.New(), slog.New(slog.NewJSONHandler(logged, nil)))
 	done := make(chan bool, 1)
 	go func() {
-		complete := shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, make(chan struct{}), httpDrainBeforeDocuments)
+		complete := shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, make(chan struct{}), httpDrainBeforeDocuments, exitDeadline)
 		final(complete)
 		done <- complete
 	}()
-	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", began.Add(outboxStopBudget))
-	fake.Set(began.Add(outboxStopBudget))
-	if complete := testwait.Receive(t, "the stop to end past the outbox's budget", done); complete {
-		t.Fatal("shutdown answered complete with the outbox still stopping past its budget")
+	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, until the exit deadline", exitDeadline)
+	fake.Set(exitDeadline)
+	if complete := testwait.Receive(t, "the stop to end past the exit deadline", done); complete {
+		t.Fatal("shutdown answered complete with the outbox still stopping past the exit deadline")
 	}
 	if _, end := finalLines(t, logged); end["complete"] != false {
 		t.Fatalf("the end line is %v, want complete=false", end)
