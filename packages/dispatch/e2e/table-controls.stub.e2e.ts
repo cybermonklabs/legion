@@ -66,6 +66,41 @@ const BAR_PADDING: Record<ControlSize, string> = {
   toolbar: "4px 8px 4px 8px",
 };
 
+/** The census of R1 read against itself on a drawn page: two shared panel triggers placed at
+ *  the same height between the page's title and the top of its list's first row, one across the
+ *  list's own width and one beside the list, where the Inbox's reading column draws its card's
+ *  controls. Answers what `straysBetween` then names of the two. */
+async function probedStrays(surface: Surface): Promise<string[]> {
+  const head = await topOf(surface.head);
+  const row = await surface.firstRow.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { left: box.left, right: box.right, top: box.top };
+  });
+  await surface.root.evaluate(
+    (node, [top, across, beside]) => {
+      for (const [name, left] of [
+        ["probe across the list", across],
+        ["probe beside the list", beside],
+      ] as const) {
+        const probe = document.createElement("button");
+        probe.dataset.control = "panel-trigger";
+        probe.dataset.strayProbe = "";
+        probe.setAttribute("aria-label", name);
+        probe.style.cssText = `position:fixed;top:${top}px;left:${left}px;width:24px;height:8px`;
+        node.append(probe);
+      }
+    },
+    [Math.floor((head + row.top) / 2), row.left + 8, row.right + 8] as [number, number, number]
+  );
+  try {
+    const named = await straysBetween(surface.root, surface.head, surface.firstRow);
+    return named.filter((stray) => stray.includes("probe "));
+  } finally {
+    await surface.root.evaluate((node) => {
+      for (const probe of node.querySelectorAll("[data-stray-probe]")) probe.remove();
+    });
+  }
+}
 // SLOW(>=2s): six pages opened at each of this project's widths, which is twelve page loads.
 test("each page draws one row of controls, and nothing else between its title and its first row @phone @pr", async ({
   page,
@@ -92,15 +127,20 @@ test("each page draws one row of controls, and nothing else between its title an
       const height = Math.round(await heightOf(surface.row));
       measured.push(`${where}: control row ${height}px`);
       expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
-      const strays = await straysBetween(
-        surface.root,
-        await topOf(surface.head),
-        await topOf(surface.firstRow)
-      );
+      const strays = await straysBetween(surface.root, surface.head, surface.firstRow);
       expect(
         strays,
         `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row`
       ).toEqual([]);
+      // The census's own control, where a column stands beside the list: a control between the
+      // title and the first row that reaches across the list is a stray, and one beside it is not.
+      if (name === "Inbox" && !phone) {
+        const probed = await probedStrays(surface);
+        expect(
+          probed.map((stray) => stray.replace(/ at -?\d+px$/, "")),
+          `${where}: the census named ${probed.join("; ") || "no probe"}`
+        ).toEqual(['panel-trigger "probe across the list"']);
+      }
       // At the phone's own width the row wraps inside itself rather than widening the page.
       if (phone) await assertPageFits(page);
     }

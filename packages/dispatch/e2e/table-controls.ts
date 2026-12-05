@@ -45,7 +45,8 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
 
 /**
  * The `data-control` value of every control the Design gives each page, and nothing else: a row
- * reads that each of these is drawn and that no other value of the vocabulary is.
+ * reads that each of these is drawn and that no other value of the vocabulary is. The Inbox and
+ * its drawer draw an open question's card, whose actions stand in its split button.
  *
  * The Delivery page's measures table, which R8 keeps and which draws the shared table markup,
  * is not here and is no exception to it: that table is inside a fold the page opens shut
@@ -61,6 +62,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.selectionBar,
+    CONTROL.splitButton,
   ],
   "Inbox drawer": [
     CONTROL.controlRow,
@@ -69,6 +71,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.selectionBar,
+    CONTROL.splitButton,
   ],
   "project List": [
     CONTROL.controlRow,
@@ -241,18 +244,36 @@ export async function drawnControlNames(root: Locator): Promise<string[]> {
   return [...new Set(found)].sort();
 }
 
-/** The controls R1 refuses that are drawn between `top` and `bottom` and sit outside the one
- *  control row: the reading of "no other element between the page's title and the first row of
- *  its list draws a search box, a panel trigger or a chip". Each is described by its value and
- *  its accessible name. */
-export async function straysBetween(root: Locator, top: number, bottom: number): Promise<string[]> {
+/** The controls R1 refuses that are drawn between the top of `head` and the top of `firstRow`,
+ *  across the list's own width, and sit outside the one control row: the reading of "no other
+ *  element between the page's title and the first row of its list draws a search box, a panel
+ *  trigger or a chip". A control beside the list, such as one of the card the Inbox's reading
+ *  column draws, is not between the title and the list's first row, so a control whose box does
+ *  not reach across `firstRow`'s width is left out. Each is described by its value and its
+ *  accessible name. */
+export async function straysBetween(
+  root: Locator,
+  head: Locator,
+  firstRow: Locator
+): Promise<string[]> {
+  const top = await topOf(head);
+  const row = await firstRow.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { bottom: box.top, left: box.left, right: box.right };
+  });
   return root.evaluate(
-    (node, [from, to, wanted]) =>
+    (node, [from, to, left, right, wanted]) =>
       [...node.querySelectorAll<HTMLElement>(wanted.map((n) => `[data-control="${n}"]`).join(","))]
         .filter((element) => element.closest('[data-control="control-row"]') === null)
         .filter((element) => {
           const box = element.getBoundingClientRect();
-          return box.height > 0 && box.top >= from - 0.5 && box.top < to;
+          return (
+            box.height > 0 &&
+            box.top >= from - 0.5 &&
+            box.top < to &&
+            box.right > left &&
+            box.left < right
+          );
         })
         .map(
           (element) =>
@@ -264,7 +285,13 @@ export async function straysBetween(root: Locator, top: number, bottom: number):
               .trim()
               .slice(0, 48)}" at ${Math.round(element.getBoundingClientRect().top)}px`
         ),
-    [top, bottom, [...STRIP_CONTROLS]] as [number, number, string[]]
+    [top, row.bottom, row.left, row.right, [...STRIP_CONTROLS]] as [
+      number,
+      number,
+      number,
+      number,
+      string[],
+    ]
   );
 }
 

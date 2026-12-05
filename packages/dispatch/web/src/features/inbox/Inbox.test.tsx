@@ -2980,12 +2980,10 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   }
 });
 
-// INFRA-3135, round 12: the hand-on kept a press on its badge, or in its list, from the row under
-// it by stopping the press, and that also kept the press from the document, where every open panel
-// listened for a press outside it: the Filter panel stayed open under a press on a card's badge,
-// and two cards' lists could stand open at once. A panel reads that press in the capture phase.
-// The card's hand-on is its menu's Hand this question to… now (`useAskCardMenu`), so the press is
-// on the card's More actions, whose menu stops the presses inside it (`SplitButton`).
+// An open panel reads a press outside it in the capture phase, so a control that stops a press
+// from reaching the row under it cannot keep the Filter panel open, or let two cards' menus stand
+// open at once. The card's More actions opens its menu (`SplitButton`), which stops the presses
+// inside it.
 test("a press on a card's More actions closes the open Filter panel, and another card's open menu", async () => {
   const user = userEvent.setup();
   const rows = [

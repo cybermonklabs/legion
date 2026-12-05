@@ -98,10 +98,7 @@ export function holdsItsLine(element: Element): string[] {
     : held;
 }
 
-/** The variants of a focus indicator, kept inside `NoTooltips`: `focusVisibleRing`,
- *  `groupFocusVisibleRing` (the same ring on a mark inside its control, the rewrite badge's pill),
- *  `hasFocusVisibleRing` and `main`'s focus rule on a field stay, since the page's palette holds
- *  no focus colour and the application has one focus indicator. */
+/** The variants under which a utility draws a focus indicator. */
 export const FOCUS_VARIANTS: readonly string[] = [
   "focus",
   "focus-visible",
@@ -109,11 +106,10 @@ export const FOCUS_VARIANTS: readonly string[] = [
   "has-focus-visible",
 ];
 
-/** The focus indicators kept inside `NoTooltips`, token by token: `main`'s focus indicator - the
- *  only colour of a focus rule, a ring or an outline drawn under a focus variant - and the page's
- *  own field's rule (`pageField`, the ink while it holds the caret), which the new issue page drew
- *  before either the shared controls or the ask card's split button came, and which the shared
- *  `SearchBox` draws there. */
+/** The focus indicators kept inside `NoTooltips`, token by token: `main`'s focus indicator - a
+ *  focus rule, a ring or an outline drawn under a focus variant - and the page's field rule
+ *  (`pageField`, the ink while the field holds the caret). Any other colour of a focus indicator
+ *  there is an offender. */
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
   [
     focusBorder,

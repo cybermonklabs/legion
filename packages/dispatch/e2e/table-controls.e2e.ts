@@ -51,6 +51,7 @@ import {
   putStep,
   replyToMessageDelivery,
 } from "./api";
+import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import {
   FIXTURE_WINDOW,
@@ -153,11 +154,7 @@ test("the Agents page and the Delivery page each draw one row of controls, with 
       const height = Math.round(await heightOf(surface.row));
       measured.push(`${where}: control row ${height}px`);
       expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
-      const strays = await straysBetween(
-        surface.root,
-        await topOf(surface.head),
-        await topOf(surface.firstRow)
-      );
+      const strays = await straysBetween(surface.root, surface.head, surface.firstRow);
       expect(
         strays,
         `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row`
@@ -3455,8 +3452,8 @@ test.describe("R8's rows and cards", () => {
     }
 
     // An ask card draws no "Asked of" line to hold: who a question waits on is its turn line,
-    // drawn only where the turn is not the reader's, and its hand-on is an action of its menu
-    // (INFRA-4741), so the issue header's lines are the ones read at 1024x768.
+    // drawn only where the turn is not the reader's, and its hand-on is an action of its menu, so
+    // the issue header's lines are the ones read at 1024x768.
     await page.setViewportSize({ height: 768, width: 1024 });
     /** Each line read at 1024x768: what it is, its height now, the height it is held to, and
      *  where that height was read. */
@@ -5881,7 +5878,8 @@ test("the project List's header filters draw no count while the closed issues th
 // the subscriber read's rows as none while it has no answer
 // (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:276) and holds
 // the count back only on a failure (`const counted = !subscribersQuery.isError`, :288), so the
-// toggle draws `reachLabel` (:372) over the followers alone.
+// heading draws `reachLabel` over the followers alone. The Recipients list stands in the popover
+// the card's asker chevron opens (`openAskRecipients`), under that `Reaches N` heading.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({
@@ -5937,13 +5935,13 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const toggle = card
-      .getByRole("region", { name: "Recipients" })
-      .getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
-    await expect(toggle).toBeVisible();
+    const heading = (await openAskRecipients(card)).getByRole("heading", {
+      name: /^(?:Reaches|Recipients)\b/u,
+    });
+    await expect(heading).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    // The subscriber read is held, so what the toggle names now is the unanswered state.
-    const whileOut = (await toggle.textContent()) ?? "";
+    // The subscriber read is held, so what the heading names now is the unanswered state.
+    const whileOut = (await heading.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -5955,7 +5953,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     holding = false;
     for (const route of held.splice(0)) await route.continue();
     // The control: once the subscribers answer, the card counts all three.
-    await expect(toggle).toHaveText(/^Reaches 3\b/u);
+    await expect(heading).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });

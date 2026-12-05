@@ -24,6 +24,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { openAskRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliveryFixture, seedSessionGroupsFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import {
@@ -4065,9 +4066,8 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     for (const id of asks) await expect(inboxRow(page, id)).toBeVisible();
     const target = asks[0] ?? "";
     const card = await askCard(page, target);
-    const trigger = card.getByRole("button", { exact: true, name: "Decline to answer" });
-    await trigger.focus();
-    await page.keyboard.press("Enter");
+    // Decline to answer is an item of the menu of the card's split button.
+    await pressMenuItem(card, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await expect(dialog).toBeVisible();
     // The dialog puts the focus in its note a frame after it opens.
@@ -4310,12 +4310,11 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
-      const inCard = `[data-testid="ask-${ask.id}"]`;
-      const recipients = card.getByRole("region", { name: "Recipients" });
-      const reaches = recipients.getByRole("button", { name: /^Reaches/ });
-      await expect(reaches).toHaveText(/^Reaches 3/);
-      await reaches.focus();
-      await page.keyboard.press("Enter");
+      // The card, and the popover its asker's chevron opens, which holds the Recipients list
+      // under its `Reaches N` heading: each control a removal can hand the focus to is in one.
+      const inCard = `[data-testid="ask-${ask.id}"], [role="dialog"]:has([aria-label="Recipients"])`;
+      const recipients = await openAskRecipients(card);
+      await expect(recipients.getByRole("heading", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
       const chip = recipients
         .getByRole("listitem")
         .filter({ has: page.locator(`[title="${who}"]`) });
