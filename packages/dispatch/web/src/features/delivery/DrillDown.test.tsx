@@ -131,3 +131,13 @@ test("the PR drill-down names the issue, its resolved P0, and its source as text
     cleanup();
   }
 });
+
+// The list's Lead time cell and this row read one duration rule, so a PR reads the same in both.
+test("the drill-down writes the lead time as the PR list does", () => {
+  renderDrillDown([], { ...pr, deployed_at: "2024-06-01T03:00:00Z", deployed_status: "deployed" });
+  try {
+    expect(detail("Lead time (merge→prod)").textContent).toBe("2.0h");
+  } finally {
+    cleanup();
+  }
+});
