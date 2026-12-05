@@ -107,6 +107,10 @@ type AppContext struct {
 type AppContextOptions struct {
 	SigningKey auth.SigningKeys
 	WebDistDir string
+	// AssetStore holds the files every dashboard build published (internal/dispatch/dashboard's
+	// Store): the static handler answers a local miss under /assets/ from it, and the API each
+	// build's source maps (api.DepsInput.DashboardAssets, through apiAssets). With none, as in the
+	// Go test rigs, such a miss and every source map are answered 404.
 	AssetStore AssetStore
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
@@ -274,6 +278,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
+	// The API reads each build's source maps from the asset store (GET /api/v2/source-maps/{file}),
+	// one key at a time and under a miss of its own (apiAssets); a nil store stays nil, which the API
+	// reads as no store rather than as a store that fails.
+	var dashboardAssets api.DashboardAssets
+	if opts.AssetStore != nil {
+		dashboardAssets = apiAssets{store: opts.AssetStore}
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
 		Identity:               opts.Identity,
@@ -318,6 +329,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswersLatency:         opts.AnswersLatency,
 		DashboardEntry:         opts.DashboardEntry,
 		BuildCommit:            opts.BuildCommit,
+		DashboardAssets:        dashboardAssets,
 		ParentStatusRule:       opts.ParentStatusRule,
 	})
 	if err != nil {
@@ -353,6 +365,24 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 
 // errNoEventLog is what a context built with no Store answers for the event log's head.
 var errNoEventLog = errors.New("this server holds no store, so no event log to read the head of")
+
+// apiAssets is the asset store as the API reads it (api.DashboardAssets): one key at a time, the
+// store's miss (ErrAssetNotFound) answered as the API's own (api.ErrDashboardAssetNotFound). The
+// api package cannot name ErrAssetNotFound: this package imports api, and package dashboard, whose
+// Store answers that miss, imports this package. So each package keeps its one sentinel, and this
+// adapter is where one becomes the other.
+type apiAssets struct {
+	store AssetStore
+}
+
+// DashboardAsset reads key alone from the store.
+func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, error) {
+	_, content, err := a.store.GetAsset(ctx, []string{key})
+	if errors.Is(err, ErrAssetNotFound) {
+		return nil, api.ErrDashboardAssetNotFound
+	}
+	return content, err
+}
 
 // APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
 // with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
@@ -702,6 +732,11 @@ const unmatchedRoute = "unmatched"
 // because a changed file is written under a new one.
 var assetRoots = []string{"/assets"}
 
+// sourceMapRoots hold the web build's hidden source maps (dist/source-maps), which the static
+// handler never serves: a map is read at GET /api/v2/source-maps/{file}, by a signed-in caller,
+// from the maps every build stored.
+var sourceMapRoots = []string{"/source-maps"}
+
 const (
 	// pageCacheControl makes a browser revalidate a page before it runs it. A page names the
 	// hashed assets of the build that wrote it, and one kept by heuristic freshness from a
@@ -719,6 +754,21 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		// An unknown API path writes its access-log line too, so a client calling a route that
 		// does not exist is visible beside the callers of the routes that do (writeNoRoute).
 		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		return
+	}
+	// No path of the static handler answers a source map, to any caller: a map is read at GET
+	// /api/v2/source-maps/{file} alone. The dist holds source-maps/ beside assets/, and every file
+	// below the dist would otherwise go to whoever asks, so /source-maps and every path below it
+	// are a 404 before any file is looked for. So is every other path whose last element ends in
+	// .map, in any case, before any file or the asset store is looked at: the build writes no map
+	// into dist/assets, but a map left there would be published under assets/ with the build's
+	// assets (dashboard.Publish) and served to anyone, from the dist or from the store, with the
+	// immutable asset's Cache-Control (assetCacheControl). A page of the app is the one exception
+	// (isBrowserRoute): a person's page or an issue's item can end in .map, since a login is an
+	// email and .map is a domain, and the build writes no file under those paths.
+	if isReservedPath(normalized, sourceMapRoots) ||
+		(strings.EqualFold(filepath.Ext(normalized), ".map") && !isBrowserRoute(normalized)) {
+		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
 	if r.ctx.WebDistDir == "" {
@@ -1289,7 +1339,8 @@ const (
 	codeSessionFailed = "SESSION_FAILED"
 	// codeDashboardNotBuilt is a dashboard path on a server with no dashboard build to serve.
 	codeDashboardNotBuilt = "DASHBOARD_NOT_BUILT"
-	// codeStaticNotFound is a file path no build holds, here or in the asset store.
+	// codeStaticNotFound is a file path no build holds, here or in the asset store, and every path
+	// below /source-maps, which the static handler never serves (sourceMapRoots).
 	codeStaticNotFound = "STATIC_NOT_FOUND"
 	// codeStaticReadFailed is a dashboard file the filesystem failed to stat or read.
 	codeStaticReadFailed = "STATIC_READ_FAILED"

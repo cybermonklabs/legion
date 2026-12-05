@@ -14,7 +14,10 @@
  *  These rows run on the full lane: in the merge queue, on a trusted approval of a large pull
  *  request, and on a `workflow_dispatch` request naming `dispatch-browser`.
  *  They carry no `@pr` tag because the pull-request lane's real-stack budget is already full
- *  (`e2e/__tests__/pull-request-lane.test.ts`). */
+ *  (`e2e/__tests__/pull-request-lane.test.ts`).
+ *
+ *  @stack real the writes the guard must stop go to the real API and the live document room, and a
+ *  second page reads the server back */
 import {
   baseUrl,
   createIssue,
