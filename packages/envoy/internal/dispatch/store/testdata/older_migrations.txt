@@ -1,10 +1,10 @@
-# Up-migration files present at commit 9d3a901a4f93f6f5ec1c5c3c75868f0c2e89eb91.
+# Up-migration files present at commit adb512b4403114f05f77ab3ecb4dd338e617e359.
 # Each non-comment line is `<file name> <sha256 hex of the file's bytes>`.
 # Generated from the repository root with:
-#   git ls-tree --name-only 9d3a901a packages/envoy/internal/dispatch/store/migrations/ \
+#   git ls-tree --name-only adb512b4 packages/envoy/internal/dispatch/store/migrations/ \
 #     | grep '\.up\.sql$' \
 #     | while IFS= read -r path; do
-#         sum=$(git show "9d3a901a:$path" | sha256sum | cut -d' ' -f1)
+#         sum=$(git show "adb512b4:$path" | sha256sum | cut -d' ' -f1)
 #         printf '%s %s\n' "${path##*/}" "$sum"
 #       done
 0001_init.up.sql f0605cf78543e68ef2cf6ce0f328e5a1cab0df692a5f5c4cb4b765a35117f7e2
@@ -445,14 +445,18 @@
 20261130131134_pull_request_texts_repository_ids.up.sql e55e621af83795095241382e571cce513d2f66c80de66bbb8702db842ac9897a
 20261201015904_project_controllers.up.sql a686b0aaf1556d3a4c7806682530f4c804d5a44a01eadef5e1f6e3ba6db3cda1
 20261201075933_graph_supertags_plan_role.up.sql de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a
+20261201081635_graph_supertags_check_ci_repo.up.sql f9999474e1e1a60aee9eba8f5bff652ae61110bdd3ce704ffad1b4e27fff9e57
 20261201082431_search_items.up.sql 1ad0132f19e8c478866e35670f02d49bff1ab5d281a7a49aa23db2f22b52a14a
 20261201082432_search_items_queue.up.sql 2363c25ac430b559eb2e6a200062f7d980b04167de1e35222038bdfef654ece1
 20261201131239_spec_check_run_reads.up.sql cf455945ff8ff97f0ed93230ebbd5a13be5055f4690eeae9ce2db0cf621a0789
-20261201193844_graph_supertags_version_14.up.sql 1ce01b83dcbc45219273c3c3d8de808d348baab3c94edf357e2497895d12bb6f
+20261201193844_graph_supertags_version_15.up.sql 7d0862fd0d3d22c5e20560430470f404a6035a05ab7d84313a1b78a65e7a5723
 20261202010918_pull_request_link_reads.up.sql 6653173e572e53d00eec463b7673fb7d67faf6ecfce399c5475dea90eae247a1
 20261202010919_merge_window_publication_intents.up.sql 987a917fa0eceb1424a2ce96e8ed812fb26b29495fad6f955f16efffd0d85756
 20261202010920_pull_request_window_facts_closed_head.up.sql c1d1f2469d419003419d25ef473ab626f4de8e2265144a354d391c0a06583daa
 20261202061244_pull_request_closes.up.sql b9b8793a7e46d93810448d55b6b0a4288bf405d20b3a9061ad2d2fe98db91638
+20261203072649_message_delivery_withdrawal.up.sql ec09d83d7920c51aecfed0a60a408b43845459f43e4900cf687c2277c6a3436c
 20261203101732_priority_members.up.sql 82d269c1695ce4f5b990b10c435be8a446c70bfe83ce0f4f2478126722237273
 20261203101733_priority_members_tuples.up.sql 008760f3210a3d83ede58b81ad9a017d3b611aec7bca45d179ffec3a849d3542
 20261203101734_priority_members_fill.up.sql 17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
+20261204071104_embeddings_vector_model.up.sql d903aca00d24d15fffacf5dc8a53c80e11d03858dfc68735136432eaaad7b8cc
+20261204071105_embeddings_dead_model.up.sql d82af20bca0d9e112c7dc218cdc9ceca8385cc0db80f788603f5d49b9e9dc014
