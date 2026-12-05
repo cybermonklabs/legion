@@ -1,8 +1,9 @@
 package textcheck
 
 // This test reads the stacked-merge-snapshots migration through migrations.WayBack, as the other
-// ways back of this package do, and the guide and the rollback files under ../../../.., so those
-// are its rows.
+// ways back of this package do, and the guide and the rollback files under ../../../.., which
+// textcheck_test's data holds (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel),
+// so a change to one of them reaches this test.
 
 import "testing"
 

@@ -1,9 +1,11 @@
 package textcheck
 
-// This test reads the launch totals' migration through migrations.WayBack, whose embed is in the
-// go list closure of the text-check run. internal/store's migration_20261125171320_test.go, which
-// runs that migration's way back, reads no text outside its package. So the guide and the rollback
-// files are this one's rows.
+// This test reads the launch totals' migration through migrations.WayBack, whose embedded files
+// reach textcheck_test through its dependency on //packages/daemon/internal/store/migrations.
+// internal/store's migration_20261125171320_test.go, which runs that migration's way back, reads
+// no text outside its package. The guide and the rollback files are read here, and
+// textcheck_test's data holds them (//:docs/kubernetes.md and //:reads_daemon_textcheck in
+// BUILD.bazel), so a change to one of them reaches this test.
 
 import "testing"
 

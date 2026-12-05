@@ -1,7 +1,9 @@
 package textcheck
 
 // This test reads the slots reading's migration through migrations.WayBack, as the plan
-// ratings' does, so the guide and the rollback files are its rows.
+// ratings' does, and the guide and the rollback files under ../../../.., which textcheck_test's
+// data holds (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a change to
+// one of them reaches this test.
 
 import "testing"
 
@@ -11,8 +13,7 @@ import "testing"
 // is where an operator reads it at a rollback. internal/store's
 // TestTheSlotsReadingWayBackLeavesWhatTheReleaseBeforeReads runs the header's block over a store
 // this release wrote and reads what it leaves; this test holds the guide's block to that one, so
-// the block an operator runs is the block that test proves. The split keeps the guide out of the
-// daemon Go lane's filter, as the phase entry's way back does (way_back_doc_test.go).
+// the block an operator runs is the block that test proves.
 const (
 	// slotsReadingVersion is the version of the migration whose header carries the block, which
 	// migrations.WayBack reads it by and whose name the embedded set gives (migrationNames).

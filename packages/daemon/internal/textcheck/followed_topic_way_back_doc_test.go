@@ -1,7 +1,10 @@
 package textcheck
 
 // internal/store's followed_topic_way_back_test.go runs the committed copy beside it and reads no
-// text outside its package; these lines hold the copy to the guide, in the text-check job.
+// text outside its package; this file holds the copy to the guide. textcheck_test's data holds the
+// copy, through //packages/daemon:tree, and the guide and the rollback files
+// (//:docs/kubernetes.md and //:reads_daemon_textcheck), all in BUILD.bazel, so a change to one of
+// them reaches this test.
 
 import "testing"
 

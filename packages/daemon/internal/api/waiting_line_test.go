@@ -1,13 +1,14 @@
 package api
 
-// The three checks main's #2989 put under packages/daemon, and the waiting-line block check
-// main's #3718 brought, read no text outside it any more: each is held to a copy committed
-// beside its own package, and the row above is what holds those copies to the texts, in the
-// text-check job, where a documentation edit is the run that should start
-// (dispatch://INFRA-1413). cmd/legion/main_test.go is left with no row at all -
-// awaiting_summary_extract.txt and waiting_line_block_extract.txt stand in its own directory
-// - and what is left of the two rows below is what each reads of packages/daemon outside its
-// own package, which daemon_go_tests covers with the module itself.
+// Four checks of the daemon hold the waiting line's texts outside packages/daemon to its
+// constants, and none of them reads such a text: each reads a copy committed beside its own
+// package (this package's waiting_line_contract_extract.txt, internal/workflow's
+// waiting_line_words_extract.txt, and cmd/legion's awaiting_summary_extract.txt and
+// waiting_line_block_extract.txt), and internal/textcheck's waiting_line_texts_test.go holds each
+// copy to its text. What this file reads of packages/daemon outside this package, cmd/legion's
+// main.go and main_test.go and internal/projection's project.go and project_test.go
+// (readContractTexts), is in api_test's data in BUILD.bazel, so a change to one of them reaches
+// these tests.
 
 import (
 	"encoding/json"
@@ -324,13 +325,12 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 //
 // The texts of packages/daemon are read here; every other text is read out of
 // waiting_line_contract_extract.txt, the copy of their windows committed beside this package.
-// It is read there and never in the text itself: a test that reads a shipped text puts that
-// text in this job's filter — a declared read applies to every compiled source file of a run —
-// and an edit of a guide page or a changelog fragment would then start the whole daemon Go
-// lane. The copy holds those windows in their own bytes, so the scan below reads a section as
-// it read the file, and internal/textcheck's
-// TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts is what keeps the copy the
-// texts', in the job whose subject is a file's words (INFRA-1413).
+// It is read there and never in the text itself: a test that reads a shipped text needs that
+// text in its Bazel target's data, and an edit of a guide page or a changelog fragment would then
+// rerun every test of api_test. The copy holds those windows in their own bytes, so the scan below
+// reads a section as it read the file, and internal/textcheck's
+// TestTheWaitingLineContractExtractIsEveryWindowOfTheShippedTexts, in textcheck_test, whose data
+// holds the copy and the texts, is what keeps the copy the texts'.
 //
 // What it does not catch: a number more than 220 bytes from the field's name. A passage that
 // states the boundary a paragraph away from the word `waitingLine` is outside every window this

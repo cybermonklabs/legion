@@ -9,8 +9,9 @@ import "testing"
 // TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads and
 // TestTheIntakeGiveUpWayBackDeletesOnlyTheRowsOfTheProjectThatRollsBack run the header's block
 // over a store and read what it leaves; this test holds the guide's block to that one, so the
-// block an operator runs is the block those tests prove. The split keeps the guide out of the
-// daemon Go lane's filter, as the phase entry's way back does (way_back_doc_test.go).
+// block an operator runs is the block those tests prove. textcheck_test's data holds the guide and
+// the rollback files (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a
+// change to one of them reaches this test.
 //
 // The header's block is read by the one reader of a migration's way back (migrations.WayBack),
 // which internal/store's tests run, so the text held to the guide is the text those tests run, and
