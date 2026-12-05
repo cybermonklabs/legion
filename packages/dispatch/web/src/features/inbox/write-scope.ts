@@ -114,12 +114,12 @@ export function canListThreadRows(
     selectionKeepsThreads(selection, viewer) &&
     INBOX_THREAD_KINDS.some((kind) =>
       INBOX_FILTER_FIELDS.every((field) => {
-        const chosen = filters[field];
+        const picked = filters[field];
         const values = THREAD_ROW_VALUES[field][kind];
         return (
-          !fieldNarrows(chosen) ||
+          !fieldNarrows(picked) ||
           values === "any" ||
-          values.some((value) => chosen.includes(value))
+          values.some((value) => picked.includes(value))
         );
       })
     )

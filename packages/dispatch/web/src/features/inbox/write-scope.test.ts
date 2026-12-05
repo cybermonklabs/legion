@@ -20,9 +20,10 @@ const narrowings: readonly Narrowing[] = [
   ["/?type=reply", true, { type: ["reply"] }],
   ["/?type=agent", true, { type: ["agent"] }],
   ["/?type=question", false, { type: ["question"] }],
-  // A Reply row can carry any priority; an Agent row carries none, which the filter reads as
-  // `none`.
+  // A Reply row can carry any priority, and none at all on a project document; an Agent row
+  // carries none, which the filter reads as `none`.
   ["/?type=reply&priority=P0", true, { priority: ["P0"], type: ["reply"] }],
+  ["/?type=reply&priority=none", true, { priority: ["none"], type: ["reply"] }],
   ["/?type=agent&priority=P0", false, { priority: ["P0"], type: ["agent"] }],
   ["/?type=agent&priority=none", true, { priority: ["none"], type: ["agent"] }],
   ["/?type=agent&priority=P0,none", true, { priority: ["P0", "none"], type: ["agent"] }],
@@ -37,6 +38,7 @@ const narrowings: readonly Narrowing[] = [
   ["/?urgency=none", true, { urgency: ["none"] }],
   ["/?urgency=high,none", true, { urgency: ["high", "none"] }],
   ["/?type=reply&urgency=high", false, { type: ["reply"], urgency: ["high"] }],
+  ["/?type=reply&urgency=none", true, { type: ["reply"], urgency: ["none"] }],
   ["/?type=agent&urgency=none", true, { type: ["agent"], urgency: ["none"] }],
   // One kind of thread row must pass every filter.
   ["/?type=agent,question&priority=P0", false, { priority: ["P0"], type: ["agent", "question"] }],
