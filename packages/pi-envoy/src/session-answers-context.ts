@@ -235,15 +235,18 @@ decidingGlobal[DECIDING_KEY] = deciding;
  *  failure line (`source: "failure"`), a read that threw gives its error's message with the
  *  failure line (the extension's `sessionAnswersText`), and a list an older copy rendered from its
  *  cache gives the sentence its read line names (`placedLegacy`), as that copy's renderer wrote it,
- *  ending with a full stop, `?` or `!`; and whether Dispatch answered the read (`source: "fresh"`
+ *  ending with a full stop, `?` or `!`; whether Dispatch answered the read (`source: "fresh"`
  *  or `"omitted"`, or an older copy's list with no read line), which ends the session's failure
- *  episode (`episodes`). */
+ *  episode (`episodes`); and whether that answer was an explicit omission at a cut
+ *  (`source: "omitted"`), whose empty snapshot is no structured source for an affected legacy
+ *  list after Stop (`safeSent`). */
 export interface CarriedAnswers {
   readonly text: string | undefined;
   readonly words?: readonly string[] | undefined;
   readonly since?: string | undefined;
   readonly reason?: string | undefined;
   readonly answered?: boolean | undefined;
+  readonly omitted?: boolean | undefined;
   readonly snapshot?: SessionAnswersSnapshot;
 }
 
@@ -257,12 +260,13 @@ type ShownAnswers = CarriedAnswers & { readonly text: string };
  * sent left it (`SESSION_ANSWERS_NO_ITEM`), the `reason` of a read that gave the cached list
  * (`source: "cache"`) or the failure line (`source: "failure"`), which the log names, and whether
  * Dispatch answered the read (`source: "fresh"`, or `"omitted"`: an explicit omission at a cut is
- * Dispatch's answer too). A snapshot is retained even when neither text nor words is present,
- * so Stop can rebuild legacy lists from an empty or expired structured cache. Without a
- * snapshot, a read with neither text nor words gives undefined. The extension's
- * `sessionAnswersText` calls it, and so does `session-answers-read.test.ts`, whose cases check on
- * reads through the real `readSessionAnswers` the rules by which `withSessionAnswers` keeps every
- * list sent, so those cases check the extension's own mapping.
+ * Dispatch's answer too), and whether it was that omission (`omitted`). A snapshot is retained
+ * even when neither text nor words is present, so Stop can rebuild legacy lists from an empty or
+ * expired structured cache. Without a snapshot, a read with neither text nor words gives
+ * undefined. The extension's `sessionAnswersText` calls it, and so does
+ * `session-answers-read.test.ts`, whose cases check on reads through the real
+ * `readSessionAnswers` the rules by which `withSessionAnswers` keeps every list sent, so those
+ * cases check the extension's own mapping.
  */
 export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undefined {
   if (read.text === undefined && read.words === undefined && read.snapshot === undefined) {
@@ -276,6 +280,7 @@ export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undef
     since: read.since,
     reason,
     answered,
+    omitted: read.source === "omitted",
     ...(read.snapshot === undefined ? {} : { snapshot: read.snapshot }),
   };
 }
@@ -517,7 +522,8 @@ function hasWithdrawnWord(sent: AnswersSent, withdrawn: ReadonlySet<string>): bo
 }
 
 /** A recorded list safe to rebuild. Structured records retain every unrelated item. Legacy
- *  records cannot be split safely, so an affected one uses this request's safe structured list. */
+ *  records cannot be split safely, so an affected one uses this request's safe structured list;
+ *  an explicit omission at a cut is no such list, so without one the record is left out. */
 function safeSent(
   sent: AnswersSent,
   withdrawn: ReadonlySet<string>,
@@ -526,7 +532,7 @@ function safeSent(
   if (!isList(sent.blocks[0]) || withdrawn.size === 0) return sent;
   if (sent.snapshot === undefined) {
     if (sent.words !== undefined && !hasWithdrawnWord(sent, withdrawn)) return sent;
-    if (carried?.snapshot === undefined) return undefined;
+    if (carried?.snapshot === undefined || carried.omitted === true) return undefined;
     return {
       after: sent.after,
       blocks:
@@ -990,7 +996,7 @@ async function decidedInTurn(
     read.value,
     request,
     compacting,
-    unsafeLegacy && read.value?.snapshot === undefined
+    unsafeLegacy && (read.value?.snapshot === undefined || read.value.omitted === true)
   );
 }
 
@@ -1011,8 +1017,9 @@ async function decidedInTurn(
  *
  * Without a Stop withdrawal it decides at once, with no await, from the branch as it is, and
  * takes no place in the session's read order (`deciding`). After Stop it discards the rendered
- * list and uses this copy's ordered read path. If that read has no structured source, the
- * discarded list follows the same warning and failure fallback as an unsafe recorded list.
+ * list and uses this copy's ordered read path. If that read has no structured source, and an
+ * explicit omission at a cut is none (`decidedInTurn`), the discarded list follows the same
+ * warning and failure fallback as an unsafe recorded list.
  */
 function placedLegacy(
   messages: readonly unknown[],

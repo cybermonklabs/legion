@@ -498,6 +498,122 @@ test("an actual omitted read records an empty snapshot and keeps its bytes after
   expect(failures).toEqual([]);
 });
 
+/** The cut every read of `omittingDispatch` is answered at, and the notice its read gives. */
+const CUT = "2026-10-27T11:30:00.000000Z";
+const OMITTED_AT_CUT = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${CUT}. Do not use an earlier list as the answer at this cut.`;
+
+/** A read through `readSessionAnswers`, with its snapshot, from a Dispatch of its own that leaves
+ *  the list out at `CUT` on every read, handed on by `carriedAnswers`. */
+function omittingDispatch() {
+  dispatchCount += 1;
+  const session = `ses_answers_dispatch_${dispatchCount}`;
+  const url = `http://answers-dispatch-${dispatchCount}.test`;
+  const env = { DISPATCH_STATE_DIR: stateDir() };
+  const { fetchImpl } = fakeDispatchFetch({
+    handler: () =>
+      Response.json(
+        { session_id: session, since: "2026-10-24T11:30:00Z" },
+        {
+          headers: {
+            [DISPATCH_AS_OF_HEADER]: CUT,
+            [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+          },
+        }
+      ),
+  });
+  return async () =>
+    carriedAnswers(
+      await readSessionAnswers({
+        session,
+        dispatch: { enabled: true, url, credential: bearerCredential("token") },
+        env,
+        fetchImpl,
+        now: () => NOW,
+        includeSnapshot: true,
+      })
+    );
+}
+
+// An omission at a cut carries an empty snapshot, but Dispatch left the list out rather than
+// answering that it holds no item, so it is no structured source for a legacy list a Stop
+// affected: that list is left out of the request, with one warning per session, and the request
+// still ends with the omission notice, once.
+test("an explicit omission at a cut is no structured source for a legacy list after Stop", async () => {
+  const legacyText = renderSessionAnswers([WITHDRAWN], { now: NOW }).text;
+  const legacy = {
+    after: "user@1",
+    blocks: [legacyText, SESSION_ANSWERS_REPLACES],
+    words: sessionAnswersWords([WITHDRAWN]),
+  };
+  let notices = 0;
+  const request = {
+    ...requestOf(
+      omittingDispatch(),
+      branchOf(
+        ask,
+        answersSentEntry(legacy, "unsafe-legacy"),
+        withdrawal(WITHDRAWN.id),
+        readCall,
+        readResult
+      )
+    ),
+    legacyOmitted: () => {
+      notices += 1;
+    },
+  };
+  const notice = JSON.stringify(listMessage(OMITTED_AT_CUT));
+
+  const messages = await withSessionAnswers([skill, ask, readCall, readResult], request);
+  expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+  expect(messages?.filter((message) => JSON.stringify(message) === notice)).toHaveLength(1);
+  expect(messages).toEqual([skill, ask, readCall, readResult, listMessage(OMITTED_AT_CUT)]);
+  expect(notices).toBe(1);
+
+  const next = await withSessionAnswers(
+    [skill, ask, readCall, readResult, grepCall, grepResult],
+    request
+  );
+  expect(JSON.stringify(next)).not.toContain(WITHDRAWN.text);
+  expect(next?.filter((message) => JSON.stringify(message) === notice)).toHaveLength(1);
+  expect(next).toEqual([...(messages ?? []), grepCall, grepResult]);
+  expect(notices).toBe(1);
+  expect(JSON.stringify(legacy)).toContain(WITHDRAWN.text);
+});
+
+// After Stop, an older copy's rendered list is read through this copy instead, since it has no
+// structured source. An omission at a cut is no such source either: the older copy's list is left
+// out, with one warning per session, and the request ends with the omission notice, once.
+test("an explicit omission at a cut is no structured source for an older copy's list after Stop", async () => {
+  let notices = 0;
+  const request = {
+    ...requestOf(omittingDispatch(), branchOf(ask, withdrawal(WITHDRAWN.id), readCall, readResult)),
+    legacyOmitted: () => {
+      notices += 1;
+    },
+  };
+  const older = {
+    role: "user",
+    content: [{ type: "text", text: renderSessionAnswers([WITHDRAWN], { now: NOW }).text }],
+    timestamp: 0,
+  };
+  const notice = JSON.stringify(listMessage(OMITTED_AT_CUT));
+
+  const messages = await withSessionAnswers([skill, ask, readCall, readResult, older], request);
+  expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+  expect(messages?.filter((message) => JSON.stringify(message) === notice)).toHaveLength(1);
+  expect(messages).toEqual([skill, ask, readCall, readResult, listMessage(OMITTED_AT_CUT)]);
+  expect(notices).toBe(1);
+
+  const next = await withSessionAnswers(
+    [skill, ask, readCall, readResult, grepCall, grepResult, older],
+    request
+  );
+  expect(JSON.stringify(next)).not.toContain(WITHDRAWN.text);
+  expect(next?.filter((message) => JSON.stringify(message) === notice)).toHaveLength(1);
+  expect(next).toEqual([...(messages ?? []), grepCall, grepResult]);
+  expect(notices).toBe(1);
+});
+
 test.each([false, true])(
   "Stop excludes a fresh queued message and preserves other messages, answers and comments (compacting: %s)",
   async (compacting) => {
