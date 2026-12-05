@@ -128,8 +128,11 @@ test("R1: j walks thirty document panes and the thirtieth decision can be answer
   for (let i = 1; i <= count; i += 1) {
     const text = `The ledger records rollout number ${i}.`;
     const block = `rollout-${i}`;
+    // Thirty near copies on purpose: `force` takes them past the duplicate check, which refused
+    // the second one (409 POSSIBLE_DUPLICATE).
     const issue = await createIssue(
       {
+        force: true,
         project: PROJECT.key,
         spec: `${text}\n\n${decisionBlock(block, `Ship rollout ${i}?`)}`,
         title: `Rollout ${i}`,
