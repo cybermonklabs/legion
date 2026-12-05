@@ -437,12 +437,15 @@ function DrawnDocument({
   const root = useRef<HTMLDivElement>(null);
   const article = useRef<HTMLElement>(null);
   const navigate = useNavigate();
+  // A decision pane passes its own placement too, but only a thread takes the anchor's wrapper.
   const threadBlockId =
-    threadPlacement === undefined
-      ? thread?.blockId
-      : threadPlacement.kind === "placed"
-        ? threadPlacement.id
-        : undefined;
+    thread === undefined
+      ? undefined
+      : threadPlacement === undefined
+        ? thread.blockId
+        : threadPlacement.kind === "placed"
+          ? threadPlacement.id
+          : undefined;
   const anchorBlockId = thread?.anchorBlockId ?? thread?.blockId;
   const threadMarkId = thread?.markId;
   const threadItem = thread?.item ?? threadMarkId ?? anchorBlockId;
@@ -450,7 +453,6 @@ function DrawnDocument({
     if (threadItem === undefined) return undefined;
     const slot = document.createElement("div");
     slot.className = "not-prose";
-    slot.setAttribute("data-dispatch-thread-slot", "");
     return slot;
   }, [threadItem]);
   const anchor = useRef<HTMLElement | null>(null);
@@ -629,7 +631,11 @@ function DrawnDocument({
     onRendered({ isPending }) {
       if (threadSlot !== undefined) {
         if (anchor.current === null) threadSlot.remove();
-        else anchor.current.append(threadSlot);
+        else {
+          // Named by its anchor's block, as the editor's slot was, so a reader finds it by that id.
+          threadSlot.dataset.dispatchThreadSlot = anchor.current.dataset.dispatchThreadAnchor ?? "";
+          anchor.current.append(threadSlot);
+        }
       }
       if (isPending) return;
       const body = root.current;

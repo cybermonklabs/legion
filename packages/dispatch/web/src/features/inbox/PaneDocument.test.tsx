@@ -27,6 +27,7 @@ import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
 import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
 import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { AskAssignWritesProvider } from "./AssignToMe";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { DocumentPane } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
@@ -122,7 +123,7 @@ function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRo
 }
 
 const heading: TextBlock = {
-  attrs: { blockId: "rollout", level: 2 },
+  attrs: { blockId: "rollout" },
   content: [{ type: "text", text: "Rollout" }],
   type: "heading",
 };
@@ -339,7 +340,7 @@ test.each([true, false])(
     });
     try {
       await act(settle);
-      await tick(1, 1);
+      // The first slice, read before any time passes, as `DocumentView.test.tsx`'s V12 reads it.
       const doc = screen.getByRole("article", { name: "Document" });
       expect(doc.querySelector("[data-markdown-pending]")).not.toBeNull();
       expect(doc).not.toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
@@ -426,7 +427,14 @@ test("P8: another row in the same document reuses the text read and places its o
       issueThread({
         ...row,
         thread_id: "comment-3",
-        anchor: { ...row.anchor!, block_id: "lease", mark_id: "mark-2" },
+        anchor: {
+          artifact_id: "artifact-1",
+          block_id: "lease",
+          mark_id: "mark-2",
+          orphaned: false,
+          quote: "one lease",
+          version: 1,
+        },
       })
     );
     await waitFor(() =>
@@ -530,13 +538,15 @@ function renderDecision() {
       <MemoryRouter>
         <QueryClientProvider client={client}>
           <MarginProvider>
-            <AskAssignWritesProvider>
-              <ReadingPane
-                onAnswered={() => {}}
-                row={{ kind: "ask", ask: decisionRow }}
-                viewer="alice"
-              />
-            </AskAssignWritesProvider>
+            <SnoozeWrites>
+              <AskAssignWritesProvider>
+                <ReadingPane
+                  onAnswered={() => {}}
+                  row={{ kind: "ask", ask: decisionRow }}
+                  viewer="alice"
+                />
+              </AskAssignWritesProvider>
+            </SnoozeWrites>
           </MarginProvider>
         </QueryClientProvider>
       </MemoryRouter>
@@ -646,6 +656,8 @@ test("P13: repaint keeps the decision's footer, option, draft, focus and caret",
   const { client, view } = renderDecision();
   try {
     const doc = await drawn();
+    // A decision pane places its block too, but has no thread for that block to take.
+    expect(doc.querySelector("[data-dispatch-thread-anchor]")).toBeNull();
     const footer = doc.querySelector<HTMLElement>("[data-dispatch-ask-footer]");
     if (footer === null) throw new Error("The decision has no footer");
     await user.click(await within(footer).findByRole("radio", { name: "Ship" }));

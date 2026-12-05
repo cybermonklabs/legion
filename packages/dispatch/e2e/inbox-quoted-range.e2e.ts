@@ -215,7 +215,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
       "Text changed. The selected range no longer exists in this document."
     );
     await expect(fallback.getByText("The last one before the lease ends.")).toBeVisible();
-    // Longer than the pane waits for the selection to stand still before it reads a document.
+    // Time for a read the third selection would make: the pane reads a document as soon as its
+    // row is selected, and an orphaned thread opens no document, so none should come.
     await page.waitForTimeout(600);
     // One read for each selected row whose thread opens in its document, and nothing else.
     expect([...reads].sort()).toEqual([document.artifact.id, issue.primary_artifact_id].sort());

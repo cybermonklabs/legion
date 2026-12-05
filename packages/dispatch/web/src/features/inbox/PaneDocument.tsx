@@ -9,7 +9,15 @@
  */
 
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -18,8 +26,8 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { ownerAsksQueryOptions } from "../doc/document-queries";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
+import { ownerAsksQueryOptions } from "../doc/document-queries";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { placeThread } from "../doc/thread-place";
@@ -351,7 +359,6 @@ function useDocumentAtBlock(
   };
 }
 
-
 /**
  * The body the column draws in a document: the document opened at one block, under the
  * host's own head, with what it falls back to where the document cannot be opened or the block
@@ -379,7 +386,9 @@ export function DocumentPane({
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
    *  column cannot place leaves the thread nowhere to be drawn. */
-  anchoredThread: { blockId: string; markId: string | null; children: ReactNode; item: string } | undefined;
+  anchoredThread:
+    | { blockId: string; markId: string | null; children: ReactNode; item: string }
+    | undefined;
   artifactId: string;
   blockId: string;
   /** What the column draws in this frame instead of the document: the question's own card, or
@@ -418,7 +427,8 @@ export function DocumentPane({
     enabled: artifact !== undefined,
   }).data;
   const blockAsks = useMemo(
-    () => (asks ?? []).filter((ask) => ask.block_id != null && ask.block_artifact?.id === artifactId),
+    () =>
+      (asks ?? []).filter((ask) => ask.block_id != null && ask.block_artifact?.id === artifactId),
     [artifactId, asks]
   );
   const [refusal, setRefusal] = useState<{ id: string; token: string }>();
@@ -430,7 +440,10 @@ export function DocumentPane({
   const anchorId = anchoredThread?.blockId;
   const tree = text?.markdown_tree;
   const direct = useMemo(
-    () => (anchorId === undefined ? { kind: "placed" as const, id: blockId } : placeThread(tree, anchorId, undefined)),
+    () =>
+      anchorId === undefined
+        ? { kind: "placed" as const, id: blockId }
+        : placeThread(tree, anchorId, undefined),
     [anchorId, blockId, tree]
   );
   const path = useQuery({
@@ -440,7 +453,9 @@ export function DocumentPane({
     retry: false,
   });
   const placement =
-    direct.kind !== "pending" || anchorId === undefined || (!path.isError && path.data === undefined)
+    direct.kind !== "pending" ||
+    anchorId === undefined ||
+    (!path.isError && path.data === undefined)
       ? direct
       : placeThread(tree, anchorId, path.isError ? null : path.data);
   const placedId = placement.kind === "placed" ? placement.id : undefined;
@@ -464,38 +479,43 @@ export function DocumentPane({
     if (failed || (anchoredThread !== undefined && atBlock.blockFound === false)) {
       return fallback;
     }
-    const drawn =
-      !ready ? (
-        <LoadingSkeleton label={`Opening ${loadingName}`} />
-      ) : (
-        <DocumentView
-          artifactId={artifactId}
-          blockAsks={blockAsks}
-          blockReferences
-          issueKey={ownerIssue}
-          key={artifactId}
-          mode="display"
-          onAskAnswered={onAskAnswered}
-          onRefused={() => setRefusal({ id: artifactId, token: text.token })}
-          owner={
-            ownerIssue === null
-              ? {
-                  project: artifact.project,
-                  slug: artifact.slug,
-                }
-              : undefined
-          }
-          readOnly={isClosed}
-          rowResolution={isClosed}
-          servedAsk={(id) =>
-            servedAskOfBlock(asks ?? [], text, artifactId, id, ownerIssue === null ? artifact.project : undefined)
-          }
-          surface="document-pane-body"
-          text={{ markdown: text.markdown, tree, blocks: text.blocks }}
-          thread={anchoredThread}
-          threadPlacement={placement}
-        />
-      );
+    const drawn = !ready ? (
+      <LoadingSkeleton label={`Opening ${loadingName}`} />
+    ) : (
+      <DocumentView
+        artifactId={artifactId}
+        blockAsks={blockAsks}
+        blockReferences
+        issueKey={ownerIssue}
+        key={artifactId}
+        mode="display"
+        onAskAnswered={onAskAnswered}
+        onRefused={() => setRefusal({ id: artifactId, token: text.token })}
+        owner={
+          ownerIssue === null
+            ? {
+                project: artifact.project,
+                slug: artifact.slug,
+              }
+            : undefined
+        }
+        readOnly={isClosed}
+        rowResolution={isClosed}
+        servedAsk={(id) =>
+          servedAskOfBlock(
+            asks ?? [],
+            text,
+            artifactId,
+            id,
+            ownerIssue === null ? artifact.project : undefined
+          )
+        }
+        surface="document-pane-body"
+        text={{ markdown: text.markdown, tree, blocks: text.blocks }}
+        thread={anchoredThread}
+        threadPlacement={placement}
+      />
+    );
     return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
   };
 

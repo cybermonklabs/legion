@@ -105,7 +105,9 @@ async function drawFallback(
     </MemoryRouter>
   );
   try {
-    await waitFor(() => expect(screen.getByTestId("inbox-pane")).toHaveTextContent("three attempts"));
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane")).toHaveTextContent("three attempts")
+    );
     const pane = screen.getByTestId("inbox-pane");
     const body = pane.querySelector<HTMLElement>('[data-inbox-pane-body="document"]');
     if (body === null) throw new Error("the pane drew no document body");

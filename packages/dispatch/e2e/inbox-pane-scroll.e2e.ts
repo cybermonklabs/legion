@@ -397,7 +397,8 @@ test("a question far down its document opens with its section at the top of the 
       QUESTION
     );
 
-    // The editor draws its blocks after the socket syncs, so the placement is polled for.
+    // The document's diagram draws after its text and moves the section, so the placement is
+    // polled for.
     await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
     expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
     // The section stands far down the document, so a column that was never written fails this.

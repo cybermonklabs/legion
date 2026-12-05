@@ -131,14 +131,22 @@ test("document-pane-body: the reading pane's document draws every form of a stor
     anchor: { artifact: document.slug, quote: ANCHOR },
     body: "Review this reading.",
   });
-  await createArtifactComment(document.id, { body: "Read from the Inbox.", reply_to: root.id }, readingAgent);
+  await createArtifactComment(
+    document.id,
+    { body: "Read from the Inbox.", reply_to: root.id },
+    readingAgent
+  );
   const item = replyRowId(root.id);
   await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
   await page.goto(inboxAt(item));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item);
   const article = inboxPane(page).getByRole("article", { name: "Document", exact: true });
   await expect(article).toHaveAttribute("data-document-drawn", "true");
-  await expectReadsForms(article.locator(`:scope > ${RENDERED_BODY}`), documentFormReadings(world), "link");
+  await expectReadsForms(
+    article.locator(`:scope > ${RENDERED_BODY}`),
+    documentFormReadings(world),
+    "link"
+  );
 });
 
 // SLOW(>=2s): the reading world, a project document reviewed, and its page drawn with the

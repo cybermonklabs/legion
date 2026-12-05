@@ -24,7 +24,6 @@ import {
   type Sleep,
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
-import type { paths as V2Paths } from "@legion/contracts/dispatch-api-v2";
 import {
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -33,6 +32,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { paths as V2Paths } from "@legion/contracts/dispatch-api-v2";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";

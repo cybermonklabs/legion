@@ -19,7 +19,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
-import type { ArtifactBlock, Ask, AskRead } from "../../api/types";
+import type { ArtifactBlock, Ask, AskRead, AskWithTrees } from "../../api/types";
 import { MarginProvider, useMargin } from "../margin/margin-context";
 import older from "../refs/__fixtures__/display-trees.json";
 import { TextAskCard } from "../refs/markdown-cards";
@@ -30,8 +30,8 @@ import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker
 import { RefPreviewHost } from "../refs/RefPreview";
 import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { appKeymap } from "../shell/keymap";
-import { TextAskBlockCard } from "./AskBlockCard";
 import corpus from "./__fixtures__/text-reads.json";
+import { TextAskBlockCard } from "./AskBlockCard";
 import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView, type DocumentViewProps } from "./DocumentView";
@@ -97,7 +97,7 @@ const openAsk: Ask = {
   urgency: "high",
 };
 
-function serveAsks(...asks: Ask[]): void {
+function serveAsks(...asks: AskWithTrees[]): void {
   answerRequests(
     http.get("/api/v1/asks/:id", ({ params }) =>
       Response.json({
@@ -367,6 +367,8 @@ test("V6: a thread stays after the block, keeps its draft and only highlights it
   const slot = reply.closest("[data-dispatch-thread-slot]");
   expect(slot?.previousElementSibling).toBe(block(article, "quoted"));
   expect(slot?.parentElement).toHaveAttribute("data-dispatch-thread-anchor", "quoted");
+  // Named by its anchor's block, as the editor's slot was, which the Inbox's e2e rows read.
+  expect(slot).toHaveAttribute("data-dispatch-thread-slot", "quoted");
   expect(article.querySelectorAll(".dispatch-mark-active")).toHaveLength(1);
   expect(article.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", "second");
   reply.focus();
@@ -786,7 +788,10 @@ test("V19: displaying a search term does not write the live document's search hi
     Highlight: { configurable: true, value: class TestHighlight {} },
   });
   try {
-    renderDisplay({ surface: "document-pane-body", text: { markdown: "The astrolabe reads altitude." } });
+    renderDisplay({
+      surface: "document-pane-body",
+      text: { markdown: "The astrolabe reads altitude." },
+    });
     expect(await drawn()).toHaveTextContent("astrolabe");
     expect(highlights.has("dispatch-search")).toBe(false);
     expect(readDocumentCounts()).toEqual(none);
@@ -945,13 +950,19 @@ test("D3: the cell's path puts both the thread and the mark in the second table"
   expect(readDocumentCounts()).toEqual(none);
 });
 
-test.each([[0, "ul"], [1, "blockquote"]] as const)("D4: nested comment %p takes its %s host", async (i, selector) => {
+test.each([
+  [0, "ul"],
+  [1, "blockquote"],
+] as const)("D4: nested comment %p takes its %s host", async (i, selector) => {
   renderDisplay(capturedProps(corpus.d, i));
   const doc = await drawn();
   const wrapper = doc.querySelector("[data-dispatch-thread-anchor]");
   expect(wrapper?.querySelector(selector)).toBe(doc.querySelector(selector));
   expect(wrapper?.lastElementChild).toHaveTextContent("Thread quote");
-  expect(wrapper?.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", corpus.d.anchors[i].mark_id);
+  expect(wrapper?.querySelector(".dispatch-mark-active")).toHaveAttribute(
+    "data-id",
+    corpus.d.anchors[i].mark_id
+  );
   expect(readDocumentCounts()).toEqual(none);
 });
 
@@ -971,12 +982,19 @@ test.each([0, 1])("D6: paragraph %p keeps its thread beside the unreadable ask",
     block(doc, corpus.f.anchors[i].block_id)
   );
   expect(doc.querySelectorAll("[data-block-id]")).toHaveLength(2);
+  // The server marks the words of the comment inside the ask too, in nodes with no block ID.
+  const inside = markOf(doc, "mark-3");
+  expect(inside).toHaveTextContent(/^Which release\?$/);
+  expect(inside?.closest("[data-block-id]")).toBeNull();
   expect(readDocumentCounts()).toEqual(none);
 });
 
 test("D7: an accepted suggestion's thread still draws, with no highlight", async () => {
   renderDisplay(capturedProps(corpus.g, 2));
   const doc = await drawn();
+  expect(doc.querySelector("[data-dispatch-thread-anchor]")?.firstElementChild).toBe(
+    block(doc, corpus.g.anchors[2].block_id)
+  );
   expect(doc.querySelector("[data-dispatch-thread-slot]")).toHaveTextContent("Thread quote");
   expect(markOf(doc, "mark-1")).toBeInTheDocument();
   expect(markOf(doc, "mark-1")).not.toHaveClass("mark-comment");
@@ -990,16 +1008,25 @@ test("D8: the older tree draws a typed anchor without inventing IDs or marks", a
   const plain = older.find(({ name }) => name === "one-paragraph");
   const typed = older.find(({ name }) => name === "an-answered-decision");
   if (plain === undefined || typed === undefined) throw new Error("Missing old server captures");
-  const view = renderDisplay({ text: { markdown: plain.markdown, tree: plain.latest },
-    thread: { blockId: "lost", children: <p>Thread quote</p>, markId: "gone" } });
+  const view = renderDisplay({
+    text: { markdown: plain.markdown, tree: plain.latest },
+    thread: { blockId: "lost", children: <p>Thread quote</p>, markId: "gone" },
+  });
   const doc = await drawn();
   expect(doc.querySelector("[data-block-id], [data-id], [data-dispatch-thread-slot]")).toBeNull();
   view.rerender({
     text: { markdown: typed.markdown, tree: typed.latest },
-    thread: { blockId: "q2", anchorBlockId: "inside-q2", children: <p>Thread quote</p>, markId: "gone" },
+    thread: {
+      blockId: "q2",
+      anchorBlockId: "inside-q2",
+      children: <p>Thread quote</p>,
+      markId: "gone",
+    },
   });
   await drawn();
-  expect(doc.querySelector('[data-dispatch-thread-anchor="inside-q2"]')?.firstElementChild).toBe(block(doc, "q2"));
+  expect(doc.querySelector('[data-dispatch-thread-anchor="inside-q2"]')?.firstElementChild).toBe(
+    block(doc, "q2")
+  );
   expect(doc.querySelector("[data-dispatch-thread-slot]")).toHaveTextContent("Thread quote");
   expect(doc.querySelector("[data-id]")).toBeNull();
   expect(readDocumentCounts()).toEqual(none);
@@ -1008,24 +1035,45 @@ test("D8: the older tree draws a typed anchor without inventing IDs or marks", a
 test.each([
   ["D10", corpus.i, "Read [the design notes](dispatch://CORE-1) before Monday.", "design"],
   ["D12", corpus.k, "Tracked as CORE-1 since Monday.", "RE"],
-] as const)("%s: one navigable link keeps the mark on its words", async (_id, row, markdown, quote) => {
-  const client = createQueryClient();
-  client.setQueryData(["issue-summary", "CORE-1"], {
-    documents: [], key: "CORE-1", project: "CORE", status: "in_progress", title: "Reference target",
-  });
-  renderDisplay(capturedProps(row, 0, markdown), client);
-  const doc = await drawn();
-  const links = doc.querySelectorAll("a[data-dispatch-ref]");
-  expect(links).toHaveLength(1);
-  expect(links[0]).toHaveAttribute("href", "/issues/CORE-1");
-  const mark = markOf(doc, "mark-1");
-  expect(mark).toHaveTextContent(new RegExp(`^${quote}$`));
-  expect(mark).toHaveClass("dispatch-mark-active");
-  expect(mark?.closest("a")).toBe(links[0]);
-  await userEvent.setup().click(links[0]);
-  expect(screen.getByLabelText("Current location")).toHaveTextContent(/^\/issues\/CORE-1$/);
-  expect(readDocumentCounts()).toEqual(none);
-});
+] as const)(
+  "%s: one navigable link keeps the mark on its words",
+  async (_id, row, markdown, quote) => {
+    const client = createQueryClient();
+    const summary = {
+      documents: [],
+      key: "CORE-1",
+      project: "CORE",
+      status: "in_progress",
+      title: "Reference target",
+    };
+    client.setQueryData(["issue-summary", "CORE-1"], summary);
+    // The link reads its issue as V7's does.
+    answerRequests(
+      http.get("/api/v1/issues/CORE-1/summary", () => Response.json(summary)),
+      http.get("/api/v1/issues/CORE-1", () =>
+        Response.json({
+          ...details,
+          key: summary.key,
+          number: 1,
+          title: summary.title,
+          status: summary.status,
+        })
+      )
+    );
+    renderDisplay(capturedProps(row, 0, markdown), client);
+    const doc = await drawn();
+    const links = doc.querySelectorAll<HTMLAnchorElement>("a[data-dispatch-ref]");
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "/issues/CORE-1");
+    const mark = markOf(doc, "mark-1");
+    expect(mark).toHaveTextContent(new RegExp(`^${quote}$`));
+    expect(mark).toHaveClass("dispatch-mark-active");
+    expect(mark?.closest("a")).toBe(links[0]);
+    await userEvent.setup().click(links[0]);
+    expect(screen.getByLabelText("Current location")).toHaveTextContent(/^\/issues\/CORE-1$/);
+    expect(readDocumentCounts()).toEqual(none);
+  }
+);
 
 test("D11: only the newest replacement on an equal range draws a widget", async () => {
   renderDisplay({ text: { markdown: "", tree: corpus.j.markdown_tree } });
@@ -1062,15 +1110,21 @@ test("D14: the Mermaid worker reads the source without the replacement widget", 
   globalThis.Worker = class extends EventTarget {
     constructor() {
       super();
-      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: { ready: true } })));
+      queueMicrotask(() =>
+        this.dispatchEvent(new MessageEvent("message", { data: { ready: true } }))
+      );
     }
     postMessage(request: MermaidRequest) {
       requests.push(request);
-      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: answerMermaidRequest(request) })));
+      queueMicrotask(() =>
+        this.dispatchEvent(new MessageEvent("message", { data: answerMermaidRequest(request) }))
+      );
     }
     terminate() {}
   } as unknown as typeof Worker;
-  const view = renderDisplay({ text: { markdown: "```mermaid\nA-->B\n```", tree: corpus.m.markdown_tree } });
+  const view = renderDisplay({
+    text: { markdown: "```mermaid\nA-->B\n```", tree: corpus.m.markdown_tree },
+  });
   try {
     const doc = await drawn();
     await waitFor(() => expect(requests).toHaveLength(1));
@@ -1080,6 +1134,7 @@ test("D14: the Mermaid worker reads the source without the replacement widget", 
     const old = markOf(pre, "mark-1");
     expect(old).toHaveTextContent("B");
     expect(old).toHaveClass("mark-replace", "mark-delete");
+    expect(old?.nextElementSibling).toHaveClass("mark-replace-insert", "mark-insert");
     expect(old?.nextElementSibling).toHaveAttribute("data-dispatch-decoration");
     expect(old?.nextElementSibling).toHaveTextContent("C");
     expect(readDocumentCounts()).toEqual(none);
@@ -1091,13 +1146,13 @@ test("D14: the Mermaid worker reads the source without the replacement widget", 
 });
 
 test("D15: the source list carries the mark and the decision card's option does not", async () => {
-  const ask: Ask = {
-    ...openAsk,
-    block_id: "a1",
-    options: [{ description: "Start the rollout", label: "Ship", description_tree: displayTree("Start the rollout") }, { label: "Hold" }],
-    question: "Which release?",
-  };
-  serveAsks(ask);
+  const options = [{ description: "Start the rollout", label: "Ship" }, { label: "Hold" }];
+  const ask: Ask = { ...openAsk, block_id: "a1", options, question: "Which release?" };
+  // The card's read carries each option's own tree, as the server sends it to the browser.
+  serveAsks({
+    ...ask,
+    options: [{ ...options[0], description_tree: displayTree("Start the rollout") }, options[1]],
+  });
   renderDisplay({ ...capturedProps(corpus.n), blockAsks: [ask] });
   const doc = await drawn();
   const section = block(doc, "a1");
@@ -1107,7 +1162,9 @@ test("D15: the source list carries the mark and the decision card's option does 
   const card = section.querySelector("[data-ask-card]");
   expect(card).toHaveTextContent("Start the rollout");
   expect(card?.querySelector("[data-id]")).toBeNull();
-  expect(doc.querySelector("[data-dispatch-thread-anchor]")?.lastElementChild).toHaveTextContent("Thread quote");
+  const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
+  expect(wrap?.firstElementChild).toBe(section);
+  expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
   expect(readDocumentCounts()).toEqual(none);
 });
 

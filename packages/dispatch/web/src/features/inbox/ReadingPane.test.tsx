@@ -2971,7 +2971,7 @@ test("a comment thread does not fall back during a sliced paint without its bloc
   });
   try {
     await act(settle);
-    await tick(1, 1);
+    // The first slice, read before any time passes, as `DocumentView.test.tsx`'s V12 reads it.
     const pane = screen.getByTestId("inbox-pane");
     expect(pane.querySelector("[data-markdown-pending]")).not.toBeNull();
     expect(pane.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)).toBeNull();
