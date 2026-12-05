@@ -154,11 +154,15 @@ func TestEditNoticeNamesThePersonWhoEditedLast(t *testing.T) {
 // a second one. A window counted from the transaction's start ends at least the whole wait sooner.
 // The row compares due_at with no now() of the database's: a read's now() is a later transaction's
 // start, so requiring the notice due after it holds the commit and the read to within the quiet
-// time on the wall clock, which a loaded machine can overrun. The quiet time is a minute so that
-// the sweep right after the settlement cannot find the notice due on a loaded machine either.
+// time on the wall clock, which a loaded machine can overrun. The quiet time is a day, past any
+// run of the test binary, so the sweep right after the settlement finds the notice due only when
+// its due_at is wrong, never because the machine was slow: a shorter one is a span on the wall
+// clock from the settlement to the sweep, which a loaded machine can overrun too. The due_at check
+// is the same at any quiet time: a window counted from the transaction's start, however long,
+// still ends at least the hook's whole wait before the bound the check reads.
 func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t *testing.T) {
 	t.Parallel()
-	const quiet = time.Minute
+	const quiet = 24 * time.Hour
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	service.editNoticeQuiet = quiet
