@@ -20,9 +20,10 @@
 -- a fill writes from now on carries them. A row written before this migration holds them null
 -- until the fill whose progress row 20261205102002 creates writes them, and the read reads them
 -- only once that fill has recorded itself done (api/priority_queries.go,
--- priorityMembersFieldsFilled). The two functions below are those of the triggers 20261205102001
--- puts on `issues`, and update the values of the issue's existing rows in place; neither inserts
--- or deletes a row, which `priority_members_recompute` alone does:
+-- priorityMembersFieldsFilled). The three functions below are those of the triggers 20261205102001
+-- puts on `issues`. The first two update the values of the issue's existing rows in place, and the
+-- third deletes a deleted issue's rows; none inserts a row, which `priority_members_recompute`
+-- alone does:
 --   - `issues_priority_members_fields`, after an update that changes one of the four fields: it
 --     writes the issue's four fields onto that issue's rows, so they take its new fields at the
 --     commit of the write. A change of these fields moves no membership. Each update that changes
@@ -38,8 +39,9 @@
 --     appends during a roll and after a rollback, and the rows still follow its appends.
 --   - `issues_priority_members_delete`, after a delete of an issue: it deletes that issue's rows.
 --     20261203101732 declares no foreign key to `issues`, and one now would scan the filled table
---     to validate it; without this, a deleted issue's rows would stay, read by no reader, which
---     joins each row to its `issues` row, and counted by the census as rows the walk lacks.
+--     to validate it. Without this, a deleted issue's rows would stay: the full read over the
+--     stored fields (priorityStoredFieldTerms) reads `priority_members` with no join to `issues`,
+--     so it would count them, and the census would count them as rows the walk lacks.
 --
 -- The pair's trigger and the lock: an append is the hottest write there is, so the function writes
 -- only the rows of its one issue, and only where they hold another pair, and it runs deferred, at
