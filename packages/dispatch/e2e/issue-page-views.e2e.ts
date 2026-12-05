@@ -4961,6 +4961,53 @@ test("B3 by touch, an index line tapped in Spec's Outline sheet writes one histo
   });
 });
 
+// SLOW(>=2s): the views seed, then Spec loaded at 390 px and at 1440 px, each scrolled to its
+// middle, an index line pressed in the sheet or the pane, and the browser's Back.
+// B3 to B5 read after Back the row at the column's top alone, and B1 and B2 the focus too: Back
+// from a Contents entry gives the focus back to the row the reader had. The tester read, on the
+// preview's copy of INFRA-1196 at ca42139b, Back from an index line put the page back at its place
+// and left the focus on the pressed statement's row, 7,837 px above the screen at 390 px and
+// 8,484 px at 1440 px, so the reader's next ArrowDown took the page 8,400 px back up to the
+// statement after it.
+test("B6 an index line pressed in Spec's sheet by touch or its pane with a mouse: Back gives the focus back to the row the reader had, on the screen, as Back from a Contents entry does @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  const pressed = seed.statements[5] ?? "";
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      await openView(page, seed, "spec");
+      await turnWheel(page);
+      await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+      const had = await rowAtColumnTop(page);
+      expect(
+        had,
+        `at ${sizeName(size)}, no row stands at the column's top at Spec's middle`
+      ).not.toBeNull();
+      if (size.touch) {
+        const sheet = await openSheet(page)();
+        await settleAfter(page, () => indexEntry(sheet, pressed).tap());
+      } else {
+        await settleAfter(page, () => indexEntry(contentsPane(page), pressed).click());
+      }
+      await expect(
+        page,
+        `at ${sizeName(size)}, the press wrote no address of the statement's group`
+      ).toHaveURL((url) => namesStatement(url, seed, pressed));
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      await expectRowHeld(
+        page,
+        size,
+        had ?? "",
+        `at ${sizeName(size)}, after Back from Spec's middle`
+      );
+    });
+  }
+});
+
 // SLOW(>=2s): the views seed, then Decisions loaded at 390 px, scrolled to its middle, the Outline
 // sheet tapped open and the "yours" index line tapped, and the browser's Back and Forward.
 test("B4 by touch, the \"yours\" index line tapped in Decisions' Outline sheet writes one history entry at #part-yours: Back keeps the reader on Decisions before it, Forward brings the part back to the column's top @views", async ({
