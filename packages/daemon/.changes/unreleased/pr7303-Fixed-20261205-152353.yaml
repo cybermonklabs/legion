@@ -7,4 +7,4 @@ body: |-
   A restart logs each standing wait once more.
 time: 2026-12-05T15:23:53Z
 custom:
-  Issue: admission-wait-log-once
+  Issue: pr7303
