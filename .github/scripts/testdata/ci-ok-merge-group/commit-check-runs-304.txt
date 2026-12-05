@@ -1,0 +1,23 @@
+HTTP/2.0 304 Not Modified
+Access-Control-Allow-Origin: *
+Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+Cache-Control: private, max-age=60, s-maxage=60
+Content-Security-Policy: default-src 'none'
+Date: Fri, 04 Dec 2026 14:29:37 GMT
+Etag: "5f8172ca26326feb432318529fc60a42dc72e74739906c4ffe97b0112f864071"
+Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+Server: github.com
+Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+Vary: Accept, Authorization, Cookie, X-GitHub-OTP,Accept-Encoding, Accept, X-Requested-With
+X-Content-Type-Options: nosniff
+X-Frame-Options: deny
+X-Github-Api-Version-Selected: 2022-11-28
+X-Github-Edge-Region: westus2
+X-Github-Request-Id: C204:14BFB3:8006C:CA9DB:6B12CE51
+X-Ratelimit-Limit: 15000
+X-Ratelimit-Remaining: 14765
+X-Ratelimit-Reset: 1796397322
+X-Ratelimit-Resource: core
+X-Ratelimit-Used: 235
+X-Xss-Protection: 0
+

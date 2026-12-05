@@ -1,0 +1,11 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-go-race-api-legs:
+    name: envoy-go-race-api (leg ${{ matrix.leg }})
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix:
+        leg: [1, 2, 3]

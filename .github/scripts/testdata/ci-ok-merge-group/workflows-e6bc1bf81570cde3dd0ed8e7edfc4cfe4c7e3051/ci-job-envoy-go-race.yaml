@@ -1,0 +1,18 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-go-race-legs:
+    name: envoy-go-race (leg ${{ matrix.leg }})
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6]
+  envoy-go-race:
+    name: null
+    if: ${{ !cancelled() }}
+    uses: null
+    needs: envoy-go-race-legs
+    strategy:
+      matrix: null

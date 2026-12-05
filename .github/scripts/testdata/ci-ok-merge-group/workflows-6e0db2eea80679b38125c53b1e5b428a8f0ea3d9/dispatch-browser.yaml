@@ -1,0 +1,65 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  binaries:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  dashboard:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  shard:
+    name: null
+    if: null
+    uses: null
+    needs: [binaries, dashboard]
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+  alone:
+    name: null
+    if: inputs.lane == 'full'
+    uses: null
+    needs: [binaries, dashboard]
+    strategy:
+      matrix:
+        project:
+          - chromium-alone
+          - firefox-alone
+          - webkit-alone
+          - chromium-bus
+  multiprocess:
+    name: null
+    if: inputs.lane == 'full'
+    uses: null
+    needs: dashboard
+    strategy:
+      matrix: null
+  embedder:
+    name: null
+    if: inputs.lane == 'pull-request' || inputs.lane == 'full'
+    uses: null
+    needs: dashboard
+    strategy:
+      matrix: null
+  visual:
+    name: null
+    if: inputs.lane == 'full'
+    uses: null
+    needs: dashboard
+    strategy:
+      matrix: null
+  merge:
+    name: null
+    if: ${{ !cancelled() }}
+    uses: null
+    needs: [binaries, dashboard, shard, alone, multiprocess, embedder, visual]
+    strategy:
+      matrix: null

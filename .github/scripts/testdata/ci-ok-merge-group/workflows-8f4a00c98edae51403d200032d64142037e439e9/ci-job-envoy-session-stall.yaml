@@ -1,0 +1,11 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-session-stall-legs:
+    name: envoy-session-stall (leg ${{ matrix.leg }})
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix:
+        leg: [1, 2]

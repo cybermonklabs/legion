@@ -1,0 +1,17 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-go-build:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  darwin-vet:
+    name: null
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null

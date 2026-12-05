@@ -1,0 +1,33 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  daemon-go-legs:
+    name: daemon-go (leg ${{ matrix.leg }})
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+  daemon-go:
+    name: null
+    if: ${{ !cancelled() }}
+    uses: null
+    needs: daemon-go-legs
+    strategy:
+      matrix: null
+  daemon-go-race-legs:
+    name: daemon-go-race (leg ${{ matrix.leg }})
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix:
+        leg: [1, 2, 3, 4]
+  daemon-go-race:
+    name: null
+    if: ${{ !cancelled() }}
+    uses: null
+    needs: daemon-go-race-legs
+    strategy:
+      matrix: null

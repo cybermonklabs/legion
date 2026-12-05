@@ -1,0 +1,39 @@
+env:
+  CI_OK_EXEMPT: null
+jobs:
+  envoy-go-legs:
+    name: envoy-go (leg ${{ matrix.leg }})
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix:
+        leg: [1, 2, 3, 4, 5]
+  envoy-go-alone:
+    name: envoy-go (alone)
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  envoy-go-race-impossible:
+    name: envoy-go (race-impossible)
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  envoy-go-skips:
+    name: envoy-go (skip counter)
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
+  envoy-go-natslive:
+    name: envoy-go (natslive)
+    if: null
+    uses: null
+    needs: null
+    strategy:
+      matrix: null
