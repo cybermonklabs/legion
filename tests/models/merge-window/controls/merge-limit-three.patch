@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -10,3 +10,3 @@
+   pure val BUILD_LIMIT = 3
+-  pure val MERGE_LIMIT = 2
++  pure val MERGE_LIMIT = 3
+   // One of each environment event per behavior. A passed group result is not counted: a group passes at most once,

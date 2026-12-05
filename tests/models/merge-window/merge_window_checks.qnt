@@ -24,6 +24,10 @@ module merge_window_full {
   val holdersConflict = W::holdersConflict
   val highestNeverHeld = W::highestNeverHeld
   val windowNeverDequeues = W::windowNeverDequeues
+  // The `ci`-only names that approval-only and window-dequeues violate (README, "Planted faults"): each equals the
+  // property it names, so those faults run at `ci` alone while `deep` keeps checking the property itself.
+  val holdersReadyAtCi = holdersReady
+  val windowNeverDequeuesAtCi = windowNeverDequeues
   val stackNeverHoldsItself = W::stackNeverHoldsItself
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val orderEntrySafe = W::orderEntrySafe
@@ -210,6 +214,9 @@ module merge_window_checks {
   val holdersConflict = W::holdersConflict
   val highestNeverHeld = W::highestNeverHeld
   val windowNeverDequeues = W::windowNeverDequeues
+  // The same `ci`-only names as in `merge_window_full`, for the fixtures' TLC run (README, "Planted faults").
+  val holdersReadyAtCi = holdersReady
+  val windowNeverDequeuesAtCi = windowNeverDequeues
   val stackNeverHoldsItself = W::stackNeverHoldsItself
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val orderEntrySafe = W::orderEntrySafe
@@ -237,4 +244,39 @@ module merge_window_checks {
   temporal topWithoutMerger = W::topWithoutMerger
   temporal orderHolderEventuallyReleased = W::orderHolderEventuallyReleased
   temporal orderHolderWithoutEvaluator = W::orderHolderWithoutEvaluator
+
+  // Model-local aliases for the shared runner (README, "Every original check and where it runs"). Each equals the
+  // definition it names, so that a manifest property, whose name is unique across the model, can check that
+  // definition again from `stackInit` or `orderInit`, the starts of the original stack and order checks. None
+  // changes a property.
+  val entryRespectsCurrentOnStacks = entryRespectsCurrent
+  val holdersReadyOnStacks = holdersReady
+  val holdersHigherOnStacks = holdersHigher
+  val holdersConflictOnStacks = holdersConflict
+  val highestNeverHeldOnStacks = highestNeverHeld
+  val windowNeverDequeuesOnStacks = windowNeverDequeues
+  val stackNeverHoldsItselfOnStacks = stackNeverHoldsItself
+  val noRaceInOneTransitionOnStacks = noRaceInOneTransition
+  temporal staleBecomesCurrentOnStacks = staleBecomesCurrent
+  temporal holderEventuallyReleasedOnStacks = holderEventuallyReleased
+  temporal readyReachesQueueOnStacks = readyReachesQueue
+  temporal topReachesQueueOnStacks = topReachesQueue
+  val entryRespectsCurrentOnOrders = entryRespectsCurrent
+  val holdersReadyOnOrders = holdersReady
+  val holdersHigherOnOrders = holdersHigher
+  val holdersConflictOnOrders = holdersConflict
+  val highestNeverHeldOnOrders = highestNeverHeld
+  val windowNeverDequeuesOnOrders = windowNeverDequeues
+  val stackNeverHoldsItselfOnOrders = stackNeverHoldsItself
+  val orderEntrySafeOnOrders = orderEntrySafe
+  val orderConflictAcyclicOnOrders = orderConflictAcyclic
+  val queuedWorkPreservedOnOrders = queuedWorkPreserved
+  val noRaceInOneTransitionOnOrders = noRaceInOneTransition
+  temporal orderHolderEventuallyReleasedOnOrders = orderHolderEventuallyReleased
+  temporal topReachesQueueOnOrders = topReachesQueue
+  temporal readyReachesQueueOnOrders = readyReachesQueue
+  temporal staleBecomesCurrentOnOrders = staleBecomesCurrent
+  temporal orderHolderWithoutEvaluatorOnOrders = orderHolderWithoutEvaluator
+  val someOrderHeldOnOrders = someOrderHeld
+  val someOrderReleasedOnOrders = someOrderReleased
 }
