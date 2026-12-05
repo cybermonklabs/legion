@@ -65,6 +65,9 @@ type completionPosition struct {
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
 	retro          *record.RunRetro
+	// agentRole is the role of the running step the completing claim's agent works
+	// (record.Issue.StepOfAgent), "" where it works none or the issue has no plan rows (stepRole).
+	agentRole claim.Role
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
@@ -93,17 +96,26 @@ func (p completionPosition) stepClaim(role claim.Role) claim.Token {
 }
 
 // stepRole is the role whose step a claim of role works where the position stands, as the
-// completion route and the owed route read it: role itself, but for the issue's own architect while
-// its task stands in a retro its owner does (record.StandsAt, held or not; record.OwnersRetro: the
-// task has no step of the type implementation), whose role is the retro's (phase.RoleFor), the
-// implementer. That retro's entry raised the implementer's row of the task's retro and wrote the
-// owner's claim on it (the workflow's enter), so the owner's completion is judged on that row, as
-// the retro's, by the same fences as an implementer's, its claim held to the row's
+// completion route and the owed route read it: the role of the running step whose agent is that
+// claim's (agentRole; a claim runs at most one step at a time), which is role itself for a claim of
+// one role and the other role's for a keyed agent working a step of another role than the one its
+// claim was made for, since its key names steps of both and it works them all in that one claim
+// (record.StepToken). Its completion is then judged on that step's row, by that role's fences and
+// verdict rule, and the fact carries that role. Where the claim's agent runs no step, role itself,
+// but for the issue's own architect while its task stands in a retro its owner does
+// (record.StandsAt, held or not; record.OwnersRetro: the task has no step of the type
+// implementation), whose role is the retro's (phase.RoleFor), the implementer: the owner's steps
+// name no agent of the issue. That retro's entry raised the implementer's row of the task's retro
+// and wrote the owner's claim on it (the workflow's enter), so the owner's completion is judged on
+// that row, as the retro's, by the same fences as an implementer's, its claim held to the row's
 // (intake.StepWorkerFence), and is recorded and moves the task as the retro's completion. Every
 // other completion of the architect, its acceptance's and one at a retro its task's implementer
 // does among them, keeps its role, which the workflow refuses (ACCEPTANCE_IS_SIGN_OFF). p holds an
 // issue.
 func (p completionPosition) stepRole(role claim.Role) claim.Role {
+	if p.agentRole != "" {
+		return p.agentRole
+	}
 	if role == claim.RoleArchitect && p.task != "" && record.StandsAt(*p.issue) == phase.Retro && record.OwnersRetro(p.steps) {
 		return phase.RoleFor(phase.Retro)
 	}
@@ -141,6 +153,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		}
 		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.Generation, lingers: root.Lingers(), branch: claim.IssueBranch(key),
 			rows: rows}
+		// The role of the step the completing claim's agent runs, which a keyed agent's claim can run
+		// for a role other than the one it was made for (stepRole).
+		if _, agent, ok := completing.Cut(); ok {
+			if step, running := issue.StepOfAgent(agent); running {
+				pos.agentRole = step.Role
+			}
+		}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
 			task, ok := completingTask(*issue, stored, rows, completing)
