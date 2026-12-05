@@ -89,6 +89,11 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
+		// The merge's close of the other tasks' pull requests, and the close of the pull request of a
+		// task a later version removed (workflow's closeOtherTaskPullRequests and
+		// closeRemovedPullRequests).
+		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
+		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-208.b"},
 		TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-208.b.2"},
 		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
@@ -737,6 +742,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a state boot of no run", payload: StateBoot{Project: "LEGION", Settings: json.RawMessage(`{}`)}, reason: "names no run"},
 		{name: "a state boot with no settings", payload: StateBoot{Project: "LEGION", Run: "run"}, reason: "carries no settings"},
 		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
+		{name: "a close of task pull requests that closes none", payload: TaskPullRequestsClose{Generation: 2, Comment: "Merged in #42."}, reason: taskPullRequestsCloseRefusal},
+		{name: "a close of task pull requests with no comment", payload: TaskPullRequestsClose{Generation: 2, Numbers: []int{41}}, reason: taskPullRequestsCloseRefusal},
 		{name: "a task copy's removal of no branch", payload: TaskCopyRemove{Generation: 2, Task: "b"}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal of the issue's own branch", payload: TaskCopyRemove{Generation: 2, Task: "a", Branch: "legion/LEGION-208"}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal of another issue's task", payload: TaskCopyRemove{Generation: 2, Task: "b", Branch: "legion/LEGION-209.b"}, reason: taskCopyRemoveRefusal},
@@ -984,6 +991,10 @@ const checkLookRefusal = "a supervise check look names a start of the implemente
 // taskCopyRemoveRefusal is the validation's words for a task copy's removal whose branch is not
 // the branch of a task of the row's issue other than the issue's own.
 const taskCopyRemoveRefusal = "a task copy's removal names the branch of a task of its issue other than the issue's own"
+
+// taskPullRequestsCloseRefusal is the validation's words for a close of a task's pull requests
+// that names no pull request or no comment.
+const taskPullRequestsCloseRefusal = "a close of a task's pull requests requires each pull request it closes and the comment it writes on them"
 
 // lookIDRefusal is the validation's words for a supervise row that names a look id and is no start
 // of a look.
