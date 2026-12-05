@@ -384,8 +384,9 @@ func (w *window) askQueueHead(i, x, q int) bool {
 // A queued or broken landing run asks nothing, and no pull request in the run's stack, or in the
 // stack of another pull request at its head, is asked about. A pull request with no head commit
 // emits a noHead entry instead of a conflict question, so Needed skips it and judge reads its
-// state as not read. A queue-unread pull request whose QueueHead differs from its Head, from the
-// subject's head and from layer x's head also gets a second question protecting QueueHead.
+// state as not read. A queue-unread pull request whose QueueHead is not empty and differs from its
+// Head, from the subject's head and from layer x's head also gets a second question protecting
+// QueueHead (askQueueHead).
 func (w *window) questions(i int) []question {
 	if w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
 		return nil

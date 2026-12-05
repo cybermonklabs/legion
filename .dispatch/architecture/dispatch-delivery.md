@@ -58,7 +58,7 @@ A complete read revalidates an unchanged, complete short first page of the defau
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
 Retries, attribution reads, installation lookups and token mints count too.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
-`ReadWindow` also returns a pull request whose queue place no read has answered, approved or not, so the evaluator asks about it at any rank.
+`ReadWindow` also returns a pull request whose queue place no read has answered, approved or not, where it lands on the default branch, directly or as its stack's trunk, where its stack is not known at its head and base, or before the first complete read gives the default branch, so the evaluator asks about it at any rank.
 It reads `pull_request_heads` without writing to it.
 `LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
 
