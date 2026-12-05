@@ -1193,6 +1193,14 @@ drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api graphql --input "$PWD/query.json"
 check "and a mutation through --input the write ladder: three" "$(is "$status|$(calls /graphql)" '1|3')"
 rm -f "$work/query.json" "$work/patch.json"
 
+echo "case: a GraphQL NOT_FOUND answer makes one request"
+github never
+echo '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '\''o/missing'\''."}]}' > "$work/state/body"
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- \
+  'gh_read gh api graphql -f query='\''query { repository(owner: "o", name: "missing") { id } }'\'''
+check "HTTP 200 with NOT_FOUND is permanent, without a wait" \
+  "$(is "$status|$(calls /graphql)|$(slept)" '1|1|')"
+
 echo "case: a paginated read inside bash -c and timeout takes the read ladder"
 # The helper's gh classes the gh the wrapper runs; the command's own words name no gh.
 github never
