@@ -122,15 +122,15 @@ const (
 	// limit, which fails no claim now (turnOutcome); the sentence beside the word says which it was.
 	CauseProviderError FailureCause = "provider_error"
 	// CauseCyberPolicy: OpenAI refused the session's content for cyber policy, or Oh My Pi held a
-	// request after such a refusal, as the result of the prompt the turn ran says, or as the
-	// report of a turn that ran no prompt of the daemon's says (providerErrorTurnEnded, Oh My Pi's
-	// class `cyber_policy`). It is a provider error that cannot clear, and a word of its own because
-	// it is the one failure after which no retry of the daemon's own may launch the claim's agent
-	// again (Claim.HeldForCyberPolicy): every prompt the daemon sends is input from outside the
-	// session, which ends Oh My Pi's hold, so the refused content would go to OpenAI again and add
-	// a refusal to the organization's record. The architect's retry of the held phase and the
-	// operator's retry launch the agent again, each in a new session (freshSession), which holds
-	// none of that content.
+	// request after such a refusal (Oh My Pi's class `cyber_policy`). A daemon before this one
+	// failed the claim under it, on the belief that every prompt it sent ended Oh My Pi's hold and
+	// sent the refused content to OpenAI again, and held that claim: no retry of the daemon's own
+	// launches its agent again (Claim.HeldForCyberPolicy). This daemon fails no claim under it.
+	// Such a refusal clears (classifyProviderError): the turn goes on in the same session on the
+	// next model of the chain, and only the refused model's cooldown, which no prompt ends,
+	// decides when the session goes back to it. The word stays for the claims that daemon failed:
+	// the architect's retry of the held phase and the operator's retry launch their agent again,
+	// each in a new session (freshSession).
 	CauseCyberPolicy FailureCause = "cyber_policy"
 	// CauseUnrecorded: the claim failed before the daemon recorded a cause. No live path writes
 	// it; the migration that adds the column writes it for every stored failure whose sentence
