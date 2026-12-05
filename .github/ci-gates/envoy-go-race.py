@@ -40,7 +40,8 @@ GATE = gate("envoy_go_race", "envoy-go-race", workflow=CI,
      + ENVOY_FORCED_ORDER_READS
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)
      + install_gotestsum(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_test_events(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)
-     + go_test_events_check(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_cpu_exec(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE))
+     + go_test_events_check(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + go_cpu_exec(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)
+     + service_readings(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "envoy_go_race held packages/envoy/** by hand before the filters were computed. "
          "Leave out .md files: the job's tests read only the Markdown their //ci:reads lines name, "

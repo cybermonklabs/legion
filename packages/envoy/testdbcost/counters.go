@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// Counters is one reading of a Postgres server's checkpoint counters, with what identifies the
-// server. A reading that failed holds only Unread, its fixed reason.
+// Counters is one reading of a Postgres server's checkpoint counters and its WAL insertion
+// position, with what identifies the server. A reading that failed holds only Unread, its fixed
+// reason.
 type Counters struct {
 	ServerVersionNum int    `json:"server_version_num"`
 	SystemIdentifier string `json:"system_identifier"`
@@ -26,7 +27,14 @@ type Counters struct {
 	SyncTime       float64 `json:"sync_time"`
 	BuffersWritten int64   `json:"buffers_written"`
 	StatsReset     string  `json:"stats_reset"`
-	Unread         string  `json:"unread,omitempty"`
+	// WALInsertLSN is the server's WAL insertion position when it was read, the text of the pg_lsn
+	// pg_current_wal_insert_lsn() answers (two hexadecimal numbers joined by a slash): the logical
+	// end of the log. The difference of two positions of one run of a server, which
+	// pg_wal_lsn_diff gives, is the bytes of log the whole server wrote between them. It is nil
+	// where the server is in recovery, which has no insertion position, and in a reading that
+	// failed.
+	WALInsertLSN *string `json:"wal_insert_lsn"`
+	Unread       string  `json:"unread,omitempty"`
 }
 
 // The views a reading's counters come from: pg_stat_checkpointer from PostgreSQL 17, and
@@ -56,20 +64,23 @@ const ProbeQuery = `select current_setting('server_version_num')::int, ` +
 const IdentityQuery = `select (select system_identifier::text from pg_control_system()), ` +
 	`pg_postmaster_start_time()::text, current_setting('data_directory')`
 
-// CountersQuery is the query that reads a server's checkpoint counters, as ProbeQuery found the
-// server, in the order num_timed, num_requested, num_done, write_time, sync_time,
-// buffers_written, stats_reset: pg_stat_checkpointer with num_done on PostgreSQL 18 and later;
-// pg_stat_checkpointer with a null num_done on PostgreSQL 17, whose view has none; and on
-// PostgreSQL 16 pg_stat_bgwriter's checkpoint columns, which the later view renamed, with a null
-// num_done.
+// CountersQuery is the query that reads a server's checkpoint counters and its WAL insertion
+// position, as ProbeQuery found the server, in the order num_timed, num_requested, num_done,
+// write_time, sync_time, buffers_written, stats_reset, wal_insert_lsn: pg_stat_checkpointer with
+// num_done on PostgreSQL 18 and later; pg_stat_checkpointer with a null num_done on PostgreSQL 17,
+// whose view has none; and on PostgreSQL 16 pg_stat_bgwriter's checkpoint columns, which the later
+// view renamed, with a null num_done. The position is pg_current_wal_insert_lsn() as text, and
+// null on a server in recovery, where that function fails, so a standby's counters are still
+// read.
 func CountersQuery(hasCheckpointer, hasNumDone bool) string {
+	const position = ", case when pg_is_in_recovery() then null else pg_current_wal_insert_lsn()::text end"
 	switch {
 	case hasCheckpointer && hasNumDone:
-		return "select num_timed, num_requested, num_done, write_time, sync_time, buffers_written, coalesce(stats_reset::text, '') from pg_stat_checkpointer"
+		return "select num_timed, num_requested, num_done, write_time, sync_time, buffers_written, coalesce(stats_reset::text, '')" + position + " from pg_stat_checkpointer"
 	case hasCheckpointer:
-		return "select num_timed, num_requested, null::bigint, write_time, sync_time, buffers_written, coalesce(stats_reset::text, '') from pg_stat_checkpointer"
+		return "select num_timed, num_requested, null::bigint, write_time, sync_time, buffers_written, coalesce(stats_reset::text, '')" + position + " from pg_stat_checkpointer"
 	default:
-		return "select checkpoints_timed, checkpoints_req, null::bigint, checkpoint_write_time, checkpoint_sync_time, buffers_checkpoint, coalesce(stats_reset::text, '') from pg_stat_bgwriter"
+		return "select checkpoints_timed, checkpoints_req, null::bigint, checkpoint_write_time, checkpoint_sync_time, buffers_checkpoint, coalesce(stats_reset::text, '')" + position + " from pg_stat_bgwriter"
 	}
 }
 

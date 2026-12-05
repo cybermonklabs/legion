@@ -141,6 +141,7 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),
     (".github/actions/go-test-events-check/**", at(ENVOY_LEGS_JOB, "Check the job kept go test events", ENVOY_GO_FILE)),
 ) + CI_SELF + job_self("envoy-go") + go_cpu_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+  + service_readings(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE)

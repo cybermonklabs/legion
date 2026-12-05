@@ -134,7 +134,8 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
   + install_gotestsum(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
   + go_test_events_check(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_cpu_exec(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON_FILE)
   + install_gotestsum(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
-  + go_test_events_check(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_cpu_exec(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON_FILE))
+  + go_test_events_check(DAEMON_RACE_LEGS_JOB, DAEMON_FILE) + go_cpu_exec(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON_FILE)
+  + service_readings(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_readings(DAEMON_RACE_LEGS_JOB, DAEMON_FILE))
 GATE = with_reads(GATE, [
     Read('packages/daemon/**', "filter daemon_go_tests held packages/daemon/** by hand before the filters were computed: it selected 171 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/cipher/policy/**', "filter daemon_go_tests held packages/envoy/internal/cipher/policy/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),

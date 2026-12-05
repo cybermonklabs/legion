@@ -181,55 +181,76 @@ One line per job, leg and binary, with the same figures, so no leg is lost in a 
 
 ### Each binary's servers
 
-| job | package | binary | server | source | num_done delta | num_requested delta | write ms | sync ms | checkpoints requested | other binaries on it |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | own:45ce651ce2b1 | pg_stat_checkpointer | 4 | 4 | 29.00 | 4.00 | 4 | 0 |
-| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | own:6d48852d8d8b | pg_stat_checkpointer | 3 | 3 | 27.00 | 3.00 | 3 | 0 |
-| daemon-go / daemon-go (leg 2) | packages/daemon/internal/store | 1796436162916900621-33414 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 17.00 | 3.00 | 3 | 0 |
-| dispatch-memory / dispatch-memory | packages/envoy/cmd/dispatch | dispatch-memory.jsonl 1796376702.681 | not read: the job runs no wrapper |  | not read |  |  |  | 0 | not read: no row |
-| envoy-go / envoy-go (leg 2) | packages/envoy/internal/cipher/store | 1796436167242085256-33476 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 20.00 | 6.00 | 6 | 0 |
-| envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 3 | 0 |
-| envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | own:3f4ea04ab673 | pg_stat_checkpointer | 6 | 6 | 7.00 | 6.00 | 6 | 0 |
-| envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | own:8654111ee75f | pg_stat_checkpointer | 18 | 18 | 28.00 | 18.00 | 15 | 0 |
-| envoy-go / envoy-go (leg 4) | packages/envoy/internal/dispatch/store/storetest | 1796436113121065964-33253 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 12 | 12 | 25.00 | 12.00 | 12 | 0 |
-| envoy-go / envoy-go (leg 5) | packages/envoy/internal/dispatch/legionfacts | 1796436870636299498-36956 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 12 | 9 | 698219.00 | 12.00 | 9 | 0 |
-| envoy-go / envoy-go (skip counter) | packages/envoy/cmd/cipher | 1796436200983162124-33748 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 1 |
-| envoy-go / envoy-go (skip counter) | packages/envoy/internal/cipher/api | 1796436200981248474-33749 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 1 |
-| envoy-go / envoy-go (skip counter) case deleted | packages/envoy/internal/dispatch/api | 1796435092942520141-25020 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case kept | packages/envoy/internal/dispatch/api | 1796435104253721072-25135 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case leg | packages/envoy/internal/dispatch/api | 1796435157484998891-26262 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case leg-stale | packages/envoy/internal/dispatch/api | 1796435174651199564-26432 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case leg-unicode | packages/envoy/internal/dispatch/api | 1796435191480599755-26671 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case no-timeout | packages/envoy/internal/cipher/api | 1796434973894551038-22926 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case planted-internal-cipher-api | packages/envoy/internal/cipher/api | 1796434686484091766-19262 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 5 | 5 | 11.00 | 5.00 | 5 | 0 |
-| envoy-go / envoy-go (skip counter) case planted-internal-cipher-api-none | packages/envoy/internal/cipher/api | 1796434697169440000-19436 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | 0 |
-| envoy-go / envoy-go (skip counter) case planted-internal-dispatch-api | packages/envoy/internal/dispatch/api | 1796434894098855445-21215 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case planted-internal-dispatch-api-none | packages/envoy/internal/dispatch/api | 1796434904188989004-21328 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go / envoy-go (skip counter) case table-counted | packages/envoy/internal/cipher/api | 1796435128040693518-25650 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | 0 |
-| envoy-go / envoy-go (skip counter) case table-fail | packages/envoy/internal/cipher/api | 1796435138253433438-25850 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | 0 |
-| envoy-go / envoy-go (skip counter) case table-skip | packages/envoy/internal/cipher/api | 1796435116139147860-25451 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | 0 |
-| envoy-go / envoy-go (skip counter) case timeout | packages/envoy/internal/cipher/api | 1796434967828544889-22815 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| envoy-go-race / envoy-go-race (leg 5) | packages/envoy/internal/dispatch/store | 1796436069630312614-33066 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 12 | 12 | 27.00 | 12.00 | 12 | 0 |
-| envoy-go-race / envoy-go-race (leg 6) | packages/envoy/internal/dispatch/store | 1796436147956513842-33330 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 34.00 | 6.00 | 6 | 0 |
-| envoy-go-race-api / envoy-go-race-api (leg 1) | packages/envoy/internal/dispatch/api | 1796436174607971812-33543 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 37.00 | 6.00 | 6 | 0 |
-| envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 9 | 9 | 50.00 | 9.00 | 9 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435332719805079-29794 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 9 | 9 | 16.00 | 9.00 | 9 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435346338244057-30153 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435355459238047-30391 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 9 | 9 | 17.00 | 9.00 | 9 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/api | 1796435369082261755-30755 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435331849591228-29732 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435342922180798-30031 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435354521524429-30330 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435365589377089-30631 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435328833109652-29681 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 15 | 15 | 23.00 | 15.00 | 15 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435338093290011-29916 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435351640624820-30277 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 15 | 15 | 27.00 | 15.00 | 15 | 0 |
-| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435360698225741-30516 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | 0 |
-| text-checks / text-checks | packages/daemon/internal/supervise | supervise-table.jsonl 1796376932.677 | observed, no server |  |  |  |  |  | 0 | observed, no server |
-| text-checks / text-checks | packages/envoy/internal/dispatch/api | dispatch-api-source-guards.jsonl 1796376911.664 | observed, no server |  |  |  |  |  | 0 | observed, no server |
-| text-checks / text-checks | packages/envoy/internal/textcheck | text-envoy.jsonl 1796376621.155 | observed, no server |  |  |  |  |  | 0 | observed, no server |
-| text-checks / text-checks | tools/models/internal/runner | tools.jsonl 1796376818.490 | observed, no server |  |  |  |  |  | 0 | observed, no server |
+| job | package | binary | server | source | num_done delta | num_requested delta | write ms | sync ms | checkpoints requested | server WAL bytes | other binaries on it |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | own:45ce651ce2b1 | pg_stat_checkpointer | 4 | 4 | 29.00 | 4.00 | 4 | not read: no WAL position in its readings | 0 |
+| daemon-go / daemon-go (leg 1) | packages/daemon/internal/launcher | 1796436211357244583-34127 | own:6d48852d8d8b | pg_stat_checkpointer | 3 | 3 | 27.00 | 3.00 | 3 | not read: no WAL position in its readings | 0 |
+| daemon-go / daemon-go (leg 2) | packages/daemon/internal/store | 1796436162916900621-33414 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 17.00 | 3.00 | 3 | not read: no WAL position in its readings | 0 |
+| dispatch-memory / dispatch-memory | packages/envoy/cmd/dispatch | dispatch-memory.jsonl 1796376702.681 | not read: the job runs no wrapper |  | not read |  |  |  | 0 | not read | not read: no row |
+| envoy-go / envoy-go (leg 2) | packages/envoy/internal/cipher/store | 1796436167242085256-33476 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 20.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 3 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | own:3f4ea04ab673 | pg_stat_checkpointer | 6 | 6 | 7.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (leg 3) | packages/envoy/internal/cipher/store/storetest | 1796436220199430205-34410 | own:8654111ee75f | pg_stat_checkpointer | 18 | 18 | 28.00 | 18.00 | 15 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (leg 4) | packages/envoy/internal/dispatch/store/storetest | 1796436113121065964-33253 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 12 | 12 | 25.00 | 12.00 | 12 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (leg 5) | packages/envoy/internal/dispatch/legionfacts | 1796436870636299498-36956 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 12 | 9 | 698219.00 | 12.00 | 9 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) | packages/envoy/cmd/cipher | 1796436200983162124-33748 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 1 |
+| envoy-go / envoy-go (skip counter) | packages/envoy/internal/cipher/api | 1796436200981248474-33749 | service BROKER_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 1 |
+| envoy-go / envoy-go (skip counter) case deleted | packages/envoy/internal/dispatch/api | 1796435092942520141-25020 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case kept | packages/envoy/internal/dispatch/api | 1796435104253721072-25135 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case leg | packages/envoy/internal/dispatch/api | 1796435157484998891-26262 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case leg-stale | packages/envoy/internal/dispatch/api | 1796435174651199564-26432 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case leg-unicode | packages/envoy/internal/dispatch/api | 1796435191480599755-26671 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case no-timeout | packages/envoy/internal/cipher/api | 1796434973894551038-22926 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case planted-internal-cipher-api | packages/envoy/internal/cipher/api | 1796434686484091766-19262 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 5 | 5 | 11.00 | 5.00 | 5 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case planted-internal-cipher-api-none | packages/envoy/internal/cipher/api | 1796434697169440000-19436 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case planted-internal-dispatch-api | packages/envoy/internal/dispatch/api | 1796434894098855445-21215 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case planted-internal-dispatch-api-none | packages/envoy/internal/dispatch/api | 1796434904188989004-21328 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case table-counted | packages/envoy/internal/cipher/api | 1796435128040693518-25650 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case table-fail | packages/envoy/internal/cipher/api | 1796435138253433438-25850 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case table-skip | packages/envoy/internal/cipher/api | 1796435116139147860-25451 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 3 | 3 | 3.00 | 3.00 | 3 | not read: no WAL position in its readings | 0 |
+| envoy-go / envoy-go (skip counter) case timeout | packages/envoy/internal/cipher/api | 1796434967828544889-22815 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| envoy-go-race / envoy-go-race (leg 5) | packages/envoy/internal/dispatch/store | 1796436069630312614-33066 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 12 | 12 | 27.00 | 12.00 | 12 | not read: no WAL position in its readings | 0 |
+| envoy-go-race / envoy-go-race (leg 6) | packages/envoy/internal/dispatch/store | 1796436147956513842-33330 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 34.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| envoy-go-race-api / envoy-go-race-api (leg 1) | packages/envoy/internal/dispatch/api | 1796436174607971812-33543 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 37.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| envoy-go-race-api / envoy-go-race-api (leg 3) | packages/envoy/internal/dispatch/api | 1796436102785627927-33169 | service DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 | pg_stat_checkpointer | 9 | 9 | 50.00 | 9.00 | 9 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435332719805079-29794 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 9 | 9 | 16.00 | 9.00 | 9 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435346338244057-30153 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435355459238047-30391 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 9 | 9 | 17.00 | 9.00 | 9 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/api | 1796435369082261755-30755 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435331849591228-29732 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435342922180798-30031 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435354521524429-30330 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/daemon | 1796435365589377089-30631 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 0 | 0 | 0.00 | 0.00 | 0 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435328833109652-29681 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 15 | 15 | 23.00 | 15.00 | 15 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435338093290011-29916 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435351640624820-30277 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 15 | 15 | 27.00 | 15.00 | 15 | not read: no WAL position in its readings | 0 |
+| pi-legion / pi-legion | packages/daemon/internal/workflow | 1796435360698225741-30516 | service LEGION_TEST_PG_DSN fe7181c7d3a2 | pg_stat_checkpointer | 6 | 6 | 13.00 | 6.00 | 6 | not read: no WAL position in its readings | 0 |
+| text-checks / text-checks | packages/daemon/internal/supervise | supervise-table.jsonl 1796376932.677 | observed, no server |  |  |  |  |  | 0 |  | observed, no server |
+| text-checks / text-checks | packages/envoy/internal/dispatch/api | dispatch-api-source-guards.jsonl 1796376911.664 | observed, no server |  |  |  |  |  | 0 |  | observed, no server |
+| text-checks / text-checks | packages/envoy/internal/textcheck | text-envoy.jsonl 1796376621.155 | observed, no server |  |  |  |  |  | 0 |  | observed, no server |
+| text-checks / text-checks | tools/models/internal/runner | tools.jsonl 1796376818.490 | observed, no server |  |  |  |  |  | 0 |  | observed, no server |
+
+## Each job's own service over its tests
+
+The log each job's own Postgres service wrote from the reading right before the job's first test to the one right after its last (`.github/scripts/pg-service-readings.py`), for each job whose workflow gives it a Postgres service. It is the whole server's log over the job's test phase, so it overlaps every binary window above and is added to none of them. A reading that is missing, or of another run of the server, is not read, never 0.
+
+### Each job's own service over its tests
+
+| job | server | WAL bytes |
+| --- | --- | --- |
+| daemon-go / daemon-go (leg 1) |  | not read: the artifact holds no pg-service/before.json |
+| daemon-go / daemon-go (leg 2) |  | not read: the artifact holds no pg-service/before.json |
+| dispatch-memory / dispatch-memory |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go / envoy-go (leg 2) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go / envoy-go (leg 3) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go / envoy-go (leg 4) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go / envoy-go (leg 5) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go / envoy-go (skip counter) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go-race / envoy-go-race (leg 5) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go-race / envoy-go-race (leg 6) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go-race-api / envoy-go-race-api (leg 1) |  | not read: the artifact holds no pg-service/before.json |
+| envoy-go-race-api / envoy-go-race-api (leg 3) |  | not read: the artifact holds no pg-service/before.json |
 
 ## What the artifacts lack
 
@@ -448,11 +469,25 @@ And 2 more such tests under 1 s each, 0.03 s in all.
 
 Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing. Its main tip is the first parent of the merge commit each of its runs checked out: every run, before and after, merged its head into that commit of main.
 
+A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists the cut job's own service log over its tests, and the second each binary of the cut's package in that job with each of its servers' log during its window and the number of the job's other binaries on that server. Each figure is the whole server's log, and none is summed with another window or with the job's figure.
+
 ### Cuts
 
 | cut | package | job | main tip | before run 1 s | before run 2 s | after run 1 s | after run 2 s | before s | after s | job before s | job after s | verdict |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | none |  |  |  |  |  |  |  |  |  |  |  |  |
+
+### WAL trial job totals
+
+| cut | side | run | server | WAL bytes |
+| --- | --- | --- | --- | --- |
+| none |  |  |  |  |
+
+### WAL trial binary windows
+
+| cut | side | run | binary | server | server WAL bytes | other binaries on the server |
+| --- | --- | --- | --- | --- | --- | --- |
+| none |  |  |  |  |  |  |
 
 ## Carried costs
 

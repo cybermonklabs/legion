@@ -42,7 +42,8 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
   + install_omp(STEP_MODELS_CHAIN_JOB)
   + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB)
   + install_gotestsum(STEP_MODELS_CHAIN_JOB) + go_test_events(STEP_MODELS_CHAIN_JOB)
-  + go_test_events_check(STEP_MODELS_CHAIN_JOB) + go_cpu_exec(STEP_MODELS_CHAIN_JOB, STEP_MODELS_CHAIN_STEP))
+  + go_test_events_check(STEP_MODELS_CHAIN_JOB) + go_cpu_exec(STEP_MODELS_CHAIN_JOB, STEP_MODELS_CHAIN_STEP)
+  + service_readings(STEP_MODELS_CHAIN_JOB))
 # The chain's step joins -tags e2e with -run, so it runs the two tagged tests of internal/daemon
 # alone. That package's untagged tests are the race step's, in the legs of daemon-go-race-legs,
 # whose results ci-ok reads through ci.yaml's daemon-go. It is the one run of them

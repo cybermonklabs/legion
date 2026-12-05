@@ -20,7 +20,8 @@ GATE = gate("envoy_go_race_docs", "envoy-go-race-docs", workflow=CI, runs=[ceili
 ) + CI_SELF + job_self("envoy-go-race-docs") + ceiling_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + service_settings_reads(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)
   + setup_go(RACE_DOCS_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_DOCS_FILE)
   + go_test_events(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE) + go_test_events_check(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE)
-  + go_cpu_exec(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY_GO_RACE_DOCS_FILE))
+  + go_cpu_exec(RACE_DOCS_LEGS_JOB, RACE_DOCS_STEP, ENVOY_GO_RACE_DOCS_FILE)
+  + service_readings(RACE_DOCS_LEGS_JOB, ENVOY_GO_RACE_DOCS_FILE))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/pmdoc/schema/**', "filter envoy_go_race_docs held packages/envoy/internal/dispatch/pmdoc/schema/** by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares"),
     Read('packages/envoy/internal/dispatch/pmdoc/testdata/**', "filter envoy_go_race_docs held packages/envoy/internal/dispatch/pmdoc/testdata/** by hand before the filters were computed: it selected 259 file(s) no other read of this gate declares"),

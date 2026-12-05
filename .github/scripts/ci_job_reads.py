@@ -1004,13 +1004,15 @@ def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
     runs against, the checks of the Postgres it runs on, the Go and the Bun install its CLI
-    test runs this tree's dispatch command with, and the wrapper its test binary runs through."""
+    test runs this tree's dispatch command with, the wrapper its test binary runs through and the
+    script that reads the service around it."""
     same_file = job_file(TWO_BUILDS_JOB)
     event_reads = (
         install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB) + go_test_events_check(TWO_BUILDS_JOB)
-        + go_cpu_exec(TWO_BUILDS_JOB, TWO_BUILDS_STEP)
+        + go_cpu_exec(TWO_BUILDS_JOB, TWO_BUILDS_STEP) + service_readings(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, same_file) + go_test_events(TWO_BUILDS_SAME_JOB, same_file)
         + go_test_events_check(TWO_BUILDS_SAME_JOB, same_file) + go_cpu_exec(TWO_BUILDS_SAME_JOB, TWO_BUILDS_SAME_STEP, same_file)
+        + service_readings(TWO_BUILDS_SAME_JOB, same_file)
     )
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),
@@ -2386,8 +2388,10 @@ def by_name_job(path: Path) -> str:
 # server loads that module only at its start, and every Postgres service starts on the one command
 # line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
 # preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
-# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that
-# PG_STAT_STATEMENTS_STEP starts so, and any other row of their package it holds on the service.
+# go test of their own on the Postgres whose address the job's env gives as PG_STAT_STATEMENTS_URL,
+# one of the service's own image that PG_STAT_STATEMENTS_STEP starts so, and any other row of
+# their package it holds on the service. The job's env is the one place that address is written:
+# the step's command and the job's two service readings name it through the variable.
 # They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
 # named here that does not carry the tag, or whose tests are not exactly the names here, is refused
 # (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
@@ -2401,7 +2405,6 @@ PG_STAT_STATEMENTS_TESTS = {
         "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed", "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus"},
 }
 PG_STAT_STATEMENTS_STEP = "Start a Postgres that preloads pg_stat_statements"
-PG_STAT_STATEMENTS_URL = "postgres://postgres:ci@localhost:5433/postgres?sslmode=disable"
 
 
 def pg_stat_statements_packages() -> dict:
@@ -2528,9 +2531,9 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
     the document service's TestMain count of services left alive and the xid window rig's logs
     of which branch a load test reached (xid_window_load_linux_test.go,
     xid_window_ownps_linux_test.go), as the job previously did for the package's plain run
-    under the detector. `preloaded` maps a package to its tests that run on PG_STAT_STATEMENTS_URL
-    (pg_stat_statements_packages): they have their own `go test` with DISPATCH_TEST_DATABASE_URL
-    naming that Postgres.
+    under the detector. `preloaded` maps a package to its tests that run on the Postgres that
+    preloads pg_stat_statements (pg_stat_statements_packages): they have their own `go test` with
+    DISPATCH_TEST_DATABASE_URL set to the job's PG_STAT_STATEMENTS_URL.
 
     `pool` is the path to the harness pool from the step's working directory. Pass it when none
     of the tests holds a bound on the wall clock, so the commands can run beside each other.
@@ -2541,7 +2544,7 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
     for under, names in packages.items():
         own = names & preloaded.get(under, set())
         detector = under in CLEANUP_DETECTOR_PACKAGES
-        for selected, database in ((names - own, ""), (own, f"DISPATCH_TEST_DATABASE_URL='{PG_STAT_STATEMENTS_URL}' ")):
+        for selected, database in ((names - own, ""), (own, 'DISPATCH_TEST_DATABASE_URL="$PG_STAT_STATEMENTS_URL" ')):
             if selected:
                 name = "race-impossible-" + under.replace("/", "-")
                 if database:
@@ -2831,6 +2834,22 @@ def pg_counters_step(job, workflow=""):
         (ENVOY, ["./testdbcost/pgcounters"], "go build of pg-counters, which go-cpu-exec.py reads the checkpoint "
                                              "counters with", {"mode": "build"}),
     ], workflow)
+
+
+# The two steps of each wrapped job with a Postgres service that read that service right before
+# the job's first test and right after its last, so the job's record holds the log its service
+# wrote over its tests (.github/ci-notes/ci.md#each-jobs-own-service-over-its-tests). Both run
+# SERVICE_READINGS, which reads with the wrapper's own reader and the job's pg-counters.
+SERVICE_BEFORE = "Read the service's counters before the tests"
+SERVICE_AFTER = "Read the service's counters after the tests"
+SERVICE_READINGS = ".github/scripts/pg-service-readings.py"
+
+
+def service_readings(job, workflow=""):
+    """The script `job`'s two readings of its own service run, read so that a change to it selects
+    the job; the wrapper it loads its reader from is go_cpu_exec's read of the same job."""
+    before, after = at(job, SERVICE_BEFORE, workflow), at(job, SERVICE_AFTER, workflow)
+    return reads((SERVICE_READINGS, f"{before} and {after} run it"))
 
 
 # The check that no migration a database may have run is edited without its replaces line: a

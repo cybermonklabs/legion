@@ -10,7 +10,8 @@ GATE = gate("envoy_go_claim_model", CLAIM_MODEL_JOB, exact=[
     ]),
 ], reads=service_settings_reads(CLAIM_MODEL_JOB) + setup_go(CLAIM_MODEL_JOB, f"{ENVOY}/go.mod")
   + install_gotestsum(CLAIM_MODEL_JOB) + go_test_events(CLAIM_MODEL_JOB)
-  + go_test_events_check(CLAIM_MODEL_JOB) + go_cpu_exec(CLAIM_MODEL_JOB, CLAIM_MODEL_STEP))
+  + go_test_events_check(CLAIM_MODEL_JOB) + go_cpu_exec(CLAIM_MODEL_JOB, CLAIM_MODEL_STEP)
+  + service_readings(CLAIM_MODEL_JOB))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go_claim_model held packages/envoy/** by hand before the filters were computed: it selected 1564 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])

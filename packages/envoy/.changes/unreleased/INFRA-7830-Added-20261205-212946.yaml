@@ -9,9 +9,11 @@ body: |-
   server that a test starts itself, into a file of the test binary's own. It writes only where
   `DATABASE_COST_DIR` or `RUNNER_TEMP` is set: with neither set it writes no file and sets no
   observer. A line holds no URL, password or error text. Its command `pg-counters`
-  (`testdbcost/pgcounters`) prints the checkpoint counters of each Postgres server that the
-  environment variables it is given name, and CI's Go test wrapper runs it before and after each
-  test binary that names a server.
+  (`testdbcost/pgcounters`) prints each named server's checkpoint counters and WAL insertion
+  position. CI reads them around each test binary and around each job's test steps. The reader
+  reports the whole server's WAL during each binary's window beside its overlap count, and each
+  job's service WAL separately. It never adds overlapping windows. Missing, invalid or restarted
+  server readings stay unobserved, not zero.
 time: 2026-12-05T21:29:46Z
 custom:
   Issue: INFRA-7830

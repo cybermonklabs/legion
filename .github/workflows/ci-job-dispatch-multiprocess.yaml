@@ -94,11 +94,21 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       - name: Two-process tests of the Dispatch server
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/dispatch)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
 
       # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran

@@ -58,8 +58,9 @@ jobs:
         leg: [1, 2, 3, 4, 5]
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
+    # 30 (its comment below says why 30), then the connections report's own 1, the service
+    # readings' 2 and the CPU record's 3 (its start's 1 and its report's 2), then the round-trip
+    # probe's 7 (5+2), within 45.
     timeout-minutes: 45
     services:
       postgres:
@@ -152,6 +153,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
       # new package in leg 5 with a warning. pipefail makes a refused list fail the step.
       # ci_job_reads.py's hold_envoy_legs keeps `elsewhere` in sync with the jobs that run those
@@ -174,6 +180,11 @@ jobs:
         # The refs package's xid window test runs here, so this step judges gaps too.
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -230,8 +241,8 @@ jobs:
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
     # -timeout: twelve of the rows whose bound is on time and five of the race-impossible rows,
-    # 170 minutes at most after about 2 of setup, then the CPU record's 3 and the round-trip
-    # probe's 7 (5+2), so 185.
+    # 170 minutes at most after about 2 of setup, then the CPU record's 3, the service readings' 2
+    # and the round-trip probe's 7 (5+2), so 185.
     timeout-minutes: 185
     services:
       postgres:
@@ -317,6 +328,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # The unit packages' rows whose bound is on time (ci_job_reads.py's UNIT_ALONE_TESTS).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
       - name: Test the rows whose bound is on time, alone
@@ -351,6 +367,11 @@ jobs:
         # passing them on the window's shape alone (storetest.XidRequireGapsEnv).
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -389,9 +410,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # The harness pool starts all four Go test commands at once. Each has a 10-minute timeout.
     # Allow 10 minutes for the tests and about 2 to compile them, after about 2 of setup and the
-    # pg_stat_statements Postgres's own timeout-minutes of 3. Allow 3 for the CPU record and the
-    # round-trip probe's 7 (5+2), so 27.
-    timeout-minutes: 27
+    # pg_stat_statements Postgres's own timeout-minutes of 3. Allow 3 for the CPU record, 2 for the
+    # service readings and the round-trip probe's 7 (5+2), so 29.
+    timeout-minutes: 29
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -410,9 +431,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 29 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # The Postgres that preloads pg_stat_statements, started below on port 5433: the one place its
+      # address is written. The priorities tests and the two service readings name it through this.
+      PG_STAT_STATEMENTS_URL: postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -474,15 +498,31 @@ jobs:
           .github/scripts/postgres-roundtrips.sh start
           --invocation race-impossible-internal-dispatch-api-pg-stat=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
+      # The step below runs on two servers, so its readings name both: the service through
+      # BROKER_TEST_DATABASE_URL, and the Postgres started above through PG_STAT_STATEMENTS_URL.
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DISPATCH_TEST_DATABASE_URL: ${{ env.PG_STAT_STATEMENTS_URL }}
+        run: .github/scripts/pg-service-readings.py before
       # why: .github/ci-notes/ci.md#what-envoy-go-race-impossible-runs-in-its-plain-run
       - name: Test what the race build cannot run at all or at full size
         run: |
           ../../.github/scripts/harness-pool.sh start race-impossible-internal-bus gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-bus.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
           ../../.github/scripts/harness-pool.sh start race-impossible-internal-dispatch-api gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms|TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork|TestTheWalksOfTheListGrowInProportionToWhatTheyRead)$' ./internal/dispatch/api
-          DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' ../../.github/scripts/harness-pool.sh start race-impossible-internal-dispatch-api-pg-stat gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
+          DISPATCH_TEST_DATABASE_URL="$PG_STAT_STATEMENTS_URL" ../../.github/scripts/harness-pool.sh start race-impossible-internal-dispatch-api-pg-stat gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
           GODEBUG=checkfinalizers=1 ../../.github/scripts/harness-pool.sh start race-impossible-internal-dispatch-docs gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestADocumentReadWeighsAboutTheHeapItHolds|TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestASettlementStampsMoreBlocksThanYgosDefaultQueue|TestAnUploadPastTheDecodeCapRebuildsTheDocument|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
           exec ../../.github/scripts/harness-pool.sh wait
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DISPATCH_TEST_DATABASE_URL: ${{ env.PG_STAT_STATEMENTS_URL }}
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -524,7 +564,7 @@ jobs:
     # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
     # starts at once, so its -timeout bounds the step), the skip counter's test's own
     # timeout-minutes of 15, the two vets' minutes, the route adopter's own 5 after install-jj's
-    # seconds, the CPU record's 3 and the round-trip probe's 7 (5+2), so 45.
+    # seconds, the CPU record's 3, the service readings' 2 and the round-trip probe's 7 (5+2), so 45.
     timeout-minutes: 45
     services:
       postgres:
@@ -598,6 +638,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # Each named test's passes on each store the registry holds (backend-count.sh's own 5-minute
       # -timeout, which the budget above counts); the unit legs skip them by name.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-backend-count-counts
@@ -641,6 +686,11 @@ jobs:
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -681,7 +731,8 @@ jobs:
     # setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
     # grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
     # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5, the callout
-    # check's own 6, the CPU record's 3 and the round-trip probe's 7 (5+2), so 60.
+    # check's own 6, the CPU record's 3, the service readings' 2 and the round-trip probe's 7
+    # (5+2), so 60.
     timeout-minutes: 60
     services:
       postgres:
@@ -773,6 +824,11 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # Run the tests that need a real NATS image, as selected by the natslive tag.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-natslive-step-runs
       - name: Test the container-backed NATS matrix (natslive)
@@ -802,6 +858,11 @@ jobs:
         env:
           LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

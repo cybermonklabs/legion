@@ -21,7 +21,9 @@
 # after it reaps it, into the row's `postgres`. Their pg-counters is a stand-in written here that
 # prints the line the real one printed in the pod (M4e, in
 # packages/envoy/testdbcost/pgcounters/main_test.go); this script unsets the four variables and
-# GO_CPU_PG_COUNTERS at its start, so no other case reads a server or runs a pg-counters.
+# GO_CPU_PG_COUNTERS at its start, so no other case reads a server or runs a pg-counters. M4i holds
+# .github/scripts/pg-service-readings.py, which reads a job's own service with the wrapper's reader
+# right before the job's first test and right after its last, to that same stand-in.
 #
 # The binaries of every case but W12 and M4f are small bash and Python programs written here, so
 # those cases need no Go. W12 builds a scratch module with the go on PATH, with a build cache, a
@@ -907,6 +909,28 @@ LEGION_TEST_PG_DSN="$service_dsn" GO_CPU_PG_COUNTERS="$d/go-bin/pg-counters" go_
 check "go test -list, whose a.test runs no test, exits 0 and its row holds no reading" "$(is "$status:$(row "$d/rows-go-list" 'r["binary"] == "a.test" and "postgres" not in r')" 0:true)"
 check "so pg-counters ran twice in all" "$(is "$(called "$d/go-bin" 'len(calls)')" 2)"
 
+echo "case M4i: pg-service-readings.py prints each server it read by its first variable and instance id and no credential; with no reader or no variable it writes why; it exits 0, and 2 on a usage error"
+service_readings="$script_dir/pg-service-readings.py"
+d="$work/m4i"
+standin "$d/bin" read
+for phase in before after; do
+  run env -u GO_CPU_DIR RUNNER_TEMP="$d/runner" DATABASE_COST_DIR="$d/cost" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
+    DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$service_dsn" "$service_readings" "$phase"
+  check "$phase: it exits 0 and prints the server's first variable and instance id, and no ://, @ or password" \
+    "$(is "$status:$(contains "$(cat "$work/stdout")" "^pg-service $phase: DISPATCH_TEST_DATABASE_URL fe7181c7d3a2 "):$(grep -c -e '://' -e '@' -e "$m4_password" "$work/stdout" || true)" 0:true:0)"
+done
+run env -u GO_CPU_DIR RUNNER_TEMP="$d/no-reader" GO_CPU_PG_COUNTERS="$d/absent/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" "$service_readings" before
+check "with no pg-counters it exits 0 and writes the reading with the reason no reader and no line" \
+  "$(is "$status:$(row "$d/no-reader/go-test-events/pg-service" '[r["names"], r["unread"], r["lines"]] == [["LEGION_TEST_PG_DSN"], "no reader", []]')" 0:true)"
+run env -u GO_CPU_DIR RUNNER_TEMP="$d/no-variable" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" "$service_readings" after
+check "with none of the four variables set it exits 0, writes the reason no variable, and runs no pg-counters" \
+  "$(is "$status:$(row "$d/no-variable/go-test-events/pg-service" '[r["phase"], r["names"], r["unread"], r["lines"]] == ["after", [], "no variable", []]'):$(called "$d/bin" 'len(calls)')" 0:true:2)"
+run env RUNNER_TEMP="$d/usage" "$service_readings" during
+check "a phase that is neither before nor after is a usage error, exit 2, and writes nothing" \
+  "$(is "$status:$([ -e "$d/usage" ] && echo wrote || echo none)" 2:none)"
+run env -u RUNNER_TEMP "$service_readings" before
+check "with no RUNNER_TEMP it exits 2" "$(is "$status" 2)"
+
 # The cases of go-cpu-runner.py.
 runner="$script_dir/go-cpu-runner.py"
 
@@ -1098,7 +1122,7 @@ after=$(date +%s.%N)
 cp "$work/stdout" "$d/alone.out"
 check "start --no-sampler exits 0 and writes nothing to stderr" "$(is "$status:$(cat "$work/stderr")" 0:)"
 check "it leaves no process running that it started" "$(is "$(cat "$d/left-alone" 2> /dev/null || echo missing)" "")"
-check "it writes runner.json, stat-start.txt, lscpu.txt and cpuinfo.txt, and no sampler.pid and no proc-stat.tsv" "$(is "$(ls -A "$alone" 2> /dev/null | tr '\n' ' ')" 'cpuinfo.txt lscpu.txt runner.json stat-start.txt ')"
+check "it writes runner.json, stat-start.txt, lscpu.txt and cpuinfo.txt, and no sampler.pid and no proc-stat.tsv" "$(is "$(find "$alone" -mindepth 1 -maxdepth 1 -printf '%f\n' 2> /dev/null | sort | tr '\n' ' ')" 'cpuinfo.txt lscpu.txt runner.json stat-start.txt ')"
 check "stat-start.txt is a copy of /proc/stat, which begins with its cpu line" "$(matches "$(sed -n 1p "$alone/stat-start.txt" 2> /dev/null || true)" '^cpu +[0-9]')"
 
 sampled="$d/sampled/go-test-events/cpu/runner"

@@ -30,7 +30,8 @@ var serverVariables = []string{"DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABA
 // The fields of a line, sorted: of a server that was read, and of one that was not.
 var (
 	readFields = []string{"buffers_written", "instance_id", "num_done", "num_requested", "num_timed", "read_s", "server",
-		"server_version_num", "source", "stats_reset", "sync_time", "system_identifier", "var", "vars", "write_time"}
+		"server_version_num", "source", "stats_reset", "sync_time", "system_identifier", "var", "vars", "wal_insert_lsn",
+		"write_time"}
 	unreadFields = []string{"read_s", "unread", "var", "vars"}
 )
 
@@ -142,33 +143,50 @@ func serverFacts(t *testing.T, conn *pgx.Conn) facts {
 }
 
 // checkpoints is a server's checkpoint counters, as the test reads them by the server's version:
-// from pg_stat_checkpointer from PostgreSQL 17, num_done from 18, else from pg_stat_bgwriter.
+// from pg_stat_checkpointer from PostgreSQL 17, num_done from 18, else from pg_stat_bgwriter; and
+// wal, its WAL insertion position in bytes.
 type checkpoints struct {
 	timed, requested, buffers int64
 	done                      *int64
 	write, sync               float64
+	wal                       uint64
 }
 
 func readCheckpoints(t *testing.T, conn *pgx.Conn, version int) checkpoints {
 	t.Helper()
 	var c checkpoints
+	var wal string
 	query := "select checkpoints_timed, checkpoints_req, buffers_checkpoint, null::bigint, checkpoint_write_time, " +
-		"checkpoint_sync_time from pg_stat_bgwriter"
+		"checkpoint_sync_time, pg_current_wal_insert_lsn()::text from pg_stat_bgwriter"
 	switch {
 	case version >= 180000:
-		query = "select num_timed, num_requested, buffers_written, num_done, write_time, sync_time from pg_stat_checkpointer"
+		query = "select num_timed, num_requested, buffers_written, num_done, write_time, sync_time, pg_current_wal_insert_lsn()::text from pg_stat_checkpointer"
 	case version >= 170000:
-		query = "select num_timed, num_requested, buffers_written, null::bigint, write_time, sync_time from pg_stat_checkpointer"
+		query = "select num_timed, num_requested, buffers_written, null::bigint, write_time, sync_time, pg_current_wal_insert_lsn()::text from pg_stat_checkpointer"
 	}
-	if err := conn.QueryRow(t.Context(), query).Scan(&c.timed, &c.requested, &c.buffers, &c.done, &c.write, &c.sync); err != nil {
+	if err := conn.QueryRow(t.Context(), query).Scan(&c.timed, &c.requested, &c.buffers, &c.done, &c.write, &c.sync, &wal); err != nil {
 		t.Fatalf("the server's checkpoint counters: %v", err)
 	}
+	c.wal = lsnBytes(t, "the server's own insertion position", wal)
 	return c
+}
+
+// lsnBytes is the byte position a pg_lsn's text names: its two hexadecimal halves, the high 32
+// bits and the low, joined by a slash. It fails t on any other text, naming it as what.
+func lsnBytes(t *testing.T, what, text string) uint64 {
+	t.Helper()
+	high, low, found := strings.Cut(text, "/")
+	hi, errHigh := strconv.ParseUint(high, 16, 32)
+	lo, errLow := strconv.ParseUint(low, 16, 32)
+	if !found || errHigh != nil || errLow != nil {
+		t.Fatalf("%s is %q, which is no pg_lsn", what, text)
+	}
+	return hi<<32 | lo
 }
 
 // between fails t unless low <= got <= high: a counter pg-counters read between the test's two
 // readings of it.
-func between[N int64 | float64](t *testing.T, name string, low, got, high N) {
+func between[N int64 | uint64 | float64](t *testing.T, name string, low, got, high N) {
 	t.Helper()
 	if got < low || got > high {
 		t.Errorf("%s is %v, outside the test's own readings before and after it, %v and %v", name, got, low, high)
@@ -176,10 +194,10 @@ func between[N int64 | float64](t *testing.T, name string, low, got, high N) {
 }
 
 // M4e: pg-counters given the name of the pod's LEGION_TEST_PG_DSN (or CI's DISPATCH_TEST_DATABASE_URL)
-// prints one line, of that server's identity and its counters, each between the test's own
-// readings before and after it, and nothing of the variable's value. M4h: the line is of the view
-// the server's version keeps its counters in, with num_done only from PostgreSQL 18; run with the
-// variable naming a PostgreSQL 16 server, this reads pg_stat_bgwriter.
+// prints one line, of that server's identity, its counters and its WAL insertion position, each
+// between the test's own readings before and after it, and nothing of the variable's value. M4h:
+// the line is of the view the server's version keeps its counters in, with num_done only from
+// PostgreSQL 18; run with the variable naming a PostgreSQL 16 server, this reads pg_stat_bgwriter.
 func TestPrintsTheCountersOfTheServerAVariableNames(t *testing.T) {
 	t.Parallel()
 	name := liveVariable(t)
@@ -224,6 +242,11 @@ func TestPrintsTheCountersOfTheServerAVariableNames(t *testing.T) {
 	between(t, "buffers_written", low.buffers, line.BuffersWritten, high.buffers)
 	between(t, "write_time", low.write, line.WriteTime, high.write)
 	between(t, "sync_time", low.sync, line.SyncTime, high.sync)
+	if line.WALInsertLSN == nil {
+		t.Error("the line's wal_insert_lsn is null, want the server's insertion position")
+	} else {
+		between(t, "wal_insert_lsn", low.wal, lsnBytes(t, "the line's wal_insert_lsn", *line.WALInsertLSN), high.wal)
+	}
 	if line.ReadS <= 0 || line.ReadS >= readBound.Seconds() {
 		t.Errorf("read_s is %v, want above 0 and below the %v bound", line.ReadS, readBound)
 	}
@@ -472,8 +495,9 @@ func serve(conn net.Conn, answers map[string][]column, asked func(string)) {
 // 2026-12-04 15:32:34.271045+00; PostgreSQL 17.5, as PGlite 0.3.14 runs it, whose probe answered
 // 170005, true and no num_done, and whose pg_stat_checkpointer's counters were all 0 with
 // stats_reset 2026-12-04T15:41:40.909Z. PGlite gave no identity, so the 17.5 server's is the
-// test's own, and neither data directory was kept, so each is a placeholder. Every other query
-// fails as on those servers.
+// test's own, and neither data directory was kept, so each is a placeholder. Neither capture read
+// a WAL insertion position, so each server's is the test's own too. Every other query fails as on
+// those servers.
 func TestOlderServersAreReadFromTheViewsTheyHave(t *testing.T) {
 	t.Parallel()
 	text := func(value string) []byte { return []byte(value) }
@@ -486,23 +510,25 @@ func TestOlderServersAreReadFromTheViewsTheyHave(t *testing.T) {
 		return []column{{"system_identifier", pgtype.TextOID, text(systemID)}, {"pg_postmaster_start_time", pgtype.TextOID, text(start)},
 			{"current_setting", pgtype.TextOID, text(dataDir)}}
 	}
-	zeros := func(statsReset string) []column {
+	zeros := func(statsReset, wal string) []column {
 		return []column{{"num_timed", pgtype.Int8OID, text("0")}, {"num_requested", pgtype.Int8OID, text("0")}, {"int8", pgtype.Int8OID, nil},
 			{"write_time", pgtype.Float8OID, text("0")}, {"sync_time", pgtype.Float8OID, text("0")},
-			{"buffers_written", pgtype.Int8OID, text("0")}, {"coalesce", pgtype.TextOID, text(statsReset)}}
+			{"buffers_written", pgtype.Int8OID, text("0")}, {"coalesce", pgtype.TextOID, text(statsReset)},
+			{"case", pgtype.TextOID, text(wal)}}
 	}
 	for _, server := range []struct {
 		name                     string
 		version                  int
 		systemID, start, dataDir string
 		hasCheckpointer          bool
-		source, statsReset       string
+		source, statsReset, wal  string
 	}{
 		{name: "PostgreSQL 16.2", version: 160002, systemID: "7715472178296601035", start: "2026-12-04 15:32:34.271045+00",
-			dataDir: "<dir>/data", source: testdbcost.SourceBgwriter, statsReset: "2026-12-04 15:32:33.398585+00"},
+			dataDir: "<dir>/data", source: testdbcost.SourceBgwriter, statsReset: "2026-12-04 15:32:33.398585+00",
+			wal: "0/1A2B3C8"},
 		{name: "PostgreSQL 17.5", version: 170005, systemID: "1700050000000000001", start: "2026-12-04 15:41:40.909+00",
 			dataDir: "<pglite>/data", hasCheckpointer: true, source: testdbcost.SourceCheckpointer,
-			statsReset: "2026-12-04 15:41:40.909+00"},
+			statsReset: "2026-12-04 15:41:40.909+00", wal: "0/2000F10"},
 	} {
 		t.Run(server.name, func(t *testing.T) {
 			t.Parallel()
@@ -510,7 +536,7 @@ func TestOlderServersAreReadFromTheViewsTheyHave(t *testing.T) {
 			dsn, queries := fakeServer(t, map[string][]column{
 				testdbcost.ProbeQuery:    probe(strconv.Itoa(server.version), server.hasCheckpointer),
 				testdbcost.IdentityQuery: identity(server.systemID, server.start, server.dataDir),
-				counters:                 zeros(server.statsReset),
+				counters:                 zeros(server.statsReset, server.wal),
 			})
 			o := runCounters(t, []string{"PG_COUNTERS_FAKE"}, environment(map[string]string{"PG_COUNTERS_FAKE": dsn}), readBound)
 			if o.code != 0 || len(o.lines) != 1 {
@@ -522,8 +548,12 @@ func TestOlderServersAreReadFromTheViewsTheyHave(t *testing.T) {
 			want := testdbcost.Counters{ServerVersionNum: server.version, SystemIdentifier: server.systemID,
 				InstanceID: testdbcost.InstanceID(server.systemID, server.start, server.dataDir), Source: server.source,
 				StatsReset: server.statsReset}
-			if got := o.lines[0]; got.Counters != want || got.Server != server.systemID {
-				t.Errorf("the line is %s\nwant the counters %+v, server %q and num_done null", o.stdout, want, server.systemID)
+			got := o.lines[0]
+			position := got.WALInsertLSN
+			got.WALInsertLSN = nil
+			if got.Counters != want || got.Server != server.systemID || position == nil || *position != server.wal {
+				t.Errorf("the line is %s\nwant the counters %+v, server %q, num_done null and wal_insert_lsn %q", o.stdout, want,
+					server.systemID, server.wal)
 			}
 			if got, want := queries(), []string{testdbcost.ProbeQuery, testdbcost.IdentityQuery, counters}; !slices.Equal(got, want) {
 				t.Errorf("the server was asked %q, want %q", got, want)
@@ -533,7 +563,8 @@ func TestOlderServersAreReadFromTheViewsTheyHave(t *testing.T) {
 }
 
 // M4h: the query pg-counters runs on a server whose pg_stat_checkpointer has no num_done, as
-// PostgreSQL 17's, runs on the live server's view and gives num_done null.
+// PostgreSQL 17's, runs on the live server's view and gives num_done null and the server's WAL
+// insertion position.
 func TestTheQueryOfAViewWithoutNumDoneRunsOnTheLiveServer(t *testing.T) {
 	t.Parallel()
 	name := liveVariable(t)
@@ -543,12 +574,15 @@ func TestTheQueryOfAViewWithoutNumDoneRunsOnTheLiveServer(t *testing.T) {
 	}
 	var c testdbcost.Counters
 	err := conn.QueryRow(t.Context(), testdbcost.CountersQuery(true, false)).Scan(&c.NumTimed, &c.NumRequested, &c.NumDone,
-		&c.WriteTime, &c.SyncTime, &c.BuffersWritten, &c.StatsReset)
+		&c.WriteTime, &c.SyncTime, &c.BuffersWritten, &c.StatsReset, &c.WALInsertLSN)
 	if err != nil {
 		t.Fatalf("CountersQuery(true, false): %v", err)
 	}
 	if c.NumDone != nil {
 		t.Errorf("num_done is %d, want null", *c.NumDone)
+	}
+	if c.WALInsertLSN == nil {
+		t.Error("wal_insert_lsn is null, want the live server's insertion position")
 	}
 }
 

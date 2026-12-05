@@ -4,10 +4,11 @@ that document to the run's artifacts.
 
     database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>]
     database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>] [--second <dir>]
-        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--dispositions <file>]
-        [--carried <file>] [--detail <file>] > database-cost.md
+        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--wal-trial <name>]...
+        [--dispositions <file>] [--carried <file>] [--detail <file>] > database-cost.md
     database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--second <dir>]
-        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--detail <file>]
+        [--cut <name> <package> <job> --before <dir> --after <dir>]... [--wal-trial <name>]...
+        [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
 It is the reader of the db-cost task of INFRA-7830 (its plan, S4). Its tests are in
@@ -48,7 +49,11 @@ directory the tree holds, and a job without one is listed as not collected. Its 
     controls/<harness>/<case>/;
   * the rows .github/scripts/go-cpu-exec.py wrote in the artifact's cpu/ (read with
     go-cpu-runner.py's read_rows, through go_cpu_record.py), each with the binary's window and
-    the Postgres checkpoint counters it read before and after the binary (`postgres`);
+    the Postgres checkpoint counters and WAL insertion position it read before and after the
+    binary (`postgres`);
+  * the two readings of the job's own service, right before its first test and right after its
+    last, that .github/scripts/pg-service-readings.py wrote in the artifact's pg-service/
+    (before.json and after.json);
   * the span lines packages/envoy/testdbcost wrote in each database-cost/ under the artifact;
   * users.txt, the output of .github/scripts/database-users.sh, with --rule for the rule that
     lists each package (`deps`, `name` or both); a line with no rule asks for no span file;
@@ -103,19 +108,42 @@ the test's whose create made its database, or whose take took it. A row that a t
 of its own package, writes is that test's own time. A migration that a Dispatch or daemon process
 started by a test runs is that process's, and is in the test's time only.
 
-Checkpoints requested: two for each create that copies a database (every create of the helpers
-is strategy file_copy; one with reused=true or that failed copies none, and a take is no
-create), and one for each database lifetime's drop that succeeds. A lifetime runs from a create
-of a name to the next drop of it that succeeds, kept per server across every binary of the job,
-a rename carrying it to its new name; PostgreSQL requests no checkpoint for a drop that fails or
-for `drop database if exists` of a database already gone. A span's server is its own `server`
-attribute (a server the test started itself, own:<instance id>), else, for a span of a test that
-read an own server's counters, that server where the span starts inside its two readings, else
-the server of the row's postgres entry. The server checkpoints during a binary are the deltas of
-its row's readings (num_done, num_requested, write and sync milliseconds) and of the readings
-each own server's test took (testdbcost.ServerReading), beside the number of other binaries of
-the job on the same server whose windows overlap its own; binaries that overlap share those
-deltas, so no total sums them, while totals do sum the checkpoints requested.
+Checkpoints requested: two for each create that copies a database by file copy, none for a create
+that copies it through the log, and one for each database lifetime's drop that succeeds. A create
+span's `strategy` attribute says which, `file_copy` or `wal_log` as CREATE DATABASE's STRATEGY
+names them; a span with none is a file copy, since every create of the helpers names strategy
+file_copy (each module's internal/textcheck holds them to it), and one of any other strategy
+leaves the figure `not read`. A create with reused=true or that failed copies none, and a take is
+no create. A lifetime runs from a create of a name to the next drop of it that succeeds, kept per
+server across every binary of the job, a rename carrying it to its new name; PostgreSQL requests no
+checkpoint for a drop that fails or for `drop database if exists` of a database already gone. A
+span's server is its own `server` attribute (a server the test started itself, own:<instance
+id>), else, for a span of a test that read an own server's counters, that server where the span
+starts inside its two readings, else the server of the row's postgres entry. The server
+checkpoints during a binary are the deltas of its row's readings (num_done, num_requested, write
+and sync milliseconds) and of the readings each own server's test took
+(testdbcost.ServerReading), beside the number of other binaries of the job on the same server
+whose windows overlap its own; binaries that overlap share those deltas, so no total sums them,
+while totals do sum the checkpoints requested.
+
+The server log during a binary is the same: the bytes between the WAL insertion positions
+(wal_insert_lsn, a pg_lsn's text) of the two readings of one server, which the whole server wrote
+in the binary's window, never the binary alone. It is listed for each server beside that count of
+overlapping binaries and summed nowhere, the package rows and their total included. It is `not
+read: <why>`, never 0, for readings that hold no position (written before the readers took it), a
+position that is null (a server in recovery) or no pg_lsn, two readings of different runs of the
+server (two instance ids), and an after position below the one before.
+
+Each job's own service over its tests: pg-service-readings.py reads the servers the job's
+variables name right before the job's first test and right after its last, so the two readings
+span its test steps and none of its setup. For each server the reading before names, the job's
+figure is the bytes of log between its position then and its position after, the after line found
+by the server's first variable, and `not read: <why>` as for a binary, and where the run holds no
+artifact of the job, the artifact holds no pg-service/ reading of a phase (a run from before the
+readings), or a reading names no server. The jobs listed are those whose workflow job has a
+Postgres service, a services: entry whose key or image holds postgres or pgvector, as
+check-workflow-files.sh's rule 7 tells one. It is the server's log over the whole test phase, so
+it overlaps every binary window of the job and is added to none of them.
 
 The wall share of an execution's database work: its serial tests' database seconds (a test
 with no pause event, and work no test owns), plus its parallel tests' database seconds times its
@@ -186,6 +214,12 @@ at <sha> Merge <head> into <base>` line that actions/checkout prints in each job
 runs. report and check fail, naming the cut, when a run holds no log, a log holds no such line, the
 logs of one run name two tips, or the cut's runs name more than one tip, each run listed with its
 tip.
+A cut that `--wal-trial <name>` names is a WAL trial, whose record is each side's log: for each
+run of each side, the cut job's own service log over its tests (as above), and each binary of the
+cut's package in that job with each of its servers' log during its window and the number of other
+binaries of the job on that server. The two tables of WAL trials list them; neither sums a window,
+or a run's windows with its job's figure. Every other cut, and every cut over runs from before the
+readings, is measured as above, with no log asked of it.
 --carried takes lines `<cost>\\t<carrier pull request>\\t<issue>\\t<state>`.
 
 With --detail, `report` writes the per-binary and per-test listings (each binary, each binary's
@@ -202,9 +236,10 @@ again from those runs, each cut's package, job, main tip, times and verdict; a c
 holds with no --cut of its name fails as a cut with no evidence, and so does each side of a cut
 that is not finished evidence: two distinct attempts of CI (each its run id and attempt number)
 whose measured job names one head_sha, the plan's two runs of one commit (report measures a side
-of one run too, as a preview). The dispositions and the carried
-costs, which come from elsewhere, are not compared: the S6 outcomes are reckoned again from the
-dispositions the document itself holds and from the kept cuts measured again. It also names, with
+of one run too, as a preview), and each run of each side of a WAL trial that lacks its log: a job
+figure, or a window of a binary of the cut's package, that is `not read`. The dispositions and the
+carried costs, which come from elsewhere, are not compared: the S6 outcomes are reckoned again
+from the dispositions the document itself holds and from the kept cuts measured again. It also names, with
 --second, each job over the bar that holds database work and that the second attempt holds no run
 of, whose line it cannot read; and each lack of evidence: a binary with no
 end; a line of an event file that is no event (a truncated file); a row no execution encloses (a
@@ -304,6 +339,19 @@ TEMPLATE_PART, CORPUS_PART, TEST_PART = "template", "corpus template", "test dat
 # of this and the difference between its two runs: its line.
 LINE_FLOOR_S = 15.0
 DATABASE_KIND, OTHER_KIND = "database work decides", "other work holds"
+# The directory of a job's artifact that holds pg-service-readings.py's two readings of the job's
+# own service, and the two, one file each.
+SERVICE_DIR = "pg-service"
+SERVICE_PHASES = ("before", "after")
+# What makes a services: entry a Postgres service: its key or its image holds one of these, as
+# check-workflow-files.sh's rule 7 (postgres_service_steps.py) reads it.
+POSTGRES_WORDS = ("postgres", "pgvector")
+# The checkpoints PostgreSQL requests for a CREATE DATABASE, by the STRATEGY a create span's
+# `strategy` attribute names: a file copy requests two, a copy through the log none. A create span
+# with no such attribute is a file copy: every create of the helpers names strategy file_copy, which
+# each module's internal/textcheck holds them to.
+CREATE_REQUESTS = {"file_copy": 2, "wal_log": 0}
+DEFAULT_STRATEGY = "file_copy"
 
 # The scripts that a workflow step runs and that write under $RUNNER_TEMP/go-test-events: each
 # that writes go test events itself, with the prefix of its file there, the module its package
@@ -324,6 +372,7 @@ SCRIPT_TABLE = {
     ".github/scripts/go-cpu-runner.py": {"writes": "the runner's facts under cpu/runner/, no events"},
     ".github/scripts/go-cpu-exec.py": {"writes": "rows under cpu/, no events"},
     ".github/scripts/postgres-roundtrips.sh": {"writes": "the round-trip probe's measurements under pg/, no events"},
+    ".github/scripts/pg-service-readings.py": {"writes": "the job's own service readings under pg-service/, no events"},
     # Harnesses that name go-test-events: each runs its subject under a RUNNER_TEMP of its own, or
     # holds the name as text, and writes nothing into the job's.
     ".github/scripts/check-ci-filters.test.sh": {"writes": "nothing there: the name is fixture text"},
@@ -365,6 +414,13 @@ SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "backgro
                 "drops on a test's path", "drop s", "background drops", "background drop s",
                 "checkpoints requested")
 SERVER_COLUMNS = ("server num_done delta", "server num_requested delta", "server write ms", "server sync ms")
+# A pg_lsn's text: its high and its low 32 bits, each in hexadecimal, joined by a slash.
+LSN = re.compile(r"([0-9A-Fa-f]{1,8})/([0-9A-Fa-f]{1,8})")
+# The column of a binary's server log during its window (wal_window), in the table of each binary's
+# servers and of a WAL trial's windows, and the column of a job's own service log over its tests
+# (service_wal). Neither is in COLUMNS, so no package row or total sums either.
+WAL_COLUMN = "server WAL bytes"
+SERVICE_WAL_COLUMN = "WAL bytes"
 
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$")
 LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
@@ -747,6 +803,19 @@ class JobPlan:
             return True
         return any(var in json.dumps(self.job) for var in DB_VARS)
 
+    def postgres_service(self) -> bool:
+        """Whether the job has a Postgres service of its own: a services: entry whose key, or whose
+        image, holds one of POSTGRES_WORDS."""
+        services = self.job.get("services")
+        if not isinstance(services, dict):
+            return False
+        for key, service in services.items():
+            image = service.get("image") if isinstance(service, dict) else None
+            text = f"{key} {image if isinstance(image, str) else ''}".lower()
+            if any(word in text for word in POSTGRES_WORDS):
+                return True
+        return False
+
 
 def step_ran(job_steps: list[dict], step: dict) -> bool:
     """Whether the jobs API shows the workflow step ran (success or failure)."""
@@ -1000,6 +1069,9 @@ class Job:
         self.artifact: Path | None = None
         self.events_status = NOT_COLLECTED
         self.bun: Path | None = None
+        # pg-service-readings.py's two readings of the job's own service, by phase: its record,
+        # None where the artifact holds none, or why the file is no reading (read_service_readings).
+        self.service: dict[str, dict | str | None] = {}
         self.log: Path | None = None
         self.head_sha = raw.get("head_sha")
         # The template databases and corpus templates its spans name (template_databases).
@@ -1146,6 +1218,30 @@ def read_spans(directory: Path, base: Path) -> tuple[list[dict], set[str], list[
     return spans, files, problems
 
 
+def read_service_readings(artifact: Path) -> dict[str, dict | str | None]:
+    """The artifact's two readings of the job's own service, as pg-service-readings.py writes them
+    in pg-service/, by phase: the record, None where its file is not there, or why it is no
+    reading (no JSON object whose lines are pg-counters' lines, each naming its variables, each
+    variable's name a string)."""
+    out: dict[str, dict | str | None] = {}
+    for phase in SERVICE_PHASES:
+        path = artifact / SERVICE_DIR / f"{phase}.json"
+        if not path.is_file():
+            out[phase] = None
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
+        lines = record.get("lines") if isinstance(record, dict) else None
+        whole = isinstance(lines, list) and all(
+            isinstance(line, dict) and isinstance(line.get("var"), str) and isinstance(line.get("vars"), list)
+            and all(isinstance(name, str) for name in line["vars"])
+            for line in lines)
+        out[phase] = record if whole else f"not read: {SERVICE_DIR}/{phase}.json is no reading"
+    return out
+
+
 def read_attempt(directory: Path, repo: Repo) -> tuple[dict, list[Job], int, object, object]:
     """An attempt's run.json (or {}), its jobs from its jobs-page-*.json, their total_count (or
     their number), and its run id and attempt number."""
@@ -1229,6 +1325,7 @@ class Run:
         if job.artifact is None:
             return
         rows, _ = go_cpu_record.read_rows(str(job.artifact / "cpu"))
+        job.service = read_service_readings(job.artifact)
         self.rows[job.id] = rows
         spans, _, span_problems = read_spans(job.artifact, job.artifact)
         self.spans[job.id] = spans
@@ -1543,6 +1640,22 @@ def compute_figures(execution: Execution, users: Users, has_server: bool) -> Non
     server_figures(execution, has_server)
 
 
+def create_requests(span: dict) -> int | None:
+    """The checkpoints a create span's statement requested, as the header's "Checkpoints requested"
+    says: none for a create that reused a database or failed, else CREATE_REQUESTS of the strategy
+    its `strategy` attribute names (DEFAULT_STRATEGY where it names none); None for a strategy the
+    reader does not know."""
+    attrs = span.get("attrs") or {}
+    if attrs.get("reused") or span.get("error"):
+        return 0
+    return CREATE_REQUESTS.get(str(attrs.get("strategy", DEFAULT_STRATEGY)).lower())
+
+
+def unknown_strategy(span: dict) -> str:
+    """The figure of checkpoints requested where a create's strategy is none the reader knows."""
+    return f"not read: a create of strategy {(span.get('attrs') or {}).get('strategy')!r}"
+
+
 def span_figures(execution: Execution) -> None:
     figures = execution.figures
     spans = execution.spans
@@ -1558,6 +1671,7 @@ def span_figures(execution: Execution) -> None:
     paused = {name for name, entry in execution.tests.items() if "/" not in name and entry["paused"]}
     binary_db = 0.0
     largest = 0
+    unknown = None
 
     def owner(span: dict) -> str:
         test = top_test(span.get("test") or "")
@@ -1603,8 +1717,11 @@ def span_figures(execution: Execution) -> None:
                 else:
                     figures["clones from template"] += 1
                 add("clones", "clone s", span, seconds)
-            if not attrs.get("reused") and not span.get("error"):
-                figures["checkpoints requested"] += 2
+            requested = create_requests(span)
+            if requested is None:
+                unknown = unknown_strategy(span)
+            else:
+                figures["checkpoints requested"] += requested
         elif kind == "take":
             add("clones", "clone s", span, seconds)
         elif kind in ("prepare", "rename"):
@@ -1643,6 +1760,8 @@ def span_figures(execution: Execution) -> None:
     figures["largest template bytes"] = largest
     figures["tests that migrated their own database"] = len([test for test in migrated if test])
     figures["checkpoints requested"] += figures.get("_drop_checkpoints", 0)
+    if unknown:
+        figures["checkpoints requested"] = unknown
     execution.test_db, execution.test_spans = test_db, test_spans
     execution.migrated_tests = migrated
     execution.binary_db = binary_db
@@ -1738,14 +1857,24 @@ def server_figures(execution: Execution, has_server: bool) -> None:
         else:
             servers.append({"server": "observed, no server", "none": True, "missing": False})
     execution.servers = servers
+    for server in servers:
+        if not server.get("missing") and not server.get("none"):
+            server["wal"] = wal_window(server["before"], server["after"])
     requested_on: dict[str, int] = defaultdict(int, execution.figures.get("_drops_by_server") or {})
+    unknown: dict[str, str] = {}
     keys = execution.figures.get("_servers_of_spans", {})
     for span in execution.spans:
-        attrs = span.get("attrs") or {}
-        if span.get("kind") == "create" and not attrs.get("reused") and not span.get("error"):
-            requested_on[keys.get(span["_index"], "service")] += 2
+        if span.get("kind") != "create":
+            continue
+        key = keys.get(span["_index"], "service")
+        requested = create_requests(span)
+        if requested is None:
+            unknown[key] = unknown_strategy(span)
+        else:
+            requested_on[key] += requested
     for server in servers:
-        server["requested"] = requested_on.get(server.get("key", ""), 0)
+        key = server.get("key", "")
+        server["requested"] = unknown.get(key, requested_on.get(key, 0))
     missing = [server for server in servers if server.get("missing")]
     figures["servers"] = "; ".join(server.get("why", server["server"]) if server.get("missing") and server.get("why")
                                    else server["server"] for server in servers)
@@ -1779,6 +1908,70 @@ def deltas(before: dict, after: dict) -> dict:
         return b - a if number(a) and number(b) else None
     return {"done": delta("num_done"), "requested": delta("num_requested"),
             "write": delta("write_time"), "sync": delta("sync_time")}
+
+
+def wal_position(reading: dict) -> int | str:
+    """A reading's WAL insertion position in bytes, or `not read: <why>` where it holds none: no
+    wal_insert_lsn (a reading written before the readers took it), a null one (a server in
+    recovery), or one that is no pg_lsn or is 0/0, which names no position."""
+    if "wal_insert_lsn" not in reading:
+        return "not read: no WAL position in its readings"
+    value = reading["wal_insert_lsn"]
+    if value is None:
+        return "not read: the server gave no WAL position (it was in recovery)"
+    found = LSN.fullmatch(value) if isinstance(value, str) else None
+    position = int(found.group(1), 16) << 32 | int(found.group(2), 16) if found else 0
+    return position if position else f"not read: the WAL position {value!r} is no position"
+
+
+def wal_window(before: dict, after: dict) -> int | str:
+    """The bytes of log a server wrote between two of its readings, the difference of their WAL
+    insertion positions: the whole server's log, never one binary's. `not read: <why>`, never 0,
+    where either reading has no position, the two are of different runs of the server (their
+    instance ids differ), or the position went back."""
+    first, last = wal_position(before), wal_position(after)
+    for value in (first, last):
+        if isinstance(value, str):
+            return value
+    if not before.get("instance_id") or before.get("instance_id") != after.get("instance_id"):
+        return "not read: the readings are of two runs of the server"
+    if last < first:
+        return "not read: the WAL position went back"
+    return last - first
+
+
+def service_wal(job: Job) -> list[tuple[str, int | str]]:
+    """The log the job's own service wrote over the job's tests, as the header's "Each job's own
+    service over its tests" says: (server, bytes or `not read: <why>`) for each server its reading
+    before the tests names, or one ("", why) where there is none to name."""
+    if job.artifact is None:
+        return [("", "not read: the run holds no go test events of this job")]
+    before, after = job.service.get("before"), job.service.get("after")
+    for phase, record in zip(SERVICE_PHASES, (before, after), strict=True):
+        if record is None:
+            return [("", f"not read: the artifact holds no {SERVICE_DIR}/{phase}.json")]
+        if isinstance(record, str):
+            return [("", record)]
+    if before.get("unread"):
+        return [("", f"not read: {before['unread']} before the tests")]
+    after_of: dict[str, dict] = {}
+    for line in after["lines"]:
+        for name in line["vars"]:
+            after_of.setdefault(name, line)
+    out: list[tuple[str, int | str]] = []
+    for line in before["lines"]:
+        if line.get("unread"):
+            out.append((f"service {line['var']}", f"not read: {line['unread']} before the tests"))
+            continue
+        label = f"service {line['var']} {line.get('instance_id') or ''}".strip()
+        then = after_of.get(line["var"])
+        if then is None:
+            out.append((label, f"not read: {after.get('unread') or 'the reading after the tests names no such server'}"))
+        elif then.get("unread"):
+            out.append((label, f"not read: {then['unread']} after the tests"))
+        else:
+            out.append((label, wal_window(line, then)))
+    return out or [("", "not read: the reading before the tests names no server")]
 
 
 def overlaps(run: Run) -> None:
@@ -2039,9 +2232,26 @@ def shown(value: object, column: str = "") -> str:
     if value is None:
         return "not read"
     if column in COUNT_COLUMNS or column in ("largest template bytes", "server num_done delta",
-                                             "server num_requested delta", "other binaries on the server"):
+                                             "server num_requested delta", "other binaries on the server",
+                                             WAL_COLUMN, SERVICE_WAL_COLUMN):
         return str(int(value))
     return f"{float(value):.2f}"
+
+
+def server_label(server: dict) -> str:
+    """A server of a binary as the tables of servers name it: its label, or why it was not read."""
+    return server.get("why", server["server"]) if server.get("missing") and server.get("why") else server["server"]
+
+
+def wal_cell(server: dict) -> str:
+    """A server's log during a binary's window as the tables of servers show it (WAL_COLUMN): blank
+    for a binary that read no server, `not read` for a server without both readings, else its
+    bytes or why they are not read (wal_window)."""
+    if server.get("none"):
+        return ""
+    if server.get("missing"):
+        return "not read"
+    return shown(server.get("wal"), WAL_COLUMN)
 
 
 def summed(executions: list[Execution]) -> dict:
@@ -2228,6 +2438,7 @@ class Document:
         self.package_table()
         self.phase_details()
         self.executions()
+        self.service()
         self.lacks()
         self.suites()
         self.cuts()
@@ -2476,19 +2687,31 @@ class Document:
             rows.append([job, self.users.dir_of[ex.package], str(binary)] + [shown(ex.figures.get(column), column) for column in COLUMNS])
             for server in ex.servers:
                 d = server.get("deltas") or {}
-                servers.append([job, self.users.dir_of[ex.package], str(binary), server.get("why", server["server"])
-                                if server.get("missing") and server.get("why") else server["server"],
+                servers.append([job, self.users.dir_of[ex.package], str(binary), server_label(server),
                                 str(server.get("source") or ""),
                                 shown(d.get("done"), "server num_done delta") if "deltas" in server and d.get("done") is not None else ("" if server.get("none") else ("not read" if server.get("missing") else "not read: no num_done")),
                                 shown(d.get("requested"), "server num_requested delta") if "deltas" in server else "",
                                 shown(d.get("write")) if "deltas" in server else "",
                                 shown(d.get("sync")) if "deltas" in server else "",
                                 str(server.get("requested", 0)),
+                                wal_cell(server),
                                 shown(server.get("others", ex.figures.get("other binaries on the server")), "other binaries on the server")])
         self.add(Table("Each binary", ["job", "package", "binary"] + list(COLUMNS), 3, rows))
         self.add(Table("Each binary's servers", ["job", "package", "binary", "server", "source", "num_done delta",
                                                  "num_requested delta", "write ms", "sync ms", "checkpoints requested",
-                                                 "other binaries on it"], 4, servers))
+                                                 WAL_COLUMN, "other binaries on it"], 4, servers))
+
+    def service(self) -> None:
+        self.section("Each job's own service over its tests", [
+            "The log each job's own Postgres service wrote from the reading right before the job's first test to the "
+            "one right after its last (`.github/scripts/pg-service-readings.py`), for each job whose workflow gives it "
+            "a Postgres service. It is the whole server's log over the job's test phase, so it overlaps every binary "
+            "window above and is added to none of them. A reading that is missing, or of another run of the server, "
+            "is not read, never 0.", ""])
+        rows = []
+        for job in sorted((job for job in self.run.jobs if job.ran and job.plan.postgres_service()), key=lambda job: job.name):
+            rows.extend([job.name, server, shown(value, SERVICE_WAL_COLUMN)] for server, value in service_wal(job))
+        self.add(Table("Each job's own service over its tests", ["job", "server", SERVICE_WAL_COLUMN], 2, rows))
 
     def lacks(self) -> None:
         self.section("What the artifacts lack", [
@@ -2573,17 +2796,30 @@ class Document:
         self.section("Cuts", [
             "Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing. Its main "
             "tip is the first parent of the merge commit each of its runs checked out: every run, before and after, "
-            "merged its head into that commit of main.", ""])
-        rows = []
+            "merged its head into that commit of main.", "",
+            "A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists "
+            "the cut job's own service log over its tests, and the second each binary of the cut's package in that job "
+            "with each of its servers' log during its window and the number of the job's other binaries on that "
+            "server. Each figure is the whole server's log, and none is summed with another window or with the job's "
+            "figure.", ""])
+        rows, totals, windows = [], [], []
         for cut in self.cut_results():
             times = [shown(value) for value in cut["before"]] + [""] * (2 - len(cut["before"]))
             times += [shown(value) for value in cut["after"]] + [""] * (2 - len(cut["after"]))
             rows.append([cut["name"], cut["package"], cut["job"], cut["tip"]] + times +
                         [shown(cut["before_s"]), shown(cut["after_s"]), shown(cut["job_before_s"]),
                          shown(cut["job_after_s"]), cut["verdict"]])
+            for side in ("before", "after"):
+                for record in cut["wal"][side]:
+                    head = [cut["name"], side, record["run"]]
+                    totals.extend(head + [server, shown(value, SERVICE_WAL_COLUMN)] for server, value in record["totals"])
+                    windows.extend(head + window["cells"] for window in record["windows"])
         self.add(Table("Cuts", ["cut", "package", "job", "main tip", "before run 1 s", "before run 2 s", "after run 1 s",
                                 "after run 2 s", "before s", "after s", "job before s", "job after s", "verdict"],
                        1, rows))
+        self.add(Table("WAL trial job totals", ["cut", "side", "run", "server", SERVICE_WAL_COLUMN], 4, totals))
+        self.add(Table("WAL trial binary windows", ["cut", "side", "run", "binary", "server", WAL_COLUMN,
+                                                    "other binaries on the server"], 5, windows))
 
     def carried(self) -> None:
         self.section("Carried costs")
@@ -2640,8 +2876,11 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
             else:
                 out["clones from empty" if attrs.get("from") == "empty" else "clones from template"] += 1
                 out["clone s"] += seconds
-            if not attrs.get("reused") and not span.get("error"):
-                out["checkpoints requested"] += 2
+            requested = create_requests(span)
+            if requested is None:
+                out["checkpoints requested"] = unknown_strategy(span)
+            elif not isinstance(out["checkpoints requested"], str):
+                out["checkpoints requested"] += requested
         elif kind == "take":
             out["clone s"] += seconds
         elif kind in ("prepare", "rename"):
@@ -2832,17 +3071,48 @@ def main_tip(what: str, runs: list[Path]) -> str:
     return next(iter(tips.values()))
 
 
+def wal_trial_run(run: Run, job: Job, package: str) -> dict:
+    """What a WAL trial reads of one run of a side (the header's paragraph of cuts): the run, the cut
+    job's own service log over its tests (service_wal), and each window of each binary of the
+    package in that job: its table cells (the binary, each of its servers, that server's log during
+    the window and the job's other binaries on that server) and the gap that keeps it out of the
+    trial's record, None where it has none."""
+    for execution in run.executions:
+        server_figures(execution, execution.job.plan.has_server())
+    overlaps(run)
+    windows = []
+    for ex in sorted((ex for ex in run.executions if ex.job is job and ex.package == package and ex.case is None),
+                     key=lambda ex: ex.start):
+        binary = str(ex.row["id"] if ex.row else f"{ex.file} {ex.start:.3f}")
+        for server in ex.servers:
+            label, wal = server_label(server), server.get("wal")
+            if server.get("none"):
+                gap = None
+            elif server.get("missing"):
+                gap = f"binary {binary}: {label}"
+            else:
+                gap = f"binary {binary} on {label}: {wal}" if isinstance(wal, str) else None
+            others = shown(server.get("others", ex.figures.get("other binaries on the server")), "other binaries on the server")
+            windows.append({"cells": [binary, label, wal_cell(server), others], "gap": gap})
+    return {"run": f"run {run.run_id} attempt {run.attempt}", "job": job.name, "totals": service_wal(job),
+            "windows": windows}
+
+
 def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dict]:
     cuts = args.cut or []
     befores, afters = args.before or [], args.after or []
     if not (len(cuts) == len(befores) == len(afters)):
         raise Failure("each --cut takes one --before and one --after, in order")
+    trials = set(getattr(args, "wal_trial", None) or [])
+    strays = sorted(trials - {name for name, _, _ in cuts})
+    if strays:
+        raise Failure(f"--wal-trial names no --cut: {', '.join(strays)}")
     out = []
     for (name, package_dir, job_name), before, after in zip(cuts, befores, afters, strict=True):
         package = users.path_of.get(package_dir.strip("/")) or repo.import_path(package_dir.strip("/"))
         runs = {"before": run_dirs(before), "after": run_dirs(after)}
         tip = main_tip(f"cut {name}", runs["before"] + runs["after"])
-        sides, attempts = {}, {}
+        sides, attempts, wal = {}, {}, {"before": [], "after": []}
         for side in ("before", "after"):
             times, job_times, attempts[side] = [], [], []
             for directory in runs[side]:
@@ -2856,21 +3126,24 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
                 times.append(sum(ex.elapsed for ex in executions))
                 job_times.append(job.runtime)
                 attempts[side].append((directory, run.run_id, run.attempt, job.head_sha))
+                if name in trials:
+                    wal[side].append(wal_trial_run(run, job, package))
             sides[side] = (times, job_times)
         before_s, after_s = max(sides["before"][0]), max(sides["after"][0])
         verdict = "saves nothing" if after_s >= before_s else f"kept: saves {before_s - after_s:.2f} s"
         out.append({"name": name, "package": package_dir, "job": job_name, "tip": tip, "before": sides["before"][0],
                     "after": sides["after"][0], "before_s": before_s, "after_s": after_s,
                     "job_before_s": max(sides["before"][1]), "job_after_s": max(sides["after"][1]),
-                    "verdict": verdict, "attempts": attempts})
+                    "verdict": verdict, "attempts": attempts, "wal_trial": name in trials, "wal": wal})
     return out
 
 
 def unfinished_cut(cut: dict) -> list[str]:
     """What keeps a measured cut from being finished evidence, which check holds each cut to: each
     side is two distinct attempts of CI (two pairs of run id and attempt number) whose measured job
-    names one head_sha, the plan's two runs of one commit. report reads a side of one run too, as
-    a preview."""
+    names one head_sha, the plan's two runs of one commit; and, for a WAL trial, each run of each
+    side holds its job's own service log and every window's server log (wal_trial_run). report
+    reads a side of one run too, as a preview."""
     problems = []
     for side in ("before", "after"):
         where = f"cut {cut['name']}: its {side} side"
@@ -2885,6 +3158,17 @@ def unfinished_cut(cut: dict) -> list[str]:
                             f"{dir_b} is run {run_b} attempt {attempt_b}")
         if not head_a or head_a != head_b:
             problems.append(f"{where}'s runs name no one head: {dir_a} {head_a}, {dir_b} {head_b}")
+    if not cut["wal_trial"]:
+        return problems
+    for side in ("before", "after"):
+        for record in cut["wal"][side]:
+            where = f"cut {cut['name']}: its {side} side's {record['run']}"
+            for server, value in record["totals"]:
+                if isinstance(value, str):
+                    problems.append(f"{where} lacks the own service log of {record['job']}"
+                                    f"{' on ' + server if server else ''}: {value}")
+            problems.extend(f"{where} lacks the server log of {window['gap']}" for window in record["windows"]
+                            if window["gap"])
     return problems
 
 
@@ -3353,6 +3637,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
         measured.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
         measured.add_argument("--before", action="append")
         measured.add_argument("--after", action="append")
+        # The cuts whose record is a WAL trial (measure_cuts, wal_trial_run), each named as its --cut is.
+        measured.add_argument("--wal-trial", action="append", metavar="NAME")
     kept = sub.add_parser("kept")
     kept.add_argument("--before", required=True)
     kept.add_argument("--after", required=True)

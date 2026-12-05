@@ -67,7 +67,10 @@
 #                      for the rules no capture holds whole: M5e's lifetimes and shared
 #                      checkpoints, M5i's nested spans, M5ac's 200 ms OpenFrom callback (the
 #                      capture of M3a's own is not among the fixtures), M5j's and M5o's suites
-#                      (M5j's second attempts are jobs pages alone) and M5k's cuts.
+#                      (M5j's second attempts are jobs pages alone), M5k's cuts, and M5an's
+#                      server logs, M5ao's job service readings, M5ap's WAL trials and M5aq's
+#                      create strategies, which no capture holds since the readers took no WAL
+#                      position before them.
 #   the main tips      main-tip/checkout-600918f7.txt, the checkout step cut from the skip
 #                      counter's log of run 47502597145 attempt 2 (its head merged into main tip
 #                      600918f7...), and main-tip/checkout-other-tip.txt, the same step made to
@@ -370,7 +373,12 @@ def module_path(repo, package_dir):
 def synth(args):
     """synth <into> <spec.json> <repo>: a collected run of the spec's jobs, each binary's events,
     row and span file written as go test, go-cpu-exec.py and testdbcost write them; the spec's
-    attempt (default 1) and head (default forty zeros) are the run's and each job's."""
+    attempt (default 1) and head (default forty zeros) are the run's and each job's. A binary's
+    reading is [num_done, num_requested, write ms, sync ms], and a fifth item, an object, sets more
+    of its fields (wal_insert_lsn, instance_id). A job's service, {"before": ..., "after": ...},
+    is written as pg-service-readings.py writes pg-service/<phase>.json: each phase a list of
+    pg-counters lines (each line's vars, server and read_s filled in where it gives none), or a
+    string, the reason the whole reading was not taken; a phase the spec does not name has no file."""
     into, spec, repo = Path(args[0]), json.loads(Path(args[1]).read_text()), args[2]
     into.mkdir(parents=True, exist_ok=True)
     attempt, head = spec.get("attempt", 1), spec.get("head", "0" * 40)
@@ -413,7 +421,8 @@ def synth(args):
                 reading = lambda r: {"server_version_num": 180007, "system_identifier": "7700000000000000001",
                                      "instance_id": binary["server"], "source": "pg_stat_checkpointer",
                                      "num_timed": 0, "num_requested": r[1], "num_done": r[0], "write_time": r[2],
-                                     "sync_time": r[3], "buffers_written": 0, "stats_reset": ""}
+                                     "sync_time": r[3], "buffers_written": 0, "stats_reset": "",
+                                     **(r[4] if len(r) > 4 else {})}
                 postgres = [{"var": "DISPATCH_TEST_DATABASE_URL", "vars": ["DISPATCH_TEST_DATABASE_URL"],
                              "server": "7700000000000000001", "instance_id": binary["server"],
                              "server_version_num": 180007, "source": "pg_stat_checkpointer",
@@ -435,6 +444,13 @@ def synth(args):
                     f.write(json.dumps(line, separators=(",", ":")) + "\n")
             stream.sort(key=lambda e: epoch(e["Time"]))
             write_events(artifact / f"synth-{number}.jsonl", stream)
+        for phase, lines in job.get("service", {}).items():
+            record = {"v": 1, "phase": phase, "job": None, "time": round(start, 6), "names": ["DISPATCH_TEST_DATABASE_URL"],
+                      "unread": lines if isinstance(lines, str) else None, "seconds": 0.01,
+                      "lines": [] if isinstance(lines, str) else
+                      [{"vars": [line["var"]], "server": "7700000000000000001", "read_s": 0.01, **line} for line in lines]}
+            (artifact / "pg-service").mkdir(exist_ok=True)
+            (artifact / "pg-service" / f"{phase}.json").write_text(json.dumps(record))
     (into / "jobs-page-1.json").write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
 
 
@@ -1317,6 +1333,116 @@ for phase in before after; do
   fails_naming "with its $phase reading removed, check exits 1" "own:20d83f62a542 has .*0 $phase readings"
 done
 
+# ---------------------------------------------------------------------------- the server log
+
+echo "M5an: a binary's server log is the difference of its readings' WAL positions, beside the binaries it overlaps and summed nowhere; no position, a null or bad one, one that went back and two runs of the server are not read"
+cat >"$work/m5an.json" <<'EOF'
+{"run": 9000000021, "jobs": [{"id": 101, "name": "envoy-go-race / envoy-go-race (leg 5)", "start": "2026-12-04T10:00:00Z", "seconds": 200,
+  "binaries": [
+   {"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 20, "server": "cccccccccccc", "tests": [{"name": "TestA", "elapsed": 15}],
+    "readings": [[0, 0, 0, 0, {"wal_insert_lsn": "0/1000000"}], [1, 1, 0, 0, {"wal_insert_lsn": "0/1800000"}]]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 20, "wall": 20, "server": "cccccccccccc", "tests": [{"name": "TestB", "elapsed": 15}],
+    "readings": [[0, 0, 0, 0, {"wal_insert_lsn": "0/1400000"}], [1, 1, 0, 0, {"wal_insert_lsn": "0/2000000"}]]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 50, "wall": 5, "server": "cccccccccccc", "tests": [{"name": "TestC", "elapsed": 1}],
+    "readings": [[1, 1, 0, 0, {"wal_insert_lsn": "0/2100000"}], [1, 1, 0, 0, {"wal_insert_lsn": "0/2000000"}]]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 60, "wall": 5, "server": "cccccccccccc", "tests": [{"name": "TestD", "elapsed": 1}],
+    "readings": [[1, 1, 0, 0], [1, 1, 0, 0]]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 70, "wall": 5, "server": "cccccccccccc", "tests": [{"name": "TestE", "elapsed": 1}],
+    "readings": [[1, 1, 0, 0, {"wal_insert_lsn": "0/2200000"}], [1, 1, 0, 0, {"wal_insert_lsn": null}]]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 80, "wall": 5, "server": "cccccccccccc", "tests": [{"name": "TestF", "elapsed": 1}],
+    "readings": [[1, 1, 0, 0, {"wal_insert_lsn": "zz"}], [1, 1, 0, 0, {"wal_insert_lsn": "0/2300000"}]]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 90, "wall": 5, "server": "cccccccccccc", "tests": [{"name": "TestG", "elapsed": 1}],
+    "readings": [[1, 1, 0, 0, {"wal_insert_lsn": "0/2300000"}], [0, 0, 0, 0, {"wal_insert_lsn": "0/80", "instance_id": "dddddddddddd"}]]}]}]}
+EOF
+tools synth "$work/m5an" "$work/m5an.json" "$repo"
+REPORT_RUN=9000000021 report_of "$work/m5an" "$work/users-store.txt" "$work/m5an.md"
+check "the two overlapping binaries each show the server's log during their own window, 8388608 and 12582912 bytes" \
+  "$(is "$(tools col "$work/m5an.md" "Each binary's servers" "server WAL bytes" | sed -n 1,2p | tr '\n' '|')" "8388608|12582912|")"
+check "... and each counts the other on the server, and the rest none" \
+  "$(is "$(tools col "$work/m5an.md" "Each binary's servers" "other binaries on it" | tr '\n' '|')" "1|1|0|0|0|0|0|")"
+check "no cell of the document adds the two windows up (20971520)" "$(is "$(grep -c '| 20971520 |' "$work/m5an.md" || true)" 0)"
+check "a position that went back, readings with no position, a null position, one that is no pg_lsn and two runs of the server are each not read, never 0" \
+  "$(is "$(tools col "$work/m5an.md" "Each binary's servers" "server WAL bytes" | sed -n '3,$p' | tr '\n' '|')" \
+    "not read: the WAL position went back|not read: no WAL position in its readings|not read: the server gave no WAL position (it was in recovery)|not read: the WAL position 'zz' is no position|not read: the readings are of two runs of the server|")"
+
+echo "M5ao: each job's own service log over its tests, from its readings before the first test and after the last; a job with no Postgres service is not listed, and a missing reading, two runs of the server, a reading not taken or a record whose line names a variable by no string is not read"
+cat >"$work/m5ao.json" <<'EOF'
+{"run": 9000000022, "jobs": [
+  {"id": 111, "name": "envoy-go-race / envoy-go-race (leg 5)", "start": "2026-12-04T10:00:00Z", "seconds": 200,
+   "binaries": [
+    {"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 20, "server": "cccccccccccc", "tests": [{"name": "TestA", "elapsed": 15}],
+     "readings": [[0, 0, 0, 0, {"wal_insert_lsn": "0/1000000"}], [1, 1, 0, 0, {"wal_insert_lsn": "0/1800000"}]]},
+    {"package": "packages/envoy/internal/dispatch/store", "at": 20, "wall": 20, "server": "cccccccccccc", "tests": [{"name": "TestB", "elapsed": 15}],
+     "readings": [[0, 0, 0, 0, {"wal_insert_lsn": "0/1400000"}], [1, 1, 0, 0, {"wal_insert_lsn": "0/2000000"}]]}],
+   "service": {"before": [{"var": "DISPATCH_TEST_DATABASE_URL", "vars": ["DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"],
+                           "instance_id": "cccccccccccc", "wal_insert_lsn": "0/F00000"}],
+               "after": [{"var": "DISPATCH_TEST_DATABASE_URL", "vars": ["DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"],
+                          "instance_id": "cccccccccccc", "wal_insert_lsn": "0/2200000"}]}},
+  {"id": 112, "name": "envoy-go-race / envoy-go-race (leg 6)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestC", "elapsed": 1}]}],
+   "service": {"before": [{"var": "DISPATCH_TEST_DATABASE_URL", "instance_id": "cccccccccccc", "wal_insert_lsn": "0/F00000"}]}},
+  {"id": 113, "name": "envoy-go-race-api / envoy-go-race-api (leg 1)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestD", "elapsed": 1}]}],
+   "service": {"before": [{"var": "DISPATCH_TEST_DATABASE_URL", "instance_id": "cccccccccccc", "wal_insert_lsn": "0/F00000"}],
+               "after": [{"var": "DISPATCH_TEST_DATABASE_URL", "instance_id": "eeeeeeeeeeee", "wal_insert_lsn": "0/100"}]}},
+  {"id": 114, "name": "envoy-go-race-api / envoy-go-race-api (leg 2)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestE", "elapsed": 1}]}],
+   "service": {"before": "no reader",
+               "after": [{"var": "DISPATCH_TEST_DATABASE_URL", "instance_id": "cccccccccccc", "wal_insert_lsn": "0/1000000"}]}},
+  {"id": 115, "name": "envoy-go-race-api / envoy-go-race-api (leg 3)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestF", "elapsed": 1}]}],
+   "service": {"before": [{"var": "DISPATCH_TEST_DATABASE_URL", "unread": "connect failed"}],
+               "after": [{"var": "DISPATCH_TEST_DATABASE_URL", "instance_id": "cccccccccccc", "wal_insert_lsn": "0/1000000"}]}},
+  {"id": 116, "name": "daemon-go / daemon-go (leg 1)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestG", "elapsed": 1}]}]},
+  {"id": 118, "name": "daemon-go / daemon-go (leg 2)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestI", "elapsed": 1}]}],
+   "service": {"before": [{"var": "DISPATCH_TEST_DATABASE_URL", "instance_id": "cccccccccccc", "wal_insert_lsn": "0/F00000"}],
+               "after": [{"var": "DISPATCH_TEST_DATABASE_URL", "vars": [{}], "instance_id": "cccccccccccc", "wal_insert_lsn": "0/1000000"}]}},
+  {"id": 117, "name": "text-checks / text-checks", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+   "binaries": [{"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 5, "tests": [{"name": "TestH", "elapsed": 1}]}]}]}
+EOF
+tools synth "$work/m5ao" "$work/m5ao.json" "$repo"
+REPORT_RUN=9000000022 report_of "$work/m5ao" "$work/users-store.txt" "$work/m5ao.md"
+service_table="Each job's own service over its tests"
+check "the jobs with a Postgres service, each once, by name, and no job without one" \
+  "$(is "$(tools col "$work/m5ao.md" "$service_table" job | tr '\n' '|')" \
+    "daemon-go / daemon-go (leg 1)|daemon-go / daemon-go (leg 2)|envoy-go-race / envoy-go-race (leg 5)|envoy-go-race / envoy-go-race (leg 6)|envoy-go-race-api / envoy-go-race-api (leg 1)|envoy-go-race-api / envoy-go-race-api (leg 2)|envoy-go-race-api / envoy-go-race-api (leg 3)|")"
+check "the job whose two binaries overlap shows its service's log over its tests, 19922944 bytes, which is no sum of their windows" \
+  "$(is "$(tools cell "$work/m5ao.md" "$service_table" "WAL bytes" "envoy-go-race / envoy-go-race (leg 5)" "service DISPATCH_TEST_DATABASE_URL cccccccccccc")" 19922944)"
+check "... while each of the two binaries shows the server's log during its own window" \
+  "$(is "$(tools col "$work/m5ao.md" "Each binary's servers" "server WAL bytes" job "envoy-go-race / envoy-go-race (leg 5)" | tr '\n' '|')" "8388608|12582912|")"
+check "a run from before the readings, a record whose line names a variable by no string, a missing reading after the tests, two runs of the server, a reading not taken and a server not read are each not read, never 0" \
+  "$(is "$(tools col "$work/m5ao.md" "$service_table" "WAL bytes" | tr '\n' '|')" \
+    "not read: the artifact holds no pg-service/before.json|not read: pg-service/after.json is no reading|19922944|not read: the artifact holds no pg-service/after.json|not read: the readings are of two runs of the server|not read: no reader before the tests|not read: connect failed before the tests|")"
+check_of "$work/m5ao.md" "$work/users-store.txt" "$work/m5ao"
+check "check passes the report, every job figure measured again" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+
+echo "M5aq: a file copy requests two checkpoints, a create through the log none, a drop one, and a create of a strategy the reader does not know leaves the figure not read"
+cat >"$work/m5aq.json" <<'EOF'
+{"run": 9000000023, "jobs": [{"id": 121, "name": "envoy-go-race / envoy-go-race (leg 5)", "start": "2026-12-04T10:00:00Z", "seconds": 100,
+  "binaries": [
+   {"package": "packages/envoy/internal/dispatch/store", "at": 10, "wall": 20, "server": "ffffffffffff", "readings": [[0, 0, 0, 0], [0, 0, 0, 0]],
+    "tests": [{"name": "TestA", "elapsed": 15}],
+    "spans": [{"kind": "create", "key": "testdb.DatabaseOn", "test": "TestA", "at": 1, "seconds": 0.1, "attrs": {"database": "test", "from": "template", "db": "a"}},
+              {"kind": "create", "key": "testdb.DatabaseOn", "test": "TestA", "at": 2, "seconds": 0.1,
+               "attrs": {"database": "test", "from": "template", "db": "b", "strategy": "file_copy"}},
+              {"kind": "create", "key": "testdb.DatabaseOn", "test": "TestA", "at": 3, "seconds": 0.1,
+               "attrs": {"database": "test", "from": "template", "db": "c", "strategy": "wal_log"}},
+              {"kind": "drop", "key": "testdb.DatabaseOn", "test": "TestA", "at": 4, "seconds": 0.05, "attrs": {"database": "test", "db": "c"}}]},
+   {"package": "packages/envoy/internal/dispatch/store", "at": 40, "wall": 10, "server": "ffffffffffff", "readings": [[0, 0, 0, 0], [0, 0, 0, 0]],
+    "tests": [{"name": "TestB", "elapsed": 5}],
+    "spans": [{"kind": "create", "key": "testdb.DatabaseOn", "test": "TestB", "at": 1, "seconds": 0.1,
+               "attrs": {"database": "test", "from": "template", "db": "d", "strategy": "wal-log"}}]}]}]}
+EOF
+tools synth "$work/m5aq" "$work/m5aq.json" "$repo"
+REPORT_RUN=9000000023 report_of "$work/m5aq" "$work/users-store.txt" "$work/m5aq.md"
+check "a create with no strategy and one of file_copy request two each, one of wal_log none and its drop one, 5; a create of strategy wal-log is not read" \
+  "$(is "$(tools col "$work/m5aq.md" "Each binary" "checkpoints requested" | tr '\n' '|')" "5|not read: a create of strategy 'wal-log'|")"
+check "... and so on the server each binary read" \
+  "$(is "$(tools col "$work/m5aq.md" "Each binary's servers" "checkpoints requested" | tr '\n' '|')" "5|not read: a create of strategy 'wal-log'|")"
+
 # ---------------------------------------------------------------------------- the skip counter
 
 echo "M5p: #6868's control cases: real ones are executions of their own, events-ci and events-tee-fail report-only"
@@ -1943,6 +2069,58 @@ cp "$tip_b" "$work/cuts/h1-unread/run-2/job-71.log"
 cut_a "$work/cuts/h1-unread"
 refuses_naming "with two logs of one run naming two tips, report exits 2 naming the cut, that run and each log's tip" \
   "^database_cost.py report: cut A: the logs of $work/cuts/h1-unread/run-2 name more than one main tip: job-70.log $tip_a_sha, job-71.log $tip_b_sha\$"
+
+echo "M5ap: a WAL trial lists each side's job and binary logs, and check holds each run to them; a cut over runs from before the readings is measured as before"
+# wal_side <name> <service before> <binary before> <binary after> <service after>: as side, two
+# attempts of one pull-request run of the side's head on main tip 600918f7, whose store binary read
+# its server's WAL position before and after it and whose job read its own service before and after
+# its tests. A position of - is one no reader took, as in a run from before the readers took it.
+wal_side() {
+  local name=$1
+  for run_n in 1 2; do
+    jq -n --argjson attempt "$run_n" --arg head "$(head_of "$name")" --arg sb "$2" --arg bb "$3" --arg ba "$4" --arg sa "$5" '
+      def reading($counters; $lsn): if $lsn == "-" then $counters else $counters + [{wal_insert_lsn: $lsn}] end;
+      def service($lsn): [{var: "DISPATCH_TEST_DATABASE_URL", instance_id: "cccccccccccc", wal_insert_lsn: $lsn}];
+      {run: 9000000012, attempt: $attempt, head: $head, jobs: [
+      ({id: 71, name: "envoy-go-race / envoy-go-race (leg 5)", start: "2026-12-04T10:00:00Z", seconds: 400,
+        binaries: [{package: "packages/envoy/internal/dispatch/store", at: 5, wall: 60, server: "cccccccccccc",
+                    readings: [reading([0, 0, 0, 0]; $bb), reading([2, 2, 0, 0]; $ba)], tests: [{name: "TestS", elapsed: 1}]}]}
+       + (if $sb == "-" then {} else {service: {before: service($sb), after: service($sa)}} end))]}' \
+      >"$work/wal-$name-$run_n.json"
+    tools synth "$work/wal/$name/run-$run_n" "$work/wal-$name-$run_n.json" "$repo"
+    tools changes "$work/wal/$name/run-$run_n" 70 "$tip_a"
+  done
+}
+wal_side w0 0/F00000 0/1000000 0/1800000 0/2000000
+wal_side w1 0/F00000 0/1000000 0/1100000 0/1200000
+wal_side wold - - - -
+wal_cut=(--cut W packages/envoy/internal/dispatch/store "$job71" --before "$work/wal/w0" --after "$work/wal/w1" --wal-trial W)
+REPORT_RUN=9000000012 report_of "$work/wal/w0/run-1" "$work/users-store.txt" "$work/m5ap.md" "${wal_cut[@]}"
+check "each run's job figure is its own service's log over its tests: 17825792 bytes on both runs before, 3145728 on both after" \
+  "$(is "$(tools col "$work/m5ap.md" "WAL trial job totals" "WAL bytes" | tr '\n' '|')" "17825792|17825792|3145728|3145728|")"
+check "... and each run's store binary shows its server's log during its window, 8388608 and 1048576 bytes, with no other binary on that server" \
+  "$(is "$(tools col "$work/m5ap.md" "WAL trial binary windows" "server WAL bytes" | tr '\n' '|')/$(tools col "$work/m5ap.md" "WAL trial binary windows" "other binaries on the server" | tr '\n' '|')" \
+    "8388608|8388608|1048576|1048576|/0|0|0|0|")"
+check_of "$work/m5ap.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${wal_cut[@]}"
+check "check passes the trial, whose runs hold each log" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp -R "$work/wal/w1" "$work/wal/w1-gap"
+rm "$work/wal/w1-gap/run-2/go-test-events-71/pg-service/after.json"
+check_of "$work/m5ap.md" "$work/users-store.txt" "$work/wal/w0/run-1" \
+  --cut W packages/envoy/internal/dispatch/store "$job71" --before "$work/wal/w0" --after "$work/wal/w1-gap" --wal-trial W
+fails_naming "with the after side's re-run holding no reading after its tests, check fails naming the side, the run and the job" \
+  "^check: cut W: its after side's run 9000000012 attempt 2 lacks the own service log of envoy-go-race / envoy-go-race \(leg 5\): not read: the artifact holds no pg-service/after.json\$"
+old_cut=(--cut O packages/envoy/internal/dispatch/store "$job71" --before "$work/wal/wold" --after "$work/wal/w1")
+REPORT_RUN=9000000012 report_of "$work/wal/w0/run-1" "$work/users-store.txt" "$work/m5ap-old.md" "${old_cut[@]}"
+check_of "$work/m5ap-old.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${old_cut[@]}"
+check "a cut whose before side is from before the readings, named by no --wal-trial, is measured and checked as before" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+check_of "$work/m5ap-old.md" "$work/users-store.txt" "$work/wal/w0/run-1" "${old_cut[@]}" --wal-trial O
+fails_naming "the same cut as a WAL trial fails check, naming the old side's job reading and binary window, neither read as 0" \
+  "^check: cut O: its before side's run 9000000012 attempt 1 lacks the own service log of envoy-go-race / envoy-go-race \(leg 5\): not read: the artifact holds no pg-service/before.json\$" \
+  "^check: cut O: its before side's run 9000000012 attempt 1 lacks the server log of binary [0-9]+-[0-9]+ on service DISPATCH_TEST_DATABASE_URL cccccccccccc: not read: no WAL position in its readings\$"
+reader report --into "$work/wal/w0/run-1" --users "$work/users-store.txt" --run 9000000012 --repo "$repo" "${old_cut[@]}" --wal-trial X
+refuses_naming "a --wal-trial that names no --cut is a usage error" "^database_cost.py report: --wal-trial names no --cut: X\$"
 
 echo "M5l: kept holds a package's tests and their results at two runs, and names the main tip both merged"
 # kept_run <name>: a copy of the coherent run as a pull-request run on main tip 600918f7: its

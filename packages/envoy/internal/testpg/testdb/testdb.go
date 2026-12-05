@@ -393,15 +393,16 @@ func adminExec(conn *pgx.Conn, host, statement string) error {
 // readingBound bounds a reading of a server's counters, connect included (ServerReading).
 const readingBound = 5 * time.Second
 
-// ServerReading reads the checkpoint counters of a Postgres server the test started itself, at
-// serverURL, and records them as phase through testdbcost.ServerReading: "before" once the server
-// takes connections, "after" before the test stops it, so the reader puts the checkpoints the test
-// made there on that server, by its instance id ("own:<testdbcost.InstanceID>"), never on the CI
-// service a job's variables name. It runs testdbcost's ProbeQuery, IdentityQuery and the
-// CountersQuery the probe chooses on a connection of its own, within readingBound. A reading it
-// could not take records its fixed reason (testdbcost.UnreadTimeout where the bound ran out,
-// UnreadConnectFailed for any other failure), under the server "own:unread" where the server
-// never named itself. It never fails t: no test's result depends on the record.
+// ServerReading reads the checkpoint counters and the WAL insertion position of a Postgres server
+// the test started itself, at serverURL, and records them as phase through
+// testdbcost.ServerReading: "before" once the server takes connections, "after" before the test
+// stops it, so the reader puts the checkpoints and the log the test made there on that server, by
+// its instance id ("own:<testdbcost.InstanceID>"), never on the CI service a job's variables name.
+// It runs testdbcost's ProbeQuery, IdentityQuery and the CountersQuery the probe chooses on a
+// connection of its own, within readingBound. A reading it could not take records its fixed reason
+// (testdbcost.UnreadTimeout where the bound ran out, UnreadConnectFailed for any other failure),
+// under the server "own:unread" where the server never named itself. It never fails t: no test's
+// result depends on the record.
 func ServerReading(t testing.TB, serverURL, phase string) {
 	ctx, cancel := context.WithTimeout(context.Background(), readingBound)
 	defer cancel()
@@ -439,5 +440,5 @@ func readCounters(ctx context.Context, serverURL string, read *testdbcost.Counte
 		read.Source = testdbcost.SourceCheckpointer
 	}
 	return conn.QueryRow(ctx, testdbcost.CountersQuery(checkpointer, numDone)).Scan(&read.NumTimed, &read.NumRequested,
-		&read.NumDone, &read.WriteTime, &read.SyncTime, &read.BuffersWritten, &read.StatsReset)
+		&read.NumDone, &read.WriteTime, &read.SyncTime, &read.BuffersWritten, &read.StatsReset, &read.WALInsertLSN)
 }

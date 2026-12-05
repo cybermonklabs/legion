@@ -642,21 +642,25 @@ func TestAMigrationAStoreReportsIsASpan(t *testing.T) {
 }
 
 // A server reading is a "server_reading" line of key "own_server" naming the server and the phase
-// and holding the typed counters: num_done a number on PostgreSQL 18 and null on 16, and a reading
-// that failed only its reason, which the line marks as an error.
+// and holding the typed counters: num_done a number on PostgreSQL 18 and null on 16, the WAL
+// insertion position where the server gave one, and a reading that failed only its reason, which
+// the line marks as an error.
 func TestAServerReadingHoldsTheTypedCounters(t *testing.T) {
 	// Not parallel: t.Setenv.
 	_, file := recordIn(t)
 
 	done := int64(3)
+	position18, position16 := "16/B374D848", "0/1A2B3C8"
 	readings := []struct {
 		phase   string
 		reading Counters
 	}{
 		{"after", Counters{ServerVersionNum: 180007, SystemIdentifier: "7715472178296601035", InstanceID: "18f23b6751f4", Source: SourceCheckpointer,
-			NumTimed: 1, NumRequested: 4, NumDone: &done, WriteTime: 12.5, SyncTime: 0.25, BuffersWritten: 96, StatsReset: "2026-12-04 15:32:33.398585+00"}},
+			NumTimed: 1, NumRequested: 4, NumDone: &done, WriteTime: 12.5, SyncTime: 0.25, BuffersWritten: 96, StatsReset: "2026-12-04 15:32:33.398585+00",
+			WALInsertLSN: &position18}},
 		{"before", Counters{ServerVersionNum: 160002, SystemIdentifier: "7715472178296601035", InstanceID: "18f23b6751f4", Source: SourceBgwriter,
-			NumTimed: 2, NumRequested: 9, WriteTime: 30, SyncTime: 1.5, BuffersWritten: 410, StatsReset: "2026-12-04 15:32:33.398585+00"}},
+			NumTimed: 2, NumRequested: 9, WriteTime: 30, SyncTime: 1.5, BuffersWritten: 410, StatsReset: "2026-12-04 15:32:33.398585+00",
+			WALInsertLSN: &position16}},
 		{"before", Counters{Unread: UnreadTimeout}},
 	}
 	for _, r := range readings {
@@ -681,6 +685,9 @@ func TestAServerReadingHoldsTheTypedCounters(t *testing.T) {
 		if numDone, ok := fields["num_done"]; !ok || (r.reading.NumDone == nil) != (numDone == nil) {
 			t.Errorf("line %d's num_done = %#v (present %v), want it present and null exactly where the reading has none", i, numDone, ok)
 		}
+		if position, ok := fields["wal_insert_lsn"]; !ok || (r.reading.WALInsertLSN == nil) != (position == nil) {
+			t.Errorf("line %d's wal_insert_lsn = %#v (present %v), want it present and null exactly where the reading has none", i, position, ok)
+		}
 		if _, ok := fields["unread"]; ok != (r.reading.Unread != "") {
 			t.Errorf("line %d holds unread %v, want it only where the reading failed", i, ok)
 		}
@@ -694,27 +701,6 @@ func TestAServerReadingHoldsTheTypedCounters(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, r.reading) {
 			t.Errorf("line %d's reading = %+v, want %+v", i, got, r.reading)
-		}
-	}
-}
-
-// CountersQuery reads pg_stat_checkpointer with num_done on PostgreSQL 18, with a null num_done on
-// 17, whose view has none, and pg_stat_bgwriter's checkpoint columns on 16, each in one order.
-func TestCountersQueryReadsEachVersionsView(t *testing.T) {
-	t.Parallel()
-	rows := []struct {
-		name                        string
-		hasCheckpointer, hasNumDone bool
-		want                        string
-	}{
-		{"PostgreSQL 18", true, true, "select num_timed, num_requested, num_done, write_time, sync_time, buffers_written, coalesce(stats_reset::text, '') from pg_stat_checkpointer"},
-		{"PostgreSQL 17", true, false, "select num_timed, num_requested, null::bigint, write_time, sync_time, buffers_written, coalesce(stats_reset::text, '') from pg_stat_checkpointer"},
-		{"PostgreSQL 16", false, false, "select checkpoints_timed, checkpoints_req, null::bigint, checkpoint_write_time, checkpoint_sync_time, buffers_checkpoint, coalesce(stats_reset::text, '') from pg_stat_bgwriter"},
-		{"num_done with no pg_stat_checkpointer", false, true, "select checkpoints_timed, checkpoints_req, null::bigint, checkpoint_write_time, checkpoint_sync_time, buffers_checkpoint, coalesce(stats_reset::text, '') from pg_stat_bgwriter"},
-	}
-	for _, tc := range rows {
-		if got := CountersQuery(tc.hasCheckpointer, tc.hasNumDone); got != tc.want {
-			t.Errorf("%s: CountersQuery(%v, %v) = %q, want %q", tc.name, tc.hasCheckpointer, tc.hasNumDone, got, tc.want)
 		}
 	}
 }

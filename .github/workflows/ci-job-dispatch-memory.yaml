@@ -97,6 +97,14 @@ jobs:
       - id: service-address
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
+      # The test steps reach the service at its own address, so its readings name the same server.
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
+        run: .github/scripts/pg-service-readings.py before
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
@@ -110,6 +118,13 @@ jobs:
           pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./internal/cistore)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory-cistore.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
+        run: .github/scripts/pg-service-readings.py after
 
       # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran

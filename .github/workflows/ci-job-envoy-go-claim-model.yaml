@@ -39,8 +39,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The step's -timeout must fire before the runner cancels the job, so a hung search prints the
     # dump that names it: the job's limit is the step's and ten minutes of checkout, setup, cache
-    # restore and the package's test build. The step's -timeout is twice the 19 min 18 s the step
-    # took on this runner (CLAIM_MODEL_TIMEOUT in .github/scripts/ci_job_reads.py).
+    # restore, the package's test build and the service's two readings. The step's -timeout is
+    # twice the 19 min 18 s the step took on this runner (CLAIM_MODEL_TIMEOUT in
+    # .github/scripts/ci_job_reads.py).
     timeout-minutes: 50
     services:
       postgres:
@@ -102,6 +103,11 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
       # The mention sender's claim model (TestTheMentionSenderClaimModel): every order, within
       # three claim-refresh periods, of the real sender's locked sections, statements and timers
       # with two comments' attempt rows, the delivery sweep and the outbox, the sender as built
@@ -114,6 +120,11 @@ jobs:
       - name: Search every order of the mention sender's claims
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/claim-model.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 40m -v -run '^(TestTheClaimModelsRulesAreTheSQLsRules|TestTheMentionSenderClaimModel)$' ./internal/dispatch/api
         working-directory: packages/envoy
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
 
       # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran

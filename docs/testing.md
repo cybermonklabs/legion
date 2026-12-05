@@ -1401,16 +1401,19 @@ A restart records no span, and `TestAScratchDispatchsFirstStartIsOneSpanAndARest
 `.github/scripts/database_cost.py` counts that span as a scratch boot, apart from the migrations.
 
 In CI, every job that runs a database-using Go package runs each test binary through `.github/scripts/go-cpu-exec.py` ("The CPU time of each test binary", below).
-For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters from both readings in the binary's row.
-Those counters belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
-So a row's two readings give what the server did during the binary's window, and `database_cost.py` shows them beside the number of other binaries of the job whose windows on that server overlap it, and never adds them up across binaries.
-The checkpoints it does add up are the ones the spans request: two for each create that copies a database, and one for each drop that succeeds and ends a database's lifetime.
+For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row.
+Those counters and that log belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
+So a row's two readings give what the server did during the binary's window, and `database_cost.py` shows them, the server's bytes of log among them, beside the number of other binaries of the job whose windows on that server overlap it, and never adds them up across binaries.
+Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
+A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
+The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
+A create span with no `strategy` attribute is a file copy, since every helper's create names `strategy file_copy` (the rule above).
 
 `database_cost.py` has four commands.
 `collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
 `report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
 A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.
-`check` takes a side as evidence only when it holds two distinct CI attempts of one commit.
+`check` takes a side as evidence only when it holds two distinct CI attempts of one commit, and, for a cut `--wal-trial` names, only when each of its runs holds the job's own service log and each binary window of the cut's package.
 `kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
 It fails on a lost occurrence, a new skip or failure, or a changed result.
 The headers of `database_cost.py` and `list_corpus_census.py` give their inputs, and `.github/scripts/database_cost.test.sh` tests both.

@@ -168,8 +168,8 @@ jobs:
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #   * The go test wrapper, in GOFLAGS, and pg-counters, the checkpoint reader it runs, so the
-  #     test binary's CPU time and the Postgres checkpoints around it are recorded, and gotestsum,
-  #     which keeps the step's go test events.
+  #     test binary's CPU time and the Postgres checkpoints around it are recorded, the service's
+  #     two readings around the step, and gotestsum, which keeps the step's go test events.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
@@ -301,6 +301,12 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
+      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
+
       # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
       # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
       - name: Run the step-models chain on the real harnesses
@@ -309,6 +315,12 @@ jobs:
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
+
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
 
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
