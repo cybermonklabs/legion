@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { claudeExecutable, readLines, record } from "./claude-bridge-stop-probe";
@@ -18,35 +26,76 @@ const stopAnswerMs = 5_000;
 const stopLimitMs = 2_000;
 const quietMs = 3_000;
 const interrupted = ["aborted_streaming", "aborted_tools", "stop_hook_prevented"];
-const long = "Use the Bash tool to run exactly `sh ./slow.sh` in the foreground (not in the background; it takes 30 seconds). After it finishes, reply with the single word DONE.";
+const long =
+  "Use the Bash tool to run exactly `sh ./slow.sh` in the foreground (not in the background; it takes 30 seconds). After it finishes, reply with the single word DONE.";
 
 type Block = { type: string; text?: string; name?: string; input?: { command?: string } };
 type Frame = {
-  type?: string; subtype?: string; id?: string; command?: string; success?: boolean; agentInvoked?: boolean;
-  error?: unknown; data?: { isStreaming?: boolean }; message?: { content?: string | Block[] };
-  session_id?: string; isReplay?: boolean; is_error?: boolean; result?: string; terminal_reason?: string;
-  errors?: string[]; claude_code_version?: string; mcp_servers?: { name: string; status: string }[];
-  request?: { subtype?: string }; request_id?: string;
+  type?: string;
+  subtype?: string;
+  id?: string;
+  command?: string;
+  success?: boolean;
+  agentInvoked?: boolean;
+  error?: unknown;
+  data?: { isStreaming?: boolean };
+  message?: { content?: string | Block[] };
+  session_id?: string;
+  isReplay?: boolean;
+  is_error?: boolean;
+  result?: string;
+  terminal_reason?: string;
+  errors?: string[];
+  claude_code_version?: string;
+  mcp_servers?: { name: string; status: string }[];
+  request?: { subtype?: string };
+  request_id?: string;
   response?: { request_id?: string; subtype?: string; response?: { pid?: number } };
 };
-type Answer = { id: string; ok?: boolean; outcome?: string; code?: string; withdrawn?: string[]; running?: boolean; turn?: string };
+type Answer = {
+  id: string;
+  ok?: boolean;
+  outcome?: string;
+  code?: string;
+  withdrawn?: string[];
+  running?: boolean;
+  turn?: string;
+};
 type TraceRow = { ms: number; channel: string; line: string; pid?: number };
 type Observation = TraceRow & { index: number; frame: Frame };
 type Arm = "head" | "base";
 type Step = { input: Observation; result: Observation; stream: Observation[] };
 type Identity = { pid: number; exe: string; started: string; session: string };
-type Timing = { ms: number; answerMs: number; beforeInit: boolean; retriedAtInit: boolean; answerAfterResult: boolean; terminalReason?: string };
+type Timing = {
+  ms: number;
+  answerMs: number;
+  beforeInit: boolean;
+  retriedAtInit: boolean;
+  answerAfterResult: boolean;
+  terminalReason?: string;
+};
 type Delivery = { id: string; content: string; message: string };
 
 function text(frame: Frame): string {
   const content = frame.message?.content;
   if (typeof content === "string") return content;
-  return content?.filter((block) => block.type === "text").map((block) => block.text).join("\n") ?? "";
+  return (
+    content
+      ?.filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("\n") ?? ""
+  );
 }
 
 function parseRows<T>(raw: string): T[] {
   const end = raw.lastIndexOf("\n");
-  return end < 0 ? [] : raw.slice(0, end).split("\n").filter(Boolean).map((line) => JSON.parse(line) as T);
+  return end < 0
+    ? []
+    : raw
+        .slice(0, end)
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as T);
 }
 
 function hasId(row: TraceRow, channel: string, id: string): boolean {
@@ -87,12 +136,18 @@ class Rows<T> {
     let cursor = from;
     const check = () => {
       for (; cursor < this.values.length; cursor++) {
-        if (match(this.values[cursor])) { resolve(this.values[cursor]); return; }
+        if (match(this.values[cursor])) {
+          resolve(this.values[cursor]);
+          return;
+        }
       }
       if (this.failure) reject(this.failure);
     };
     this.changed.add(check);
-    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what} (${ms} ms)`)), ms);
+    const timer = setTimeout(
+      () => reject(new Error(`timed out waiting for ${what} (${ms} ms)`)),
+      ms
+    );
     try {
       check();
       return await promise;
@@ -108,7 +163,11 @@ class Inbox {
   readonly socket;
   readonly connected = Promise.withResolvers<void>();
 
-  constructor(readonly trace: string, readonly label: string, path: string) {
+  constructor(
+    readonly trace: string,
+    readonly label: string,
+    path: string
+  ) {
     this.socket = createConnection({ path });
     this.socket.once("connect", this.connected.resolve);
     this.socket.on("error", (err) => {
@@ -140,12 +199,18 @@ class Session {
     this.cwd = join(dir, "cwd");
     this.config = join(dir, "config");
     for (const path of [this.home, this.cwd, this.config]) mkdirSync(path, { recursive: true });
-    writeFileSync(join(this.cwd, "slow.sh"), `#!/bin/sh
+    writeFileSync(
+      join(this.cwd, "slow.sh"),
+      `#!/bin/sh
 printf '%s\\n' "$$" > slow-started
 for i in $(seq 1 30); do sleep 1; done
 printf '%s\\n' slept > slow-finished
-`);
-    writeFileSync(join(dir, "prompt.txt"), "This is a local smoke proof. Follow the current user prompt literally. Do not inspect the environment or use tools unless asked.\n");
+`
+    );
+    writeFileSync(
+      join(dir, "prompt.txt"),
+      "This is a local smoke proof. Follow the current user prompt literally. Do not inspect the environment or use tools unless asked.\n"
+    );
   }
 
   transcriptPath(): string | undefined {
@@ -176,40 +241,97 @@ class Bridge {
   #stop?: Promise<void>;
   #traceBytes = -1;
   #rows: TraceRow[] = [];
+  // Complete trace rows never change. null caches a Claude line with invalid JSON.
+  #observations: (Observation | null | undefined)[] = [];
 
-  constructor(readonly session: Session, readonly arm: Arm, readonly resume: boolean, name: string) {
+  constructor(
+    readonly session: Session,
+    readonly arm: Arm,
+    readonly resume: boolean,
+    name: string
+  ) {
     this.dir = join(session.dir, name);
     mkdirSync(this.dir);
     this.trace = join(this.dir, "trace.jsonl");
     this.signFile = join(this.dir, "mcp-environment.json");
     writeFileSync(this.trace, "");
     const config = join(this.dir, "mcp.json");
-    writeFileSync(config, JSON.stringify({ mcpServers: { legion: {
-      command: process.execPath, args: [probe, "mcp", this.signFile],
-    } } }));
+    writeFileSync(
+      config,
+      JSON.stringify({
+        mcpServers: {
+          legion: {
+            command: process.execPath,
+            args: [probe, "mcp", this.signFile],
+          },
+        },
+      })
+    );
     // Keep Argv's two plugin slots without loading its Dispatch hooks or giving the run a live
     // listener. The only MCP server is the receiver above, launched by Claude Code itself.
     const plugins = join(this.dir, "plugins");
-    for (const [path, name] of [[plugins, "bridge-proof"], [join(plugins, "legion"), "bridge-proof-legion"]]) {
+    for (const [path, name] of [
+      [plugins, "bridge-proof"],
+      [join(plugins, "legion"), "bridge-proof-legion"],
+    ]) {
       mkdirSync(join(path, ".claude-plugin"), { recursive: true });
       writeFileSync(join(path, ".claude-plugin", "plugin.json"), JSON.stringify({ name }));
     }
     record(this.trace, "case", JSON.stringify({ arm, resume, session: session.id }));
-    this.proc = spawn(join(work, "bin", `legion-${arm}`), [
-      "claude-bridge", "--", process.execPath, probe, "tap", this.trace, keyFile, bunx, pin,
-      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--replay-user-messages", "--thinking-display", "summarized", "--permission-mode", "bypassPermissions",
-      "--strict-mcp-config", "--mcp-config", config, "--plugin-dir", plugins, "--plugin-dir", join(plugins, "legion"),
-      "--model", model, resume ? "--resume" : "--session-id", session.id,
-      "--append-system-prompt-file", join(session.dir, "prompt.txt"),
-    ], {
-      cwd: session.cwd, detached: true, stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        PATH: process.env.PATH, HOME: session.home, TMPDIR: work, BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR,
-        ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL, CLAUDE_CONFIG_DIR: session.config, CLAUDE_CODE_DISABLE_CRON: "1",
-        LEGION_ROLE: "implementer", LEGION_ISSUE: "BRIDGE-PROOF",
-      },
-    });
+    this.proc = spawn(
+      join(work, "bin", `legion-${arm}`),
+      [
+        "claude-bridge",
+        "--",
+        process.execPath,
+        probe,
+        "tap",
+        this.trace,
+        keyFile,
+        bunx,
+        pin,
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--replay-user-messages",
+        "--thinking-display",
+        "summarized",
+        "--permission-mode",
+        "bypassPermissions",
+        "--strict-mcp-config",
+        "--mcp-config",
+        config,
+        "--plugin-dir",
+        plugins,
+        "--plugin-dir",
+        join(plugins, "legion"),
+        "--model",
+        model,
+        resume ? "--resume" : "--session-id",
+        session.id,
+        "--append-system-prompt-file",
+        join(session.dir, "prompt.txt"),
+      ],
+      {
+        cwd: session.cwd,
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: session.home,
+          TMPDIR: work,
+          BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR,
+          ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+          CLAUDE_CONFIG_DIR: session.config,
+          CLAUDE_CODE_DISABLE_CRON: "1",
+          LEGION_ROLE: "implementer",
+          LEGION_ISSUE: "BRIDGE-PROOF",
+        },
+      }
+    );
     readLines(this.proc.stdout, (line) => {
       record(this.trace, "rpc.out", line);
       this.rpc.push(JSON.parse(line) as Frame);
@@ -244,27 +366,52 @@ class Bridge {
     for (let index = from; index < rows.length; index++) {
       const row = rows[index];
       if (row.channel !== "claude.in" && row.channel !== "claude.out") continue;
-      try { found.push({ ...row, index, frame: JSON.parse(row.line) as Frame }); }
-      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      let observation = this.#observations[index];
+      if (observation === undefined) {
+        try {
+          observation = { ...row, index, frame: JSON.parse(row.line) as Frame };
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          observation = null;
+        }
+        this.#observations[index] = observation;
+      }
+      if (observation) found.push(observation);
     }
     return found;
   }
 
   async inbox(label: string): Promise<Inbox> {
     if (!this.path) {
-      this.path = await until(() => {
-        if (this.rpc.failure) throw this.rpc.failure;
-        const row = this.rows().find((item) => item.channel === "tap");
-        if (!row) return undefined;
-        const frame: unknown = JSON.parse(row.line);
-        return frame !== null && typeof frame === "object" && "inbox" in frame &&
-          typeof frame.inbox === "string" && frame.inbox ? frame.inbox : undefined;
-      }, startupMs, "tap's inbox path");
+      this.path = await until(
+        () => {
+          if (this.rpc.failure) throw this.rpc.failure;
+          const row = this.rows().find((item) => item.channel === "tap");
+          if (!row) return undefined;
+          const frame: unknown = JSON.parse(row.line);
+          return frame !== null &&
+            typeof frame === "object" &&
+            "inbox" in frame &&
+            typeof frame.inbox === "string" &&
+            frame.inbox
+            ? frame.inbox
+            : undefined;
+        },
+        startupMs,
+        "tap's inbox path"
+      );
     }
     const inbox = new Inbox(this.trace, label, this.path);
     this.sockets.push(inbox);
-    const timer = setTimeout(() => inbox.connected.reject(new Error(`${label} inbox did not connect`)), stopAnswerMs);
-    try { await inbox.connected.promise; } finally { clearTimeout(timer); }
+    const timer = setTimeout(
+      () => inbox.connected.reject(new Error(`${label} inbox did not connect`)),
+      stopAnswerMs
+    );
+    try {
+      await inbox.connected.promise;
+    } finally {
+      clearTimeout(timer);
+    }
     return inbox;
   }
 
@@ -280,25 +427,50 @@ class Bridge {
     const line = JSON.stringify({ type, id, ...fields });
     record(this.trace, "rpc.in", line);
     this.proc.stdin.write(`${line}\n`);
-    const answer = await this.rpc.wait((row) => row.type === "response" && row.id === id, startupMs, `${type} RPC response`);
+    const answer = await this.rpc.wait(
+      (row) => row.type === "response" && row.id === id,
+      startupMs,
+      `${type} RPC response`
+    );
     assert(answer.success && answer.command === type, `${type} RPC failed`);
     return answer;
   }
 
   async step(content: string, from: number): Promise<Step> {
-    return until(() => {
-      if (this.rpc.failure) throw this.rpc.failure;
-      const stream = this.stream(from);
-      const input = stream.find((row) => row.channel === "claude.in" && row.frame.type === "user" && text(row.frame) === content);
-      const result = input && stream.find((row) => row.index > input.index && row.channel === "claude.out" && row.frame.type === "result");
-      return input && result ? { input, result, stream: stream.filter((row) => row.index > input.index && row.index <= result.index) } : undefined;
-    }, modelMs, "Claude's result for the submitted step");
+    return until(
+      () => {
+        if (this.rpc.failure) throw this.rpc.failure;
+        const stream = this.stream(from);
+        const input = stream.find(
+          (row) =>
+            row.channel === "claude.in" && row.frame.type === "user" && text(row.frame) === content
+        );
+        const result =
+          input &&
+          stream.find(
+            (row) =>
+              row.index > input.index && row.channel === "claude.out" && row.frame.type === "result"
+          );
+        return input && result
+          ? {
+              input,
+              result,
+              stream: stream.filter((row) => row.index > input.index && row.index <= result.index),
+            }
+          : undefined;
+      },
+      modelMs,
+      "Claude's result for the submitted step"
+    );
   }
 
   async idle(watch: Inbox, from: number) {
     await watch.rows.wait((row) => row.running === false, modelMs, "end of watched turn", from);
     // This reply is ordered behind all earlier frames in the RPC pipe.
-    assert((await this.rpcRequest("get_state")).data?.isStreaming === false, "the shim does not see an idle turn");
+    assert(
+      (await this.rpcRequest("get_state")).data?.isStreaming === false,
+      "the shim does not see an idle turn"
+    );
   }
 
   async cleanup() {
@@ -315,8 +487,11 @@ class Bridge {
       // native child of bunx, an MCP server or a tool cannot survive a failed measurement.
       const exited = this.closed.promise.then(() => true);
       const closed = await Promise.race([exited, Bun.sleep(8_000).then(() => false)]);
-      try { process.kill(-pid, "SIGKILL"); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
       if (!closed) await Promise.race([exited, Bun.sleep(1_000)]);
     }
     const transcript = this.session.transcriptPath();
@@ -327,15 +502,29 @@ class Bridge {
 let live: Bridge | undefined;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, async () => {
-    try { await live?.cleanup(); } finally { process.exit(signal === "SIGINT" ? 130 : 143); }
+    try {
+      await live?.cleanup();
+    } finally {
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    }
   });
 }
 
-async function withBridge<T>(session: Session, name: string, run: (bridge: Bridge) => Promise<T>, arm: Arm = "head", resume = false): Promise<T> {
+async function withBridge<T>(
+  session: Session,
+  name: string,
+  run: (bridge: Bridge) => Promise<T>,
+  arm: Arm = "head",
+  resume = false
+): Promise<T> {
   const bridge = new Bridge(session, arm, resume, name);
   live = bridge;
-  try { return await run(bridge); }
-  finally { await bridge.cleanup(); live = undefined; }
+  try {
+    return await run(bridge);
+  } finally {
+    await bridge.cleanup();
+    live = undefined;
+  }
 }
 
 function delivery(inbox: Inbox, content: string): Delivery {
@@ -351,18 +540,30 @@ function press(inbox: Inbox, turn: string) {
 }
 
 function isInit(row: Observation): boolean {
-  return row.channel === "claude.out" && row.frame.type === "system" && row.frame.subtype === "init";
+  return (
+    row.channel === "claude.out" && row.frame.type === "system" && row.frame.subtype === "init"
+  );
 }
 
 function isInterrupt(row: Observation): boolean {
-  return row.channel === "claude.in" && row.frame.type === "control_request" && row.frame.request?.subtype === "interrupt";
+  return (
+    row.channel === "claude.in" &&
+    row.frame.type === "control_request" &&
+    row.frame.request?.subtype === "interrupt"
+  );
 }
 
 function processIdentity(step: Step, session: Session): Identity {
   const init = step.stream.find(isInit);
   const pid = init?.pid;
-  assert(init && pid && step.result.pid === pid, "tap did not capture Claude's real PID for the init and result");
-  assert(init.frame.session_id === session.id && step.result.frame.session_id === session.id, "Claude changed session IDs");
+  assert(
+    init && pid && step.result.pid === pid,
+    "tap did not capture Claude's real PID for the init and result"
+  );
+  assert(
+    init.frame.session_id === session.id && step.result.frame.session_id === session.id,
+    "Claude changed session IDs"
+  );
   const exe = claudeExecutable(pid);
   assert(exe, `Claude's reported PID ${pid} is not a live native Claude executable`);
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -384,32 +585,67 @@ function timing(bridge: Bridge, stopId: string, step: Step): Timing {
   const retriedAtInit = Boolean(init && interrupts[1] && init.index < interrupts[1].index);
   const answerAfterResult = step.result.index < answer;
   const terminalReason = step.result.frame.terminal_reason;
-  record(bridge.trace, "timing", JSON.stringify({ stopId, ms, answerMs, beforeInit, retriedAtInit, answerAfterResult,
-    terminalReason, toolFinished: existsSync(join(bridge.session.cwd, "slow-finished")) }));
+  record(
+    bridge.trace,
+    "timing",
+    JSON.stringify({
+      stopId,
+      ms,
+      answerMs,
+      beforeInit,
+      retriedAtInit,
+      answerAfterResult,
+      terminalReason,
+      toolFinished: existsSync(join(bridge.session.cwd, "slow-finished")),
+    })
+  );
   return { ms, answerMs, beforeInit, retriedAtInit, answerAfterResult, terminalReason };
 }
 
 function stopped(answer: Answer, measured: Timing) {
   assert(measured.answerAfterResult, "the stop answered before Claude's result");
-  assert(measured.terminalReason && interrupted.includes(measured.terminalReason), `Claude ended ${measured.terminalReason ?? "without a terminal reason"}, not interrupted`);
-  assert(answer.ok && answer.outcome === "stopped", `the inbox answered ${answer.outcome ?? "with an error"}, not stopped`);
-  assert(measured.ms >= 0 && measured.ms <= stopLimitMs, `the interrupted result took ${measured.ms} ms (limit ${stopLimitMs} ms)`);
-  assert(measured.answerMs >= measured.ms && measured.answerMs <= stopLimitMs, `the stopped answer took ${measured.answerMs} ms (limit ${stopLimitMs} ms)`);
+  assert(
+    measured.terminalReason && interrupted.includes(measured.terminalReason),
+    `Claude ended ${measured.terminalReason ?? "without a terminal reason"}, not interrupted`
+  );
+  assert(
+    answer.ok && answer.outcome === "stopped",
+    `the inbox answered ${answer.outcome ?? "with an error"}, not stopped`
+  );
+  assert(
+    measured.ms >= 0 && measured.ms <= stopLimitMs,
+    `the interrupted result took ${measured.ms} ms (limit ${stopLimitMs} ms)`
+  );
+  assert(
+    measured.answerMs >= measured.ms && measured.answerMs <= stopLimitMs,
+    `the stopped answer took ${measured.answerMs} ms (limit ${stopLimitMs} ms)`
+  );
 }
 
 async function interruptedTranscript(bridge: Bridge, before: string, step: Step) {
   // The pin may stop at prompt_check, before writing/echoing a user row. In that case the
   // result names the check that aborted and the transcript must not contain the prompt.
-  const promptCheck = step.result.frame.errors?.some((error) => error.startsWith("prompt_check: the turn was stopped"));
-  const delta = await until(() => {
-    const after = bridge.session.transcript();
-    if (!after.startsWith(before)) return undefined;
-    const added = after.slice(before.length);
-    if (promptCheck) return added;
-    if (added.includes("[Request interrupted by user")) return added;
-  }, stopAnswerMs, "interruption in Claude's transcript");
-  if (promptCheck) assert(!delta.includes(text(step.input.frame)), "the unchecked prompt reached the transcript");
-  record(bridge.trace, "transcript.interrupted", JSON.stringify({ bytesAdded: Buffer.byteLength(delta), promptCheck: Boolean(promptCheck) }));
+  const promptCheck = step.result.frame.errors?.some((error) =>
+    error.startsWith("prompt_check: the turn was stopped")
+  );
+  const delta = await until(
+    () => {
+      const after = bridge.session.transcript();
+      if (!after.startsWith(before)) return undefined;
+      const added = after.slice(before.length);
+      if (promptCheck) return added;
+      if (added.includes("[Request interrupted by user")) return added;
+    },
+    stopAnswerMs,
+    "interruption in Claude's transcript"
+  );
+  if (promptCheck)
+    assert(!delta.includes(text(step.input.frame)), "the unchecked prompt reached the transcript");
+  record(
+    bridge.trace,
+    "transcript.interrupted",
+    JSON.stringify({ bytesAdded: Buffer.byteLength(delta), promptCheck: Boolean(promptCheck) })
+  );
 }
 
 async function reply(bridge: Bridge, inbox: Inbox, word: string) {
@@ -419,17 +655,38 @@ async function reply(bridge: Bridge, inbox: Inbox, word: string) {
   const answer = await inbox.rows.wait((row) => row.id === id, modelMs, `delivery of ${word}`);
   assert(answer.ok, `the inbox did not deliver ${word}`);
   const step = await bridge.step(content, from);
-  assert(step.result.frame.terminal_reason === "completed" && !step.result.frame.is_error &&
-    step.result.frame.result?.trim() === word, `Claude did not complete the reply ${word}`);
-  assert(bridge.stream(from).filter((row) => row.channel === "claude.in" && row.frame.type === "user" && text(row.frame) === content).length === 1,
-    `Claude did not receive exactly one delivery of ${word}`);
-  assert(step.stream.filter((row) => row.channel === "claude.out" && row.frame.isReplay && text(row.frame) === content).length === 1,
-    `Claude did not echo exactly one delivery of ${word}`);
-  await until(() => {
-    const rows = parseRows<Frame>(bridge.session.transcript());
-    return rows.filter((row) => row.type === "user" && text(row) === content).length === 1 &&
-      rows.some((row) => row.type === "assistant" && text(row).trim() === word) ? true : undefined;
-  }, stopAnswerMs, `user and assistant rows for ${word}`);
+  assert(
+    step.result.frame.terminal_reason === "completed" &&
+      !step.result.frame.is_error &&
+      step.result.frame.result?.trim() === word,
+    `Claude did not complete the reply ${word}`
+  );
+  assert(
+    bridge
+      .stream(from)
+      .filter(
+        (row) =>
+          row.channel === "claude.in" && row.frame.type === "user" && text(row.frame) === content
+      ).length === 1,
+    `Claude did not receive exactly one delivery of ${word}`
+  );
+  assert(
+    step.stream.filter(
+      (row) => row.channel === "claude.out" && row.frame.isReplay && text(row.frame) === content
+    ).length === 1,
+    `Claude did not echo exactly one delivery of ${word}`
+  );
+  await until(
+    () => {
+      const rows = parseRows<Frame>(bridge.session.transcript());
+      return rows.filter((row) => row.type === "user" && text(row) === content).length === 1 &&
+        rows.some((row) => row.type === "assistant" && text(row).trim() === word)
+        ? true
+        : undefined;
+    },
+    stopAnswerMs,
+    `user and assistant rows for ${word}`
+  );
   return processIdentity(step, bridge.session);
 }
 
@@ -437,7 +694,11 @@ async function nextSend(bridge: Bridge, inbox: Inbox, watch: Inbox, previous: Id
   const from = watch.rows.values.length;
   const after = await reply(bridge, inbox, "CONTINUED");
   await bridge.idle(watch, from);
-  assert.deepEqual(after, previous, "next Send changed the native PID, its process start time, or the session");
+  assert.deepEqual(
+    after,
+    previous,
+    "next Send changed the native PID, its process start time, or the session"
+  );
   record(bridge.trace, "identity", JSON.stringify({ before: previous, after }));
 }
 
@@ -449,71 +710,158 @@ async function early(mode: "fresh" | "resumed" | "later") {
         await reply(bridge, await bridge.inbox("delivery"), "WARMED");
       });
     }
-    const measured = await withBridge(session, "sample", async (bridge) => {
-      const inbox = await bridge.inbox("delivery");
-      const stop = await bridge.inbox("stop");
-      const watch = await bridge.turns();
-      if (mode === "later") {
-        const from = watch.rows.values.length;
-        await reply(bridge, inbox, "WARMED");
-        await bridge.idle(watch, from);
-      }
-      const before = session.transcript();
-      const from = bridge.rows().length;
-      const rpcFrom = bridge.rpc.values.length;
-      const turnFrom = watch.rows.values.length;
-      const { id, message } = delivery(inbox, long);
-      const turn = await watch.rows.wait((row) => row.running === true, startupMs, "first running turns update", turnFrom);
-      assert(turn.turn, "running update did not name a turn");
-      const stopId = press(stop, turn.turn);
-      const answer = await stop.rows.wait((row) => row.id === stopId, stopAnswerMs, "early stop answer");
-      const step = await bridge.step(long, from);
-      const measured = timing(bridge, stopId, step);
-      if (mode !== "later") {
-        const prior = bridge.stream().filter((row) => row.index < step.input.index);
-        const startup = mode === "resumed" ?
-          prior.find((row) => row.channel === "claude.in" && row.frame.request?.subtype === "initialize") :
-          prior.find((row) => row.channel === "claude.in" && text(row.frame).startsWith("/rename "));
-        const ready = mode === "resumed" ?
-          prior.find((row) => row.channel === "claude.out" && row.frame.response?.request_id === startup?.frame.request_id &&
-            row.frame.type === "control_response" && row.frame.response?.subtype === "success") :
-          prior.find((row) => row.channel === "claude.out" && row.frame.type === "result" && !row.frame.is_error);
-        assert(startup && ready && startup.index < ready.index, `${mode} did not hold input behind startup`);
-        const sent = bridge.rows().findIndex((row) => hasId(row, "inbox.delivery.in", id));
-        const held = sent >= 0 && sent < ready.index;
-        record(bridge.trace, "startup", JSON.stringify({ mode, holdMs: ready.ms - startup.ms, held, releasedAtMs: ready.ms }));
-        if (!held) return false;
-        if (mode === "resumed") {
-          assert(ready.frame.response?.response?.pid === step.result.pid, "resume initialize and the stopped turn named different Claude PIDs");
+    const measured = await withBridge(
+      session,
+      "sample",
+      async (bridge) => {
+        const inbox = await bridge.inbox("delivery");
+        const stop = await bridge.inbox("stop");
+        const watch = await bridge.turns();
+        if (mode === "later") {
+          const from = watch.rows.values.length;
+          await reply(bridge, inbox, "WARMED");
+          await bridge.idle(watch, from);
         }
-      }
-      if (!measured.beforeInit) return false; // A late sample never counts, including on a control build.
-      stopped(answer, measured);
-      if (mode === "later") assert(measured.retriedAtInit, "the later early stop did not send a second interrupt at init");
-      const accepted = await inbox.rows.wait((row) => row.id === id, stopAnswerMs, "early delivery's answer");
-      assert(accepted.ok ? answer.withdrawn?.length === 0 :
-        accepted.code === "withdrawn" && answer.withdrawn?.length === 1 && answer.withdrawn[0] === message,
-      "the early delivery was neither taken nor correctly withdrawn");
-      await interruptedTranscript(bridge, before, step);
-      await bridge.idle(watch, turnFrom);
-      const ends = bridge.rpc.values.slice(rpcFrom).filter((frame) => frame.type === "agent_end");
-      assert(ends.length === 1, `shim saw ${ends.length} agent_end frames, expected one`);
-      await nextSend(bridge, inbox, watch, processIdentity(step, session));
-      return true;
-    }, "head", mode === "resumed");
+        const before = session.transcript();
+        const from = bridge.rows().length;
+        const rpcFrom = bridge.rpc.values.length;
+        const turnFrom = watch.rows.values.length;
+        const { id, message } = delivery(inbox, long);
+        const turn = await watch.rows.wait(
+          (row) => row.running === true,
+          startupMs,
+          "first running turns update",
+          turnFrom
+        );
+        assert(turn.turn, "running update did not name a turn");
+        const stopId = press(stop, turn.turn);
+        const answer = await stop.rows.wait(
+          (row) => row.id === stopId,
+          stopAnswerMs,
+          "early stop answer"
+        );
+        const step = await bridge.step(long, from);
+        const measured = timing(bridge, stopId, step);
+        if (mode !== "later") {
+          const prior = bridge.stream().filter((row) => row.index < step.input.index);
+          const startup =
+            mode === "resumed"
+              ? prior.find(
+                  (row) =>
+                    row.channel === "claude.in" && row.frame.request?.subtype === "initialize"
+                )
+              : prior.find(
+                  (row) => row.channel === "claude.in" && text(row.frame).startsWith("/rename ")
+                );
+          const ready =
+            mode === "resumed"
+              ? prior.find(
+                  (row) =>
+                    row.channel === "claude.out" &&
+                    row.frame.response?.request_id === startup?.frame.request_id &&
+                    row.frame.type === "control_response" &&
+                    row.frame.response?.subtype === "success"
+                )
+              : prior.find(
+                  (row) =>
+                    row.channel === "claude.out" &&
+                    row.frame.type === "result" &&
+                    !row.frame.is_error
+                );
+          assert(
+            startup && ready && startup.index < ready.index,
+            `${mode} did not hold input behind startup`
+          );
+          const sent = bridge.rows().findIndex((row) => hasId(row, "inbox.delivery.in", id));
+          const held = sent >= 0 && sent < ready.index;
+          record(
+            bridge.trace,
+            "startup",
+            JSON.stringify({ mode, holdMs: ready.ms - startup.ms, held, releasedAtMs: ready.ms })
+          );
+          if (!held) return false;
+          if (mode === "resumed") {
+            assert(
+              ready.frame.response?.response?.pid === step.result.pid,
+              "resume initialize and the stopped turn named different Claude PIDs"
+            );
+          }
+        }
+        if (!measured.beforeInit) return false; // A late sample never counts, including on a control build.
+        stopped(answer, measured);
+        const accepted = await inbox.rows.wait(
+          (row) => row.id === id,
+          stopAnswerMs,
+          "early delivery's answer"
+        );
+        assert(
+          accepted.ok
+            ? answer.withdrawn?.length === 0
+            : accepted.code === "withdrawn" &&
+                answer.withdrawn?.length === 1 &&
+                answer.withdrawn[0] === message,
+          "the early delivery was neither taken nor correctly withdrawn"
+        );
+        await interruptedTranscript(bridge, before, step);
+        await bridge.idle(watch, turnFrom);
+        const ends = bridge.rpc.values.slice(rpcFrom).filter((frame) => frame.type === "agent_end");
+        assert(ends.length === 1, `shim saw ${ends.length} agent_end frames, expected one`);
+        await nextSend(bridge, inbox, watch, processIdentity(step, session));
+        return true;
+      },
+      "head",
+      mode === "resumed"
+    );
     if (measured) return;
-    report("c-bridge-stop", `${mode} attempt ${attempt}`, "not measured", "delivery missed the startup hold or the interrupt missed the pre-init window");
+    report(
+      "c-bridge-stop",
+      `${mode} attempt ${attempt}`,
+      "not measured",
+      "delivery missed the startup hold or the interrupt missed the pre-init window"
+    );
   }
-  throw new Error("no interrupt before step init (and behind startup where applicable) in three attempts");
+  throw new Error(
+    "no interrupt before step init (and behind startup where applicable) in three attempts"
+  );
 }
 
 async function toolStarted(bridge: Bridge, from: number) {
-  const call = await until(() => bridge.stream(from).find((row) => row.channel === "claude.out" && row.frame.type === "assistant" &&
-    Array.isArray(row.frame.message?.content) && row.frame.message.content.some((block) =>
-      block.type === "tool_use" && block.name === "Bash" && block.input?.command === "sh ./slow.sh")), modelMs, "Claude's foreground Bash call");
-  await until(() => existsSync(join(bridge.session.cwd, "slow-started")) ? true : undefined, stopAnswerMs, "the Bash script's start marker");
-  assert(!existsSync(join(bridge.session.cwd, "slow-finished")), "the Bash script had already finished");
-  record(bridge.trace, "tool.running", JSON.stringify({ toolUseAtMs: call.ms, shellPid: readFileSync(join(bridge.session.cwd, "slow-started"), "utf8").trim() }));
+  const call = await until(
+    () =>
+      bridge
+        .stream(from)
+        .find(
+          (row) =>
+            row.channel === "claude.out" &&
+            row.frame.type === "assistant" &&
+            Array.isArray(row.frame.message?.content) &&
+            row.frame.message.content.some(
+              (block) =>
+                block.type === "tool_use" &&
+                block.name === "Bash" &&
+                block.input?.command === "sh ./slow.sh"
+            )
+        ),
+    modelMs,
+    "Claude's foreground Bash call"
+  );
+  await until(
+    () => (existsSync(join(bridge.session.cwd, "slow-started")) ? true : undefined),
+    stopAnswerMs,
+    "the Bash script's start marker"
+  );
+  assert(
+    !existsSync(join(bridge.session.cwd, "slow-finished")),
+    "the Bash script had already finished"
+  );
+  record(
+    bridge.trace,
+    "tool.running",
+    JSON.stringify({
+      toolUseAtMs: call.ms,
+      shellPid: readFileSync(join(bridge.session.cwd, "slow-started"), "utf8").trim(),
+    })
+  );
 }
 
 async function stopDuringTool(queue: boolean) {
@@ -527,55 +875,128 @@ async function stopDuringTool(queue: boolean) {
     const from = bridge.rows().length;
     const before = session.transcript();
     const person = queue ? delivery(inbox, long) : undefined;
-    const prompt = person ? undefined : await bridge.rpcRequest("prompt", { deliveryId: randomUUID(), message: long });
-    const turn = await watch.rows.wait((row) => row.running === true, startupMs, "turn to stop mid-tool", turnFrom);
+    const prompt = person
+      ? undefined
+      : await bridge.rpcRequest("prompt", { deliveryId: randomUUID(), message: long });
+    const turn = await watch.rows.wait(
+      (row) => row.running === true,
+      startupMs,
+      "turn to stop mid-tool",
+      turnFrom
+    );
     assert(turn.turn, "tool turn did not have a bridge turn ID");
     await toolStarted(bridge, from);
     const pending: Delivery[] = [];
     if (person) {
-      assert((await inbox.rows.wait((row) => row.id === person.id, stopAnswerMs, "first delivery echo")).ok, "first delivery was not taken");
-      pending.push(delivery(inbox, "Reply with the single word WITHDRAWSECOND, and nothing else."),
-        delivery(inbox, "Reply with the single word WITHDRAWTHIRD, and nothing else."));
+      assert(
+        (await inbox.rows.wait((row) => row.id === person.id, stopAnswerMs, "first delivery echo"))
+          .ok,
+        "first delivery was not taken"
+      );
+      pending.push(
+        delivery(inbox, "Reply with the single word WITHDRAWSECOND, and nothing else."),
+        delivery(inbox, "Reply with the single word WITHDRAWTHIRD, and nothing else.")
+      );
       for (const item of pending) {
-        await bridge.logs.wait((line) => line.includes(`Envoy delivery ${item.id} waits for the next step`), stopAnswerMs, `queue admission of ${item.id}`);
+        await bridge.logs.wait(
+          (line) => line.includes(`Envoy delivery ${item.id} waits for the next step`),
+          stopAnswerMs,
+          `queue admission of ${item.id}`
+        );
       }
     }
-    assert(!existsSync(join(session.cwd, "slow-finished")), "the tool ended before the stop was written");
+    assert(
+      !existsSync(join(session.cwd, "slow-finished")),
+      "the tool ended before the stop was written"
+    );
     const stopId = press(stop, turn.turn);
-    const answer = await stop.rows.wait((row) => row.id === stopId, stopAnswerMs, "mid-tool stop answer");
+    const answer = await stop.rows.wait(
+      (row) => row.id === stopId,
+      stopAnswerMs,
+      "mid-tool stop answer"
+    );
     const step = await bridge.step(long, from);
     const measured = timing(bridge, stopId, step);
     if (person) {
-      const replies = await Promise.all(pending.map((item) => inbox.rows.wait((row) => row.id === item.id, modelMs, `answer for queued ${item.id}`)));
+      const replies = await Promise.all(
+        pending.map((item) =>
+          inbox.rows.wait((row) => row.id === item.id, modelMs, `answer for queued ${item.id}`)
+        )
+      );
       // In the no-withdrawal control the deliveries actually run. Let them finish so the
       // negative verdict has the same stream and transcript evidence as the positive one.
       for (let i = 0; i < replies.length; i++) {
         if (replies[i].ok) await bridge.step(pending[i].content, from);
       }
-      const withdrew = pending.every((item, i) => !replies[i].ok && replies[i].code === "withdrawn" &&
-        answer.withdrawn?.[i] === item.message) && answer.withdrawn?.length === pending.length;
-      const input = bridge.stream(from).filter((row) => row.channel === "claude.in" && row.frame.type === "user");
-      const entered = pending.filter((item) => input.some((row) => text(row.frame) === item.content));
-      record(bridge.trace, "queue", JSON.stringify({ expected: pending.map((item) => item.message), answer, replies, entered: entered.map((item) => item.id) }));
-      assert(withdrew && entered.length === 0, `queue failed: ${entered.length} held deliveries entered Claude; stop did not withdraw both in order`);
-      const answerOrder = inbox.rows.values.filter((row) => pending.some((item) => item.id === row.id)).map((row) => row.id);
-      assert.deepEqual(answerOrder, pending.map((item) => item.id), "queued deliveries were not answered in input order");
+      const withdrew =
+        pending.every(
+          (item, i) =>
+            !replies[i].ok &&
+            replies[i].code === "withdrawn" &&
+            answer.withdrawn?.[i] === item.message
+        ) && answer.withdrawn?.length === pending.length;
+      const input = bridge
+        .stream(from)
+        .filter((row) => row.channel === "claude.in" && row.frame.type === "user");
+      const entered = pending.filter((item) =>
+        input.some((row) => text(row.frame) === item.content)
+      );
+      record(
+        bridge.trace,
+        "queue",
+        JSON.stringify({
+          expected: pending.map((item) => item.message),
+          answer,
+          replies,
+          entered: entered.map((item) => item.id),
+        })
+      );
+      assert(
+        withdrew && entered.length === 0,
+        `queue failed: ${entered.length} held deliveries entered Claude; stop did not withdraw both in order`
+      );
+      const answerOrder = inbox.rows.values
+        .filter((row) => pending.some((item) => item.id === row.id))
+        .map((row) => row.id);
+      assert.deepEqual(
+        answerOrder,
+        pending.map((item) => item.id),
+        "queued deliveries were not answered in input order"
+      );
     }
     stopped(answer, measured);
-    assert(step.result.frame.terminal_reason === "aborted_tools" && !existsSync(join(session.cwd, "slow-finished")), "the foreground tool was not interrupted");
+    assert(
+      step.result.frame.terminal_reason === "aborted_tools" &&
+        !existsSync(join(session.cwd, "slow-finished")),
+      "the foreground tool was not interrupted"
+    );
     await interruptedTranscript(bridge, before, step);
     await bridge.idle(watch, turnFrom);
     const frames = bridge.rpc.values.slice(rpcFrom);
-    assert(frames.filter((frame) => frame.type === "agent_end").length === 1, "the shim did not receive exactly one agent_end");
+    assert(
+      frames.filter((frame) => frame.type === "agent_end").length === 1,
+      "the shim did not receive exactly one agent_end"
+    );
     if (prompt) {
-      const results = frames.filter((frame) => frame.type === "prompt_result" && frame.id === prompt.id);
-      assert(results.length === 1 && results[0].agentInvoked && results[0].error === undefined, "the daemon prompt did not get one prompt_result without provider failure");
+      const results = frames.filter(
+        (frame) => frame.type === "prompt_result" && frame.id === prompt.id
+      );
+      assert(
+        results.length === 1 && results[0].agentInvoked && results[0].error === undefined,
+        "the daemon prompt did not get one prompt_result without provider failure"
+      );
     }
     await nextSend(bridge, inbox, watch, processIdentity(step, session));
-    const input = bridge.stream(from).filter((row) => row.channel === "claude.in" && row.frame.type === "user");
+    const input = bridge
+      .stream(from)
+      .filter((row) => row.channel === "claude.in" && row.frame.type === "user");
     const transcript = session.transcript();
     for (const item of pending) {
-      assert(!input.some((row) => text(row.frame) === item.content) && !transcript.includes(item.content), "a withdrawn delivery reached Claude's stdin or transcript");
+      assert(
+        !input.some((row) => text(row.frame) === item.content) &&
+          !transcript.includes(item.content),
+        "a withdrawn delivery reached Claude's stdin or transcript"
+      );
     }
   });
 }
@@ -588,7 +1009,12 @@ async function nothing() {
     const stop = await bridge.inbox("stop");
     const warmFrom = watch.rows.values.length;
     await reply(bridge, inbox, "WARMED");
-    const old = await watch.rows.wait((row) => row.running === true, modelMs, "first turn ID", warmFrom);
+    const old = await watch.rows.wait(
+      (row) => row.running === true,
+      modelMs,
+      "first turn ID",
+      warmFrom
+    );
     await bridge.idle(watch, warmFrom);
     assert(old.turn, "completed turn had no ID");
     // Claude writes its turn's transcript at the end. Establish quiet before snapshotting,
@@ -597,51 +1023,124 @@ async function nothing() {
     const snapshot = session.transcript();
     const from = bridge.rows().length;
     const idleId = press(stop, old.turn);
-    const idleAnswer = await stop.rows.wait((row) => row.id === idleId, stopAnswerMs, "idle stop answer");
+    const idleAnswer = await stop.rows.wait(
+      (row) => row.id === idleId,
+      stopAnswerMs,
+      "idle stop answer"
+    );
     await Bun.sleep(quietMs);
     const idleInterrupts = bridge.stream(from).filter(isInterrupt).length;
     const unchanged = session.transcript() === snapshot;
-    record(bridge.trace, "nothing.idle", JSON.stringify({ idleInterrupts, unchanged, observedMs: quietMs }));
-    assert(idleAnswer.ok && idleAnswer.outcome === "nothing" && idleAnswer.withdrawn === undefined, "idle stop did not answer nothing");
-    assert(unchanged && idleInterrupts === 0, "idle stop changed the transcript or wrote an interrupt");
+    record(
+      bridge.trace,
+      "nothing.idle",
+      JSON.stringify({ idleInterrupts, unchanged, observedMs: quietMs })
+    );
+    assert(
+      idleAnswer.ok && idleAnswer.outcome === "nothing" && idleAnswer.withdrawn === undefined,
+      "idle stop did not answer nothing"
+    );
+    assert(
+      unchanged && idleInterrupts === 0,
+      "idle stop changed the transcript or wrote an interrupt"
+    );
 
     const newTurnFrom = watch.rows.values.length;
     const newStepFrom = bridge.rows().length;
     const { id } = delivery(inbox, long);
-    const fresh = await watch.rows.wait((row) => row.running === true, startupMs, "new running turn", newTurnFrom);
+    const fresh = await watch.rows.wait(
+      (row) => row.running === true,
+      startupMs,
+      "new running turn",
+      newTurnFrom
+    );
     assert(fresh.turn && fresh.turn !== old.turn, "the bridge did not mint a new turn ID");
-    assert((await inbox.rows.wait((row) => row.id === id, modelMs, "new delivery echo")).ok, "the new delivery was not taken");
+    assert(
+      (await inbox.rows.wait((row) => row.id === id, modelMs, "new delivery echo")).ok,
+      "the new delivery was not taken"
+    );
     await toolStarted(bridge, newStepFrom);
     const staleId = press(stop, old.turn);
-    const staleAnswer = await stop.rows.wait((row) => row.id === staleId, stopAnswerMs, "stale stop answer");
+    const staleAnswer = await stop.rows.wait(
+      (row) => row.id === staleId,
+      stopAnswerMs,
+      "stale stop answer"
+    );
     const step = await bridge.step(long, newStepFrom);
     await bridge.idle(watch, newTurnFrom);
     const interrupts = step.stream.filter(isInterrupt).length;
-    record(bridge.trace, "nothing.stale", JSON.stringify({ endedTurn: old.turn, runningTurn: fresh.turn,
-      terminalReason: step.result.frame.terminal_reason, interrupts }));
-    assert(staleAnswer.ok && staleAnswer.outcome === "nothing" && staleAnswer.withdrawn === undefined, "stale stop did not answer nothing");
-    assert(step.result.frame.terminal_reason === "completed" && !step.result.frame.is_error && existsSync(join(session.cwd, "slow-finished")), "stale stop changed the new turn");
+    record(
+      bridge.trace,
+      "nothing.stale",
+      JSON.stringify({
+        endedTurn: old.turn,
+        runningTurn: fresh.turn,
+        terminalReason: step.result.frame.terminal_reason,
+        interrupts,
+      })
+    );
+    assert(
+      staleAnswer.ok && staleAnswer.outcome === "nothing" && staleAnswer.withdrawn === undefined,
+      "stale stop did not answer nothing"
+    );
+    assert(
+      step.result.frame.terminal_reason === "completed" &&
+        !step.result.frame.is_error &&
+        existsSync(join(session.cwd, "slow-finished")),
+      "stale stop changed the new turn"
+    );
     assert(interrupts === 0, "stale stop wrote an interrupt");
   });
 }
 
 async function sign(arm: Arm) {
   const session = new Session(join(work, `sign-${arm}`));
-  await withBridge(session, "sample", async (bridge) => {
-    const inbox = await bridge.inbox("delivery");
-    // reply writes a kind-less delivery including the new `message` field. The base must
-    // ignore the field but still echo, answer and run that delivery exactly once.
-    await reply(bridge, inbox, arm === "head" ? "HEADSIGNED" : "BASEACCEPTED");
-    const init = bridge.stream().find((row) => isInit(row) && row.frame.mcp_servers?.some((server) => server.name === "legion" && server.status === "connected"));
-    assert(init?.frame.claude_code_version === pin, "the pinned Claude Code did not connect to the probe MCP server");
-    const env = await Bun.file(bridge.signFile).json();
-    assert(env.LEGION_CLAUDE_INBOX === bridge.path, "the MCP server did not inherit the bridge's inbox path");
-    assert(env.LEGION_CLAUDE_INBOX_STOP === (arm === "head" ? bridge.path : null), `${arm} advertised the wrong stop capability at the MCP server`);
-  }, arm);
+  await withBridge(
+    session,
+    "sample",
+    async (bridge) => {
+      const inbox = await bridge.inbox("delivery");
+      // reply writes a kind-less delivery including the new `message` field. The base must
+      // ignore the field but still echo, answer and run that delivery exactly once.
+      await reply(bridge, inbox, arm === "head" ? "HEADSIGNED" : "BASEACCEPTED");
+      const init = bridge
+        .stream()
+        .find(
+          (row) =>
+            isInit(row) &&
+            row.frame.mcp_servers?.some(
+              (server) => server.name === "legion" && server.status === "connected"
+            )
+        );
+      assert(
+        init?.frame.claude_code_version === pin,
+        "the pinned Claude Code did not connect to the probe MCP server"
+      );
+      const env = await Bun.file(bridge.signFile).json();
+      assert(
+        env.LEGION_CLAUDE_INBOX === bridge.path,
+        "the MCP server did not inherit the bridge's inbox path"
+      );
+      assert(
+        env.LEGION_CLAUDE_INBOX_STOP === (arm === "head" ? bridge.path : null),
+        `${arm} advertised the wrong stop capability at the MCP server`
+      );
+    },
+    arm
+  );
 }
 
-function report(check: string, sample: string, verdict: "pass" | "fail" | "not measured", detail?: string) {
-  record(join(work, "verdicts.jsonl"), "verdict", JSON.stringify({ check, sample, verdict, detail }));
+function report(
+  check: string,
+  sample: string,
+  verdict: "pass" | "fail" | "not measured",
+  detail?: string
+) {
+  record(
+    join(work, "verdicts.jsonl"),
+    "verdict",
+    JSON.stringify({ check, sample, verdict, detail })
+  );
   console.log(`${check} ${sample}: ${verdict}${detail ? ` — ${detail}` : ""}`);
 }
 

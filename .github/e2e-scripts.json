@@ -487,7 +487,7 @@
     },
     {
       "script": "dispatch-live-stop.sh",
-      "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and pull request base, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and a Chromium Playwright can drive. It installs a pinned released pi-envoy for the older-client proof and needs no provider key"
+      "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and comparison bases, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and Chromium. Default checks use a local stand-in model. Explicit claude-* checks also require the pinned real Claude Code through bunx, a real model gateway and mounted key file, and private tmux 3.5a for interactive cases. Compatibility checks require pre-change commit 5b588242a2ecb93bbdec78643e035dfe5dfa0dc0. The launcher selects the newest stable remote claude-envoy-vX.Y.Z tag during setup and uses its published sjawhar-claude-envoy-X.Y.Z.tgz package without an install or rebuild. It records the tag, source commit, download URL and archive SHA-256, and requires the package manifest name and version to match. The tmux proof runs three positive note cases and three separate note-only mutation controls, with five-minute delivery captures."
     },
     {
       "script": "dispatch-session-settings.sh",

@@ -12,8 +12,7 @@ export function readLines(stream: Readable, onLine: (text: string, newline: stri
   stream.setEncoding("utf8");
   stream.on("data", (chunk: string) => {
     pending += chunk;
-    let end: number;
-    while ((end = pending.indexOf("\n")) !== -1) {
+    for (let end = pending.indexOf("\n"); end !== -1; end = pending.indexOf("\n")) {
       const line = pending.slice(0, end);
       pending = pending.slice(end + 1);
       onLine(line, "\n");
@@ -52,9 +51,14 @@ async function tap() {
     try {
       const row = JSON.parse(line);
       const socketPid = Number(/\/(\d+)\.sock$/.exec(row.messaging_socket_path ?? "")?.[1]);
-      const reported = row.type === "system" && row.subtype === "init" ? socketPid :
-        row.type === "control_response" && row.response?.request_id === "legion-initialize" ? row.response?.response?.pid : undefined;
-      if (typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0) pid = reported;
+      const reported =
+        row.type === "system" && row.subtype === "init"
+          ? socketPid
+          : row.type === "control_response" && row.response?.request_id === "legion-initialize"
+            ? row.response?.response?.pid
+            : undefined;
+      if (typeof reported === "number" && Number.isSafeInteger(reported) && reported > 0)
+        pid = reported;
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       // The bridge receives non-JSON output verbatim too.
@@ -77,7 +81,8 @@ async function tap() {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       // The native child shares the process group, but the bridge can signal this tap alone.
-      if (pid !== undefined && pid !== child.pid && claudeExecutable(pid)) process.kill(pid, signal);
+      if (pid !== undefined && pid !== child.pid && claudeExecutable(pid))
+        process.kill(pid, signal);
       child.kill(signal);
     });
   }
@@ -104,15 +109,27 @@ function mcp() {
         parentPid: process.ppid,
       };
       writeFileSync(file, `${JSON.stringify(sign)}\n`);
-      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result: {
-        protocolVersion: params.protocolVersion,
-        capabilities: { tools: {} },
-        serverInfo: { name: "bridge-proof", version: "1.0.0" },
-      } })}\n`);
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "bridge-proof", version: "1.0.0" },
+          },
+        })}\n`
+      );
     } else {
-      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id,
-        ...(method === "tools/list" ? { result: { tools: [] } } : { error: { code: -32601, message: "Method not found" } }),
-      })}\n`);
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          ...(method === "tools/list"
+            ? { result: { tools: [] } }
+            : { error: { code: -32601, message: "Method not found" } }),
+        })}\n`
+      );
     }
   });
 }
