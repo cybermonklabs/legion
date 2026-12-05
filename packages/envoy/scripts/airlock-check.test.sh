@@ -480,7 +480,7 @@ approve_stand=$!
 for _ in $(seq 1 50); do [[ -s "$approve_dir/port" ]] && break; sleep 0.1; done
 definition="$(sed -n '/^approve_record() {/,/^}/p' "$script_dir/airlock-check.sh")"
 [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no approve_record()\n'; exit 1; }
-approve_once() { # <the helper's definition> <work dir>
+approve_once() {
   eval "$1"
   WORK_DIR="$2" AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$approve_dir/port")" approve_record "$(printf 'ab%.0s' $(seq 1 32))"
   cat "$2/approve/decisions"
@@ -769,7 +769,7 @@ for function in pass fail unknown deferred report; do
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
 done
-verdict() { # <steps...>: runs them on fresh counters, answers report's last line and exit status
+verdict() {
   local step out
   EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0 CHECK_ID=kx
   for step in "$@"; do $step what slice seen; done

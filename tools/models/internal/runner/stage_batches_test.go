@@ -42,7 +42,7 @@ func TestStageBoundHoldsStayInTheirOwnBatches(t *testing.T) {
 func TestAWaitingTLCCheckHoldsNoTaskWorker(t *testing.T) {
 	s, m := searchFixture(t)
 	s.options.Jobs = 4
-	m.Depths["ci"].Exhaustive.Workers = "2" // Two task workers in the exhaustive stage.
+	m.Depths["ci"].Exhaustive.Workers = "2"
 	m.Properties = []manifest.Property{{Name: "v1", Kind: "violate"}, {Name: "v2", Kind: "violate"}, {Name: "v3", Kind: "violate"}}
 	var mu sync.Mutex
 	var events []string
@@ -67,9 +67,9 @@ func TestAWaitingTLCCheckHoldsNoTaskWorker(t *testing.T) {
 				}
 				return checker.Output{Text: tlcBad, Code: 12}
 			case slices.Contains(c.Args, "--invariant=v3"):
-				return checker.Output{Text: simOK} // A sampled miss: TLC decides.
+				return checker.Output{Text: simOK}
 			}
-			select { // The simulations of v1 and v2, still running.
+			select {
 			case <-v3TLC:
 			case <-time.After(10 * time.Second):
 			}

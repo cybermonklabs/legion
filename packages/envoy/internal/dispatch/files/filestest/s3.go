@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
 // S3 is one bucket behind S3's REST shape on loopback, enough of it for files.S3: HEAD and GET on
@@ -20,6 +23,7 @@ import (
 // the checksum it was sent, and this fake also refuses one sent with none, so a store that stopped
 // sending the hash fails here rather than in production.
 type S3 struct {
+	server   *httptest.Server
 	mu       sync.Mutex
 	bucket   string
 	objects  map[string]memoryObject
@@ -27,16 +31,38 @@ type S3 struct {
 	denied   bool
 }
 
+// NewS3Server starts an S3 holding the empty bucket and closes its server at the end of t.
+// It sets no environment variables, so it can run in a parallel test.
+func NewS3Server(t testing.TB, bucket string) *S3 {
+	t.Helper()
+	fake := &S3{bucket: bucket, objects: map[string]memoryObject{}}
+	fake.server = httptest.NewServer(fake)
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
 // ServeS3 starts an S3 holding the empty bucket and, for the rest of t, points this process's AWS
 // SDK at it (PointSDKAt). files.NewS3(ctx, bucket) then reaches it exactly as a deployment's
 // reaches its bucket. t.Setenv makes it unusable in a parallel test.
 func ServeS3(t *testing.T, bucket string) *S3 {
 	t.Helper()
-	fake := &S3{bucket: bucket, objects: map[string]memoryObject{}}
-	server := httptest.NewServer(fake)
-	t.Cleanup(server.Close)
-	PointSDKAt(t, server.URL)
+	fake := NewS3Server(t, bucket)
+	PointSDKAt(t, fake.server.URL)
 	return fake
+}
+
+// Config is the configuration that files.NewS3FromConfig(cfg, bucket) reaches this server with,
+// as files.NewS3 does after PointSDKAt: region us-east-1, static credentials (any pair; the fake
+// takes all), the server as the endpoint, and the server's own client, which reaches it with no
+// proxy. It is built without the SDK's configuration loader, so it reads no shared AWS file and
+// sets no variable, and a parallel test can use it.
+func (f *S3) Config() aws.Config {
+	return aws.Config{
+		Region:       "us-east-1",
+		Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
+		BaseEndpoint: aws.String(f.server.URL),
+		HTTPClient:   f.server.Client(),
+	}
 }
 
 // PointSDKAt points this process's AWS SDK at the S3-compatible server at endpoint for the rest of

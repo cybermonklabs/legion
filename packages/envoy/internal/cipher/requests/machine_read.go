@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -455,7 +456,8 @@ func (m *Machine) Values(ctx context.Context, grantID, enrollmentID string, call
 
 // values is Values, and with narrowing, a release body's github_app field, ValuesNarrowed
 // (github_app.go): the grant's one name is minted as narrowedServed hands it over, outside the
-// airlock, and answered under the name of the stored secret it is a profile of.
+// airlock, and answered under the name of the stored secret it is a profile of. An App's JSON
+// Web Token is never handed to the session; only the proxy puts it into an upstream call.
 func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
 	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, ErrGrantNotLive
@@ -491,6 +493,10 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 			// the placeholders airlockRelease mints for the slots the split found.
 			splits[released.name] = released.split
 			continue
+		}
+		if released.gitHubValue == githubname.ValueApp {
+			m.giveBack(ctx, read)
+			return Release{}, fmt.Errorf("release %s: only Cipher's proxy puts the App's JSON Web Token into a call", released.name)
 		}
 		if narrowing != nil {
 			values[asked] = released.value

@@ -74,7 +74,7 @@ func TestRunJitteredWaitsMoreThanNineTenthsAndAtMostOneIntervalAfterEveryPass(t 
 						passes.record()
 					})
 				}()
-				time.Sleep(6 * interval)
+				synctest.Sleep(6 * interval)
 				stop(t, "RunJittered", cancel, done)
 
 				at := passes.times()

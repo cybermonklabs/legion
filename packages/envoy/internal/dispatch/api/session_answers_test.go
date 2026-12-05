@@ -22,6 +22,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -56,11 +58,18 @@ type answersFixture struct {
 
 func newAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()
+	return newAnswersFixtureOn(t, nil)
+}
+
+// newAnswersFixtureOn is newAnswersFixture on a server whose clock (testServerOptions.clock) is c,
+// for a test that reads a moment the server takes from its clock; a nil c is the real clock.
+func newAnswersFixtureOn(t *testing.T, c clock.Clock) *answersFixture {
+	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+answersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+answersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`)
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: c})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
 	return &answersFixture{handler: handler, database: database, deps: deps, issue: issue.Key, title: title}
@@ -206,8 +215,9 @@ func (f *answersFixture) publishOutbox(t *testing.T) {
 }
 
 // publishOutboxThrough is publishOutbox handing every envelope to publisher, for a test that reads
-// what each topic was handed (recordingOutboxPublisher). Its wait for the outbox to publish has one
-// bound, the test binary's deadline (testwait.UntilPolling).
+// what each topic was handed (recordingOutboxPublisher). Its wait for the outbox to publish, and
+// its wait for the outbox to stop after it, are the shared wait's (testwait.Until,
+// testwait.Receive), whose one bound is the test's give-up.
 func (f *answersFixture) publishOutboxThrough(t *testing.T, publisher outbox.Publisher) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -222,9 +232,9 @@ func (f *answersFixture) publishOutboxThrough(t *testing.T, publisher outbox.Pub
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
 	}()
-	testwait.UntilPolling(t, 10*time.Millisecond, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
+	testwait.Until(t, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
 		var unpublished int
 		if err := f.database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
@@ -324,21 +334,24 @@ var answersAliceProven = model.Actor{Kind: "user", ID: "alice", Proven: true}
 
 func TestSessionAnswersListsAPersonsAnswerToTheSessionsAsk(t *testing.T) {
 	t.Parallel()
-	f := newAnswersFixture(t)
+	// The server takes its now off a fake the test moves: the window starts 72 hours before the
+	// moment the fake stands at when the read comes. The fake moves on just before the read, so a
+	// now taken earlier, at the server's start or at a write, would start the window elsewhere.
+	start := time.Now().UTC().Truncate(time.Microsecond)
+	fake := clocktest.New(start)
+	f := newAnswersFixtureOn(t, fake)
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	answered := f.answer(t, askID, []string{"Postgres"}, "Postgres, for the pool.", nil)
 	f.publishOutbox(t)
 
-	before := time.Now().UTC()
+	now := start.Add(time.Minute)
+	fake.Set(now)
 	listed := f.list(t, answersSession, "")
-	after := time.Now().UTC()
 	if listed.SessionID != answersSession || listed.Total != 1 || len(listed.Items) != 1 {
 		t.Fatalf("answers = %+v, want one item for %s", listed, answersSession)
 	}
-	// The server read its clock once, between before and after, and the window starts 72 hours
-	// before that reading, however long the read took.
-	if read := listed.Since.Add(72 * time.Hour); read.Before(before) || read.After(after) {
-		t.Fatalf("since = %s, want 72 hours before the read, which came between %s and %s", listed.Since, before, after)
+	if want := now.Add(-72 * time.Hour); !listed.Since.Equal(want) {
+		t.Fatalf("since = %s, want %s: 72 hours before the server's now at the read, %s", listed.Since, want, now)
 	}
 	item := listed.Items[0]
 	if item.Kind != model.SessionAnswerKindAnswer || item.Relation != model.SessionAnswerRelationAnsweredYourAsk || item.ID != askID {
@@ -808,7 +821,10 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 
 func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	t.Parallel()
-	f := newAnswersFixture(t)
+	// The server takes its now off a fake standing at now, so the default window starts exactly
+	// 72 hours before it, and each answer's age is counted from that same moment.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	f := newAnswersFixtureOn(t, clocktest.New(now))
 	old := f.ask(t, answersSession, "Old question?")
 	recent := f.ask(t, answersSession, "Recent question?")
 	f.answer(t, old, nil, "Old answer.", nil)
@@ -817,7 +833,7 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	// Move each answer, and its event, back in time: 73 hours is outside the default window, and
 	// 71 hours, the negative control, inside it.
 	for askID, age := range map[string]time.Duration{old: 73 * time.Hour, recent: 71 * time.Hour} {
-		at := time.Now().UTC().Add(-age)
+		at := now.Add(-age)
 		stamp := at.Format(time.RFC3339Nano)
 		if _, err := f.database.Pool.Exec(context.Background(), `
 			update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::text)) where id = $1
@@ -1010,12 +1026,18 @@ func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 
 func TestSessionAnswersRefusesASinceOlderThanSevenDays(t *testing.T) {
 	t.Parallel()
-	f := newAnswersFixture(t)
+	// The server takes its now off a fake. Once both messages are written, the test sets it to the
+	// database's clock, the one that stamps them (each message's created_at is its transaction's
+	// now()), so it stands past both and past between, and the edges below are read off the same
+	// moment the server judges them by.
+	fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	f := newAnswersFixtureOn(t, fake)
 	first := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": "First.", "delivery": "btw"}, "alice")
-	between := time.Now().UTC()
+	between := databaseNow(t, f.database.Pool).UTC()
 	second := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": "Second.", "delivery": "btw"}, "alice")
 
-	now := time.Now().UTC()
+	now := databaseNow(t, f.database.Pool).UTC()
+	fake.Set(now)
 	for _, since := range []string{
 		now.Add(-7*24*time.Hour - time.Minute).Format(time.RFC3339), // older than 7 days
 		now.Add(time.Hour).Format(time.RFC3339),                     // in the future

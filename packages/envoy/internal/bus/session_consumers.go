@@ -165,7 +165,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // answer (cmd/listener sessionDelivery.refused), not as a consumer it could not make.
 type SessionConsumers struct {
 	client *Client
-	// ackWait is SessionConsumerAckWait, shortened by a test that waits out a redelivery.
+	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
+	// so the ack wait delivers nothing again while a test runs, and a test that waits out a
+	// redelivery shortens it.
 	ackWait time.Duration
 	// inactiveThreshold is the threshold the connection was opened with
 	// (ConnectSessionConsumers), SessionConsumerInactiveThreshold where that was zero or negative,
@@ -174,13 +176,15 @@ type SessionConsumers struct {
 	// maxAckPending is every consumer's MaxAckPending: SessionConsumerMaxAckPending, or the
 	// smaller window an edge listener sets before it creates or updates any (SetMaxAckPending).
 	maxAckPending int
-	// pullExpires and pullHeartbeat are sessionPullExpires and sessionPullHeartbeat, shortened by
-	// a test of a pull's later requests.
+	// pullExpires and pullHeartbeat are sessionPullExpires and sessionPullHeartbeat. A test of a
+	// pull's later requests shortens them, and a test that needs each pull's one request waiting at
+	// the server while it runs sets the expiry past the test binary's deadline.
 	pullExpires, pullHeartbeat time.Duration
-	// pullClock is the clock every pull it starts marks the server heard on and times its stall
-	// by (SessionPull.take): nil, production's, is the real clock, and a test that holds a pull
-	// waiting across heartbeats sets a fake it moves itself, so how long the machine takes decides
-	// nothing.
+	// pullClock is the clock every pull it starts marks the server heard on, times its stall by
+	// (SessionPull.take) and reads the minute of its line for a dropped message on
+	// (SessionPull.drop): nil, production's, is the real clock, and a test that holds a pull
+	// waiting across heartbeats, or moves past that minute, sets a fake it moves itself, so how
+	// long the machine takes decides nothing.
 	pullClock clock.Clock
 	// logger is the logger the connection was opened with (ConnectSessionConsumers), the client's
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
@@ -216,7 +220,8 @@ type SessionConsumers struct {
 	// streamMu guards streamNext and streamReading (streamState).
 	streamMu sync.Mutex
 	// streamNext is the stream read the streamState calls made since the last one began wait for;
-	// nil when none waits. streamReading is set while a goroutine sends the reads.
+	// nil when none waits. streamReading is set while a goroutine starts the reads
+	// (readStreamStates).
 	streamNext    *streamRead
 	streamReading bool
 }
@@ -224,8 +229,12 @@ type SessionConsumers struct {
 // ConnectSessionConsumers opens SessionConsumers on a Client of its own, named
 // "envoy-session-consumers" unless options name it: it connects as Connect does, as the NATS user,
 // through the proxy and under the remote-NATS rule the environment names, reconnects forever, and
-// dials a replacement for a connection nats.go gave up on. A pull (Pull) started on a connection
-// that was replaced ends with an error, and its caller pulls again.
+// dials a replacement for a connection nats.go gave up on. A pull (Pull) in progress at a
+// connection event of that client that loses its request -- a reconnect in place, a close, or a
+// connection dialled to replace a closed one -- ends with ErrSessionPullReconnected, and its
+// caller pulls again (SessionPull.take). A disconnect alone ends no pull (connWatch.lostRequest):
+// the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has heard
+// nothing for twice sessionPullHeartbeat.
 //
 // Every consumer this handle creates or updates carries inactiveThreshold, and
 // SessionConsumerInactiveThreshold when that is zero or negative: the listener passes the
@@ -297,6 +306,12 @@ func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 	defer s.pendingMu.Unlock()
 	s.createFault = fault
 }
+
+// ForceReconnect has nats.go reconnect the connection in place, as it does when the server drops
+// it: every pull in progress ends (ErrSessionPullReconnected, SessionPull.take) and its caller
+// pulls again. It is a seam for tests, which measure what a relay does with a lost pull; nothing
+// else calls it.
+func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
 
 // SetDeleteAnswerFault makes every consumer delete the server answered call fault(consumer name)
 // and, when it returns an error, return that error in place of the answer, as a delete whose

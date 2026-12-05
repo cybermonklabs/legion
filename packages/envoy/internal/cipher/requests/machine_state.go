@@ -255,8 +255,9 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
 // the mint, or a session's release of a name the airlock holds back, which mints the value only to
 // learn its slots. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations or
-// githubname.ValueToken), and "" for a name of any other type. It runs to a bound of its own
+// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
+// name of any other type. It runs to a bound of its own
 // whatever ctx does, logs what the upstream did not confirm, and answers nothing, since nothing
 // the release answers depends on it.
 type GiveBack func(ctx context.Context, name, value, form string)

@@ -148,8 +148,10 @@ type Reconciler struct {
 	Open func() (Writer, error)
 	// VerdictAppID comes from DISPATCH_VERDICT_APP_ID or its former name.
 	// It selects the only App whose tester and architect runs count and whose
-	// suites are excluded. When empty, no such runs count and all completed
-	// suites count. A legion-verdict run never counts.
+	// suites are excluded. When empty, no such runs count and no suite is
+	// excluded by this field. A legion-verdict run never counts. Set or empty,
+	// a read records only completed suites whose App can hold a head
+	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
 	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
 	// required.

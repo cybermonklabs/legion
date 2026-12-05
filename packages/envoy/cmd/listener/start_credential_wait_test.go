@@ -44,10 +44,14 @@ import (
 // before the hub's servers have reloaded its new nkey connects once they have, rather than exiting
 // and being restarted.
 
-// listenerTryName is the name the listener's main client gives each connection it dials: the
-// bus's default, since main names that client nothing else. A server's connection listing (/connz)
-// tells the start's tries apart from the test's own connections by it.
-const listenerTryName = "envoy"
+// listenerTryInstance is the instance the listener's start these tests run names its main client
+// after (connectListenerBus), and listenerTryName the name that client gives each connection it
+// dials, `envoy-listener <instance>`. A server's connection listing (/connz) tells the start's
+// tries apart from the test's own connections by it.
+const (
+	listenerTryInstance = "start-try"
+	listenerTryName     = "envoy-listener " + listenerTryInstance
+)
 
 // streamInfoSubject is the request the stream's reconcile sends first, which a grant without it
 // refuses.
@@ -159,7 +163,7 @@ func newListenerStartRun(t *testing.T) *listenerStartRun {
 func (r *listenerStartRun) begin(cfg config.Service, edge *edgeGrant, start *natsStart, held *heldWaits) {
 	r.begun = true
 	held.goStart(func() {
-		client, err := connectListenerBus(cfg, edge, start)
+		client, err := connectListenerBus(cfg, edge, listenerTryInstance, start)
 		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began)}
 	})
 }
@@ -173,7 +177,7 @@ func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start 
 	r.begun = true
 	held.goStart(func() {
 		exit := &stepExit{}
-		client, err := openListenerBus(cfg, edge, start, log.New(&exit.written, "", 0), environment, exit.exit)
+		client, err := openListenerBus(cfg, edge, listenerTryInstance, start, log.New(&exit.written, "", 0), environment, exit.exit)
 		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began), exited: exit}
 	})
 }
@@ -1378,7 +1382,7 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
 		// process exits 1 at it.
 		steps := callsTo(sources, "openListenerBus")
-		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 3, "log", "Default") || !packageArgument(steps[0].call, 5, "os", "Exit") {
+		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
 			t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
 		}
 		// The one wait any program of the module passes to a connect is the listener's own, and no
