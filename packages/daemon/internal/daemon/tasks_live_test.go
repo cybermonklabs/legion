@@ -302,8 +302,8 @@ func planLinesHold(out string, want []string) error {
 	return nil
 }
 
-// stepTypes is the type a step record of each role of the example plan names.
-var stepTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing"}
+// stepRecordTypes is the type a step record of each role of the example plan names.
+var stepRecordTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing"}
 
 // overlapRuns says whether out, what `dispatch steps --issue key` printed while a and b both ran,
 // holds the header of the plan's five tasks and exactly two runs: the first steps of a and b, each
@@ -323,7 +323,7 @@ func overlapRuns(key, out string) error {
 			return fmt.Errorf("no run of task %s", task)
 		}
 		line := printed.lines[i]
-		if line.kind != "step" || line.step != 1 || line.attempt != 1 || line.role != "implementer" || line.typ != stepTypes["implementer"] ||
+		if line.kind != "step" || line.step != 1 || line.attempt != 1 || line.role != "implementer" || line.typ != stepRecordTypes["implementer"] ||
 			line.ended != "running" || line.result != "running" || line.agent == "-" {
 			return fmt.Errorf("task %s's run prints %q: want step 1 of the implementer, attempt 1, running, with an agent", task, line.text)
 		}
@@ -369,8 +369,8 @@ func doneRuns(key, out string) error {
 			if err != nil {
 				return err
 			}
-			if line.role != role || line.typ != stepTypes[role] || line.agent == "-" {
-				return fmt.Errorf("task %s's step %d prints %q: want the role %s, the type %s and an agent", task, i+1, line.text, role, stepTypes[role])
+			if line.role != role || line.typ != stepRecordTypes[role] || line.agent == "-" {
+				return fmt.Errorf("task %s's step %d prints %q: want the role %s, the type %s and an agent", task, i+1, line.text, role, stepRecordTypes[role])
 			}
 		}
 	}
