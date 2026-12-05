@@ -673,6 +673,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	statements.watch()
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
+	page.barrier(t)
 	page.closeAndWait(t)
 	// Closing the socket does not wait for settlement once the room's timer has fired.
 	awaitStoredUpdates(t, database, corpus.spec, stored+1)
