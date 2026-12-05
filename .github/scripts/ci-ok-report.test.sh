@@ -389,6 +389,31 @@ check "failing" "$(is "$(field .conclusion)" failure)"
 check "says the cancellation decided it" \
   "$(contains "$(field .output.summary)" 'whose cancellation decides this merge-group run')"
 
+echo "case: a reporting job its timeout-minutes cancelled still posts after its job limit"
+# The case above, run as the runner runs it: the `if: always()` report step starts after the job's
+# own timeout-minutes has passed, under the job's Runner.Worker, with the job's
+# JOB_TIMEOUT_MINUTES. A stand-in Runner.Worker starts the job now and a stand-in clock reads 90 s
+# later, past a one-minute job limit. This step is still the run's last chance to post ci-ok.
+jobs typecheck=in_progress lint=in_progress envoy-client=queued
+rm -rf "$work/late-bin"
+mkdir "$work/late-bin"
+ln -s "$(command -v bash)" "$work/late-bin/Runner.Worker"
+printf '#!/usr/bin/env bash\nif [ "$*" = +%%s ]; then echo $(($(%q +%%s) + 90)); else exec %q "$@"; fi\n' \
+  "$(command -v date)" "$work/bin/date" > "$work/late-bin/date"
+chmod +x "$work/late-bin/date"
+set +e
+out=$(PATH="$work/late-bin:$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
+  GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=typecheck CHANGES=$selects \
+  EVENT=merge_group JOB_STATUS=cancelled HEAD_SHA=abc123 BASE_SHA=base123 BASE_REF=refs/heads/main \
+  CI_OK_WORKFLOW=$work/ci.yaml JOB_TIMEOUT_MINUTES=1 \
+  "$work/late-bin/Runner.Worker" -c '"$@"; exit $?' worker "$script_dir/ci-ok-report.sh" 2>&1)
+status=$?
+set -e
+check "exits 0 past its job limit" "$(is "$status" 0)"
+check "posts the failing ci-ok rather than leaving the group to the 180-minute check timeout" \
+  "$(is "$(posted)" 1)"
+rm -rf "$work/late-bin"
+
 echo "case: a merge_group run whose changes failed"
 jobs typecheck=in_progress lint=in_progress
 run_report '{"result": "failure", "outputs": {}}' merge_group success
