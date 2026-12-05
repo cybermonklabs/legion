@@ -55,10 +55,11 @@ type SnapshotInput struct {
 // within GitHubReadBound of now is unread as a whole. A merge queue is the unread fact "the merge
 // queue of <repo>", never an empty queue, where no read of it is recorded, where the recorded read
 // is older than the repository's last complete read (a replica of an older release completes reads
-// that record no queue), where it is older than GitHubReadBound, and where it is older than a
-// queue fact written after it: a pull request queued by a read of its queue place that the
-// recorded queue does not name, which a replica of an older release leaves when it refreshes the
-// queue alone. A read of this release writes both in one transaction, so they agree.
+// that record no queue), where it is older than GitHubReadBound, where it is older than a queue
+// fact written after it: a pull request queued by a read of its queue place that the recorded
+// queue does not name, which a replica of an older release leaves when it refreshes the queue
+// alone (a read of this release writes both in one transaction, so they agree), and where its
+// order and GitHub's positions disagree (queueDisorder), the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
@@ -78,7 +79,7 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 		s.PullRequests[i] = pr
 		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
 	}
-	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound || newer {
+	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound || newer || queueDisorder(in.Queue) != "" {
 		s.QueueUnread = "the merge queue of " + in.Repo
 	}
 	return s

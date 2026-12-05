@@ -32,6 +32,12 @@ const (
 	// The merge window's check-write attempts share these rolling installation bounds.
 	PostsPerMinute = 60
 	PostsPerHour   = 400
+	// A patch of the numbers of a wait for the queue cap reserves an attempt only while the
+	// installation's attempts of the last minute and of the last hour are fewer than these, half of
+	// each bound: such patches never spend the other half, which creates and every other patch keep
+	// whatever the backlog of waits.
+	CapWaitPostsPerMinute = PostsPerMinute / 2
+	CapWaitPostsPerHour   = PostsPerHour / 2
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
@@ -495,11 +501,13 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 	return answers, cost.failed == 0
 }
 
-// verdictRow is a head's row of merge_window_verdicts.
+// verdictRow is a head's row of merge_window_verdicts, postedAt when its run was last created or
+// patched.
 type verdictRow struct {
 	id                         int64
 	conclusion, title, summary string
 	confirmed                  bool
+	postedAt                   time.Time
 }
 
 // post creates a check run for each head whose conclusion or title differs from its posted
@@ -507,8 +515,12 @@ type verdictRow struct {
 // PostsPerMinute. A replacement is unconfirmed durably before HTTP, without losing the old
 // run's identity; only a successful response and journal commit confirm its replacement. A
 // wait for the queue cap keeps its title as the queue moves (headTitle), so its new numbers are a
-// patch of its summary, which settles no check and wakes no merger; those patches go after every
-// create of the pass, successes included, on the budget the creates leave.
+// patch of its summary, which settles no check and wakes no merger. Those patches go after every
+// create of the pass, successes included, the head whose run was posted longest ago first, so no
+// head waits behind others by its head's name, and each reserves an attempt only within half of
+// each bound (CapWaitPostsPerMinute, CapWaitPostsPerHour), so they never take the other half,
+// which creates in every window repository keep. A patch the share refuses waits, as any refused
+// post does, for the time the share frees an attempt.
 //
 // A head with a queue stay (stays) gets no new run of either conclusion: GitHub may still hold the
 // pull request in its queue, which its check admitted, and its queue place is unread, so no new
@@ -563,7 +575,8 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 		}
 	}
 	// A failure holds a merge, so a hold is posted before a pass, and a new run before a patch; the
-	// numbers of a wait for the queue cap are posted last.
+	// numbers of a wait for the queue cap are posted last, those posted longest ago first.
+	capWait := func(c change) bool { return !c.create && strings.HasPrefix(c.verdict.Title, queueCapPrefix) }
 	order := func(c change) int {
 		weight := 0
 		if c.verdict.Conclusion != "failure" {
@@ -571,18 +584,26 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 		}
 		if !c.create {
 			weight++
-			if strings.HasPrefix(c.verdict.Title, queueCapPrefix) {
-				weight = 4
-			}
+		}
+		if capWait(c) {
+			weight = 4
 		}
 		return weight
 	}
 	slices.SortStableFunc(changes, func(a, b change) int {
-		return cmp.Or(cmp.Compare(order(a), order(b)), strings.Compare(a.verdict.Head, b.verdict.Head))
+		stalest := 0
+		if capWait(a) && capWait(b) {
+			stalest = a.row.postedAt.Compare(b.row.postedAt)
+		}
+		return cmp.Or(cmp.Compare(order(a), order(b)), stalest, strings.Compare(a.verdict.Head, b.verdict.Head))
 	})
 	all := observed
 	for k, c := range changes {
-		reservation, due, reserveErr := e.reservePost(ctx, e.GitHub.TokenScope(token), e.clock().Now())
+		perMinute, perHour := PostsPerMinute, PostsPerHour
+		if capWait(c) {
+			perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
+		}
+		reservation, due, reserveErr := e.reservePost(ctx, e.GitHub.TokenScope(token), e.clock().Now(), perMinute, perHour)
 		if reserveErr != nil {
 			log.Error("dispatch: merge window: reserve a check-write attempt", "error", reserveErr)
 			return time.Time{}, false
@@ -689,7 +710,7 @@ func (e *Evaluator) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo 
 	rows, err := lease.Query(ctx, `select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sha256,
 		v.confirmed and not exists (select 1 from merge_window_post_attempts a
 			where a.repo=v.repo and a.head_sha=v.head_sha and a.unresolved and a.creates_run
-				and a.received_run_id>v.check_run_id)
+				and a.received_run_id>v.check_run_id), v.posted_at
 		from merge_window_verdicts v where v.repo=$1`, repo)
 	if err != nil {
 		return nil, err
@@ -697,7 +718,7 @@ func (e *Evaluator) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo 
 	byHead := map[string]verdictRow{}
 	var head string
 	var row verdictRow
-	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed, &row.postedAt}, func() error {
 		byHead[head] = row
 		return nil
 	})

@@ -1038,7 +1038,8 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 				if g.queuePullsHidden {
 					pull = nil
 				}
-				entries = append(entries, map[string]any{"headCommit": map[string]any{"oid": queueGroupHead(p.Head)}, "pullRequest": pull})
+				entries = append(entries, map[string]any{"headCommit": map[string]any{"oid": queueGroupHead(p.Head)}, "pullRequest": pull,
+					"position": len(entries) + 1, "state": "AWAITING_CHECKS"})
 			}
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},

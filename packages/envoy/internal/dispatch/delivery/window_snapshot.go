@@ -20,10 +20,24 @@ var windowIssuesQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
+// windowStore is what LoadWindowSnapshot reads from: a store that opens transactions, a pool's.
+type windowStore interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
-// (WindowSnapshotInput), with the rank of each issue the pull requests name.
-func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
-	read, err := ReadWindow(ctx, q, repo)
+// (WindowSnapshotInput), with the rank of each issue the pull requests name. It reads in one
+// read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one
+// snapshot of the database: a queue read writes both in one transaction, and one that commits
+// between two of its statements changes neither, rather than leaving facts older than the record,
+// which BuildSnapshot would take for a record a later queue fact contradicts.
+func LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return mergewindow.Snapshot{}, err
+	}
+	defer tx.Rollback(ctx)
+	read, err := ReadWindow(ctx, tx, repo)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -39,7 +53,7 @@ func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now ti
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	rows, err := q.Query(ctx, windowIssuesQuery, keys)
+	rows, err := tx.Query(ctx, windowIssuesQuery, keys)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}

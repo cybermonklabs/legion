@@ -33,11 +33,14 @@ const queuedState = "QUEUED"
 // recorded order is not the position GitHub gave it, as a read torn across pages would leave it,
 // and says why. It reads only s, and removes nothing: a role dequeues the entries it lists.
 func TailRemovals(s Snapshot) TailPlan {
+	disorder := queueDisorder(s.Queue)
 	switch {
 	case s.QueueCap == 0:
 		return TailPlan{Refused: s.Repo + " has no queue cap"}
 	case s.Unread != "":
 		return TailPlan{Refused: s.Unread}
+	case disorder != "":
+		return TailPlan{Refused: disorder}
 	case s.QueueUnread != "":
 		return TailPlan{Refused: s.QueueUnread + " not read"}
 	}
@@ -47,8 +50,6 @@ func TailRemovals(s Snapshot) TailPlan {
 		switch {
 		case entry.State == "":
 			return TailPlan{Refused: fmt.Sprintf("the state of the merge queue entry at place %d was not recorded", k+1)}
-		case entry.Position != k+1:
-			return TailPlan{Refused: fmt.Sprintf("the recorded order and GitHub's positions disagree: the entry at place %d is at position %d", k+1, entry.Position)}
 		case entry.State != queuedState:
 			plan.Building = append(plan.Building, QueuePlace{Place: k + 1, QueueEntry: entry})
 			hindmost = k
@@ -58,4 +59,16 @@ func TailRemovals(s Snapshot) TailPlan {
 		plan.Remove = append(plan.Remove, QueuePlace{Place: k + 1, QueueEntry: s.Queue[k]})
 	}
 	return plan
+}
+
+// queueDisorder says where the recorded order of queue and the positions GitHub gave its entries
+// disagree, as a read torn across pages would leave them, or "" where they agree. The evaluator
+// then holds the queue as not read (BuildSnapshot), and the tail removal lists nothing.
+func queueDisorder(queue []QueueEntry) string {
+	for k, entry := range queue {
+		if entry.Position != k+1 {
+			return fmt.Sprintf("the recorded order and GitHub's positions disagree: the entry at place %d is at position %d", k+1, entry.Position)
+		}
+	}
+	return ""
 }

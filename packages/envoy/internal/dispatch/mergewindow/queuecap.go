@@ -107,11 +107,14 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 	return c, len(c.subjects) > 0
 }
 
-// mayBeQueued is whether subject i may be in the merge queue though no read says so: a move of it
-// waits for a read of its queue place (UnreadQueue). The cap keeps its verdict, since a failure
-// would stand on a pull request GitHub may already hold in its queue.
-func (w *window) mayBeQueued(i int) bool {
-	return !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue)
+// onItsWayIn is whether subject i may be in the merge queue though no read says so: a move of it
+// waits for a read of its queue place (UnreadQueue), and the recorded queue does not name it, as
+// after an enqueue the queue has not been read since. The cap keeps its verdict, since a failure
+// would stand on a pull request GitHub may already hold in its queue. A pull request the record
+// names whose move waits for a read has most likely left (a dequeue, an ejection, a push), and
+// the cap judges it like any other, its entry in the record still counted.
+func (w *window) onItsWayIn(i int) bool {
+	return !w.queued(i) && slices.Contains(w.prs[i].Unread, UnreadQueue) && !w.recorded(w.prs[i].Number)
 }
 
 // recorded is whether the recorded queue names pull request n.
@@ -123,22 +126,23 @@ func (w *window) recorded(n int) bool {
 // them, and the admission list it answers. A pull request every other rule frees takes a place in
 // the queue, and the queue has as many places as its cap leaves beside its entries, every entry
 // counted: one a client put in against a held verdict, and one GitHub names no pull request for,
-// too. Some places are taken first, since the cap cannot hold their checks: a pull request that may
-// already be in the queue (mayBeQueued) and that the recorded queue does not name takes one and
-// keeps its verdict, and a pull request at the head of a queued one, or of one that may be queued
-// and is freed, takes one. With a place for each other pull request, every one is freed and no
-// rank is compared. With fewer, a head whose effective rank holds a rank not read is Not judged,
-// naming it, and takes no place, since a rank not read is above none and below none; the other
-// heads take places in the order capOrder gives them, ready ones first, each a place for each pull
-// request it frees, until one finds too few: it and every head after it wait for the cap. A head
-// that takes more places than the cap takes them when it is first and the queue is empty, as a
-// smaller head would find room there. A pull request that is not ready so takes no place a ready
-// one needs, and holds no success that would let it in the moment it turns ready while a ready one
-// waits. Under a cap, a layer of a stack is never freed while a layer below it (capCandidate.below)
-// is neither queued nor freed in the same pass: where that layer is freed, it was freed earlier in
-// the pass and took its own place; where it cannot be, the layer above waits for it, holds no
-// place and stops no one. With a cap and the queue not read, the queue's length is not known, and
-// every head is Not judged, naming the queue.
+// too. Some places are taken first, since the cap cannot hold their checks: a pull request on its
+// way into the queue (onItsWayIn) takes one and keeps its verdict, and so does each pull request
+// every other rule frees at its head, while a pull request at the head of a queued one takes one
+// whatever its verdict, since that head's check stays a success. With a place for each other pull
+// request, every one is freed and no rank is compared. With fewer, a head whose effective rank
+// holds a rank not read is Not judged, naming it, and takes no place, since a rank not read is
+// above none and below none; the other heads take places in the order capOrder gives them, ready
+// ones first, each a place for each pull request it frees, until one finds too few: it and every
+// head after it wait for the cap. A head that takes more places than the cap takes them when it is
+// first and the queue is empty, as a smaller head would find room there. A pull request that is
+// not ready so takes no place a ready one needs, and holds no success that would let it in the
+// moment it turns ready while a ready one waits. Under a cap, a layer of a stack is never freed
+// while a layer below it (capCandidate.below) is neither queued nor freed in the same pass: where
+// that layer is freed, it was freed earlier in the pass and took its own place; where it cannot
+// be, the layer above waits for it, its wait naming that layer, and while the line still runs it
+// holds no place and stops no one. With a cap and the queue not read, the queue's length is not
+// known, and every head is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
@@ -147,12 +151,10 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	for k, h := range heads {
 		moving := -1
 		for m, i := range h.members {
-			if h.judged[m].kind == Queued || !w.mayBeQueued(i) {
+			if h.judged[m].kind == Queued || !w.onItsWayIn(i) {
 				continue
 			}
-			if !w.recorded(w.prs[i].Number) {
-				taken++
-			}
+			taken++
 			if h.judged[m].kind == Free {
 				freed[i] = true
 				moving = i
@@ -172,7 +174,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			continue
 		}
 		for m, i := range h.members {
-			if h.judged[m].kind == Queued || w.mayBeQueued(i) {
+			if h.judged[m].kind == Queued || w.onItsWayIn(i) || h.queued < 0 && h.judged[m].kind != Free {
 				continue
 			}
 			taken++
@@ -220,10 +222,13 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	stopped, first := false, true
 	above := 0
 	for _, c := range w.capOrder(known) {
-		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
+		wait := CapWait{Length: length, Cap: limit, Above: above}
+		if lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] }); lower >= 0 {
+			wait.Below = w.prs[c.below[lower]].Number
+		}
 		switch {
-		case lower >= 0 && !stopped:
-			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above, Below: w.prs[c.below[lower]].Number})
+		case wait.Below != 0 && !stopped:
+			waiting = w.wait(waiting, heads[c.head], c, wait)
 		case !stopped && (len(c.subjects) <= free || first && free == limit):
 			free -= len(c.subjects)
 			first = false
@@ -235,7 +240,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
-			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above})
+			waiting = w.wait(waiting, heads[c.head], c, wait)
 		}
 		above += len(c.subjects)
 	}

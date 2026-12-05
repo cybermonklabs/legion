@@ -26,9 +26,9 @@ const maxTitleBytes = 255
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
 // else an unread fact names the first; else a wait for the queue cap names the first that waits
-// and the cap, and nothing that moves as the queue does, so a new queue length or count above is
-// a patch of the summary, never a new run that wakes a merger; else a pass names a pull request,
-// preferring a top one.
+// and either the layer below it it waits for or the cap, and nothing that moves as the queue does,
+// so a new queue length or count above is a patch of the summary, never a new run that wakes a
+// merger; else a pass names a pull request, preferring a top one.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -52,7 +52,10 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		}
 	}
 	for _, v := range verdicts {
-		if v.Kind == WaitsForCap {
+		switch {
+		case v.Kind == WaitsForCap && v.Wait.Below != 0:
+			return fmt.Sprintf("%s#%d waits for #%d, a layer below it", queueCapPrefix, v.Number, v.Wait.Below)
+		case v.Kind == WaitsForCap:
 			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap)
 		}
 	}

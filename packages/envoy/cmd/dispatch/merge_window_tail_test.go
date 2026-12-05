@@ -105,7 +105,7 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 		t.Fatalf("merge-window-tail with no cap: exit %d, stdout %q, stderr %q; want exit 1 listing nothing, saying why", code, stdout, stderr)
 	}
 
-	if _, err := database.Pool.Exec(t.Context(), `update merge_window_queues set entries = '[{"number": 7, "head": "head-7"}]' where repo = 'acme/widgets'`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update merge_window_queues set entries = '[{"number": 7, "head": "head-7", "position": 1}]' where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runTail(env, "acme/widgets")
