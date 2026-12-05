@@ -1,0 +1,452 @@
+﻿2026-12-05T08:48:19.9015163Z Current runner version: '2.338.2'
+2026-12-05T08:48:19.9047402Z ##[group]Runner Image Provisioner
+2026-12-05T08:48:19.9048427Z Hosted Compute Agent
+2026-12-05T08:48:19.9049246Z Version: 20261111.635
+2026-12-05T08:48:19.9049910Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-05T08:48:19.9050683Z Build Date: 2026-11-11T01:49:01Z
+2026-12-05T08:48:19.9051424Z Worker ID: {65c49ead-f42c-4a9d-8df7-d57a93c0d2af}
+2026-12-05T08:48:19.9052679Z Region: westus2
+2026-12-05T08:48:19.9053409Z Cloud: Azure
+2026-12-05T08:48:19.9053968Z ##[endgroup]
+2026-12-05T08:48:19.9056205Z ##[group]Operating System
+2026-12-05T08:48:19.9056898Z Ubuntu
+2026-12-05T08:48:19.9057467Z 24.04.5
+2026-12-05T08:48:19.9058060Z LTS
+2026-12-05T08:48:19.9058598Z ##[endgroup]
+2026-12-05T08:48:19.9059238Z ##[group]Runner Image
+2026-12-05T08:48:19.9060024Z Image: ubuntu-24.04-arm
+2026-12-05T08:48:19.9060667Z Version: 20261129.199.1
+2026-12-05T08:48:19.9062434Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261129.199/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+2026-12-05T08:48:19.9064152Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261129.199
+2026-12-05T08:48:19.9065252Z ##[endgroup]
+2026-12-05T08:48:19.9066482Z ##[group]GITHUB_TOKEN Permissions
+2026-12-05T08:48:19.9069526Z Actions: read
+2026-12-05T08:48:19.9070173Z Contents: read
+2026-12-05T08:48:19.9070966Z Metadata: read
+2026-12-05T08:48:19.9071578Z ##[endgroup]
+2026-12-05T08:48:19.9075301Z Secret source: Actions
+2026-12-05T08:48:19.9076512Z Cache mode: write
+2026-12-05T08:48:19.9077296Z Prepare workflow directory
+2026-12-05T08:48:19.9557655Z Prepare all required actions
+2026-12-05T08:48:19.9636837Z Getting action download info
+2026-12-05T08:48:20.2925739Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-05T08:48:20.4712740Z Complete job name: client-install-stall
+2026-12-05T08:48:20.5704374Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-05T08:48:20.5706016Z with:
+2026-12-05T08:48:20.5706831Z   persist-credentials: false
+2026-12-05T08:48:20.5707461Z   repository: cybermonklabs/legion
+2026-12-05T08:48:20.5711459Z   token: ***
+2026-12-05T08:48:20.5712506Z   ssh-strict: true
+2026-12-05T08:48:20.5713090Z   ssh-user: git
+2026-12-05T08:48:20.5713761Z   clean: true
+2026-12-05T08:48:20.5714404Z   sparse-checkout-cone-mode: true
+2026-12-05T08:48:20.5715485Z   fetch-depth: 1
+2026-12-05T08:48:20.5716111Z   fetch-tags: false
+2026-12-05T08:48:20.5716702Z   show-progress: true
+2026-12-05T08:48:20.5717343Z   lfs: false
+2026-12-05T08:48:20.5717888Z   submodules: false
+2026-12-05T08:48:20.5718460Z   set-safe-directory: true
+2026-12-05T08:48:20.5719263Z   allow-unsafe-pr-checkout: false
+2026-12-05T08:48:20.5720504Z env:
+2026-12-05T08:48:20.5721188Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:20.5722162Z ##[endgroup]
+2026-12-05T08:48:20.6624462Z Syncing repository: cybermonklabs/legion
+2026-12-05T08:48:20.6627808Z ##[group]Getting Git version info
+2026-12-05T08:48:20.6629156Z Working directory is '/home/runner/work/legion/legion'
+2026-12-05T08:48:20.6630443Z [command]/usr/bin/git version
+2026-12-05T08:48:20.6683442Z git version 2.56.1
+2026-12-05T08:48:20.6701209Z ##[endgroup]
+2026-12-05T08:48:20.6710208Z Temporarily overriding HOME='/home/runner/work/_temp/c40a8ecb-5d43-4c61-acb8-c3831fef4b8a' before making global git config changes
+2026-12-05T08:48:20.6712330Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-05T08:48:20.6714745Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-12-05T08:48:20.6751498Z Deleting the contents of '/home/runner/work/legion/legion'
+2026-12-05T08:48:20.6756805Z ##[group]Determining repository object format
+2026-12-05T08:48:20.6758270Z ##[endgroup]
+2026-12-05T08:48:20.6759597Z ##[group]Initializing the repository
+2026-12-05T08:48:20.6762330Z [command]/usr/bin/git init /home/runner/work/legion/legion
+2026-12-05T08:48:20.6889246Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-05T08:48:20.6891117Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-05T08:48:20.6892778Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-05T08:48:20.6893709Z hint: call:
+2026-12-05T08:48:20.6894232Z hint:
+2026-12-05T08:48:20.6895096Z hint: 	git config --global init.defaultBranch <name>
+2026-12-05T08:48:20.6895880Z hint:
+2026-12-05T08:48:20.6896704Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-05T08:48:20.6897736Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-05T08:48:20.6898553Z hint:
+2026-12-05T08:48:20.6899203Z hint: 	git branch -m <name>
+2026-12-05T08:48:20.6899807Z hint:
+2026-12-05T08:48:20.6900640Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-05T08:48:20.6902020Z Initialized empty Git repository in /home/runner/work/legion/legion/.git/
+2026-12-05T08:48:20.6909018Z [command]/usr/bin/git remote add origin https://github.com/cybermonklabs/legion
+2026-12-05T08:48:20.6949072Z ##[endgroup]
+2026-12-05T08:48:20.6950370Z ##[group]Disabling automatic garbage collection
+2026-12-05T08:48:20.6951364Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-05T08:48:20.6981671Z ##[endgroup]
+2026-12-05T08:48:20.6983100Z ##[group]Setting up auth
+2026-12-05T08:48:20.6984131Z Removing SSH command configuration
+2026-12-05T08:48:20.6985507Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-05T08:48:20.7017109Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-05T08:48:20.7348369Z Removing HTTP extra header
+2026-12-05T08:48:20.7350182Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-05T08:48:20.7388105Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-05T08:48:20.7597285Z Removing includeIf entries pointing to credentials config files
+2026-12-05T08:48:20.7601208Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-05T08:48:20.7640547Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-05T08:48:20.7865602Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-05T08:48:20.7907940Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git.path /home/runner/work/_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:20.7940844Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:20.7973898Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:20.8006172Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:20.8037164Z ##[endgroup]
+2026-12-05T08:48:20.8038196Z ##[group]Fetching the repository
+2026-12-05T08:48:20.8042369Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +ebef7acb9447fcfffd762998faec1a310c923bc3:refs/remotes/pull/7139/merge
+2026-12-05T08:48:40.0403943Z From https://github.com/cybermonklabs/legion
+2026-12-05T08:48:40.0404971Z  * [new ref]           ebef7acb9447fcfffd762998faec1a310c923bc3 -> pull/7139/merge
+2026-12-05T08:48:40.0407650Z ##[endgroup]
+2026-12-05T08:48:40.0408359Z ##[group]Determining the checkout info
+2026-12-05T08:48:40.0409180Z ##[endgroup]
+2026-12-05T08:48:40.0413422Z [command]/usr/bin/git sparse-checkout disable
+2026-12-05T08:48:40.0455840Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-05T08:48:40.0484681Z ##[group]Checking out the ref
+2026-12-05T08:48:40.0487022Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/7139/merge
+2026-12-05T08:48:41.0772007Z Updating files:  65% (15993/24551)
+2026-12-05T08:48:41.0935606Z Updating files:  66% (16204/24551)
+2026-12-05T08:48:41.1135584Z Updating files:  67% (16450/24551)
+2026-12-05T08:48:41.1330376Z Updating files:  68% (16695/24551)
+2026-12-05T08:48:41.1467838Z Updating files:  69% (16941/24551)
+2026-12-05T08:48:41.1533850Z Updating files:  70% (17186/24551)
+2026-12-05T08:48:41.1740260Z Updating files:  71% (17432/24551)
+2026-12-05T08:48:41.1903402Z Updating files:  72% (17677/24551)
+2026-12-05T08:48:41.1995357Z Updating files:  73% (17923/24551)
+2026-12-05T08:48:41.2178433Z Updating files:  74% (18168/24551)
+2026-12-05T08:48:41.2380500Z Updating files:  75% (18414/24551)
+2026-12-05T08:48:41.2535061Z Updating files:  76% (18659/24551)
+2026-12-05T08:48:41.2720573Z Updating files:  77% (18905/24551)
+2026-12-05T08:48:41.2845467Z Updating files:  78% (19150/24551)
+2026-12-05T08:48:41.3007724Z Updating files:  79% (19396/24551)
+2026-12-05T08:48:41.3174867Z Updating files:  80% (19641/24551)
+2026-12-05T08:48:41.4835362Z Updating files:  81% (19887/24551)
+2026-12-05T08:48:41.4920513Z Updating files:  82% (20132/24551)
+2026-12-05T08:48:41.4981142Z Updating files:  83% (20378/24551)
+2026-12-05T08:48:41.5047571Z Updating files:  84% (20623/24551)
+2026-12-05T08:48:41.5114751Z Updating files:  85% (20869/24551)
+2026-12-05T08:48:41.5239935Z Updating files:  86% (21114/24551)
+2026-12-05T08:48:41.5290769Z Updating files:  87% (21360/24551)
+2026-12-05T08:48:41.5381629Z Updating files:  88% (21605/24551)
+2026-12-05T08:48:41.5530782Z Updating files:  89% (21851/24551)
+2026-12-05T08:48:41.5697014Z Updating files:  90% (22096/24551)
+2026-12-05T08:48:41.5875413Z Updating files:  91% (22342/24551)
+2026-12-05T08:48:41.5995816Z Updating files:  92% (22587/24551)
+2026-12-05T08:48:41.6156479Z Updating files:  93% (22833/24551)
+2026-12-05T08:48:41.6262547Z Updating files:  94% (23078/24551)
+2026-12-05T08:48:41.6446759Z Updating files:  95% (23324/24551)
+2026-12-05T08:48:41.6585550Z Updating files:  96% (23569/24551)
+2026-12-05T08:48:41.6761599Z Updating files:  97% (23815/24551)
+2026-12-05T08:48:41.6892893Z Updating files:  98% (24060/24551)
+2026-12-05T08:48:41.6996657Z Updating files:  99% (24306/24551)
+2026-12-05T08:48:41.6997583Z Updating files: 100% (24551/24551)
+2026-12-05T08:48:41.6998219Z Updating files: 100% (24551/24551), done.
+2026-12-05T08:48:41.7256830Z Note: switching to 'refs/remotes/pull/7139/merge'.
+2026-12-05T08:48:41.7257609Z 
+2026-12-05T08:48:41.7258374Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-05T08:48:41.7258954Z changes and commit them, and you can discard any commits you make in this
+2026-12-05T08:48:41.7259518Z state without impacting any branches by switching back to a branch.
+2026-12-05T08:48:41.7260040Z 
+2026-12-05T08:48:41.7260248Z If you want to create a new branch to retain commits you create, you may
+2026-12-05T08:48:41.7260768Z do so (now or later) by using -c with the switch command. Example:
+2026-12-05T08:48:41.7261141Z 
+2026-12-05T08:48:41.7261326Z   git switch -c <new-branch-name>
+2026-12-05T08:48:41.7261516Z 
+2026-12-05T08:48:41.7261690Z Or undo this operation with:
+2026-12-05T08:48:41.7262120Z 
+2026-12-05T08:48:41.7267989Z   git switch -
+2026-12-05T08:48:41.7268237Z 
+2026-12-05T08:48:41.7268503Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-05T08:48:41.7268986Z 
+2026-12-05T08:48:41.7269405Z HEAD is now at ebef7acb Merge 7e0cd914fb95ac59a7ab1296e32b9f5459920820 into a67d5c8b58b18a976b5724e0559c0d205f7e8911
+2026-12-05T08:48:41.7340576Z ##[endgroup]
+2026-12-05T08:48:41.7343292Z [command]/usr/bin/git log -1 --format=%H
+2026-12-05T08:48:41.7369332Z ebef7acb9447fcfffd762998faec1a310c923bc3
+2026-12-05T08:48:41.7383038Z ##[group]Removing auth
+2026-12-05T08:48:41.7383372Z Removing SSH command configuration
+2026-12-05T08:48:41.7384112Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-05T08:48:41.7412314Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-05T08:48:41.7644559Z Removing HTTP extra header
+2026-12-05T08:48:41.7649292Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-05T08:48:41.7684378Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-05T08:48:41.7904352Z Removing includeIf entries pointing to credentials config files
+2026-12-05T08:48:41.7905934Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-05T08:48:41.7932546Z includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-12-05T08:48:41.7933067Z includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-12-05T08:48:41.7933695Z includeif.gitdir:/github/workspace/.git.path
+2026-12-05T08:48:41.7934082Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-05T08:48:41.7943545Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-12-05T08:48:41.7966644Z /home/runner/work/_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:41.7984249Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-4152dccf\-c5d4\-47c5\-9873\-5dc50bc2a51c\.config
+2026-12-05T08:48:41.8067010Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-12-05T08:48:41.8093065Z /home/runner/work/_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:41.8100887Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-4152dccf\-c5d4\-47c5\-9873\-5dc50bc2a51c\.config
+2026-12-05T08:48:41.8172987Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-05T08:48:41.8185202Z /github/runner_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:41.8192404Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-4152dccf\-c5d4\-47c5\-9873\-5dc50bc2a51c\.config
+2026-12-05T08:48:42.0176430Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-05T08:48:42.0202556Z /github/runner_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config
+2026-12-05T08:48:42.0208829Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-4152dccf\-c5d4\-47c5\-9873\-5dc50bc2a51c\.config
+2026-12-05T08:48:42.0558490Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-05T08:48:42.0797794Z Removing credentials config '/home/runner/work/_temp/git-credentials-4152dccf-c5d4-47c5-9873-5dc50bc2a51c.config'
+2026-12-05T08:48:42.0864091Z ##[endgroup]
+2026-12-05T08:48:42.1304350Z Prepare all required actions
+2026-12-05T08:48:42.1305696Z Getting action download info
+2026-12-05T08:48:42.2447564Z Download action repository 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6' (SHA:0c5077e51419868618aeaa5fe8019c62421857d6)
+2026-12-05T08:48:42.4608272Z ##[group]Run ./.github/actions/setup-bun
+2026-12-05T08:48:42.4608614Z env:
+2026-12-05T08:48:42.4608840Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:42.4609197Z ##[endgroup]
+2026-12-05T08:48:42.4676772Z ##[start-action display=Read whether a Bun of the pinned version is already installed;id=__self.bun-already-here]
+2026-12-05T08:48:42.4730321Z ##[group]Run set -euo pipefail
+2026-12-05T08:48:42.4730859Z [36;1mset -euo pipefail[0m
+2026-12-05T08:48:42.4731243Z [36;1mpinned=$(tr -d '[:space:]' < .bun-version)[0m
+2026-12-05T08:48:42.4731590Z [36;1mexisting=false[0m
+2026-12-05T08:48:42.4732252Z [36;1mif [ -x "$HOME/.bun/bin/bun" ]; then[0m
+2026-12-05T08:48:42.4732780Z [36;1m  revision=$("$HOME/.bun/bin/bun" --revision) || revision=[0m
+2026-12-05T08:48:42.4733269Z [36;1m  [ "${revision%%+*}" != "$pinned" ] || existing=true[0m
+2026-12-05T08:48:42.4733638Z [36;1mfi[0m
+2026-12-05T08:48:42.4733938Z [36;1mprintf 'existing=%s\n' "$existing" >> "$GITHUB_OUTPUT"[0m
+2026-12-05T08:48:42.4769289Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T08:48:42.4769918Z env:
+2026-12-05T08:48:42.4770169Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:42.4770414Z ##[endgroup]
+2026-12-05T08:48:42.4894827Z ##[end-action id=__self.bun-already-here;outcome=success;conclusion=success;duration_ms=21]
+2026-12-05T08:48:42.4901369Z ##[start-action display=Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6;id=__self.setup-bun]
+2026-12-05T08:48:42.5003066Z ##[group]Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+2026-12-05T08:48:42.5003608Z with:
+2026-12-05T08:48:42.5003862Z   bun-version-file: .bun-version
+2026-12-05T08:48:42.5004185Z   no-cache: true
+2026-12-05T08:48:42.5006954Z   token: ***
+2026-12-05T08:48:42.5007306Z env:
+2026-12-05T08:48:42.5007630Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:42.5007906Z ##[endgroup]
+2026-12-05T08:48:42.6371271Z Obtained version 1.4.4 from .bun-version
+2026-12-05T08:48:42.6383922Z Downloading a new version of Bun: https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip
+2026-12-05T08:48:43.0653271Z [command]/usr/bin/unzip -o -q /home/runner/work/_temp/d4fe120a-1733-4405-a585-2634674898f6.zip
+2026-12-05T08:48:43.7632920Z [command]/home/runner/.bun/bin/bun --revision
+2026-12-05T08:48:43.7673819Z 1.4.4+38afee6c8
+2026-12-05T08:48:43.7765058Z ##[end-action id=__self.setup-bun;outcome=success;conclusion=success;duration_ms=1286]
+2026-12-05T08:48:43.7769389Z ##[start-action display=Install Bun from npm when the release asset did not serve it;id=__self.bun-second-source]
+2026-12-05T08:48:43.7828748Z ##[group]Run set -euo pipefail
+2026-12-05T08:48:43.7829314Z [36;1mset -euo pipefail[0m
+2026-12-05T08:48:43.7829667Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-12-05T08:48:43.7830116Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-12-05T08:48:43.7830613Z [36;1m# The row is chosen the way oven-sh/setup-bun chooses its asset, so both sources serve[0m
+2026-12-05T08:48:43.7831287Z [36;1m# the same build: an x86_64 CPU without avx2 takes the baseline one, and a /proc/cpuinfo[0m
+2026-12-05T08:48:43.7832179Z [36;1m# this step cannot read counts as having no avx2, which is that action's own fallback.[0m
+2026-12-05T08:48:43.7832647Z [36;1mmachine=$(uname -m)[0m
+2026-12-05T08:48:43.7832983Z [36;1mcase "$machine" in[0m
+2026-12-05T08:48:43.7833234Z [36;1m  x86_64)[0m
+2026-12-05T08:48:43.7833511Z [36;1m    if grep -q avx2 /proc/cpuinfo 2> /dev/null; then[0m
+2026-12-05T08:48:43.7833936Z [36;1m      row=bun-linux-x64[0m
+2026-12-05T08:48:43.7834198Z [36;1m    else[0m
+2026-12-05T08:48:43.7834497Z [36;1m      row=bun-linux-x64-baseline[0m
+2026-12-05T08:48:43.7834782Z [36;1m    fi[0m
+2026-12-05T08:48:43.7835301Z [36;1m    ;;[0m
+2026-12-05T08:48:43.7835669Z [36;1m  aarch64 | arm64) row=bun-linux-aarch64 ;;[0m
+2026-12-05T08:48:43.7835987Z [36;1m  *)[0m
+2026-12-05T08:48:43.7836439Z [36;1m    echo "::error::setup-bun: .github/ci-tools.yaml holds no Bun row for a $machine runner" >&2[0m
+2026-12-05T08:48:43.7837068Z [36;1m    exit 1[0m
+2026-12-05T08:48:43.7837324Z [36;1m    ;;[0m
+2026-12-05T08:48:43.7837583Z [36;1mesac[0m
+2026-12-05T08:48:43.7837986Z [36;1m# What decides this is the filesystem, not whether the step above was green: a cached[0m
+2026-12-05T08:48:43.7838601Z [36;1m# Bun of the pinned version is as good as a downloaded one, and a step that exited 0[0m
+2026-12-05T08:48:43.7839083Z [36;1m# having installed something else is not.[0m
+2026-12-05T08:48:43.7839467Z [36;1mpinned=$(tr -d '[:space:]' < .bun-version)[0m
+2026-12-05T08:48:43.7839814Z [36;1mrevision=[0m
+2026-12-05T08:48:43.7840070Z [36;1mif [ -x "$HOME/.bun/bin/bun" ]; then[0m
+2026-12-05T08:48:43.7840440Z [36;1m  revision=$("$HOME/.bun/bin/bun" --revision) || revision=[0m
+2026-12-05T08:48:43.7840855Z [36;1mfi[0m
+2026-12-05T08:48:43.7841181Z [36;1mif [ -n "$revision" ] && [ "${revision%%+*}" = "$pinned" ]; then[0m
+2026-12-05T08:48:43.7841933Z [36;1m  # Which of the three served those bytes. oven-sh/setup-bun keeps a Bun of the pinned[0m
+2026-12-05T08:48:43.7842555Z [36;1m  # version that was already at that path and reports a cache hit for it, exactly as it[0m
+2026-12-05T08:48:43.7843146Z [36;1m  # does for a restore from this repository's Actions cache, so the step before it is[0m
+2026-12-05T08:48:43.7843802Z [36;1m  # what separates the two: `existing-install` where that Bun was there first, `cache`[0m
+2026-12-05T08:48:43.7844447Z [36;1m  # where no bun was and that action restored one. Neither word is a row's, because[0m
+2026-12-05T08:48:43.7844995Z [36;1m  # neither is a store an install can fetch a tool from, and[0m
+2026-12-05T08:48:43.7845525Z [36;1m  # .github/scripts/ci-tools.sh's header is where both are written down; the release[0m
+2026-12-05T08:48:43.7846053Z [36;1m  # asset is every row's primary, so that word is read from the row.[0m
+2026-12-05T08:48:43.7846489Z [36;1m  if [ "false" = 'true' ]; then[0m
+2026-12-05T08:48:43.7846822Z [36;1m    source=existing-install[0m
+2026-12-05T08:48:43.7847215Z [36;1m  elif [ "false" = 'true' ]; then[0m
+2026-12-05T08:48:43.7847546Z [36;1m    source=cache[0m
+2026-12-05T08:48:43.7847780Z [36;1m  else[0m
+2026-12-05T08:48:43.7848092Z [36;1m    source=$(ci_tools_source_name "$row" primary)[0m
+2026-12-05T08:48:43.7848446Z [36;1m  fi[0m
+2026-12-05T08:48:43.7848824Z [36;1m  echo "setup-bun: $source served Bun $pinned, so this step installs nothing"[0m
+2026-12-05T08:48:43.7849247Z [36;1melse[0m
+2026-12-05T08:48:43.7849509Z [36;1m  source=$(ci_tools_source_name "$row" second)[0m
+2026-12-05T08:48:43.7850016Z [36;1m  echo "setup-bun: no Bun $pinned at $HOME/.bun/bin/bun, so the second source serves it"[0m
+2026-12-05T08:48:43.7850664Z [36;1m  # Whatever is at that path is not the pinned version — that is what this branch was[0m
+2026-12-05T08:48:43.7851266Z [36;1m  # chosen on — and no step has held it to the row's digest. Both names go, and they go[0m
+2026-12-05T08:48:43.7852149Z [36;1m  # before the fetch and not after: a second source that refuses ends this step under[0m
+2026-12-05T08:48:43.7852743Z [36;1m  # errexit, and the fourth step, the one that takes a refused bun away, never runs. The[0m
+2026-12-05T08:48:43.7853384Z [36;1m  # bun and the bunx would then stay in ~/.bun/bin, which the second step put on this[0m
+2026-12-05T08:48:43.7853959Z [36;1m  # job's PATH, where a later step whose `if:` is `always()` would find them.[0m
+2026-12-05T08:48:43.7854456Z [36;1m  rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"[0m
+2026-12-05T08:48:43.7854807Z [36;1m  mkdir -p "$HOME/.bun/bin"[0m
+2026-12-05T08:48:43.7855225Z [36;1m  # The fetch's own destination, so the 107 MB binary is written once and not three[0m
+2026-12-05T08:48:43.7856130Z [36;1m  # times. The trust boundary is where it was: .github/scripts/ci-tools.sh verifies the[0m
+2026-12-05T08:48:43.7856726Z [36;1m  # digest before it moves the bytes to this path, and removes its own temporary on[0m
+2026-12-05T08:48:43.7857478Z [36;1m  # every path that refuses, so nothing unverified is ever at this name.[0m
+2026-12-05T08:48:43.7858027Z [36;1m  ci_tools_fetch_fallback "$row" "$HOME/.bun/bin/bun"[0m
+2026-12-05T08:48:43.7858380Z [36;1m  chmod 0755 "$HOME/.bun/bin/bun"[0m
+2026-12-05T08:48:43.7859267Z [36;1m  # The bunx link again, which the fetch does not make: it writes the bun alone, and[0m
+2026-12-05T08:48:43.7859847Z [36;1m  # the link the removal above took away is the one oven-sh/setup-bun makes before it[0m
+2026-12-05T08:48:43.7860487Z [36;1m  # downloads anything, so without this line `command -v bunx` finds nothing after an[0m
+2026-12-05T08:48:43.7861061Z [36;1m  # install from the second source and every `bunx` of a later step fails.[0m
+2026-12-05T08:48:43.7861621Z [36;1m  # It is made after the bytes passed the row's digest, and the removal takes the pair[0m
+2026-12-05T08:48:43.7862489Z [36;1m  # rather than the bun alone because what sits at the bunx name need not be a link to[0m
+2026-12-05T08:48:43.7863071Z [36;1m  # the bun beside it: a copy of another binary, or a link to one elsewhere, would[0m
+2026-12-05T08:48:43.7863636Z [36;1m  # outlive a second source that refuses and stay runnable on this job's PATH. Either[0m
+2026-12-05T08:48:43.7864266Z [36;1m  # way this name ends as a link to the bun this step installed.[0m
+2026-12-05T08:48:43.7864730Z [36;1m  ln -sfn "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"[0m
+2026-12-05T08:48:43.7865097Z [36;1mfi[0m
+2026-12-05T08:48:43.7865409Z [36;1mprintf 'row=%s\nsource=%s\n' "$row" "$source" >> "$GITHUB_OUTPUT"[0m
+2026-12-05T08:48:43.7898955Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T08:48:43.7899365Z env:
+2026-12-05T08:48:43.7899709Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:43.7899963Z ##[endgroup]
+2026-12-05T08:48:43.8617940Z setup-bun: github-release served Bun 1.4.4, so this step installs nothing
+2026-12-05T08:48:43.8629289Z ##[end-action id=__self.bun-second-source;outcome=success;conclusion=success;duration_ms=85]
+2026-12-05T08:48:43.8633080Z ##[start-action display=Check the installed Bun is the pinned binary;id=__self.__run]
+2026-12-05T08:48:43.8670412Z ##[group]Run set -euo pipefail
+2026-12-05T08:48:43.8670786Z [36;1mset -euo pipefail[0m
+2026-12-05T08:48:43.8671167Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-12-05T08:48:43.8671556Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-12-05T08:48:43.8672253Z [36;1mbun=$(command -v bun) || bun=[0m
+2026-12-05T08:48:43.8672622Z [36;1mif [ -z "$bun" ]; then[0m
+2026-12-05T08:48:43.8673061Z [36;1m  echo "::error::setup-bun: no bun is on this job's PATH, so neither source installed one" >&2[0m
+2026-12-05T08:48:43.8673606Z [36;1m  exit 1[0m
+2026-12-05T08:48:43.8673827Z [36;1mfi[0m
+2026-12-05T08:48:43.8674135Z [36;1mecho "setup-bun: checking $bun"[0m
+2026-12-05T08:48:43.8674590Z [36;1m# The one check this action cannot run before the install: the bytes it must hold are[0m
+2026-12-05T08:48:43.8675202Z [36;1m# the ones oven-sh/setup-bun already put at ~/.bun/bin, and that action puts ~/.bun/bin[0m
+2026-12-05T08:48:43.8676084Z [36;1m# on the job's PATH itself, before it downloads them. A refused binary left there is one[0m
+2026-12-05T08:48:43.8676697Z [36;1m# a later step of the same job runs — .github/workflows/dispatch-browser.yaml runs[0m
+2026-12-05T08:48:43.8677393Z [36;1m# `bunx playwright merge-reports` in a step whose `if:` is `always()` — so the refusal[0m
+2026-12-05T08:48:43.8678031Z [36;1m# takes the binary away. ci_tools_verify leaves the file where it is, by design, and[0m
+2026-12-05T08:48:43.8678494Z [36;1m# this is the call site that owns it.[0m
+2026-12-05T08:48:43.8678973Z [36;1mif ! ci_tools_verify "bun-linux-aarch64" "$bun" "github-release"; then[0m
+2026-12-05T08:48:43.8679855Z [36;1m  # Every bun this refusal takes away: the one it refused, at the path it was found at,[0m
+2026-12-05T08:48:43.8680501Z [36;1m  # the bunx beside it, and the pair in ~/.bun/bin where the refused one came from[0m
+2026-12-05T08:48:43.8681297Z [36;1m  # somewhere else, since nothing held that pair to the row either and the second step[0m
+2026-12-05T08:48:43.8682172Z [36;1m  # put that directory on this job's PATH. Removing the refused file is the choice taken[0m
+2026-12-05T08:48:43.8682846Z [36;1m  # over refusing a bun outside ~/.bun/bin and leaving it where it is: a refusal that[0m
+2026-12-05T08:48:43.8683586Z [36;1m  # leaves the binary a later step runs is the state this action exists to prevent.[0m
+2026-12-05T08:48:43.8684162Z [36;1m  # A bunx is a symbolic link to the bun beside it, and a link whose target this loop[0m
+2026-12-05T08:48:43.8684816Z [36;1m  # has already removed answers -e with false, so each path is read as a link too.[0m
+2026-12-05T08:48:43.8685260Z [36;1m  removed=[0m
+2026-12-05T08:48:43.8685544Z [36;1m  left=[0m
+2026-12-05T08:48:43.8685959Z [36;1m  for path in "$bun" "$(dirname -- "$bun")/bunx" "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"; do[0m
+2026-12-05T08:48:43.8686444Z [36;1m    [ -e "$path" ] || [ -L "$path" ] || continue[0m
+2026-12-05T08:48:43.8686835Z [36;1m    rm -f -- "$path" || true[0m
+2026-12-05T08:48:43.8687152Z [36;1m    if [ -e "$path" ] || [ -L "$path" ]; then[0m
+2026-12-05T08:48:43.8687499Z [36;1m      left="$left $path"[0m
+2026-12-05T08:48:43.8687829Z [36;1m    else[0m
+2026-12-05T08:48:43.8688056Z [36;1m      removed="$removed $path"[0m
+2026-12-05T08:48:43.8688388Z [36;1m    fi[0m
+2026-12-05T08:48:43.8688608Z [36;1m  done[0m
+2026-12-05T08:48:43.8689020Z [36;1m  # What this shell ran as bun is in its own hash table, so the table is dropped before[0m
+2026-12-05T08:48:43.8689641Z [36;1m  # the path is read again: this sentence is about the filesystem, not about a name[0m
+2026-12-05T08:48:43.8690134Z [36;1m  # this step looked up before it removed the file.[0m
+2026-12-05T08:48:43.8690527Z [36;1m  hash -r[0m
+2026-12-05T08:48:43.8690806Z [36;1m  still=$(command -v bun) || still=[0m
+2026-12-05T08:48:43.8691370Z [36;1m  message="setup-bun: the bun at $bun is not the binary the bun-linux-aarch64 row pins, so this step refused it."[0m
+2026-12-05T08:48:43.8692368Z [36;1m  # `removed` is empty only where every rm failed, which the sentence below says: the[0m
+2026-12-05T08:48:43.8693030Z [36;1m  # bun this refusal was given came from `command -v bun`, so a file was at that path.[0m
+2026-12-05T08:48:43.8693554Z [36;1m  if [ -n "$removed" ]; then[0m
+2026-12-05T08:48:43.8693979Z [36;1m    message="$message It removed${removed}, so no later step of this job runs them."[0m
+2026-12-05T08:48:43.8694473Z [36;1m  fi[0m
+2026-12-05T08:48:43.8694743Z [36;1m  if [ -n "$left" ]; then[0m
+2026-12-05T08:48:43.8695151Z [36;1m    message="$message It could not remove${left}, which stay on this job's PATH."[0m
+2026-12-05T08:48:43.8695621Z [36;1m  fi[0m
+2026-12-05T08:48:43.8695852Z [36;1m  if [ -n "$still" ]; then[0m
+2026-12-05T08:48:43.8696295Z [36;1m    message="$message A bun this action did not install is still on this job's PATH at $still."[0m
+2026-12-05T08:48:43.8696837Z [36;1m  fi[0m
+2026-12-05T08:48:43.8697071Z [36;1m  echo "::error::$message" >&2[0m
+2026-12-05T08:48:43.8697409Z [36;1m  exit 1[0m
+2026-12-05T08:48:43.8697628Z [36;1mfi[0m
+2026-12-05T08:48:43.8728091Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T08:48:43.8728469Z env:
+2026-12-05T08:48:43.8728786Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:43.8729043Z ##[endgroup]
+2026-12-05T08:48:43.8803272Z setup-bun: checking /home/runner/.bun/bin/bun
+2026-12-05T08:48:44.0046417Z ci-tools: bun-linux-aarch64: github-release served the bytes, sha256 354c2b049c716aca07b2e5cddb887928ac58950675d1258bb6312083917793b6
+2026-12-05T08:48:44.0057067Z ##[end-action id=__self.__run;outcome=success;conclusion=success;duration_ms=142]
+2026-12-05T08:48:44.0115927Z ##[group]Run real=$(command -v bun)
+2026-12-05T08:48:44.0116401Z [36;1mreal=$(command -v bun)[0m
+2026-12-05T08:48:44.0116683Z [36;1mdir="$RUNNER_TEMP/standin"[0m
+2026-12-05T08:48:44.0117119Z [36;1mmkdir -p "$dir"[0m
+2026-12-05T08:48:44.0117561Z [36;1m{[0m
+2026-12-05T08:48:44.0117840Z [36;1m  echo '#!/usr/bin/env bash'[0m
+2026-12-05T08:48:44.0118136Z [36;1m  echo "state=$dir/stalled"[0m
+2026-12-05T08:48:44.0118661Z [36;1m  echo 'if [ "$1" = install ]; then echo "stand-in bun: $* stalls at $(date -u +%FT%T.%3NZ)"; exec sleep 600; fi'[0m
+2026-12-05T08:48:44.0119228Z [36;1m  echo "exec $real \"\$@\""[0m
+2026-12-05T08:48:44.0119505Z [36;1m} > "$dir/bun"[0m
+2026-12-05T08:48:44.0119782Z [36;1mchmod +x "$dir/bun"[0m
+2026-12-05T08:48:44.0120046Z [36;1mcat "$dir/bun"[0m
+2026-12-05T08:48:44.0120335Z [36;1mecho "$dir" >> "$GITHUB_PATH"[0m
+2026-12-05T08:48:44.0148990Z shell: /usr/bin/bash -e {0}
+2026-12-05T08:48:44.0149412Z env:
+2026-12-05T08:48:44.0149776Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:44.0150067Z ##[endgroup]
+2026-12-05T08:48:44.0235192Z #!/usr/bin/env bash
+2026-12-05T08:48:44.0238290Z state=/home/runner/work/_temp/standin/stalled
+2026-12-05T08:48:44.0238897Z if [ "$1" = install ]; then echo "stand-in bun: $* stalls at $(date -u +%FT%T.%3NZ)"; exec sleep 600; fi
+2026-12-05T08:48:44.0239373Z exec /home/runner/.bun/bin/bun "$@"
+2026-12-05T08:48:44.0282681Z ##[group]Run .github/scripts/install-frozen-bun.sh 90
+2026-12-05T08:48:44.0283171Z [36;1m.github/scripts/install-frozen-bun.sh 90[0m
+2026-12-05T08:48:44.0308339Z shell: /usr/bin/bash -e {0}
+2026-12-05T08:48:44.0308757Z env:
+2026-12-05T08:48:44.0309002Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:48:44.0309265Z ##[endgroup]
+2026-12-05T08:48:44.0392255Z bun install --frozen-lockfile: attempt 1 of 2.
+2026-12-05T08:50:14.0426886Z stand-in bun: install --frozen-lockfile stalls at 2026-12-05T08:48:44.042Z
+2026-12-05T08:50:14.0435262Z timeout: sending signal TERM to command 'bun'
+2026-12-05T08:50:14.0481277Z ##[warning]bun install --frozen-lockfile will retry: the attempt reached its 90 s time limit.
+2026-12-05T08:50:14.0489225Z bun install --frozen-lockfile: attempt 2 of 2.
+2026-12-05T08:51:44.0487030Z stand-in bun: install --frozen-lockfile stalls at 2026-12-05T08:50:14.048Z
+2026-12-05T08:51:44.0495171Z timeout: sending signal TERM to command 'bun'
+2026-12-05T08:51:44.0522744Z ##[error]bun install --frozen-lockfile failed on attempt 2 of 2 (exit 124): the attempt reached its 90 s time limit.
+2026-12-05T08:51:44.0542100Z ##[error]Process completed with exit code 124.
+2026-12-05T08:51:44.0605847Z ##[group]Run for f in "$RUNNER_TEMP/ci-filters.yaml" "$RUNNER_TEMP/ci-filters.computed.yaml"; do
+2026-12-05T08:51:44.0606628Z [36;1mfor f in "$RUNNER_TEMP/ci-filters.yaml" "$RUNNER_TEMP/ci-filters.computed.yaml"; do[0m
+2026-12-05T08:51:44.0607481Z [36;1m  if [ -e "$f" ]; then echo "present: $f, $(wc -c < "$f") bytes, FAIL-OPEN lines: $(grep -c FAIL-OPEN "$f" || true)"; else echo "absent: $f"; fi[0m
+2026-12-05T08:51:44.0608139Z [36;1mdone[0m
+2026-12-05T08:51:44.0608678Z [36;1mif [ -x node_modules/.bin/tsgo ]; then echo "tsgo installed: $(node_modules/.bin/tsgo --version 2>&1 | head -1)"; else echo "tsgo not installed"; fi[0m
+2026-12-05T08:51:44.0609847Z [36;1mdate -u +"job ends at %FT%T.%3NZ"[0m
+2026-12-05T08:51:44.0630508Z shell: /usr/bin/bash -e {0}
+2026-12-05T08:51:44.0630806Z env:
+2026-12-05T08:51:44.0631027Z   JOB_TIMEOUT_MINUTES: 10
+2026-12-05T08:51:44.0631373Z ##[endgroup]
+2026-12-05T08:51:44.0670998Z absent: /home/runner/work/_temp/ci-filters.yaml
+2026-12-05T08:51:44.0671667Z absent: /home/runner/work/_temp/ci-filters.computed.yaml
+2026-12-05T08:51:44.0672258Z tsgo not installed
+2026-12-05T08:51:44.0679499Z job ends at 2026-12-05T08:51:44.067Z
+2026-12-05T08:51:44.0879771Z Post job cleanup.
+2026-12-05T08:51:44.0885388Z ##[start-action display=Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6;id=__44e512f1-7226-4997-8428-18c94d3fa914.setup-bun]
+2026-12-05T08:51:44.0890215Z ##[end-action id=__44e512f1-7226-4997-8428-18c94d3fa914.setup-bun;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-05T08:51:44.1001204Z Post job cleanup.
+2026-12-05T08:51:44.1742861Z [command]/usr/bin/git version
+2026-12-05T08:51:44.1795826Z git version 2.56.1
+2026-12-05T08:51:44.1819073Z Temporarily overriding HOME='/home/runner/work/_temp/ecb5adaa-7ba3-4520-8e09-1926509cba44' before making global git config changes
+2026-12-05T08:51:44.1820505Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-05T08:51:44.1822167Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-12-05T08:51:44.1855258Z Removing SSH command configuration
+2026-12-05T08:51:44.1860575Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-05T08:51:44.1895116Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-05T08:51:44.2128605Z Removing HTTP extra header
+2026-12-05T08:51:44.2133182Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-05T08:51:44.2166649Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-05T08:51:44.2402437Z Removing includeIf entries pointing to credentials config files
+2026-12-05T08:51:44.2408486Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-05T08:51:44.2444150Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-05T08:51:44.2835705Z Cleaning up orphan processes

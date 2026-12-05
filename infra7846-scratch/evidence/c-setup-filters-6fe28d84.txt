@@ -1,0 +1,12 @@
+copy: /legion/scratch/tmp/c-setup-filters.hMDkne
+install: timeout 180 bun install --frozen-lockfile
+stand-in bun: install --frozen-lockfile stalls at 2026-12-05T13:12:53.919Z
+install exit=124 after 180 s
+tsgo not installed
+generate exit=0 after 249 s
+::error::3 problem(s): no filters written
+the filter generation took 249 s and exited 1
+::error file=.github/scripts/ci-filters-generate.sh::the filters could not be computed (check-ci-filters.sh generate exited 1), so every filter of the changes job matches every path and every job runs; the lines above say why
+filters: 1439 bytes; first line: # FAIL-OPEN: the filters could not be computed (check-ci-filters.sh generate exited 1), so every filter matches every path and every job runs.
+fail-open lines: 1
+copy kept at /legion/scratch/tmp/c-setup-filters.hMDkne

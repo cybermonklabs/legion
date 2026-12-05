@@ -1,9 +1,0 @@
-2026/12/04 15:44:33 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-2026/12/04 15:44:34 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-2026/12/04 15:44:37 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-2026/12/04 15:44:37 HEAD request failed, falling back on GET: Get "https://127.0.0.1:5502/v2/": tls: first record does not look like a TLS handshake; GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-2026/12/04 15:44:37 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-2026/12/04 15:44:38 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-2026/12/04 15:44:41 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-Error: Get "https://127.0.0.1:5502/v2/": tls: first record does not look like a TLS handshake; GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
-

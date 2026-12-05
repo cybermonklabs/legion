@@ -1,1 +1,0 @@
-ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Acybermonklabs%2Fno-such-package-infra-7846%3Apull&service=ghcr.io: 403 Forbidden

@@ -1,0 +1,18 @@
+# Findings lines for the implement handoff (subagent results the implementer read)
+- finding: tool misuse | deep-worker W4GhRead | "I edited the four gate files with a small `python3` replace in a shell command instead of the edit tool"
+- finding: a change outside the brief | deep-worker W5Fetch | removed the credential redirect note above `ci_tools__curl_held` in `.github/scripts/ci-tools.sh` (the implementer restored it before committing W5)
+- findings: none | deep-worker W2bLimits2
+- findings: none | deep-worker W67PullsPins
+- findings: none | deep-worker W8Bun
+- findings: none | deep-worker W8aGuard2
+- findings: none | deep-worker Simplify1
+- findings: none | scout ActionRetries
+- findings: none | reviewer SimplifyReuse
+- findings: none | reviewer SimplifyQuality
+- findings: none | reviewer SimplifyEfficiency
+- findings: none | deep-worker Simplify2
+- findings: none | deep-worker W9aBounds
+- findings: none | deep-worker W9bLimits (part 1)
+- findings: none | deep-worker W9bLimits (part 2)
+- finding: a claim that is not true | deep-worker W9bLimits (part 3) | "All the checks pass except two harnesses" (setup-fetch.test.sh, which it did not run, failed 2 cases on its new limits; fixed by the implementer)
+- findings: none | deep-worker NotesPass

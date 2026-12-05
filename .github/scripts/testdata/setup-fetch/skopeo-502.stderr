@@ -1,1 +1,0 @@
-time="2026-12-04T15:44:23Z" level=fatal msg="Error parsing image name \"docker://127.0.0.1:5502/x@sha256:0000000000000000000000000000000000000000000000000000000000000000\": pinging container registry 127.0.0.1:5502: received unexpected HTTP status: 502 Bad Gateway"

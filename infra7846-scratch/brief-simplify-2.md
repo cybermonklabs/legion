@@ -1,0 +1,48 @@
+# Simplify pass, part 2: the fetch scripts, the workflows, the notes and their tests
+
+Three reviewers read the whole change. Their reports are at `agent://SimplifyReuse`, `agent://SimplifyQuality` and `agent://SimplifyEfficiency`; part 1 (`step-limits.py`, `workflow_paths.py`) is done. This brief lists what to apply in part 2. Each item names the reviewer's numbering (R = reuse, Q = quality, E = efficiency): read the item there for its lines and evidence, check it against the code (skip an item you find false, and say so), and apply it.
+
+Files in scope: the scripts, harnesses, stand-ins, gates, workflows and notes each item names. Not in scope: `step-limits.py` and `workflow_paths.py` but for a table row an item below needs (say which).
+
+## Decision D13 for this part (dispatch://INFRA-7846/comment/1db7c778-0012-48ef-bf7f-5c3de9869423, answering dispatch://INFRA-7846/comment/a5b7cfb3-f19e-4d29-8553-7ce85011e0e3)
+
+A registry read that follows a write of the same step reads again on `manifest unknown` or `not found` within its 120-s window, and still stops at once on a denial, an unauthorized answer or a digest that does not match, because the notes record that skopeo "can report `manifest unknown` immediately after a successful copy" (`.github/ci-notes/release-envoy-listener.md`, line 193). These reads: the three push read-backs (`image-candidate.yaml#listener` "Push the candidate", `release-envoy-listener.yaml`'s `docker_push` and `merge_window_push` "Push the archive by its digest"), the two index steps and `release.yaml`'s tag step (`docker buildx imagetools inspect` after `create`), `browser-image.yaml`'s `crane manifest` after `crane tag`, and `mirror-ci-images.sh`'s `crane digest` after `crane copy` (line 192). The reads before any write (`browser-image.yaml`'s `crane config` probe, `mirror-ci-images.sh`'s probe at line 173, `check-ci-images.sh package`) keep `manifest unknown` permanent. Give `registry_read` a way to say "after this run's own write" (an option or a second function in `gh-read.sh`), use it at those sites, change the inline loops the same way, and change their cases: a read after a push that answers `manifest unknown` once and then the manifest reads again; a denial is still one read. Rewrite the two notes to the new rule (`release-envoy-listener.md` lines 191-196; `image-candidate.md` line 76, which gives no reason today: put the reason there too, citing `release-envoy-listener.md`). The pull request body will name each such read and its cases, so list them in your report.
+
+## Defects to fix
+
+1. Q4: `ci_tools_curl`, `release-push.sh`'s `leak_engine_fetch` and `dispatch-browser-fetch-artifact.sh`'s list read print `curl: (22) The requested URL returned error: <code>` to stderr before each `return 22`, as `curl -f` did.
+2. Q5/R3: each job gate whose steps now reach `gh-read.sh` names it: `ci_job_reads.py`'s `service_settings_reads` (the read-back steps, through `fetch-depth-if-shallow.sh`), `daemon-go.py` (the contract-order step sources it), `two_builds_go_reads()` (the history step), `text-checks.py` and `envoy-go-build.py` (beside their `fetch-depth-if-shallow.sh` read), and any other gate `check-ci-filters.sh` shows; then `.github/scripts/check-ci-filters.sh write` so `docs-pages.yaml`'s push paths follow, and `check-ci-filters.sh` passes.
+3. Q10: `release-push.sh`: move `leak_engine_fetch` and its comment above `leak_guard`'s documentation block, so that block sits on `leak_guard` again; add `registry-read <command>...` to the usage text at line 369; restore the "and" in the header at lines 9-10.
+4. Q12/R5/E1: the comments this change made false: `ci-job-tool-fallback-arm.yaml` (16, not 15; "two minutes" where the ladder is now longer; the per-ladder arithmetic stated against the job's 45 minutes as it is, with the number of full ladders it holds, and no "(D11)"), `.github/ci-notes/ci-job-tool-fallback.md` lines 56-57 (it points at a derivation this change deleted: point at what holds it now), `mirror-ci-tools.test.sh` line 39, `ci-tools-proof.sh` lines 310 and 340-341, `ci-tools.sh` lines 601-603 (the last attempt starts at about 127 s), `ci.yaml` line 68 ("within 505 s": correct it from its parts, a comment edit of the same size; `ci.yaml` gains no prose, decision D10), `post-check-run.sh` lines 45-47 (a refused post is now one request).
+5. Q13: `gh_read_git_answer` reads `fatal: Remote branch <b> not found in upstream <remote>` as permanent, with a row in its case in `gh-read.test.sh` from the real git's stderr against the stand-in.
+6. Q14/R4: `dispatch-browser-run-reads.test.sh`'s four cases assert all five earlier attempts their titles name.
+7. Q15: `ci-filters-generate.sh` runs `fetch-depth-if-shallow.sh` under `timeout -k 5 60`, which cuts `gh_read`'s 120-s ladder before its fifth attempt: widen the bound to cover the window (the ladder's 115 s of waits and starts, plus an attempt), keep the generator within the `changes` job's step limit and its own budget, and correct the budget comments that state the old number (`ci-filters-generate.sh`, `fetch-depth-if-shallow.sh` lines 22-23, `ci.yaml`'s comment as in item 4).
+8. Q21: `ci-job-dispatch-two-builds.yaml`'s history step tests `.git/shallow` inside each attempt's `bash -c`, not once before `gh_read` (both jobs).
+9. Q21: `check-ci-images.sh`'s `REGISTRY_PERMANENT_RE` takes `re.MULTILINE`, so `$` matches per line as `grep -E` does.
+10. Q21: `dispatch-browser-fetch-artifact.sh`: an archive attempt with no HTTP code (`000`) waits as a 5xx does, and when the window is spent the loop stops with the last status rather than going on. Case.
+11. Q21: the runner's step record keeps a step's first issues only; read actions/runner at v2.338.2 (`gh api 'repos/actions/runner/contents/<path>?ref=v2.338.2' -H 'Accept: application/vnd.github.raw'`) to see whether a timeout issue can be dropped when the step logged other errors or warnings first. Where it can, say so in `first-try-cut.sh`'s header and in `.github/ci-notes/dispatch-browser.md`'s section on the guard (the guard then fails closed: no cut, the job fails). Where it cannot, write nothing and say what you read.
+12. E2: `gh-read.test.sh`'s "with no sleep" assertions after `drive_recording_sleep` pass `GH_RETRY_SECONDS=10`, so a wait reaches the recording stand-in.
+13. E9: `gh_wait_reset`'s run after a rate-limit wait is bounded as its first run is, to the seconds left before the deadline.
+14. E10: `check-ci-images.test.sh`'s `reg_start` removes the port file before it starts the server.
+15. R12: `setup-fetch.test.sh`'s older trace sits under a version that sorts after the newer one (`cached/2.340.0`), keeping its older time.
+
+## Simplifications that keep behaviour
+
+- R8/Q/E7: drop `gh-read.sh` from `test.setup_fetch_test.py`'s subjects if nothing that harness runs sources it.
+- R26/E6: the stand-in's unused `plan` mode.
+- R22/Q: `dispatch-browser-fetch-artifact.sh`'s identical `408 | 429` and `5??` arms in one arm.
+- Q: the `left` variables that always equal `window - elapsed` in `ci-tools.sh`, `release-push.sh` and `dispatch-browser-fetch-artifact.sh`.
+- Q: one of `UNAUTHORIZED|unauthorized` under `grep -i` in `gh-read.sh`; R13/Q: the dead `touch "$work/post-fails"` in `ci-ok-report.test.sh`; Q: `gh-read.sh`'s rate and write branches merged where they set the same wait, order kept; Q: `_GH_READ_ANSWER` as a flag and a function name cleaned up.
+- R23: `release-push.test.sh`'s inline `server.py` replaced by `setup-fetch-stand-in.py` with a routes file (and the gate names it), if the cases keep their counts.
+- R24/Q: `setup-fetch.test.sh`'s `step_run_text` and `step_field` as one helper; its two identical plan-pop blocks.
+- Q: `_ci_tools_held` renamed `ci_tools__held` (the file's prefix). Plan vocabulary in shipped text (`install-noble-packages.sh` line 14's "decision D1", the "R1" mentions in `check-ci-images.sh`, `ci-tools.test.sh`, `dispatch-browser-fetch-artifact.sh`, `release-push.sh`): name the rule where it lives (the curl rule above `ci_tools_curl`, `gh-read.sh`'s read ladder).
+
+## Acceptance
+
+- Each harness you changed passes by name (`gh-read.test.sh` with `PATH=/usr/local/bin:$PATH`, its two cases on `/proc/self/status`'s `SigIgn` line excepted, which fail in the pod at the parent too; `release-push.test.sh` with `PATH=/usr/local/bin:/usr/bin:$PATH`), and `setup-fetch.test.sh`, `ci-tools.test.sh`, `dispatch-browser-fetch-binaries.test.sh`, `mirror-ci-images.test.sh`, `check-ci-images.test.sh`, `ci-ok-report.test.sh`, `dispatch-browser-run-reads.test.sh` (with a stand-in `strace` if the pod still lacks one; say so), `step-limits.test.sh`.
+- The shared context's checks pass, `check-ci-filters.sh` among them; `wc -c` of each workflow you touched stays below 64,000.
+- A report of each item applied, skipped (with the reason) or reported.
+
+## Verification v8's cases for the reads after a write (approved 2026-12-05, check `c-setup-retry`)
+
+For each manifest read that follows a write of the same step (the list above), a case against a stand-in that counts reads: (a) `manifest unknown` once, then the manifest: passes with 2 reads; (b) `manifest unknown` past the step's limit: fails the step at the limit (on the stand-in clock, or with the deadline `gh_read` reads); (c) `denied` after the write: fails after 1 read. And the negative control, run once and pasted in your report: with the retry on `manifest unknown` taken out of one such read (a scratch copy under `$TMPDIR`), case (a) fails after 1 read. Use the captured stderr fixtures (`testdata/setup-fetch/`). Name each read and each case in your report.

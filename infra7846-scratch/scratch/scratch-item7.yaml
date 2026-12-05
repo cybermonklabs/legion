@@ -1,0 +1,200 @@
+# Scratch controls of INFRA-7846 (plan W10 item 7, check c-step-second-path). Not to be merged.
+# Generated from the branch's dispatch-browser.yaml and ci-job-dispatch-two-builds.yaml.
+name: scratch INFRA-7846
+on: pull_request
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Make two small artifacts
+      run: mkdir -p b d && echo binaries > b/one && echo dashboard > d/index.html
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: scratch-binaries
+        path: b
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: scratch-dashboard
+        path: d
+  two-builds-hang:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - id: checkout
+      name: Check out the change, first try
+      timeout-minutes: 2
+      continue-on-error: true
+      run: echo "first step started at $(date -u +%FT%T.%3NZ)"; sleep 200
+    - id: checkout-cut
+      name: Read whether the first checkout was cut at its limit
+      if: steps.checkout.outcome != 'success'
+      env:
+        FIRST_STEP: Check out the change, first try
+        FIRST_STEP_MINUTES: 2
+      run: "exe=$(readlink \"/proc/$(pgrep -x Runner.Worker)/exe\") || exe=''\ntrace=$(ls -t \"${exe%/bin/Runner.Worker}\"/_diag/Worker_*.log 2>/dev/null | head -n 1)\nif [[ $exe != */bin/Runner.Worker\
+        \ || ! -f $trace ]]; then\n  echo \"::error::No trace of this job was read: the one Runner.Worker's executable is '$exe', and its _diag/Worker_*.log is '$trace'. Whether '$FIRST_STEP' was cut at\
+        \ its $FIRST_STEP_MINUTES-minute limit is not known: no cut, and the change is not checked out again.\"\n  exit 1\nfi\nif ! grep -qF -- \"\\\"The action '$FIRST_STEP' has timed out after $FIRST_STEP_MINUTES\
+        \ minutes.\\\"\" \"$trace\"; then\n  echo \"::error::'$FIRST_STEP' ended on an answer that a second checkout of the same commit cannot change: the runner's trace $trace holds no line saying its\
+        \ $FIRST_STEP_MINUTES-minute limit cut it. No cut, and the change is not checked out again.\"\n  exit 1\nfi\necho \"cut=true\" >> \"$GITHUB_OUTPUT\"\necho \"The runner's trace $trace says its $FIRST_STEP_MINUTES-minute\
+        \ limit cut '$FIRST_STEP', so the change is checked out again.\"\n"
+    - name: End the git processes and the workspace a first attempt cut at its budget leaves
+      if: steps.checkout-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      run: 'pgrep -a git || true
+
+        pkill -KILL -x git || true
+
+        pkill -KILL -f git-remote-http || true
+
+        while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
+
+        pgrep -a git || echo "no git process is left"
+
+        find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+
+        '
+    - name: Check out again, after a first attempt that did not complete
+      if: steps.checkout-cut.outputs.cut == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      timeout-minutes: 2
+      with:
+        persist-credentials: false
+    - name: Show the tree the second checkout placed
+      run: git log -1 --format='%H %s' && test -f .github/scripts/first-try-cut.sh && echo complete
+  shard-hang:
+    needs:
+    - prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
+      options: --user 1001 --ipc=host --init
+      volumes:
+      - /home/runner/actions-runner:/home/runner/actions-runner:ro
+    steps:
+    - &id001
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - id: dashboard
+      name: Download the dashboard, first read
+      timeout-minutes: 2
+      continue-on-error: true
+      run: pgrep -a Runner.Worker || echo "no Runner.Worker is visible in this container"; echo "first step started at $(date -u +%FT%T.%3NZ)"; sleep 200
+    - &id002
+      id: dashboard-cut
+      name: Read whether the dashboard's first read was cut at its limit
+      if: steps.dashboard.outcome != 'success'
+      run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
+    - name: Download the dashboard again, after a first attempt that did not complete
+      if: steps.dashboard-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "scratch-dashboard"
+    - name: Show what the second read placed
+      run: ls -la packages/dispatch/out/dispatch-e2e-dashboard-2
+  absent-artifact:
+    needs:
+    - prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - *id001
+    - id: dashboard
+      name: Download the dashboard, first read
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      timeout-minutes: 2
+      continue-on-error: true
+      with:
+        name: scratch-absent
+        path: packages/dispatch/out/dispatch-e2e-dashboard-1
+    - *id002
+    - name: Download the dashboard again, after a first attempt that did not complete
+      if: steps.dashboard-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "scratch-absent"
+  late-permanent:
+    needs:
+    - prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - *id001
+    - id: dashboard
+      name: Download the dashboard, first read
+      timeout-minutes: 2
+      continue-on-error: true
+      run: echo "started at $(date -u +%FT%T.%3NZ)"; sleep 115; echo "a permanent answer at $(date -u +%FT%T.%3NZ)"; exit 1
+    - *id002
+    - name: Download the dashboard again, after a first attempt that did not complete
+      if: steps.dashboard-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "scratch-dashboard"
+  cut-then-absent:
+    needs:
+    - prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - *id001
+    - id: dashboard
+      name: Download the dashboard, first read
+      timeout-minutes: 2
+      continue-on-error: true
+      run: echo "first step started at $(date -u +%FT%T.%3NZ)"; sleep 200
+    - *id002
+    - name: Download the dashboard again, after a first attempt that did not complete
+      if: steps.dashboard-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "scratch-absent"
+  binaries-recovered-dashboard-absent:
+    needs:
+    - prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - *id001
+    - id: binaries
+      name: Download the binaries, first read
+      timeout-minutes: 2
+      continue-on-error: true
+      run: echo "first step started at $(date -u +%FT%T.%3NZ)"; sleep 200
+    - id: binaries-cut
+      name: Read whether the binaries' first read was cut at its limit
+      if: steps.binaries.outcome != 'success'
+      run: .github/scripts/first-try-cut.sh 'Download the binaries, first read' 2
+    - name: Download the binaries again, after a first attempt that did not complete
+      if: steps.binaries-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "scratch-binaries"
+    - name: Show what the second read placed
+      run: ls -la packages/envoy/out/dispatch-e2e-binaries-2
+    - id: dashboard
+      name: Download the dashboard, first read
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      timeout-minutes: 2
+      continue-on-error: true
+      with:
+        name: scratch-absent
+        path: packages/dispatch/out/dispatch-e2e-dashboard-1
+    - *id002
+    - name: Download the dashboard again, after a first attempt that did not complete
+      if: steps.dashboard-cut.outputs.cut == 'true'
+      timeout-minutes: 2
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "scratch-absent"
+

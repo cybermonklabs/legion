@@ -1,0 +1,105 @@
+# FAIL-OPEN: the filters could not be computed (check-ci-filters.sh generate exited 1), so every filter matches every path and every job runs.
+airlock_lean:
+  - '**'
+broker_client:
+  - '**'
+broker_multiprocess:
+  - '**'
+browser_image:
+  - '**'
+ci_filters:
+  - '**'
+ci_images:
+  - '**'
+claude_envoy:
+  - '**'
+conflicts_script:
+  - '**'
+contracts:
+  - '**'
+daemon_go_tests:
+  - '**'
+dispatch_browser:
+  - '**'
+dispatch_browser_pr:
+  - '**'
+dispatch_memory:
+  - '**'
+dispatch_multiprocess:
+  - '**'
+dispatch_references:
+  - '**'
+dispatch_two_builds:
+  - '**'
+dispatch_two_builds_go:
+  - '**'
+dispatch_ui:
+  - '**'
+docs:
+  - '**'
+envoy_client:
+  - '**'
+envoy_e2e_local:
+  - '**'
+envoy_go:
+  - '**'
+envoy_go_build:
+  - '**'
+envoy_go_checks:
+  - '**'
+envoy_go_claim_model:
+  - '**'
+envoy_go_race:
+  - '**'
+envoy_go_race_api:
+  - '**'
+envoy_go_race_docs:
+  - '**'
+envoy_infra_build:
+  - '**'
+envoy_infra_go:
+  - '**'
+envoy_refill:
+  - '**'
+envoy_session_stall:
+  - '**'
+envoy_smoke:
+  - '**'
+go_notices:
+  - '**'
+listener_server_change:
+  - '**'
+merge_window_image:
+  - '**'
+pi_envoy:
+  - '**'
+pi_legion:
+  - '**'
+pi_legion_build:
+  - '**'
+pi_shared:
+  - '**'
+plugin_pack:
+  - '**'
+private_names_port:
+  - '**'
+proof_sdk_offline:
+  - '**'
+sessions_script:
+  - '**'
+step_models_chain:
+  - '**'
+test:
+  - '**'
+test_fixtures:
+  - '**'
+text_checks:
+  - '**'
+tool_fallback:
+  - '**'
+tooling_checks:
+  - '**'
+typecheck:
+  - '**'
+worker_image:
+  - '**'
