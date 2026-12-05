@@ -83,6 +83,11 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // starts no task writes neither. Each task's scope is read on stored as the writes before it left
 // it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
 // branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
+//
+// At the gate's opening of a next change, each task's first start names each reason the change
+// carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
+// them on a run with no plan rows: each task the change starts works on what the change is for.
+// Every other start names no reason, and reads none.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -96,6 +101,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// opening holds until the first task the gate's opening starts has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
+	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
+	if err != nil {
+		return err
+	}
+	startReason := withChangeReasons("", changing)
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
 	// too, the hold of a start, so the next task reads both as written.
@@ -172,8 +182,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report or reason.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}); err != nil {
+		// one, and no report; its reason names what a next change carries (startReason, changing),
+		// and is empty for every other start.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason}); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

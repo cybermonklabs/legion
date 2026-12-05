@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -105,6 +106,8 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 // scalar, and every variable runtime.PaneVariableRefusal refuses, named with its reason and never
 // its value. What only the runtime knows — the names it sets on every pane, the git identity, the
 // provider keys — tmux.New refuses at boot.
+// The session REST budget is refused here too, so `legion config check` catches overrides of
+// github_session_rest_budget before boot.
 //
 // One variable is read for its content and not its name alone: runtime.SpendAttributesVariable,
 // the operator's own resource attributes, which the runtime appends the launch's issue and role
@@ -127,6 +130,8 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 			return nil, envNameRefusal(key, i/2+1)
 		case name == "PATH":
 			return nil, fmt.Errorf("%s names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)", key)
+		case name == ghconfig.SessionRESTBudgetVariable:
+			return nil, fmt.Errorf("%s entry %d: the daemon sets it from github_session_rest_budget on every pane itself", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
 			return nil, fmt.Errorf("%s entry %d names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line", key, i/2+1)
 		}

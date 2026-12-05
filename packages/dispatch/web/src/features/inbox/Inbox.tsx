@@ -19,8 +19,8 @@ import {
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow, MyReplyRow } from "../../api/types";
+import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -1189,6 +1189,7 @@ function InboxBody({
   const [addressRoute, goToRoute] = useInboxRoute();
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
+  const queryClient = useQueryClient();
   const filter = filterOverride ?? addressRoute;
   // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
   // Below that width the page draws the same short rows, and a row the reader opens is read in
@@ -1985,6 +1986,15 @@ function InboxBody({
   const stepPane = (delta: 1 | -1, event: Event) => {
     paneSelection.step(delta, (id) => startOpenTiming(id, event));
   };
+  /** Whether the column shows an ask that its own read (`askThreadQuery`, which its card and an
+   *  approval's exchange draw from) says the server has closed - answered or resolved elsewhere -
+   *  while the Inbox's read, not yet asked again, still lists its row. */
+  const shownQuestionClosed = (): boolean => {
+    const id = paneSelection.id;
+    if (id === undefined || byId.get(id)?.kind !== "ask") return false;
+    const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
+    return state !== undefined && state !== "open";
+  };
   /** That step, taken from wherever the reader is standing. From inside the column the focus
    *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
    *  editable target, and a step from an approval to a question the column draws as a card
@@ -1996,10 +2006,18 @@ function InboxBody({
    *  noted focus is forgotten: a control the column's own code took away under the focus, with
    *  no render of the Inbox's to read that loss, leaves the note on it, and the step's commit
    *  would hand the focus to the next question's stop (below `paneScroller`), which no loss of
-   *  this key took. */
+   *  this key took.
+   *
+   *  A question the server has closed under the column (`shownQuestionClosed`) is the one
+   *  exception: its row is leaving with the Inbox's next read, and a row holding the focus is
+   *  kept where the reader saw it until the focus leaves it (`heldRow`), so a focus handed to it
+   *  would keep it in the list after the reader stepped off it, for as long as they stood there.
+   *  The focus stays in the column instead, and the step's commit hands it to the next
+   *  question's stop if it takes it away (below `paneScroller`): where the reader stands then
+   *  does not turn on whether that read landed before their `j` or after it. */
   const move = (delta: 1 | -1, event: Event) => {
     if (mode === "columns" && focusInPane()) {
-      paneSelection.selectedRow()?.focus();
+      if (!shownQuestionClosed()) paneSelection.selectedRow()?.focus();
     } else if (!focusInPane()) {
       paneFocus.current = null;
     }
