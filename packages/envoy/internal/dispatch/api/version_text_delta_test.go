@@ -1164,19 +1164,28 @@ func rewriteDelta(t *testing.T, database *store.Store, artifactID string, number
 		artifactID, number, string(encoded))
 }
 
+// deltaCorruptCopies is how many copies of its whole base the repeated-copy row's delta holds,
+// enough to build far more than the version's recorded length.
+const deltaCorruptCopies = 10_000
+
 // TestACorruptDeltaIsAnErrorAndNoText: a delta that cannot build its version's text gives an
 // error and no text. Each row is a document of its own, written whole through the routes, whose
 // version 1 is turned into a delta and then made corrupt by a database write: one byte of its
 // insert changed at the same length, so its SHA-256 differs; an insert one byte longer, so it
-// builds the wrong length; a changed text_sha256; a chain of 16 deltas, one past plan S1.2's 15; a
-// missing successor (version 2 deleted); a successor that is a file row; and a delta that builds
-// invalid UTF-8, whose stored length and hash are those of the bytes it builds. Version 1 is read
-// first through GET /api/v1/artifacts/{id}/versions/{n}, which must answer 500 with no text, where
-// the base serves it as a file version. Then the SQL accessor refuses it with SQLSTATE XX001
-// (data_corrupted), every other route that serves its body answers 500 with no word of its text
-// (each version route and variant, the change sets from it, its spec form, and the text and blocks
-// read at a cut where it is the version), and the version lists still list it with its size, which
-// they read without its body.
+// builds the wrong length; a changed text_sha256; a chain of 16 deltas, one past the 15 the
+// accessor follows; a missing successor (version 2 deleted); a successor that is a file row; a
+// delta that builds invalid UTF-8, whose stored length and hash are those of the bytes it builds;
+// and a delta of deltaCorruptCopies copies of its whole base, with the version's own length and
+// hash, which builds far more than that length. Version 1 is read first through GET
+// /api/v1/artifacts/{id}/versions/{n}, which must answer 500 with no text. Then the SQL accessor
+// refuses it with SQLSTATE XX001 (data_corrupted), or for the invalid UTF-8 with the 22021
+// (character_not_in_repertoire) that convert_from raises itself. It refuses the repeated copies
+// with the message of its running total of the bytes a step builds, which stops the step at the
+// first copy past its recorded length, and not with the length check of the step it built whole.
+// Every other route that serves its body answers 500 with no word of its text (each version route
+// and variant, the change sets from it, its spec form, and the text and blocks read at a cut where
+// it is the version), and the version lists still list it with its size, which they read without
+// its body.
 func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)
@@ -1187,32 +1196,36 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 		word     string
 		versions int
 		deltas   []int
+		// sqlstate is the SQLSTATE the SQL accessor refuses the corrupt version with, and message,
+		// where set, is text its error message holds.
+		sqlstate string
+		message  string
 		corrupt  func(t *testing.T, id string, texts map[int]string)
 	}
 	database := rig.database
 	rows := []corruption{
-		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, func(t *testing.T, id string, _ map[int]string) {
+		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
 			changed := []byte(insert)
 			changed[0] ^= 0x01
 			ops[index] = string(changed)
 			rewriteDelta(t, database, id, 1, ops)
 		}},
-		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, func(t *testing.T, id string, _ map[int]string) {
+		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
 			ops[index] = insert + "x"
 			rewriteDelta(t, database, id, 1, ops)
 		}},
-		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, func(t *testing.T, id string, _ map[int]string) {
+		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			seedExec(t, database, "change a text_sha256", `
 				update artifact_versions set text_sha256 = set_byte(text_sha256, 0, get_byte(text_sha256, 0) # 255)
 				 where artifact_id = $1::uuid and number = 1`, id)
 		}},
-		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, nil},
-		{"a missing successor", "okapi", 3, []int{1, 2}, func(t *testing.T, id string, _ map[int]string) {
+		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, "XX001", "", nil},
+		{"a missing successor", "okapi", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			seedExec(t, database, "delete a delta's successor", `delete from artifact_versions where artifact_id = $1::uuid and number = 2`, id)
 		}},
-		{"a successor that is a file row", "tapir", 3, []int{1}, func(t *testing.T, id string, _ map[int]string) {
+		{"a successor that is a file row", "tapir", 3, []int{1}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
 			content := []byte("The tapir's second version, stored as a file.")
 			sum := sha256.Sum256(content)
 			seedExec(t, database, "make a delta's successor a file row", `
@@ -1220,11 +1233,14 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				   set markdown = null, content = $2, mime = 'text/plain', size = $3, sha256 = $4, schema_version = null
 				 where artifact_id = $1::uuid and number = 2`, id, content, len(content), hex.EncodeToString(sum[:]))
 		}},
-		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, func(t *testing.T, id string, texts map[int]string) {
+		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, "22021", "", func(t *testing.T, id string, texts map[int]string) {
 			offset := strings.Index(texts[2], "é")
 			built := []byte{texts[2][offset]}
 			sum := sha256.Sum256(built)
 			deltaRow(t, database, id, 1, []byte(fmt.Sprintf("[[%d, 1]]", offset)), sum[:], len(built))
+		}},
+		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, "XX001", "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
+			rewriteDelta(t, database, id, 1, slices.Repeat([]any{[2]int{0, len(texts[2])}}, deltaCorruptCopies))
 		}},
 	}
 	type written struct {
@@ -1289,8 +1305,12 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				select artifact_version_text(markdown, text_form, artifact_id, number) from artifact_versions
 				 where artifact_id = $1::uuid and number = 1`, doc.id).Scan(&text)
 			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != "XX001" {
-				t.Errorf("artifact_version_text of the corrupt version 1 answered %q, %v; want SQLSTATE XX001 (data_corrupted)", text, err)
+			if !errors.As(err, &refused) || refused.Code != doc.sqlstate || !strings.Contains(refused.Message, doc.message) {
+				want := "SQLSTATE " + doc.sqlstate
+				if doc.message != "" {
+					want += fmt.Sprintf(" with a message holding %q", doc.message)
+				}
+				t.Errorf("artifact_version_text of the corrupt version 1 answered %q, %v; want %s", text, err, want)
 			}
 
 			newest := strconv.Itoa(doc.versions)

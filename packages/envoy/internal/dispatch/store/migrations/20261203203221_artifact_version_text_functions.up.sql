@@ -1,5 +1,5 @@
 -- 20261203203221_artifact_version_text_functions.up.sql — SQL accessor functions and trigger
--- updates for stored document version forms (INFRA-7476).
+-- updates for stored document version forms.
 --
 -- Only create function and create or replace function statements, so the pre-deploy census
 -- exempts the migration from the table-size limit and no lock is taken on artifact_versions.
@@ -7,6 +7,14 @@
 -- - artifact_version_text takes column values rather than a composite row so reads at a past time
 --   through the as-of shadow CTE (whose row is a record) can pass the visible version's columns
 --   and reconstruct delta chains from public.artifact_versions by (artifact_id, number).
+-- - artifact_version_text is parallel safe, so a statement that calls it, as each statement that
+--   composes versions.TextOf does, can still get a parallel plan. It therefore has no exception
+--   block, which would open a subtransaction a parallel worker cannot run: a step whose bytes
+--   match its recorded length and SHA-256 but are not valid UTF-8 fails with convert_from's own
+--   character_not_in_repertoire (SQLSTATE 22021), while every other corrupt step raises XX001.
+-- - artifact_version_text raises XX001 as soon as the bytes a step's copies and inserts add pass
+--   the step's recorded text_length, before it appends them, so a corrupt delta never builds a
+--   value longer than its row records.
 -- - artifact_version_search is the single SQL accessor for a version's stored search vector,
 --   inlined by Postgres.
 -- - artifact_version_text_sha256 returns the stored text_sha256 hex digest for delta rows, the
@@ -17,7 +25,7 @@
 --   when checking whether a higher-numbered document version exists.
 
 create function artifact_version_text(p_markdown text, p_form smallint, p_artifact uuid, p_number integer)
-returns text language plpgsql stable as $$
+returns text language plpgsql stable parallel safe as $$
 declare
   v_row record;
   v_expected integer := p_number;
@@ -40,7 +48,9 @@ declare
   v_len_num numeric;
   v_off integer;
   v_len integer;
+  v_chunk bytea;
   v_chunks bytea[];
+  v_built bigint;
   v_out bytea;
   v_text text;
 begin
@@ -124,10 +134,11 @@ begin
     end if;
 
     v_chunks := '{}';
+    v_built := 0;
     for v_op in select value from jsonb_array_elements(v_delta) loop
       v_op_type := jsonb_typeof(v_op);
       if v_op_type = 'string' then
-        v_chunks := array_append(v_chunks, convert_to(v_op #>> '{}', 'UTF8'));
+        v_chunk := convert_to(v_op #>> '{}', 'UTF8');
       elsif v_op_type = 'array' then
         if jsonb_array_length(v_op) <> 2
           or jsonb_typeof(v_op -> 0) <> 'number'
@@ -149,14 +160,20 @@ begin
         end if;
         v_off := v_off_num::integer;
         v_len := v_len_num::integer;
-        if v_len > 0 then
-          v_chunks := array_append(v_chunks, substring(v_base_bytes from v_off + 1 for v_len));
-        end if;
+        v_chunk := substring(v_base_bytes from v_off + 1 for v_len);
       else
         raise exception 'corrupt version text for artifact % version %: step % unsupported operation type %',
           p_artifact, p_number, v_step_num, coalesce(v_op_type, 'null')
           using errcode = 'XX001';
       end if;
+
+      v_built := v_built + octet_length(v_chunk);
+      if v_built > v_want_len then
+        raise exception 'corrupt version text for artifact % version %: step % builds more than its recorded length %',
+          p_artifact, p_number, v_step_num, v_want_len
+          using errcode = 'XX001';
+      end if;
+      v_chunks := array_append(v_chunks, v_chunk);
     end loop;
 
     select coalesce(string_agg(c, ''::bytea order by ord), ''::bytea)
@@ -175,13 +192,7 @@ begin
         using errcode = 'XX001';
     end if;
 
-    begin
-      v_text := convert_from(v_out, 'UTF8');
-    exception when character_not_in_repertoire then
-      raise exception 'corrupt version text for artifact % version %: step % produced invalid UTF-8',
-        p_artifact, p_number, v_step_num
-        using errcode = 'XX001';
-    end;
+    v_text := convert_from(v_out, 'UTF8');
 
     v_base_bytes := v_out;
   end loop;

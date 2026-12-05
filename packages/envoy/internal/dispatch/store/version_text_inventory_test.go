@@ -1686,7 +1686,7 @@ func (a *versionTextSQL) readColumns() {
 // versionTextAccessorFunctions are the accessor's SQL functions (plan S1.3), each by the md5 of its
 // prosrc at the head.
 var versionTextAccessorFunctions = map[string]string{
-	"artifact_version_text":           "54b864a6c1cb46eac0e88ceab74284b2",
+	"artifact_version_text":           "b8870f6b9fa352bce7307a79ac925226",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
 	"artifact_version_text_sha256":    "cf6247762c5e009b6cab9c43dd1190a7",
 	"artifact_versions_search":        "026e930b8866cd5687c6bfc80225eec9",
@@ -1813,6 +1813,47 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	for _, name := range slices.Sorted(maps.Keys(versionTextPinnedTriggers)) {
 		if !triggers[name] {
 			t.Errorf("pinned trigger %s is not on artifact_versions", name)
+		}
+	}
+}
+
+// versionTextReadFunctions are the functions the version-form migrations create or replace that a
+// read statement calls; the trigger functions they replace are left out.
+var versionTextReadFunctions = []string{"artifact_version_search", "artifact_version_text", "artifact_version_text_sha256"}
+
+// TestTheVersionTextFunctionsAreParallelSafe: each function a read statement calls to read a
+// version is declared parallel safe (pg_proc.proparallel 's'). A statement that calls a function
+// that is not parallel safe gets no parallel plan, and every statement that composes
+// versions.TextOf, the search statement among them, calls artifact_version_text.
+func TestTheVersionTextFunctionsAreParallelSafe(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	rows, err := store.Pool.Query(ctx, `
+		select p.proname, p.oid::regprocedure::text, p.proparallel::text
+		  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		 where n.nspname = 'public' and p.proname = any($1)
+		 order by p.proname, 2`, versionTextReadFunctions)
+	if err != nil {
+		t.Fatalf("read the parallel safety of the version text functions: %v", err)
+	}
+	found := map[string]bool{}
+	for rows.Next() {
+		var name, signature, parallel string
+		if err := rows.Scan(&name, &signature, &parallel); err != nil {
+			t.Fatalf("scan a function: %v", err)
+		}
+		found[name] = true
+		if parallel != "s" {
+			t.Errorf("function %s has proparallel %q; want 's' (parallel safe)", signature, parallel)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the parallel safety of the version text functions: %v", err)
+	}
+	for _, name := range versionTextReadFunctions {
+		if !found[name] {
+			t.Errorf("function %s is missing", name)
 		}
 	}
 }
