@@ -215,13 +215,17 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
+type ComposerSubmission =
+  | Exclude<ComposerRecoveryResult, { readonly kind: "command" }>
+  | { readonly kind: "command" }
+
 interface ArmedComposer {
   readonly token: string
   readonly deadline: number
   readonly recovery: ComposerRecovery
   readonly box: PromptBox
   readonly draft: PromptBox
-  readonly result: PromiseWithResolvers<ComposerRecoveryResult>
+  readonly result: PromiseWithResolvers<ComposerSubmission>
   fill?: Promise<PromptFilled>
   ready: boolean
   claimed: boolean
@@ -393,6 +397,7 @@ function createLink(): SessionLink {
     sent: boolean,
   ): Promise<ComposerRecoveryResult> => {
     const finish = async (): Promise<ComposerRecoveryResult> => {
+      if (!sent) armed.ready = false
       const missing = {
         kind: "refused",
         reason: "Claude Code did not report the guarded composer submission",
@@ -413,13 +418,35 @@ function createLink(): SessionLink {
           const restored = await engine.fillPrompt(armed.draft)
           if (
             (!restored.isFilled || !sameBox(restored, armed.draft)) &&
-            result.kind === "refused"
+            (result.kind === "refused" || result.kind === "command")
           ) {
             return { kind: "refused", reason: "Claude Code did not restore the previous draft" }
           }
         }
       } finally {
         if (composer === armed) composer = undefined
+      }
+      if (result.kind === "command") {
+        const recovery = armed.recovery
+        if (
+          recovery.kind !== "command" ||
+          !armed.ready ||
+          !armed.matching ||
+          !writer.idle() ||
+          Date.now() >= armed.deadline
+        ) {
+          return { kind: "refused", reason: "Claude Code is not idle at its composer" }
+        }
+        // This runs in the session's request worker, after the exact marker was consumed.
+        // Let the native parser resolve aliases, and let a panel wait as an ordinary command does.
+        try {
+          return {
+            kind: "command",
+            output: await engine.runCommand({ command: recovery.command, args: recovery.args }),
+          }
+        } catch (error) {
+          return { kind: "refused", reason: errorText(error) }
+        }
       }
       return result
     }
@@ -449,14 +476,14 @@ function createLink(): SessionLink {
     if (!writer.idle() || composer !== undefined || Date.now() >= deadline) {
       return { deny: "Claude Code is not idle at its composer" }
     }
-    const text = recovery.kind === "prompt" ? recovery.marker : recovery.text
+    const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
     const armed: ArmedComposer = {
       token,
       deadline,
       recovery,
       draft,
       box: { text, cursor: text.length },
-      result: Promise.withResolvers<ComposerRecoveryResult>(),
+      result: Promise.withResolvers<ComposerSubmission>(),
       claimed: false,
       matching: false,
       ready: false,
@@ -480,17 +507,21 @@ function createLink(): SessionLink {
     if (input.origin.kind !== "composer") return await next(input)
     const armed = composer
     const recovery = armed?.recovery
-    if (armed === undefined || recovery?.kind !== "prompt" || armed.claimed) {
-      return input.text.includes(RECOVERY_MARKER_PREFIX)
-        ? { drop: "no guarded Dispatch Send owns this marker" }
-        : await next(input)
+    if (armed === undefined || recovery === undefined || armed.claimed) {
+      if (input.text.includes(RECOVERY_MARKER_PREFIX)) {
+        return { drop: "no guarded Dispatch Send owns this marker" }
+      }
+      if (armed?.recovery.kind === "command") {
+        return { drop: "the prompt changed before the guarded Dispatch Send" }
+      }
+      return await next(input)
     }
     armed.claimed = true
     if (
       !armed.ready ||
       Date.now() >= armed.deadline ||
       !writer.idle() ||
-      input.text !== recovery.marker ||
+      input.text !== armed.box.text ||
       input.turnId !== undefined ||
       input.command !== undefined ||
       (input.attachments?.length ?? 0) !== 0
@@ -500,6 +531,10 @@ function createLink(): SessionLink {
       return { drop: reason }
     }
     armed.matching = true
+    if (recovery.kind === "command") {
+      armed.result.resolve({ kind: "command" })
+      return { drop: "Dispatch is submitting your command." }
+    }
     const result = await next({ ...input, text: recovery.text })
     if (result.drop !== undefined) armed.result.resolve({ kind: "refused", reason: result.drop })
     return result
@@ -507,32 +542,15 @@ function createLink(): SessionLink {
 
   const composerCommand: SessionLink["composerCommand"] = async (input, next) => {
     const armed = composer
-    if (input.origin.kind !== "composer" || armed === undefined || armed.claimed) {
+    if (input.origin.kind !== "composer" || armed === undefined) {
       return await next(input)
     }
-    const recovery = armed.recovery
-    armed.claimed = true
-    if (
-      !armed.ready ||
-      Date.now() >= armed.deadline ||
-      !writer.idle() ||
-      recovery.kind !== "command" ||
-      input.command !== recovery.command ||
-      input.args !== recovery.args
-    ) {
-      const reason = "the command changed before the guarded Dispatch Send"
+    const reason = "the command changed before the guarded Dispatch Send"
+    if (!armed.claimed) {
+      armed.claimed = true
       armed.result.resolve({ kind: "refused", reason })
-      return { text: reason }
     }
-    armed.matching = true
-    try {
-      const output = await next(input)
-      armed.result.resolve({ kind: "command", output })
-      return output
-    } catch (error) {
-      armed.result.resolve({ kind: "refused", reason: errorText(error) })
-      throw error
-    }
+    return { text: reason }
   }
 
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {

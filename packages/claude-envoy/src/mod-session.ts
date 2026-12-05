@@ -350,7 +350,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       return await link.request(
         "composer.finish",
         { token, sent },
-        { timeoutMs: remaining() + 300 },
+        { timeoutMs: recovery.kind === "command" ? COMMAND_TIMEOUT_MS : remaining() + 300 },
       )
     } catch (error) {
       // Stop claiming before an unsuccessful submission waits for composer cleanup.
@@ -603,6 +603,12 @@ export function modSession(options: ModSessionOptions): ModSession {
             throw new Error("Claude Code did not run the guarded command")
           }
           result = recovered.output
+          // A panel can outlast the admission echo window. Its eventual rows follow the
+          // native API's result, as on the ordinary command path.
+          if (rows !== undefined && run.echo === undefined && !commandRuns.includes(run)) {
+            commandRuns.push(run)
+            rows = undefined
+          }
         }
         // Ordinary runs write their echo after command.run answers. Keep collecting even when
         // the result carries output, since the live view must hide the claimed echo.

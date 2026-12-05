@@ -1622,7 +1622,7 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
     await claudeStop(proof, host, turn, []);
     const events = host.events.length;
     const native = host.rows().length;
-    const sent = await claudeSend(proof, host, "/cost");
+    const sent = await claudeSend(proof, host, "/context");
     const command = await until("the recovered command's real echo and stdout", CLAUDE_MS, () => {
       const rows = host.events
         .slice(events)
@@ -1633,21 +1633,39 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
         );
       const at = rows.findIndex((row) => {
         const line = claudeEchoedCommandLine(row.message.content);
-        return line === "/cost" || line === "/usage";
+        return line === "/context";
       });
       const echo = rows[at];
       const stdout = at < 0 ? undefined : rows[at + 1];
       if (!echo || !stdout) return undefined;
       const output = claudeCommandOutput(stdout.message.content);
-      return output?.trim() ? { echo, stdout, output } : undefined;
+      const context = host.events
+        .slice(events)
+        .find(
+          ({ event }) =>
+            event.kind === "append" &&
+            event.door === "prompt" &&
+            event.message.isMeta &&
+            contentText(event.message.content).startsWith("## Context Usage")
+        )?.event;
+      if (context?.kind !== "append") return undefined;
+      return output?.trim()
+        ? {
+            echo,
+            stdout,
+            output,
+            context: contentText(context.message.content).trim(),
+            contextUuid: context.uuid,
+          }
+        : undefined;
     });
     expect(
-      /total cost:|total tokens:|current session/iu.test(command.output),
-      `The real /cost command returned no cost or usage report: ${command.output}`
+      /context usage/iu.test(command.output),
+      `The real /context command returned no context report: ${command.output}`
     );
     await until("the command rows in the same native transcript", UI_MS, () => {
       const rows = host.rows().slice(native);
-      return [command.echo.uuid, command.stdout.uuid].every((uuid) =>
+      return [command.echo.uuid, command.stdout.uuid, command.contextUuid].every((uuid) =>
         rows.some((row) => row.uuid === uuid)
       )
         ? true
@@ -1655,9 +1673,24 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
     });
     const reply = await sessionReply(proof.services, host.id, sent.id, CLAUDE_MS);
     expect(
-      reply.includes(command.output) && !reply.includes("printed nothing"),
-      `The recovered /cost reply differs from its real stdout: ${reply}`
+      reply === command.context && !reply.includes("printed nothing"),
+      `The recovered /context reply differs from its native context report: ${reply}`
     );
+    const storedReply = (await proof.services.thread(host.id))
+      .find((thread) => thread.message.id === sent.id)
+      ?.replies.find((message) => message.author.kind === "session" && message.body === reply);
+    if (!storedReply) fail("The native context reply has no stored Dispatch message");
+    const model = /^\*\*Model:\*\*\s+([^\n]+)/mu.exec(command.context)?.[1]?.trim();
+    if (!model) fail("The native context report names no model");
+    const tableRows = command.context
+      .split("\n")
+      .filter((line) => line.startsWith("|") && !/^[-| :]+$/u.test(line))
+      .map((line) =>
+        line
+          .split("|")
+          .slice(1, -1)
+          .map((cell) => cell.trim())
+      );
     await claudeAck(proof, host, sent.id);
     const answer = await proof.nc.request(
       agentStreamControlSubject(host.id),
@@ -1682,17 +1715,32 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
     );
     for (const reload of [false, true]) {
       if (reload) await proof.page.reload({ waitUntil: "domcontentloaded" });
-      await proof.page
-        .getByTestId("agent-dispatch-reply")
-        .filter({ hasText: command.output })
-        .waitFor();
+      const shownReply = proof.page.locator(
+        `[data-testid="agent-dispatch-reply"][data-message-id="dispatch:${storedReply.id}"]`
+      );
+      await shownReply.getByRole("heading", { name: "Context Usage", exact: true }).waitFor();
+      expect(
+        (await shownReply.innerText()).includes(model),
+        "The rendered context reply omitted its native model"
+      );
+      const shownRows = await shownReply
+        .locator("tr")
+        .evaluateAll((rows) =>
+          rows.map((row) =>
+            Array.from(row.querySelectorAll("th,td"), (cell) => cell.textContent?.trim() ?? "")
+          )
+        );
+      expect(
+        tableRows.length > 0 && JSON.stringify(shownRows) === JSON.stringify(tableRows),
+        "The rendered context reply differs from its native usage tables"
+      );
       const shown = proof.page
         .locator('[data-testid="agent-message-user"], [data-testid="agent-message-other"]')
-        .filter({ has: proof.page.getByText(/^\/(?:cost|usage)$/u) });
+        .filter({ has: proof.page.getByText(/^\/context$/u) });
       expect(
         (await shown.count()) === 1 &&
           (await shown.getAttribute("data-message-id")) === `dispatch:${sent.id}`,
-        "The page did not show exactly the stored /cost message without its native echo"
+        "The page did not show exactly the stored /context message without its native echo"
       );
     }
     const after = host.identity();

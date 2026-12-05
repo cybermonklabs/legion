@@ -1,20 +1,16 @@
 /**
- * The part of Claude Code's mod API that `./mod.ts` uses, hand-written from the declarations
- * Claude Code 2.1.310 ships (`@anthropic-ai/claude-code`'s `index.d.ts`, 17k lines), measured on
- * that release.
+ * The part of Claude Code's mod API that `./mod.ts` uses, hand-written from the 17k-line
+ * declarations Claude Code 2.1.310 exports through `/plugin-authoring`
+ * (`.claude-plugin/types/claude-code/index.d.ts`), measured on that release.
  *
- * Hand-written on purpose: taking the package as a devDependency for those 17k lines would move
- * `bun.lock`, and `bun.lock` is an input of claude-envoy's build (`scripts/build-inputs.txt`), so
- * every change to it rebuilds and re-commits `dist/` and `legion/`. The mod ships from source and
- * imports nothing of the package at run time, so nothing but type-checking needs it.
+ * Kept here because the npm archive does not include those declarations. The mod ships from
+ * source and imports nothing of the package at run time, so this file serves type-checking alone.
  *
- * What is here is what the mod uses, copied faithfully, with two reductions, both safe because
- * the mod only reads or relays the values:
- *   - a type the mod receives and passes on whole (`TurnStepResult`) declares the fields the mod
- *     reads, not every field Claude Code puts on it;
- *   - a string union the mod never branches on (`ModelForkResult`'s `reason`) is declared `string`.
- * `on(...)` really answers a `Registration` whose `catch` sets a handler; the mod sets none, so
- * the overloads here answer `void`.
+ * Received or relayed types declare only the fields the mod reads. Runtime objects pass through
+ * whole, including fields omitted here. A string union the mod never branches on may be declared
+ * `string`, as with `ModelForkResult`'s `reason`.
+ * `on(...)` answers a `Registration` whose `catch` sets a handler. The prompt guard uses it
+ * below; overloads for hooks that set no handler answer `void`.
  *
  * When this plugin is built against a newer Claude Code, check this file against that release's
  * declarations: nothing else does.

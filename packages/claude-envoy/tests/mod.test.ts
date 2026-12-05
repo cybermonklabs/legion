@@ -7,12 +7,15 @@
  * The module holds one link per load, as a mod loaded into a session does, so the whole file
  * shares one session: it is started once and every test drives steps through it.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdtemp, rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type {
   CommandRunInput,
   CommandRunResult,
@@ -53,6 +56,16 @@ import {
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
 import { type ModLink, startModLink } from "../src/mod-link"
+import { modSession } from "../src/mod-session"
+import {
+  commandPrintedNothing,
+  commandStillRunning,
+  createUserTurnRouter,
+  type UserTurnRouterOptions,
+} from "../src/user-turn-router"
+import { readUserTurnState, userTurnState } from "../src/user-turn-state"
+
+const commandStateRoot = temporaryDirectory("claude-mod-commands-")
 
 /** Where the socket homes are made. A mod socket is `<home>/claude-envoy/ce-<hash>.sock`, and that
  *  whole path has 100 bytes to fit in (`MOD_SOCKET_PATH_MAX_BYTES`): under `tmpdir()` a deep
@@ -1312,8 +1325,8 @@ test("a missing marker fails closed, preserves newer input, and never attributes
   expect(draft).toEqual({ text: "A newer draft", cursor: 2 })
 })
 
-test("after Esc the exact slash command runs once through the composer, not the prompt hook", async () => {
-  const { engine, server, commandRun } = started()
+test("after Esc the exact command runs once without a model prompt and restores the draft before execution", async () => {
+  const { engine, server } = started()
   await expect(message("/context", undefined, "person")).rejects.toThrow("host check")
   stoppedCommand = true
   try {
@@ -1323,33 +1336,311 @@ test("after Esc the exact slash command runs once through the composer, not the 
   }
   const token = "slash"
   const saved = { text: "Unsent draft", cursor: 5 }
-  draft = saved
-  expect(
-    await server.request("composer.prepare", {
-      token,
-      deadline: Date.now() + 3_000,
-      recovery: { kind: "command", command: "context", args: "", text: "/context" },
-    }),
-  ).toEqual({})
-  expect(draft.text).toBe("/context")
-  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
-  draft = { text: "", cursor: 0 }
+  const originalRun = engine.command.run
   const output = { context: ["## Context Usage"] }
-  const commands: string[] = []
-  expect(
-    await commandRun(
-      engine,
-      { command: "context", args: "", origin: { kind: "composer" } },
-      async (e) => {
-        commands.push(e.command)
-        return output
+  const commands: unknown[] = []
+  const sent = submits.length
+  const stored = appends.length
+  draft = saved
+  engine.command.run = async (args) => {
+    expect(draft).toEqual(saved)
+    commands.push(args)
+    return output
+  }
+  try {
+    expect(
+      await server.request("composer.prepare", {
+        token,
+        deadline: Date.now() + 3_000,
+        recovery: {
+          kind: "command",
+          command: "context",
+          args: "original arguments",
+          text: "/context original arguments",
+        },
+      }),
+    ).toEqual({})
+    expect(draft.text).toBe(`${RECOVERY_MARKER_PREFIX}${token}`)
+    expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+    const marker = draft.text
+    draft = { text: "", cursor: 0 }
+    expect(
+      await started().promptSubmit(
+        engine,
+        { text: marker, origin: { kind: "composer" } },
+        async () => {
+          throw new Error("the command marker must not enter a model turn")
+        },
+      ),
+    ).toEqual({ drop: "Dispatch is submitting your command." })
+    const pending = server.request("composer.finish", { token, sent: true })
+    expect(
+      await started().promptSubmit(
+        engine,
+        { text: marker, origin: { kind: "composer" } },
+        async () => {
+          throw new Error("a marker must not submit twice")
+        },
+      ),
+    ).toMatchObject({ drop: expect.any(String) })
+    expect(await pending).toEqual({ kind: "command", output })
+    expect(commands).toEqual([{ command: "context", args: "original arguments" }])
+    expect(draft).toEqual(saved)
+    expect(submits).toHaveLength(sent)
+    expect(appends).toHaveLength(stored)
+  } finally {
+    engine.command.run = originalRun
+  }
+})
+
+/** Drive the real router, session, socket and mod together; only the native engine is a fixture. */
+async function commandDelivery(
+  submit: (marker: string) => Promise<void>,
+  commandWaitingMs?: number,
+) {
+  const { server } = started()
+  const calls: { call: string; args: unknown; timeoutMs: number | undefined }[] = []
+  const posts: Parameters<UserTurnRouterOptions["reply"]>[1][] = []
+  const markers: string[] = []
+  const session = modSession({
+    link: {
+      connected: () => server.connected(),
+      request: (call, args, options) => {
+        calls.push({ call, args, timeoutMs: options?.timeoutMs })
+        return server.request(call, args, options)
       },
-    ),
-  ).toEqual(output)
-  expect(await server.request("composer.finish", { token, sent: true })).toEqual({
-    kind: "command",
-    output,
+    },
+    warn: () => undefined,
+    commandEchoMs: 10,
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        const marker = draft.text
+        markers.push(marker)
+        draft = { text: "", cursor: 0 }
+        await submit(marker)
+        return true
+      },
+    },
   })
-  expect(commands).toEqual(["context"])
-  expect(draft).toEqual(saved)
+  const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
+  const router = createUserTurnRouter({
+    session,
+    state: userTurnState(file, await readUserTurnState(file)),
+    sessionId: () => SESSION_ID,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => ({
+          message_id: MESSAGE,
+          body: "/cost",
+          delivery: "steer",
+        }),
+      }) as unknown as DispatchClient,
+    reply: async (_, result) => {
+      posts.push(result)
+    },
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    warn: () => undefined,
+    ...(commandWaitingMs === undefined ? {} : { commandWaitingMs }),
+  })
+  const topic = `notifications.agent.${SESSION_ID}`
+  const rendered = renderInbound(
+    JSON.stringify({
+      event_id: fixtureSecret("cmdevent"),
+      source: "dispatch",
+      source_event_id: "command-source",
+      topic,
+      dedupe_key: `agent.${SESSION_ID}.${MESSAGE}:steer`,
+      issued_at: Date.now(),
+      payload_summary: "/cost",
+      payload: JSON.stringify({
+        event: {
+          actor: { id: "alice", kind: "user" },
+          issue_key: null,
+          type: "message.created",
+          payload: {
+            author: { id: "alice", kind: "user" },
+            body: "/cost",
+            created_at: "2026-12-05T00:00:00Z",
+            deliveries: [],
+            id: MESSAGE,
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${SESSION_ID}`,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+      trace_id: "command-trace",
+    }),
+    SESSION_ID,
+    topic,
+  )
+  const prepared = await router.prepare(
+    rendered,
+    () => undefined,
+    () => undefined,
+  )
+  expect(prepared?.acceptedKind).toBe("command")
+  await prepared?.handoff()
+  return { calls, markers, posts }
+}
+
+test("/cost has the same no-output router reply before and after Stop while the native hook receives usage", async () => {
+  const { engine, commandRun } = started()
+  const originalRun = engine.command.run
+  const hooks: CommandRunInput[] = []
+  const replies: (string | undefined)[] = []
+  const markers: string[] = []
+  const sent = submits.length
+  const stored = appends.length
+  engine.command.run = async (args) => {
+    if (stoppedCommand) return await originalRun(args)
+    expect(args.command).toBe("cost")
+    return await commandRun(
+      engine,
+      // Native 2.1.310 resolves /cost to usage before command.run, even when it prints nothing.
+      { command: "usage", args: args.args ?? "", origin: { kind: "plugin" } },
+      async (e) => {
+        hooks.push(e)
+        return {}
+      },
+    )
+  }
+  try {
+    for (const stopped of [false, true, true]) {
+      stoppedCommand = stopped
+      const delivery = await commandDelivery(async (marker) => {
+        stoppedCommand = false
+        expect(
+          await started().promptSubmit(
+            engine,
+            { text: marker, origin: { kind: "composer" } },
+            async () => {
+              throw new Error("a command marker must not reach the model")
+            },
+          ),
+        ).toEqual({ drop: "Dispatch is submitting your command." })
+      })
+      await until("the alias command's router reply", () => delivery.posts.length === 1)
+      expect(delivery.posts[0]?.error).toBeUndefined()
+      replies.push(delivery.posts[0]?.body)
+      markers.push(...delivery.markers)
+    }
+    expect(replies).toEqual(Array(3).fill(commandPrintedNothing("/cost")))
+    expect(hooks.map(({ command, args }) => ({ command, args }))).toEqual(
+      Array(3).fill({ command: "usage", args: "" }),
+    )
+    expect(markers).toHaveLength(2)
+    expect(new Set(markers).size).toBe(2)
+    expect(markers.every((marker) => marker.startsWith(RECOVERY_MARKER_PREFIX))).toBe(true)
+    expect(submits).toHaveLength(sent)
+    expect(appends).toHaveLength(stored)
+  } finally {
+    stoppedCommand = false
+    engine.command.run = originalRun
+  }
+})
+
+test.each(["changed marker", "replacement slash command", "changed arguments"] as const)(
+  "command recovery reports a delivery error for %s without executing a command",
+  async (change) => {
+    const { engine, promptSubmit, commandRun } = started()
+    const originalRun = engine.command.run
+    let executed = 0
+    engine.command.run = async (args) => {
+      if (stoppedCommand) return await originalRun(args)
+      executed += 1
+      return {}
+    }
+    stoppedCommand = true
+    try {
+      const delivery = await commandDelivery(async (marker) => {
+        const text = change === "changed arguments" ? `${marker} extra` : `${marker}-changed`
+        if (change === "replacement slash command") {
+          await commandRun(
+            engine,
+            { command: "usage", args: "", origin: { kind: "composer" } },
+            async () => {
+              throw new Error("a replacement slash command must not run")
+            },
+          )
+        } else {
+          draft = { text, cursor: 3 }
+          await promptSubmit(engine, { text, origin: { kind: "composer" } }, async () => {
+            throw new Error("changed input must not reach the model")
+          })
+        }
+      })
+      await until("the changed command's delivery error", () => delivery.posts.length === 1)
+      const reason =
+        change === "replacement slash command"
+          ? "the command changed before the guarded Dispatch Send"
+          : "the prompt changed before the guarded Dispatch Send"
+      expect(delivery.posts[0]?.body).toBe(`/cost was not run: ${reason}`)
+      expect(delivery.posts[0]?.error).toBeUndefined()
+      expect(executed).toBe(0)
+    } finally {
+      stoppedCommand = false
+      engine.command.run = originalRun
+    }
+  },
+)
+
+test("a command admitted before the proof deadline keeps the ordinary waiting reply and completes once after that deadline", async () => {
+  const { engine } = started()
+  const originalRun = engine.command.run
+  const entered = Promise.withResolvers<void>()
+  const output = Promise.withResolvers<CommandRunResult>()
+  let executed = 0
+  engine.command.run = async (args) => {
+    if (stoppedCommand) return await originalRun(args)
+    executed += 1
+    entered.resolve()
+    return await output.promise
+  }
+  stoppedCommand = true
+  let clock: { mockRestore(): void } | undefined
+  try {
+    const delivery = await commandDelivery(async (marker) => {
+      stoppedCommand = false
+      await started().promptSubmit(
+        engine,
+        { text: marker, origin: { kind: "composer" } },
+        async () => {
+          throw new Error("a command marker must not reach the model")
+        },
+      )
+    }, 1)
+    await entered.promise
+    const prepared = delivery.calls.find(({ call }) => call === "composer.prepare")
+    expect(prepared?.args).toMatchObject({ deadline: expect.any(Number) })
+    const args = prepared?.args
+    if (typeof args !== "object" || args === null || !("deadline" in args)) {
+      throw new Error("the command recovery was not prepared")
+    }
+    const deadline = Number(args.deadline)
+    clock = jest.spyOn(Date, "now").mockReturnValue(deadline + 1)
+    expect(delivery.calls.find(({ call }) => call === "composer.finish")?.timeoutMs).toBe(
+      delivery.calls.find(({ call }) => call === "command.run")?.timeoutMs,
+    )
+    await until("the held command's waiting reply", () => delivery.posts.length === 1)
+    expect(delivery.posts[0]?.body).toBe(commandStillRunning("/cost"))
+    expect(delivery.posts[0]?.error).toBeUndefined()
+    output.resolve({})
+    await until("the held command's final reply", () => delivery.posts.length === 2)
+    expect(delivery.posts[1]).toMatchObject({
+      body: commandPrintedNothing("/cost"),
+      followUp: true,
+    })
+    expect(executed).toBe(1)
+  } finally {
+    clock?.mockRestore()
+    output.resolve({})
+    stoppedCommand = false
+    engine.command.run = originalRun
+  }
 })

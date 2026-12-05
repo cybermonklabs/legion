@@ -501,6 +501,13 @@ For terminal sessions, Stop refuses if a sandbox cannot report Claude Code's for
 The live view shows the reason.
 After a successful stop, you can send another message to the same session.
 
+In tmux, the first slash command sent from Dispatch after Stop uses an internal recovery marker.
+Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command.`
+Only the marker is dropped.
+The plugin then submits your original command through Claude Code's command API, which resolves aliases.
+This notice does not confirm that the command finished.
+A command that opens a panel still waits for input at the terminal.
+
 When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Not run**.
 Select **Send again** to send its text as a new message.
 

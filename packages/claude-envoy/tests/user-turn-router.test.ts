@@ -1475,3 +1475,55 @@ test.each(["turn", "deadline"] as const)(
     }
   },
 )
+
+test("a recovered command whose admission echo window expired claims its eventual native output", async () => {
+  const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => finishing.promise,
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/cost"),
+    commandEchoMs: 0,
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    await waitFor(async () => mod.madeOf("composer.finish").length === 1, "the pending command")
+    // Observe the real collector timer's close by queueing behind its zero-delay callback,
+    // rather than guessing how long a loaded machine takes to complete the command.
+    const expired = Promise.withResolvers<void>()
+    setTimeout(expired.resolve, 0)
+    await expired.promise
+    session.observe(commandEcho("config", ""))
+    session.observe(commandOutput("another command"))
+    expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+    finishing.resolve({
+      kind: "command",
+      get output() {
+        // Native rows may follow as soon as the API result is consumed.
+        queueMicrotask(() => {
+          session.observe(commandEcho("usage", ""))
+          session.observe(commandOutput("the command's eventual output"))
+        })
+        return {}
+      },
+    })
+    await waitFor(async () => session.replies.length === 1, "the eventual native output")
+    expect(session.replies[0]?.body).toBe("the command's eventual output")
+    expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+  } finally {
+    finishing.resolve({ kind: "command", output: {} })
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})

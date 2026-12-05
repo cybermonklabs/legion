@@ -3,6 +3,8 @@ body: |-
   Stop a running Claude Code turn from Dispatch's live view when the session runs behind the
   Legion bridge or in a verified tmux pane. Claude Code stays open for the next message.
   Dispatch shows which queued messages the stop withdrew, or why the session could not stop.
+  The first command after Stop uses guarded input before Claude Code parses the original
+  command and resolves its aliases. Commands keep their normal output and terminal panels.
 time: 2026-12-03T20:47:18Z
 custom:
     Issue: claude-live-stop

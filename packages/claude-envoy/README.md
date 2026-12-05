@@ -601,6 +601,17 @@ the command it is and its output is the reply on Dispatch; `/model` and `/effort
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
 arrives as the rendered card that names its sender.
 
+After Stop in a verified tmux pane, the first Dispatch slash command uses a fresh random recovery marker.
+The prompt hook consumes only the exact guarded marker, without adding it to the transcript or starting a model turn.
+Changed input, a replacement slash command or added arguments refuse the delivery.
+Marker admission and command submission keep the three-second deadline and the idle/readiness checks.
+The plugin restores the previous draft and cursor before submitting the stored command through Claude Code's command API.
+Claude Code resolves aliases itself, including `/cost` to `/usage`, without a plugin alias list.
+The command then keeps its normal waiting, completion and no-output replies.
+A native panel still waits for input at the terminal.
+Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command.` because the hook consumes the internal marker.
+That notice does not confirm command completion.
+
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,
 with the `dispatch` section of a `<cwd>/.envoy/envoy.json` merged over it: its server only with the

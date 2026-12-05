@@ -1267,9 +1267,10 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
   Its first conversation model request after Stop must contain the withdrawal note.
 
 - `claude-tmux-command-after-stop`: A separate interactive tmux session.
-  Chromium stops a real foreground turn, then sends `/cost`.
-  The reply must contain the native command's cost or usage output, not the printed-nothing fallback.
-  The same native process/session must remain, and both the live page and its reloaded replay must show the command once without its echo.
+  Chromium stops a real foreground turn, then sends `/context`.
+  The native transcript must contain its real echo, stdout and Markdown context report.
+  The reply must equal that native context report, not the printed-nothing fallback.
+  The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
 
 - `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
   Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.
