@@ -2152,8 +2152,9 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * (`claim.TurnOutcomeRequest`). `code` is the class the producer gave a refused turn with the
  * host's own classifier (Oh My Pi's `isCyberPolicyRefusal`, the reading that sets a prompt
  * result's `code`): `cyber_policy` alone, OpenAI's refusal of the session's content, which fails
- * an `unprompted` turn's claim at once under cause `cyber_policy`, whatever its status. A daemon
- * before contract entry 20261125174608 (cyber-policy) refuses a body that carries it. */
+ * nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309 failed an
+ * `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before contract entry
+ * 20261125174608 (cyber-policy) refuses a body that carries it. */
 const turnOutcomeFields = {
   generation: z.number().int().positive(),
   sequence: z.number().int().positive(),
@@ -2199,9 +2200,9 @@ export type LegionTurnOutcomeRequestBody = z.output<typeof LegionTurnOutcomeRequ
  * turns the claim's reports now end with, counted up to `launch_failure_limit`, which the daemon
  * answers each report with and which decides nothing. `failed` is whether this report failed the
  * claim: a run of refused turns fails none (dispatch://INFRA-4508), and the one kind of report
- * that does is that of an `unprompted` turn the provider refused with a status that cannot clear,
- * or that carries `code: "cyber_policy"` whatever its status, which holds the issue for its
- * architect as such a prompt's result does. This and `claim.TurnOutcomeResponse` are where that
+ * that does is that of an `unprompted` turn the provider refused with a status that cannot clear
+ * and that carries no `code: "cyber_policy"`, which holds the issue for its architect as such a
+ * prompt's result does. This and `claim.TurnOutcomeResponse` are where that
  * rule is stated; every other reader of `failed` points here. The producer acts on neither field —
  * its turn is over — and logs them, which is where an operator sees the count being made. */
 export const LegionTurnOutcomeResponse = z.object({

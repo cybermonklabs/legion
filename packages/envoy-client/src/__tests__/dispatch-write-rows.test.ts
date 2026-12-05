@@ -498,6 +498,40 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(strict).toEqual([]);
   });
 
+  test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
+    const methods: Partial<Record<WriteRowCase["method"], true>> = {
+      message: true,
+      agentMessage: true,
+      messageReply: true,
+      editMessage: true,
+      acceptMessageDelivery: true,
+    };
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const rows = CASES.filter((row) => methods[row.method]);
+    expect(rows).toHaveLength(Object.keys(methods).length);
+    for (const row of rows) {
+      const [answer] = answersOf(row.route);
+      if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
+      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      let body: Record<string, unknown>;
+      if (row.method === "acceptMessageDelivery") {
+        body = { ...original, withdrawn_at: withdrawnAt };
+      } else {
+        const [delivery] = original.deliveries as Record<string, unknown>[];
+        expect(delivery).toBeDefined();
+        body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
+      }
+      const read = await outcome(
+        row,
+        answer.status,
+        "application/json",
+        JSON.stringify(body),
+        "this"
+      );
+      expect(read.answered, row.method).toEqual(body);
+    }
+  });
+
   // The walk above opens every kind a row is built of, and reads a value that holds no member as
   // holding no closed object. A kind it does not open (a tuple, a lazy schema) could hold one, so
   // it is refused by name rather than read as clean.
