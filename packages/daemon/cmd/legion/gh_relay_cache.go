@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -98,6 +99,7 @@ type ghCacheEntry struct {
 
 // ghCacheRead belongs to one eligible request. A caller-supplied validator never creates one.
 type ghCacheRead struct {
+	ctx     context.Context
 	cache   *ghRelayCache
 	name    string
 	seal    cipher.AEAD
@@ -165,7 +167,7 @@ func (c *ghRelayCache) request(request *http.Request, onError func()) *ghCacheRe
 		ghCacheHasHeader(request.Header, "If-None-Match") || ghCacheHasHeader(request.Header, "If-Modified-Since") || ghCacheNoStore(request.Header) {
 		return nil
 	}
-	r := &ghCacheRead{cache: c, name: ghCacheKey(request), onError: onError}
+	r := &ghCacheRead{ctx: request.Context(), cache: c, name: ghCacheKey(request), onError: onError}
 	if c.dir == "" || !ghStateDir(c.dir, c.uid) {
 		r.failed(errGhCachePrivate)
 		return nil
@@ -204,7 +206,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	if !ok {
 		if _, err := os.Lstat(filepath.Join(c.dir, r.name)); !os.IsNotExist(err) {
 			r.failed(errGhCachePrivate)
-			r.failed(c.remove(r.name, nil))
+			r.failed(c.remove(r.ctx, r.name, nil))
 		}
 		return nil
 	}
@@ -216,7 +218,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	}
 	bad := func(err error) *ghCacheEntry {
 		r.failed(err)
-		r.failed(c.remove(r.name, info))
+		r.failed(c.remove(r.ctx, r.name, info))
 		return nil
 	}
 	if info.Size() < ghCacheHeaderSize+ghCacheTagSize+4 ||
@@ -263,14 +265,14 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	if entry := r.entry; entry != nil {
 		if response.StatusCode == http.StatusNotModified {
 			_ = response.Body.Close()
-			r.failed(r.cache.touch(r.name, entry.info))
+			r.failed(r.cache.touch(r.ctx, r.name, entry.info))
 			entry.answer.Header.Set("Content-Length", strconv.Itoa(len(entry.body)))
 			return &http.Response{StatusCode: entry.answer.Status, Header: entry.answer.Header, Trailer: entry.answer.Trailer,
 				ContentLength: int64(len(entry.body)), Body: io.NopCloser(bytes.NewReader(entry.body))}, nil
 		}
 		// Any answered non-304 invalidates the old answer, even if this body is interrupted.
 		// Release its buffer before collecting the new body.
-		r.failed(r.cache.remove(r.name, entry.info))
+		r.failed(r.cache.remove(r.ctx, r.name, entry.info))
 		r.entry = nil
 	}
 	if response.StatusCode != http.StatusOK || (response.Header.Get("ETag") == "" && response.Header.Get("Last-Modified") == "") ||
@@ -362,13 +364,13 @@ func (s *ghCacheCapture) store() {
 		return
 	}
 	s.data = s.read.seal.Seal(s.data[:ghCacheHeaderSize], s.data[9:ghCacheHeaderSize], s.data[ghCacheHeaderSize:], s.data[:ghCacheHeaderSize])
-	s.read.failed(s.read.cache.store(s.read.name, s.data))
+	s.read.failed(s.read.cache.store(s.read.ctx, s.read.name, s.data))
 }
 
 // withLock serializes stores, the recorded total and eviction across processes. Open the
 // existing lock with the same descriptor/Lstat checks as the other gh stores, including on
 // kernels where O_NOFOLLOW alone follows links. Never replace the lock inode ourselves.
-func (c *ghRelayCache) withLock(work func() error) error {
+func (c *ghRelayCache) withLock(ctx context.Context, work func() error) error {
 	if !ghStateDir(c.dir, c.uid) {
 		return errGhCachePrivate
 	}
@@ -386,20 +388,23 @@ func (c *ghRelayCache) withLock(work func() error) error {
 		return errGhCachePrivate
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := ghFlockContext(ctx, lock); err != nil {
 		return err
 	}
 	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
 	if !ghOpenedAs(lock, path, 0, c.uid) {
 		return errGhCachePrivate
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return work()
 }
 
 // A reader must not remove or touch the new inode another writer put under the same key.
 // Missing files, including a trimmer's deletion, are ordinary misses rather than cache errors.
-func (c *ghRelayCache) remove(name string, old os.FileInfo) error {
-	return c.withLock(func() error {
+func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo) error {
+	return c.withLock(ctx, func() error {
 		path := filepath.Join(c.dir, name)
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) || (err == nil && old != nil && !os.SameFile(old, info)) {
@@ -417,8 +422,8 @@ func (c *ghRelayCache) remove(name string, old os.FileInfo) error {
 	})
 }
 
-func (c *ghRelayCache) touch(name string, old os.FileInfo) error {
-	return c.withLock(func() error {
+func (c *ghRelayCache) touch(ctx context.Context, name string, old os.FileInfo) error {
+	return c.withLock(ctx, func() error {
 		path := filepath.Join(c.dir, name)
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) || (err == nil && !os.SameFile(old, info)) {
@@ -457,15 +462,41 @@ func (c *ghRelayCache) total() (int64, bool, error) {
 	return total, total <= c.totalBound, nil
 }
 
-func (c *ghRelayCache) store(name string, data []byte) error {
+func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) error {
 	var sizeError error
-	err := c.withLock(func() error {
+	err := c.withLock(ctx, func() error {
 		total, known, readError := c.total()
 		sizeError = readError
+		// A store marks itself before creating any temporary. A killed writer leaves this
+		// marker, so the next store reclaims its temporaries and recounts under .lock.
+		// Hits and clean stores need no extra directory scan.
+		dirtyPath := filepath.Join(c.dir, ".writing")
+		_, dirtyErr := os.Lstat(dirtyPath)
+		if dirtyErr == nil {
+			dirty, ok := ghOpenPrivate(c.dir, ".writing", c.uid)
+			if !ok {
+				return errGhCachePrivate
+			}
+			if err := dirty.Close(); err != nil {
+				return err
+			}
+			known = false
+		} else if !os.IsNotExist(dirtyErr) {
+			return dirtyErr
+		}
 		if !known {
 			var err error
 			total, err = c.trim()
 			if err != nil {
+				return err
+			}
+		}
+		if os.IsNotExist(dirtyErr) {
+			dirty, err := os.OpenFile(dirtyPath, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
+			if err != nil {
+				return err
+			}
+			if err := dirty.Close(); err != nil {
 				return err
 			}
 		}
@@ -501,9 +532,11 @@ func (c *ghRelayCache) store(name string, data []byte) error {
 			}
 		}
 		if total != reserved {
-			return ghReplaceFile(sizePath, ".size-", []byte(strconv.FormatInt(total, 10)))
+			if err := ghReplaceFile(sizePath, ".size-", []byte(strconv.FormatInt(total, 10))); err != nil {
+				return err
+			}
 		}
-		return nil
+		return os.Remove(dirtyPath)
 	})
 	return errors.Join(err, sizeError)
 }
@@ -535,6 +568,23 @@ func (c *ghRelayCache) trim() (int64, error) {
 		}
 		for _, item := range batch {
 			name := item.Name()
+			// Only these private regular temporaries belong to ghReplaceFile's cache
+			// writes. Every writer holds .lock, so none can still be active here.
+			suffix, temporary := strings.CutPrefix(name, ".entry-")
+			if !temporary {
+				suffix, temporary = strings.CutPrefix(name, ".size-")
+			}
+			if temporary && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+				file, ok := ghOpenPrivate(c.dir, name, c.uid)
+				if !ok {
+					continue
+				}
+				_ = file.Close()
+				if err := os.Remove(filepath.Join(c.dir, name)); err != nil && !os.IsNotExist(err) {
+					return 0, err
+				}
+				continue
+			}
 			if len(name) != 64 || strings.Trim(name, "0123456789abcdef") != "" {
 				continue
 			}

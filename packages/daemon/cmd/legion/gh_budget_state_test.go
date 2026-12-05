@@ -37,7 +37,7 @@ func ghBudgetRig(t *testing.T, limit int) (*ghBudget, *time.Time, *bytes.Buffer)
 func ghBudgetStored(t *testing.T, budget *ghBudget) ghBudgetState {
 	t.Helper()
 	var state ghBudgetState
-	if err := budget.withLock(func() error {
+	if err := budget.withLock(testwait.Context(t), func() error {
 		var exists bool
 		var err error
 		state, exists, err = budget.read()

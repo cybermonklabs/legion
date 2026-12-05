@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,8 @@ type ghBudgetState struct {
 type ghBudgetReservation struct {
 	budget *ghBudget
 	hour   time.Time
+	ctx    context.Context
+	done   sync.Once
 }
 
 type ghBudgetSpent struct {
@@ -97,7 +100,10 @@ func (b *ghBudget) reserve(request *http.Request) (*ghBudgetReservation, error) 
 		return nil, nil
 	}
 	var hour time.Time
-	err := b.withLock(func() error {
+	err := b.withLock(request.Context(), func() error {
+		if err := request.Context().Err(); err != nil {
+			return err
+		}
 		hour = b.now().UTC().Truncate(time.Hour)
 		state, exists, err := b.read()
 		if err != nil {
@@ -119,35 +125,43 @@ func (b *ghBudget) reserve(request *http.Request) (*ghBudgetReservation, error) 
 		b.report(err)
 		return nil, err
 	}
-	return &ghBudgetReservation{budget: b, hour: hour}, nil
+	return &ghBudgetReservation{budget: b, hour: hour, ctx: request.Context()}, nil
 }
 
 func (r *ghBudgetReservation) finish(status int) {
-	if r == nil || (status != 0 && status != http.StatusNotModified) {
+	if r == nil {
 		return
 	}
-	b := r.budget
-	err := b.withLock(func() error {
-		state, exists, err := b.read()
-		if err != nil || !exists {
-			return errGhBudgetState
+	r.done.Do(func() {
+		if status != 0 && status != http.StatusNotModified {
+			return
 		}
-		if !state.Hour.Equal(r.hour) {
-			return nil
-		}
-		if state.Count <= 0 {
-			return errGhBudgetState
-		}
-		state.Count--
-		return b.store(state)
+		b := r.budget
+		// Even a canceled request refunds when the lock is free. If another writer holds
+		// it, wait only for this request's context, then conservatively keep the charge.
+		// Never retry a possibly persisted refund, or refund a newer hour's reservation.
+		err := b.withLock(r.ctx, func() error {
+			state, exists, err := b.read()
+			if err != nil || !exists {
+				return errGhBudgetState
+			}
+			if !state.Hour.Equal(r.hour) {
+				return nil
+			}
+			if state.Count <= 0 {
+				return errGhBudgetState
+			}
+			state.Count--
+			return b.store(state)
+		})
+		b.report(err)
 	})
-	b.report(err)
 }
 
 // The directory-wide lock has a stable inode, independent of the atomically replaced JSON.
 // Cleanup holds this same lock, so it cannot remove a session another process is updating.
 // Like the cache, both opens check the descriptor against Lstat, including under gVisor.
-func (b *ghBudget) withLock(work func() error) error {
+func (b *ghBudget) withLock(ctx context.Context, work func() error) error {
 	if b.dir == "" || !ghStateDir(b.dir, b.uid) {
 		return errGhBudgetState
 	}
@@ -165,8 +179,8 @@ func (b *ghBudget) withLock(work func() error) error {
 		return errGhBudgetState
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return errGhBudgetState
+	if err := ghFlockContext(ctx, lock); err != nil {
+		return errors.Join(errGhBudgetState, err)
 	}
 	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
 	if !ghOpenedAs(lock, path, 0, b.uid) {

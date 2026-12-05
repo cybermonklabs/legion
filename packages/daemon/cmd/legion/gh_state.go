@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -84,6 +87,41 @@ func ghOpenedAs(file *os.File, path string, kind fs.FileMode, uid int) bool {
 	}
 	found, err := os.Lstat(path)
 	return err == nil && found.Mode().Type() == kind && os.SameFile(opened, found)
+}
+
+// ghFlockContext follows workspace.CloneLocker.LockContext's nonblocking flock and ticker
+// pattern. Try once even after cancellation: an uncontended refund can still return its charge.
+// Callers that must not start canceled work check ctx.Err after taking the lock.
+func ghFlockContext(ctx context.Context, file *os.File) error {
+	var tick *time.Ticker
+	defer func() {
+		if tick != nil {
+			tick.Stop()
+		}
+	}()
+	for {
+		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if tick == nil {
+			tick = time.NewTicker(100 * time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
 }
 
 // ghReplaceFile writes data as the file at path: into a file of mode 0600 made beside it, whose

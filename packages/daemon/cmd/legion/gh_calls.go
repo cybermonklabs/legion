@@ -288,7 +288,7 @@ func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status 
 // curlRead is the guard's request hook, shared by visibility, parent and credential reads.
 // The completion counts only a started child and the HTTP status its output actually contains.
 func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (func(leakguard.CurlResponse, error), error) {
-	return func(_ context.Context, path string) (func(leakguard.CurlResponse, error), error) {
+	return func(ctx context.Context, path string) (func(leakguard.CurlResponse, error), error) {
 		requestKind := kind
 		// A pre-push reads its parent only after visibility has answered. Its earlier curl
 		// attempts are visibility fallbacks and belong in guard_rest, like its gh reads.
@@ -297,7 +297,7 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (
 		}
 		var reservation *ghBudgetReservation
 		if c.budget != nil {
-			request, err := http.NewRequest(http.MethodGet, "https://api.github.com/"+path, nil)
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/"+path, nil)
 			if err != nil {
 				return nil, err
 			}
