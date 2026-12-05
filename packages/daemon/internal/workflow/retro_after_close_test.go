@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -219,6 +220,35 @@ func (r *retroRig) mark(t *testing.T) int64 {
 		t.Fatalf("read the newest outbox row: %v", err)
 	}
 	return id
+}
+
+// closeOnChecks is what closes key once its merge stood it in verifying at run: the outbox's read
+// of its checks, which finds no check and no child and opens the production check, the tester's
+// pass of that check's first look, and the read after the pass, which closes it.
+func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64) {
+	t.Helper()
+	issueStandsIn(t, r.pool, key, phase.Verifying)
+	read := func(id string, after time.Duration) {
+		r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(after),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}})
+	}
+	read("read:"+key, time.Second)
+	check := productionCheck(t, r.pool, key)
+	if check == nil {
+		t.Fatalf("%s has no production check after the read of its checks", key)
+	}
+	if result := r.apply("look:"+key, intake.CheckReport{Issue: key, Look: 1, OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "the change works in production"}); result.Refusal != nil {
+		t.Fatalf("the pass of %s's production check was refused: %+v", key, result.Refusal)
+	}
+	read("read-after-the-pass:"+key, 2*time.Second)
+	issueStandsIn(t, r.pool, key, phase.Done)
+}
+
+// readChecks applies the outbox's read of key's checks at run, begun a second after the rig's
+// clock, answering checks and listing no child, as fact id.
+func (r *retroRig) readChecks(id, key string, run uint64, checks ...dispatch.CheckBlock) {
+	answer := answerOf(key, nil, checks...)
+	r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(time.Second), Answer: &answer})
 }
 
 // issueStandsIn fails unless key stands in want.
@@ -599,11 +629,16 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 // carries the retro's task; the implementer's claim is spared, with any checking role, so no
 // IssueSuspend takes the pod; the retro's step row starts under that claim, and the run's record
 // opens the retro with its bound, 24 hours after that start. A close of a run that had its retro —
-// one that passed, one that moved the work back, one after an earlier close of the run — owes
-// none, nor does a close of an issue Legion never started; such a close stops the claims as it
-// did before. An issue parked in backlog, icebox or triage and then closed gets its retro at the
-// close, never at the park. A retro running at the close keeps its turn and its step row; one whose
-// start is queued and not delivered goes out with no phase on the same step row.
+// one that passed, one that moved the work back, one after an earlier close of the run — owes none,
+// nor does a close of an issue Legion never started; such a close stops the claims as it did
+// before. A merged issue closes on its checks once its production check closed in verifying, so
+// that close spares no checking role and writes the one IssueSuspend; one whose next change ended
+// before its retro owes that change's run its retro there, and the retro's end writes the
+// suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
+// icebox or triage and then closed gets its retro at the close, never at the park. A retro running
+// at the close keeps its turn and its step row; one whose start is queued and not delivered goes
+// out with no phase on the same step row. The owning architect's done on a child whose work merged
+// is set back, since its checks decide its close (D16), so a person closes such a child here.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
 	parks := []string{"backlog", "icebox", "triage"}
@@ -782,16 +817,15 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			}
 			assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleTester)
 		}},
-		row{"c12 a child in testing whose pull request merged, its architect's done", func(t *testing.T) {
+		row{"c12 a child in testing whose pull request merged, a person's done", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Testing)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Testing)
-			r.seedOwner(t)
 			mark := r.mark(t)
-			r.owner(t, "LEGION-209", "done")
+			r.person(t, "LEGION-209", "done")
 			assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
 			if checks := checkStartsOf(supervisesSince(t, r.pool, "LEGION-209", mark)); len(checks) != 1 || checks[0].Role != claim.RoleTester {
 				t.Fatalf("starts of the child's check = %+v, want the tester's look beside the retro", checks)
@@ -802,31 +836,31 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		row{"c13 an issue in retro with a start of the implementer queued for news alone, a person's done", func(t *testing.T) {
 			closedInItsRetro(t, true)
 		}},
-		row{"c14 an issue closed by its merge from merging", func(t *testing.T) {
+		row{"c14 an issue closed on its checks after its merge from merging", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Merging)
 			mark := r.mark(t)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-			issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
+			r.closeOnChecks(t, "LEGION-209", 3)
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
-			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 0)
+			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
 		}},
-		row{"c15 a merged parent that closes when the last issue beneath it leaves", func(t *testing.T) {
+		row{"c15 a merged parent that closes on its checks once the last issue beneath it leaves", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, "LEGION-209", phase.Merging)
 			r.member(t, "LEGION-210", "LEGION-209", phase.Implementing, 0)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-			issueStandsIn(t, r.pool, "LEGION-209", phase.Merging)
+			issueStandsIn(t, r.pool, "LEGION-209", phase.Verifying)
 			mark := r.mark(t)
 			r.person(t, "LEGION-210", "done")
-			issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
+			r.closeOnChecks(t, "LEGION-209", 3)
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
-			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 0)
+			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
 		}},
 		row{"c16 a retro passed, the merger returned the work, then a person's done", func(t *testing.T) {
@@ -946,7 +980,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleImplementer)
 			assertRunRetroOpen(t, r.pool, "LEGION-209", 3, agent, started.Add(RetroAfterCloseBound), mark)
 		}},
-		row{"c23 a member of a lingering tree in merging whose pull request merges", func(t *testing.T) {
+		row{"c23 a member of a lingering tree in merging whose pull request merges, closed on its checks", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
@@ -955,7 +989,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			lingering(t, r.pool, "LEGION-208")
 			mark := r.mark(t)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-			issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
+			r.closeOnChecks(t, "LEGION-209", 3)
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 0)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -986,6 +1020,46 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
+		}},
+		row{"c28 a merged root whose next change ended before its retro, closed on its checks", func(t *testing.T) {
+			r := newRetroRig(t)
+			r.root(t, phase.Admitted)
+			// The merge's base branch is what a read's basis is held to (record.CloseFacts).
+			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head", Failing: []string{}})
+			r.runTo(t, "LEGION-208", phase.Merging)
+			r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head", MergedAt: retroOpened})
+			issueStandsIn(t, r.pool, "LEGION-208", phase.Verifying)
+			// The merger's completion never came, so the change starts only once the hour after the
+			// merge has passed (changeDue), at the read of the failed check then.
+			r.at(time.Hour + time.Minute)
+			r.readChecks("read-the-fail:LEGION-208", "LEGION-208", 1, failing("c-after", "merge-42"))
+			r.at(time.Hour + 2*time.Minute)
+			firstStep(t, r.pool, r.engine, "LEGION-208")
+			if root := issueRecord(t, r.pool, "LEGION-208"); root.Generation != 2 || root.TreeRun() != 1 {
+				t.Fatalf("the root in its next change = generation %d, tree's run %d; want 2 and 1: the row's premise", root.Generation, root.TreeRun())
+			}
+			r.at(time.Hour + 3*time.Minute)
+			r.readChecks("read-the-pass:LEGION-208", "LEGION-208", 2, passing("c-after", "merge-42"))
+			r.at(time.Hour + 4*time.Minute)
+			mark := r.mark(t)
+			r.closeOnChecks(t, "LEGION-208", 2)
+			lingering(t, r.pool, "LEGION-208")
+			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
+			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
+				t.Fatalf("issue_suspend rows of the root at its close = %d, want none: the retro's agent holds the pod", len(got))
+			}
+			reported := r.mark(t)
+			if result := r.report(t, "LEGION-208", 2); result.Refusal != nil {
+				t.Fatalf("the retro's report was refused: %+v", result.Refusal)
+			}
+			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), reported); len(got) != 1 {
+				t.Fatalf("issue_suspend rows of the root at its retro's end = %d, want one", len(got))
+			}
+			suspensions := issueSuspensions(t, r.pool, "LEGION-208")
+			if last := suspensions[len(suspensions)-1]; last.Generation != 2 || last.TreeGeneration != 1 {
+				t.Fatalf("the suspension at the retro's end = %+v, want the root's generation 2 and its tree's run 1, which store.IssueSuspension acts on", last)
+			}
 		}},
 	)
 	for _, end := range []struct {
@@ -1122,8 +1196,8 @@ func TestTheReportOfARetroAfterACloseEndsItsRowAndRatesThePlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// checked runs the child to testing and merges its pull request early, so its architect's
-		// done opens its production check beside the retro (c12).
+		// checked runs the child to testing and merges its pull request early, so a person's done
+		// opens its production check beside the retro (c12).
 		checked     bool
 		suspensions int
 	}{
@@ -2207,6 +2281,48 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			}
 			assertTreeCloses(t, h.pool, hour, tc.closes)
 		})
+	}
+}
+
+// The end of a child's retro after its close, the last open retro of a closed, lingering tree,
+// takes the root's pod and the child's own (suspendRootPod, stopIssueAfterRetro), each by an
+// IssueSuspend at the tree's run, which store.IssueSuspension acts on. The root here had a next
+// change before its close, which raised its own generation to 2 and left its tree's run at 1, so
+// a suspension that named the root's generation as the tree's run would be dropped and the pod
+// would wait for a backstop.
+func TestTheEndOfAChildsRetroSuspendsTheRootsPodAtTheTreesRun(t *testing.T) {
+	t.Parallel()
+	const root, child = "LEGION-208", "LEGION-209"
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, child, root, phase.Admitted, 43)
+	r.runTo(t, child, phase.Implementing)
+	r.person(t, child, "done")
+	r.person(t, root, "done")
+	lingering(t, r.pool, root)
+	if result := r.report(t, root, 1); result.Refusal != nil {
+		t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
+	}
+	// The root's next change before its close: its own generation raised, its tree's run kept.
+	if _, err := r.pool.Exec(t.Context(), `update issues set generation = 2, tree_generation = 1 where key = $1`, root); err != nil {
+		t.Fatalf("raise the root's generation past its tree's run: %v", err)
+	}
+	r.at(10 * time.Minute)
+	mark := r.mark(t)
+	if result := r.report(t, child, 3); result.Refusal != nil {
+		t.Fatalf("the report of the child's retro was refused: %+v", result.Refusal)
+	}
+	for _, tc := range []struct {
+		key        string
+		generation uint64
+	}{{root, 2}, {child, 3}} {
+		if got := rowsSince(t, r.pool, tc.key, string(record.OutboxKindIssueSuspend), mark); len(got) != 1 {
+			t.Fatalf("issue_suspend rows of %s at the end of the child's retro = %d, want one", tc.key, len(got))
+		}
+		suspensions := issueSuspensions(t, r.pool, tc.key)
+		if last := suspensions[len(suspensions)-1]; last.Generation != tc.generation || last.TreeGeneration != 1 {
+			t.Fatalf("%s's suspension at the end of the child's retro = %+v, want its generation %d and the tree's run 1", tc.key, last, tc.generation)
+		}
 	}
 }
 
