@@ -258,13 +258,16 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     } as unknown as EditorHandle;
     // The real `createEditor` installs Dispatch's node views once the editor library has
     // loaded (`features/doc/editor.ts`); the fake stands in for that call too, so a test reads
-    // the same `viewProps.nodeViews` the host would.
+    // the same `viewProps.nodeViews` the host would. The fake view holds no state to reconfigure,
+    // so the refusal of a reading in an open ask (`askStateOf`) is not installed.
     installTypedBlocks(
       handle.view,
       options.blockSchema,
       options.onAskBlockHosts,
       options.watchPicture,
-      options.anchoredBlock
+      options.anchoredBlock,
+      undefined,
+      options.requirementSlots
     );
     editors.push(editor);
     // The real `createEditor` hands its caller the construction before its build, which answers
