@@ -59,7 +59,7 @@ Read that child (`dispatch read --issue <KEY>`) and call `release_children` with
 
 - When you file children as a child's architect, send one `envoy_publish` to the agent holding its plan: its planner if the task names one, else its implementer, at `notifications.role.<token>` (below).
   Name each child's key and repository.
-  Say the plan now covers this issue's part and its join with those children.
+  Say the plan now covers only this issue's part and its join with those children.
   Send this even if you stop the task or give a later plan: that agent retains the whole-issue context.
 
 - Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
