@@ -114,7 +114,15 @@ func TestWebTextReadFixture(t *testing.T) {
 	captures := make(map[string]webTextRead, len(cases))
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			issue := createReferenceAPIIssue(t, handler, "TEST")
+			// The cases' issues are near copies of one another on purpose, so each is made with
+			// `force`: without it the second one is refused 409 POSSIBLE_DUPLICATE.
+			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": "TEST", "title": "Web text fixture " + test.name, "spec": "Fixture context.\n", "force": true,
+			}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+			}
+			issue := decodeBody[model.Issue](t, created)
 			artifact := createIssueDocument(t, handler, issue.Key, "fixture.md", test.markdown)
 			anchored := make([]model.Anchor, 0, len(test.marks))
 			markNames := make(map[string]string)
