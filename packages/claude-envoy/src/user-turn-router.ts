@@ -36,7 +36,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER } from "./agent-stream-claude"
+import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
@@ -88,6 +88,40 @@ export function commandPrintedNothing(command: string): string {
 export function modelPicked(model: string): string {
   return `The session's model is now ${model}.`
 }
+
+/**
+ * What a person is told of a pick of `model` Claude Code did not set: what it said of the pick,
+ * and the models this session offers, as the live view's picker lists them (`listedModels`), or
+ * why that list could not be read.
+ */
+function modelNotSet(
+  model: string,
+  said: string,
+  offered: readonly string[] | { readonly unread: string },
+): string {
+  const why = said.trim().replace(/[.!?\u2026]+$/u, "")
+  const models =
+    "unread" in offered
+      ? `The models this session offers could not be read (${offered.unread}).`
+      : offered.length === 0
+        ? "This session lists no model to pick."
+        : `The models this session offers: ${offered.join(", ")}.`
+  return `Claude Code did not set the model ${model} (${why === "" ? "it printed nothing" : why}). ${models}`
+}
+
+/**
+ * What Claude Code's own `/model <name>` prints when it put the model in force, and only then.
+ * Measured on 2.1.310 in a `claude -p` session through this pod's model gateway (LINUX-2789):
+ * `/model haiku` printed "Set model to `Haiku 5.5` for this session only", and
+ * `/model claude-haiku-4-5` "Set model to `Haiku 4.5` for this session only". The command takes an
+ * alias at once and probes any other name with a one-token request to the model API before it
+ * changes anything, so a name the API does not serve is answered with the refusal alone, the model
+ * left as it was: `/model probe-missing-model` printed "API error: 403 The requested model
+ * 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the
+ * models available to you and try again · model not changed". The words are the constant both
+ * 2.1.310 and 2.1.311 build that line from.
+ */
+const CLAUDE_MODEL_SET = "Set model to "
 
 export function thinkingPicked(effort: ModEffort): string {
   return `The session's thinking level is now ${effort}.`
@@ -433,19 +467,37 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - and the
    * live view draws no row of a run of this session's at all, so their own line reaches the
    * page as the message Dispatch stored and nothing beside it.
+   *
+   * Which names a session can use is Claude Code's to say, and it says so before any turn, so a
+   * pick is answered as set only when Claude Code set it, and otherwise with what it said and
+   * the models the session offers, read then so the list is the live view's picker
+   * (`modelNotSet`): the person's next turn runs on the model the session had. A name sent to a
+   * pane that could not use it was answered as set (LINUX-2789), where the run's own answer is
+   * what says so.
    */
   const pickModel = async (value: string): Promise<string> => {
     const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
       ? value.slice(CLAUDE_PROVIDER.length + 1)
       : value
-    // A pane's Claude Code runs in print mode, where the model is the command's to change; a
-    // terminal session's is a `/config` row.
+    // A pane's Claude Code runs in print mode, where the model is the command's to change and
+    // what the command printed says whether it did (`CLAUDE_MODEL_SET`); a terminal session's is
+    // a `/config` row, which takes only one of the models the row lists and denies every other
+    // value with its reason (`$.config.set`, measured on 2.1.310).
+    let refused: string
     if (inPane) {
-      await session.runCommand("model", model)
-      return modelPicked(`${CLAUDE_PROVIDER}/${model}`)
+      const printed = await session.runCommand("model", model)
+      if (printed.includes(CLAUDE_MODEL_SET)) return modelPicked(`${CLAUDE_PROVIDER}/${model}`)
+      refused = printed
+    } else {
+      const set = await session.setModel(model)
+      if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
+      refused = set.deny
     }
-    const stored = await session.setModel(model)
-    return modelPicked(`${CLAUDE_PROVIDER}/${String(stored)}`)
+    // A list that could not be read is named so, and the refusal still goes out.
+    const offered = await session
+      .listConfig()
+      .then(listedModels, (error: unknown) => ({ unread: messageFor(error) }))
+    throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
   }
 
   /**

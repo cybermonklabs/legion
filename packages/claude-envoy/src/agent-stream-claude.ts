@@ -252,7 +252,8 @@ function callArguments(args: string): unknown {
 }
 
 /**
- * The models a person's pick may send back, from the `/config` rows.
+ * The models a person's pick may send back, from the `/config` rows: the live view's picker, and
+ * the list a pick Claude Code did not set is answered with (`./user-turn-router`, `pickModel`).
  *
  * The `model` row's `options` are carried and its `value` is not. Measured on 2.1.310: the value
  * is the model's own name while the session names one (`claude-sonnet-4-5`), and the row's label
@@ -260,7 +261,7 @@ function callArguments(args: string): unknown {
  * send. The options are the row's own choices, so every one of them is a value `/config` takes —
  * a shorter list of picks that all run beats a longer one holding a pick that cannot.
  */
-function listedModels(rows: readonly ModConfigRow[]): string[] {
+export function listedModels(rows: readonly ModConfigRow[]): string[] {
   const row = rows.find((candidate) => candidate.key === "model")
   const options = row?.options ?? []
   return options.flatMap((option) => modelReference(CLAUDE_PROVIDER, option) ?? [])
