@@ -60,6 +60,10 @@ type mainMeaningStatement struct {
 //     the same 32 sets, with ranksFirst true and false, the two answers of
 //     searchParameters.ranksFirstAtACut that runMeaningSearch passes it, at
 //     mainMeaningStatementsCut.
+//   - asof-kinds-NN-scoped-ranksFirst.sql and asof-kinds-NN-scoped-readsWhole.sql:
+//     searchAsOfMeaningScopedQuery, the statement of a search at a cut that names one project once
+//     its set's rows carry their project (meaningStatementAtACut), for the same 32 sets, the same
+//     two answers of ranksFirst and the same cut.
 //   - relatedMeaning*Query.sql: the six meaning statements of the related-item check
 //     (related_statements.go), the plain and the excluding text of each of the three scopes of
 //     relatedMeaningStatementsOf(set).
@@ -88,6 +92,10 @@ func meaningStatementsOf(set vectorsets.Set) map[string]mainMeaningStatement {
 			mainMeaningStatement{named, "asOf ranksFirst", searchAsOfMeaningQuery(set, versions, true, kinds), asText}
 		statements[fmt.Sprintf("asof-kinds-%02d-readsWhole.sql", kinds)] =
 			mainMeaningStatement{named, "asOf readsWhole", searchAsOfMeaningQuery(set, versions, false, kinds), asText}
+		statements[fmt.Sprintf("asof-kinds-%02d-scoped-ranksFirst.sql", kinds)] =
+			mainMeaningStatement{named, "asOf scoped ranksFirst", searchAsOfMeaningScopedQuery(set, versions, true, kinds), asText}
+		statements[fmt.Sprintf("asof-kinds-%02d-scoped-readsWhole.sql", kinds)] =
+			mainMeaningStatement{named, "asOf scoped readsWhole", searchAsOfMeaningScopedQuery(set, versions, false, kinds), asText}
 	}
 	related := relatedMeaningStatementsOf(set)
 	for name, text := range map[string]string{
@@ -229,10 +237,14 @@ func meaningGoldenDifference(got, want []byte) string {
 // goldens and SHA256SUMS again under main's own -update (updateFixtures) and removes every other
 // file of the directory. Since main's #6358, searchAsOfMeaningQuery takes a set of kinds where
 // that file passes their exclusion, so the second command makes its two as-of calls pass the set
-// of kinds itself, which renders main's as-of statement of those kinds as before:
+// of kinds itself, which renders main's as-of statement of those kinds as before. Main's #6941
+// added searchAsOfMeaningScopedQuery, the statement of a search at a cut of one project, which
+// that file does not name, so the third command adds its two forms after the readsWhole form, by
+// the names and over the sets of kinds this file gives them:
 //
 //	git show 2a313aace:packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go >packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go
 //	sed -i 's/searchAsOfMeaningQuery(versions, \(true\|false\), set\.exclusion())/searchAsOfMeaningQuery(versions, \1, set)/' packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go
+//	sed -i 's/"asOf readsWhole", searchAsOfMeaningQuery(versions, false, set), asText}$/&\n\t\tstatements[fmt.Sprintf("asof-kinds-%02d-scoped-ranksFirst.sql", set)] =\n\t\t\tmainMeaningStatement{named, "asOf scoped ranksFirst", searchAsOfMeaningScopedQuery(versions, true, set), asText}\n\t\tstatements[fmt.Sprintf("asof-kinds-%02d-scoped-readsWhole.sql", set)] =\n\t\t\tmainMeaningStatement{named, "asOf scoped readsWhole", searchAsOfMeaningScopedQuery(versions, false, set), asText}/' packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go
 //	cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update
 //
 // In this tree the goldens are written by -update-main-meaning-statements alone
@@ -241,7 +253,7 @@ func meaningGoldenDifference(got, want []byte) string {
 // truncates SHA256SUMS under the parallel tests that read it.
 func TestMainMeaningStatementsGolden(t *testing.T) {
 	t.Parallel()
-	const rewrite = "a capture from main's tip (this test's comment gives the two commands)"
+	const rewrite = "a capture from main's tip (this test's comment gives its commands)"
 	statements := mainMeaningStatements()
 	manifest := mainMeaningStatementsManifestOf(statements)
 	goldens := map[string][]byte{mainMeaningStatementsManifest: manifest}

@@ -40,9 +40,11 @@ import (
 //   - The issue arms read the issues shadow, and every row filter reads the state at the cut.
 //   - A meaning arm walks its windows nearest first and keeps a window only when its item did not
 //     change after the cut, and only a window embedded at or before the cut (searchAsOfMeaningBody).
-//     A search of one project walks that project's windows alone once the embeddings project_key
-//     fill is done (searchAsOfMeaningScopedQuery). An issue, a comment, an ask or a message that
-//     did not change after the cut is read from its present row, and so is the issue a post or a
+//     A search of one project walks that project's windows alone (searchAsOfMeaningScopedQuery)
+//     once the embeddings project_key fill is done, and over a set of the new store from the
+//     set's first row, since every writer of embedding_set_rows labels a row with its project as
+//     it writes it (projectKeysFilled). An issue, a comment, an ask or a message that did not
+//     change after the cut is read from its present row, and so is the issue a post or a
 //     document belongs to (searchAsOfRowThen); a document itself is read from the artifacts shadow
 //     whether it changed or not. Each item is read once, by the test of its window, which carries
 //     what the arm projects of it. The comment and document arms read the issue of the windows

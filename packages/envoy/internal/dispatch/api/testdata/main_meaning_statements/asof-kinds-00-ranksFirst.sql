@@ -19,7 +19,17 @@ text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_k
     and not exists (select from public.search_text_versions l
                      where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz)),
-text_matched as materialized (select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r from text_versions v, q where v.search @@ q.tsq),
+text_matched as materialized (
+  select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
+    from (select v.kind, v.id, v.project_key, v.search from text_versions v, q
+           where (select querytree(q.tsq) from q) <> 'T' and v.search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery
+          offset 0) v, q
+   where v.search @@ q.tsq
+  union all
+  select v.kind, v.id, v.project_key, ts_rank_cd(v.search, q.tsq, 32) as r
+    from text_versions v, q
+   where (select querytree(q.tsq) from q) = 'T' and v.search @@ q.tsq
+),
 text_standing as materialized (
   select v.kind, v.id, v.r
     from text_matched v
@@ -112,23 +122,25 @@ text_issues as materialized (
     from issues i
    where i.key in (select p.issue_key from text_posts p)
 ),
+meaning_projects as materialized (select p.key from projects p),
 meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
+  select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
+         (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
     from (
-      select e.id as window_id, e.covers, e.id as item, e.distance
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'issue' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from issues i
+          select e.id as window_id, e.covers, e.id as item, e.distance,
+                 (select jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)
+                from public.issues present_issue
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
                 join text_versions v on v.kind = 'issue' and v.id = i.key
-                join public.issues present_issue on present_issue.key = i.key
                 left join public.artifacts present_spec on present_spec.issue_key = present_issue.key and present_spec.is_primary, q
-               where i.key = e.id
+               where present_issue.key = e.id
                  and v.body = present_issue.title and v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
                  and /* visibility predicate: issue */coalesce((select visible_node.visibility <> 'author' or coalesce(case
@@ -146,10 +158,19 @@ meaning_issue_candidates as (
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or i.updated_at >= q.updated_since)
-               limit 1)
+                   limit 1) as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'issue' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
        limit $7
     ) w
-    join issues i on i.key = w.item
 ),
 meaning_issue as (
   select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
@@ -159,24 +180,21 @@ meaning_issue as (
     from meaning_issue_candidates where 1 - distance >= $10
 ),
 meaning_document_candidates as (
-  select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at, w.distance
-    from (
-      select e.id as window_id, e.covers, (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) as item, e.distance
+  with meaning_document_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'document_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
+          select e.id as window_id, e.covers, (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) as item, e.distance,
+                 (select jsonb_build_object('issue_key', a.issue_key, 'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name,
+                   'created_at', v.created_at, 'present_title', present_issue.title, 'present_status', present_issue.status,
+                   'present_updated_at', present_issue.updated_at)
                 from artifacts a
-                left join issues i on i.key = a.issue_key
-                join projects p on p.key = a.project_key
-                join lateral (select v.number, v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
+                left join public.issues present_issue on present_issue.key = a.issue_key
+                join meaning_projects p on p.key = a.project_key
+                join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
                where a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end) and a.kind = 'doc'
-                 and v.number = (select max(n.number) from public.artifact_versions n where n.artifact_id = a.id)
+                 and v.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
                  and /* visibility predicate: artifact */coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -189,16 +207,41 @@ meaning_document_candidates as (
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
 	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = a.ref_key), true) and ($2 = '' or p.key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
+     and (q.status_filter = '' or (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) = q.status_filter)
      and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
      and (q.updated_since is null or v.created_at >= q.updated_since)
-               limit 1)
+                   limit 1) as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'document_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
        limit 1000
     ) w
-    join artifacts a on a.id = w.item
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
+  ),
+  meaning_document_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (select distinct w.kept->>'issue_key' as key, w.kept->>'present_title' as title, w.kept->>'present_status' as status,
+                   (w.kept->>'present_updated_at')::timestamptz as updated_at
+              from meaning_document_walk w) present_issue
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers,
+         w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_document_walk w
+    left join meaning_document_issues i on i.key = w.kept->>'issue_key'
 ),
 meaning_document as (
   select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
@@ -209,26 +252,34 @@ meaning_document as (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at, w.distance
-    from (
-      select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance
+  with meaning_comment_walk as materialized (
+    select w.window_id, w.covers, w.item, w.distance, w.kept
+      from (
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'comment_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from comments c
-                join text_versions v on v.kind = 'comment' and v.id = c.id::text
-                join public.comments present_comment on present_comment.id = c.id
-                left join issues i on i.key = c.issue_key
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 (select jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', p.key,
+                   'owner_slug', a.slug, 'owner_name', a.name, 'created_at', c.created_at, 'present_title', present_issue.title, 'present_status', present_issue.status,
+                   'present_updated_at', present_issue.updated_at)
+                from public.comments present_comment
+                cross join lateral (select coalesce((select bool_and(e.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) and bool_or(e.type in ('comment.created', 'comment.answered'))
+		from public.events e
+		where e.payload->>'id' = present_comment.id::text and e.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected')), false) as unchanged offset 0) c_unchanged
+                cross join lateral (
+                  select present_comment.id, present_comment.issue_key, present_comment.artifact_id, present_comment.author, present_comment.anchor, present_comment.edited_at, present_comment.created_at where c_unchanged.unchanged
+                  union all
+                  select x.id, x.issue_key, x.artifact_id, x.author, x.anchor, x.edited_at, x.created_at from comments x where x.id = present_comment.id and not c_unchanged.unchanged
+                ) c
+                join lateral (
+                  select n.body from public.search_text_versions n
+                   where n.kind = 'comment' and n.id = c.id::text and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on true
+                left join public.issues present_issue on present_issue.key = c.issue_key
                 left join artifacts a on a.id = c.artifact_id
-                left join projects p on p.key = a.project_key, q
-               where c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and v.deleted_at is null and v.body = present_comment.body
+                left join meaning_projects p on p.key = a.project_key, q
+               where present_comment.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+                 and present_comment.deleted_at is null and v.body = present_comment.body
                  and /* visibility predicate: comment */coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -240,17 +291,43 @@ meaning_comment_candidates as (
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)
 	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
+		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true) and ($2 = '' or coalesce(present_issue.project_key, p.key) = $2)
+     and (q.status_filter = '' or (case when (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) then present_issue.status
+                   else (select x.status from issues x where x.key = present_issue.key) end) = q.status_filter)
      and (q.author_filter = '' or c.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
-               limit 1)
+                   limit 1) as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'comment_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
        limit 1000
     ) w
-    join comments c on c.id = w.item
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key
+  ),
+  meaning_comment_issues as materialized (
+    select i.key, i.title, i.status, i.updated_at
+      from (select distinct w.kept->>'issue_key' as key, w.kept->>'present_title' as title, w.kept->>'present_status' as status,
+                   (w.kept->>'present_updated_at')::timestamptz as updated_at
+              from meaning_comment_walk w) present_issue
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.title, present_issue.status, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.title, x.status, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i
+  )
+  select w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
+         w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
+         w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name, i.title as issue_title, i.status as issue_status,
+         coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance
+    from meaning_comment_walk w
+    left join meaning_comment_issues i on i.key = w.kept->>'issue_key'
 ),
 meaning_comment as (
   select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
@@ -261,26 +338,42 @@ meaning_comment as (
    order by meaning_comment_candidates.id, r desc, window_id
 ),
 meaning_ask_candidates as (
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, w.window_id, w.covers,
-         i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.distance
+  select w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
+         (w.kept->>'block_artifact_id')::uuid as block_artifact_id, w.kept->'anchor' as anchor, w.item as id,
+         w.kept->>'block_id' as block_id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
+         w.kept->>'issue_status' as issue_status, w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug,
+         w.kept->>'owner_name' as owner_name, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
     from (
-      select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from asks k
-                join text_versions v on v.kind = 'ask' and v.id = k.id::text
-                join public.asks present_ask on present_ask.id = k.id
-                left join issues i on i.key = k.issue_key
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 (select jsonb_build_object('issue_key', k.issue_key, 'artifact_id', k.artifact_id, 'block_artifact_id', k.block_artifact_id,
+                   'anchor', k.anchor, 'block_id', case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end, 'issue_title', i.title, 'issue_status', i.status,
+                   'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, k.created_at))
+                from public.asks present_ask
+                cross join lateral (select coalesce((select bool_and(e.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz)
+		from public.events e
+		where e.payload->>'id' = present_ask.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed') and e.created_at > '-infinity'), false) as unchanged offset 0) k_unchanged
+                cross join lateral (
+                  select present_ask.id, present_ask.issue_key, present_ask.artifact_id, present_ask.block_artifact_id, present_ask.block_id, present_ask.author, present_ask.anchor, present_ask.edited_at, present_ask.created_at where k_unchanged.unchanged
+                  union all
+                  select x.id, x.issue_key, x.artifact_id, x.block_artifact_id, x.block_id, x.author, x.anchor, x.edited_at, x.created_at from asks x where x.id = present_ask.id and not k_unchanged.unchanged
+                ) k
+                join lateral (
+                  select n.body from public.search_text_versions n
+                   where n.kind = 'ask' and n.id = k.id::text and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on true
+                left join public.issues present_issue on present_issue.key = k.issue_key
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                left join lateral (
+                  select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i on true
                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 left join projects p on p.key = a.project_key, q
-               where k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+               where present_ask.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
                  and /* visibility predicate: ask */coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
@@ -297,13 +390,19 @@ meaning_ask_candidates as (
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-               limit 1)
+                   limit 1) as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'ask_part' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
        limit 1000
     ) w
-    join asks k on k.id = w.item
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key
 ),
 meaning_ask as (
   select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
@@ -315,23 +414,36 @@ meaning_ask as (
    order by meaning_ask_candidates.id, r desc, window_id
 ),
 meaning_message_candidates as (
-  select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
+  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
+         w.kept->>'issue_status' as issue_status, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
     from (
-      select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
-           order by x.embedding <=> $9::vector
-          offset 0
-        ) e
-       where (select true
-                from messages m
-                join text_versions v on v.kind = 'message' and v.id = m.id::text
-                join public.messages present_message on present_message.id = m.id
-                join issues i on i.key = m.issue_key, q
-               where m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-                 and v.deleted_at is null and v.body = present_message.body
+          select e.id as window_id, e.covers, (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end) as item, e.distance,
+                 (select jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)
+                from public.messages present_message
+                cross join lateral (select (present_message.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz and coalesce((select bool_and(e.created_at <= '2026-11-24T13:41:25.812227Z'::timestamptz)
+		from public.events e
+		where e.payload->>'id' = present_message.id::text and e.type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')), true)) as unchanged offset 0) m_unchanged
+                cross join lateral (
+                  select present_message.id, present_message.issue_key, present_message.author, present_message.edited_at, present_message.created_at where m_unchanged.unchanged
+                  union all
+                  select x.id, x.issue_key, x.author, x.edited_at, x.created_at from messages x where x.id = present_message.id and not m_unchanged.unchanged
+                ) m
+                join lateral (
+                  select n.body from public.search_text_versions n
+                   where n.kind = 'message' and n.id = m.id::text and n.started_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+                   order by n.event_seq desc limit 1
+                ) v on true
+                join public.issues present_issue on present_issue.key = m.issue_key
+                cross join lateral (select (present_issue.updated_at <= '2026-11-24T13:41:25.812227Z'::timestamptz) as unchanged offset 0) i_unchanged
+                cross join lateral (
+                  select present_issue.key, present_issue.project_key, present_issue.title, present_issue.status, present_issue.created_by, present_issue.updated_at where i_unchanged.unchanged
+                  union all
+                  select x.key, x.project_key, x.title, x.status, x.created_by, x.updated_at from issues x where x.key = present_issue.key and not i_unchanged.unchanged
+                ) i, q
+               where present_message.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
+                 and present_message.deleted_at is null and v.body = present_message.body
                  and /* visibility predicate: message */coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -347,11 +459,19 @@ meaning_message_candidates as (
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
-               limit 1)
+                   limit 1) as kept
+            from (
+              select x.id, x.covers, x.embedding <=> $9::vector as distance
+                from embeddings x
+               where x.kind = 'message_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '2026-11-24T13:41:25.812227Z'::timestamptz
+               order by x.embedding <=> $9::vector
+              offset 0
+            ) e
+          offset 0
+        ) tested
+       where tested.kept is not null
        limit 1000
     ) w
-    join messages m on m.id = w.item
-    join issues i on i.key = m.issue_key
 ),
 meaning_message as (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
