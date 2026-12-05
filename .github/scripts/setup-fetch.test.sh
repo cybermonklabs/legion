@@ -24,11 +24,19 @@
 #     a refusal that names what it could not read), and the guards and the dashboard's second read
 #     of `.github/workflows/dispatch-browser.yaml#shard` after a binaries read that timed out and
 #     recovered, under a stand-in API
+#   - the count, in `.github/workflows/image-candidate.yaml#listener`, of the archives its download
+#     step leaves, laid out as actions/download-artifact v8.0.1 lays them out for that step's
+#     inputs: a leg of two legs whose run holds one archive fails naming found 1, and one whose run
+#     holds two copies both
 #
 # The two 60-s real-curl cases (install-omp and the PostgreSQL key) run at the same time so the
 # harness completes in about 65 s rather than 130 s.
 #
 # Run from anywhere: .github/scripts/setup-fetch.test.sh
+# IMAGE_CANDIDATE_WORKFLOW names the image-candidate.yaml whose listener the candidate cases run
+# (this checkout's by default), so that they can run against another copy, such as main's:
+#   git show main:.github/workflows/image-candidate.yaml > "$TMPDIR/image-candidate.yaml"
+#   IMAGE_CANDIDATE_WORKFLOW="$TMPDIR/image-candidate.yaml" .github/scripts/setup-fetch.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -191,8 +199,9 @@ check "fails on digest mismatch" "$(is "$rc" 1)"
 check "makes exactly one request" "$(is "$(grep -c "$PGDG_REL_PATH" "$d/srv/log" || true)" 1)"
 check "runs no sudo install" "$(is "$(cat "$d/sudo.log")" '')"
 
-# step_field <workflow> <job> <step id or name> <field>: that field of a step of the workflow, with
-# dispatch-browser, a calling job's id, for ${{ inputs.job }}.
+# step_field <workflow> <job> <step id, name or action> <field>: that field of a step of the
+# workflow, with dispatch-browser, a calling job's id, for ${{ inputs.job }}. A step's action is its
+# uses: up to the @, and a field is a key of the step or a path of keys, such as with.merge-multiple.
 step_field() {
   python3 - "$1" "$2" "$3" "$4" <<'PY'
 import sys
@@ -200,15 +209,20 @@ import yaml
 
 wf, job, which, field = sys.argv[1:5]
 for step in yaml.safe_load(open(wf, encoding="utf-8"))["jobs"][job]["steps"]:
-    if which in (step.get("id"), step.get("name")):
-        print(str(step.get(field, "")).replace("${{ inputs.job }}", "dispatch-browser"))
+    if which in (step.get("id"), step.get("name"), step.get("uses", "").partition("@")[0]):
+        value = step
+        for key in field.split("."):
+            value = value.get(key, "") if isinstance(value, dict) else ""
+        print(str(value).replace("${{ inputs.job }}", "dispatch-browser"))
         sys.exit(0)
 sys.exit(f"no step {which!r} in {wf}#{job}")
 PY
 }
 
 workflows="$repo_root/.github/workflows"
-candidate_run=$(step_field "$workflows/image-candidate.yaml" listener "Push the candidate" run)
+candidate_wf=${IMAGE_CANDIDATE_WORKFLOW:-$workflows/image-candidate.yaml}
+candidate_run=$(step_field "$candidate_wf" listener "Push the candidate" run)
+candidate_merge=$(step_field "$candidate_wf" listener actions/download-artifact with.merge-multiple)
 listener_push_run=$(step_field "$workflows/release-envoy-listener.yaml" docker_push "Push the archive by its digest" run)
 merge_push_run=$(step_field "$workflows/release-envoy-listener.yaml" merge_window_push "Push the archive by its digest" run)
 index_run=$(step_field "$workflows/release-envoy-listener.yaml" image_index "Create the image index" run)
@@ -354,11 +368,34 @@ SH
   chmod +x "$sdir/bin/sleep" "$sdir/bin/date" "$sdir/bin/skopeo" "$sdir/bin/docker" "$sdir/bin/crane"
 }
 
-make_candidate_oci() {
-  local rt=$1
-  mkdir -p "$rt/oci/amd64" "$rt/oci-src"
+# candidate_oci <runner temp> <archive> <artifact> <arch>...: <runner temp>/oci as
+# actions/download-artifact v8.0.1 leaves it for the listener's download step of the workflow under
+# test, from a run that holds the artifacts <artifact>-<arch>, each the one archive
+# <archive>-<arch>.oci.tar a leg of release-envoy-listener.yaml uploads, whose index.json names
+# manifest.json: in oci itself where that step sets merge-multiple or one artifact matches, and in a
+# directory named for each artifact otherwise (the action's src/download-artifact.ts).
+candidate_oci() {
+  local rt=$1 archive=$2 artifact=$3 dir arch
+  shift 3
+  mkdir -p "$rt/oci-src"
   printf '{"manifests":[{"digest":"sha256:%s"}]}\n' "$manifest_hex" > "$rt/oci-src/index.json"
-  tar -cf "$rt/oci/amd64/envoy.oci.tar" -C "$rt/oci-src" index.json
+  for arch in "$@"; do
+    dir=$rt/oci
+    if [ "${candidate_merge,,}" != true ] && [ $# -gt 1 ]; then
+      dir+=/$artifact-$arch
+    fi
+    mkdir -p "$dir"
+    tar -cf "$dir/$archive-$arch.oci.tar" -C "$rt/oci-src" index.json
+  done
+}
+
+# candidate_step <dir> <image> <legs>: the listener's push step of the workflow under test, under
+# <dir>'s harness, for <legs> legs of ghcr.io/cybermonklabs/legion/<image> and the archives
+# <dir>/rt/oci holds; prints what the step prints and exits as it exits.
+candidate_step() {
+  PATH="$1/bin:$PATH" HEAD_SHA="$(printf '1%.0s' $(seq 40))" LEGS="$3" \
+    IMAGE="ghcr.io/cybermonklabs/legion/$2" RUNNER_TEMP="$1/rt" GITHUB_STEP_SUMMARY="$1/summary" \
+    bash -euo pipefail -c "$candidate_run" 2>&1
 }
 
 # run_push <dir> <candidate|docker_push|merge_window_push>: that push step's own text, under
@@ -367,10 +404,8 @@ run_push() {
   local sdir=$1 text
   set +e
   if [ "$2" = candidate ]; then
-    make_candidate_oci "$sdir/rt"
-    out=$(PATH="$sdir/bin:$PATH" HEAD_SHA="$(printf '1%.0s' $(seq 40))" LEGS=1 \
-      IMAGE=ghcr.io/cybermonklabs/legion/envoy RUNNER_TEMP="$sdir/rt" GITHUB_STEP_SUMMARY="$sdir/summary" \
-      bash -euo pipefail -c "$candidate_run" 2>&1)
+    candidate_oci "$sdir/rt" envoy envoy-image-oci amd64
+    out=$(candidate_step "$sdir" envoy 1)
   else
     text=$listener_push_run
     [ "$2" = docker_push ] || text=$merge_push_run
@@ -1031,5 +1066,35 @@ check "sent multiple requests across the 60-s outage" \
   "$([ "$(grep -c "$PGDG_REL_PATH" "$pgdg60_dir/srv/log" || true)" -ge 6 ] && echo true || echo false)"
 check "installed the verified key with sudo install" \
   "$(contains "$(cat "$pgdg60_dir/sudo.log")" 'install -m 0644 .* /etc/apt/keyrings/pgdg.asc$')"
+
+# The listener's count of the archives its download step left in oci, laid out by candidate_oci for
+# that step's inputs: Image Candidate run 47569596022's loadtest leg read a run that held
+# loadtest-image-oci-amd64 alone.
+echo "case: a leg whose run holds one archive counts it"
+d="$work/candidate-one-archive"
+setup_step_harness "$d"
+candidate_oci "$d/rt" loadtest loadtest-image-oci amd64
+set +e
+out=$(candidate_step "$d" loadtest 2)
+rc=$?
+set -e
+said=$(sed -n 's/^::error:://p' <<<"$out")
+check "fails before any copy" "$(is "$rc|$(wc -l < "$d/state/copy.log" | tr -d ' ')" '1|0')"
+check "its error names found 1 (the step said: $said)" \
+  "$(contains "$out" "^::error::ghcr\.io/cybermonklabs/legion/loadtest expected 2 archives from the run's legs, found 1$")"
+
+echo "case: a leg whose run holds two archives counts both"
+d="$work/candidate-two-archives"
+setup_step_harness "$d"
+printf 'ok %s\n' "$work/manifest.json" > "$d/state/inspect.plan"
+candidate_oci "$d/rt" envoy envoy-image-oci amd64 arm64
+set +e
+out=$(candidate_step "$d" envoy 2)
+rc=$?
+set -e
+check "copies both archives and passes, each read once with no wait" \
+  "$(is "$rc|$(wc -l < "$d/state/copy.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '0|2|2|')"
+check "the copies are of the amd64 archive and then of the arm64 one" \
+  "$(is "$(sed -n 's|.* oci-archive:.*/\([^/ ]*\) docker://.*|\1|p' "$d/state/copy.log" | tr '\n' ' ')" 'envoy-amd64.oci.tar envoy-arm64.oci.tar ')"
 
 summary "setup-fetch.test.sh"

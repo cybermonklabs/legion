@@ -12,7 +12,7 @@ GATE = harness("setup_fetch_test", "Test the setup fetches", f"{SCRIPTS}/setup-f
     (f"{SCRIPTS}/ci_images.py", "browser-image.yaml's record step, which the record cases run, derives the tag with its row_tag"),
     (f"{SCRIPTS}/setup-fetch-stand-in.py", "the local HTTP stand-in server setup-fetch.test.sh starts"),
     (f"{SCRIPTS}/testdata/setup-fetch/**", "captured skopeo, buildx, crane, Docker and Bun stderr fixtures replayed by the push, index, record, image pull and frozen install cases"),
-    (".github/workflows/image-candidate.yaml", "setup-fetch.test.sh extracts and runs listener's 'Push the candidate' step text"),
+    (".github/workflows/image-candidate.yaml", "setup-fetch.test.sh extracts and runs listener's 'Push the candidate' step text, and reads its download step's merge-multiple to lay out the archives as the action does"),
     (".github/workflows/release-envoy-listener.yaml", "setup-fetch.test.sh extracts and runs docker_push, merge_window_push, image_index and merge_window_index step text"),
     (".github/workflows/browser-image.yaml", "setup-fetch.test.sh extracts and runs the build job's record step"),
     (".github/workflows/dispatch-browser.yaml", "setup-fetch.test.sh extracts and runs the shard job's two guard steps and the dashboard's second read, and reads that read's if:"),

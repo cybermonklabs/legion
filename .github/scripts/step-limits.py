@@ -3770,6 +3770,12 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
              "Check every shell file the change adds or edits with ShellCheck at error severity",
              "8255c2c14 put the base commit's fetch behind gh_read"),
     _by_name("image-candidate.yaml", "listener", "Push the candidate", _PUSH_READ),
+    ("image-candidate.yaml", "listener",
+     'uses:actions/download-artifact|with={"github-token":"${{ github.token }}","path":"${{ runner.temp }}/oci",'
+     '"pattern":"${{ matrix.artifact }}-*","run-id":"${{ github.event.workflow_run.id }}"}',
+     'uses:actions/download-artifact|with={"github-token":"${{ github.token }}","merge-multiple":true,'
+     '"path":"${{ runner.temp }}/oci","pattern":"${{ matrix.artifact }}-*","run-id":"${{ github.event.workflow_run.id }}"}',
+     "INFRA-7846 sets merge-multiple, so a leg's lone archive lands where the push counts it"),
     *(_by_name("release-envoy-listener.yaml", job, "Push the archive by its digest", _PUSH_READ)
       for job in ("docker_push", "merge_window_push")),
     _by_name("release.yaml", "worker_image_release", "Tag the worker image with the legion version",
