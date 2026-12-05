@@ -2374,10 +2374,10 @@ def by_name_job(path: Path) -> str:
 # verification; the image's own preload of pg_textsearch is replaced by that argument, so it names
 # both). A server loads that module only at its start, and every Postgres service starts on the one
 # command line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7),
-# which does not preload pg_stat_statements, so the job's service cannot be that server. So that step runs these tests in a
-# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that
-# PG_STAT_STATEMENTS_STEP starts so, and any other row of their package it holds on the service.
-# They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
+# which does not preload pg_stat_statements, so the job's service cannot be that server. So that
+# step runs these tests in a go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the
+# service's own image that PG_STAT_STATEMENTS_STEP starts so, and any other row of their package it
+# holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
 # named here that does not carry the tag, or whose tests are not exactly the names here, is refused
 # (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
 # (race_impossible_tests).

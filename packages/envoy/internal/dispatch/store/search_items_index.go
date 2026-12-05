@@ -143,9 +143,31 @@ const queueSearchItemNodeMarksQuery = `insert into public.search_upkeep_marks (s
 // of the item of each node of kinds and ids, pairwise, whose row carries one of sourceEvents
 // (queueSearchItemNodeMarksQuery). It is for a write of graph_nodes that changes who may read an
 // item and appends no event of the item's (graphstore's queueVisibilityMarks), which knows the
-// node and the marks its write leaves on the node's row, and not the item.
+// node and the marks its write leaves on the node's row, and not the item. Its statement names
+// search_upkeep_marks, so a writer that may run on a schema before 20261202123348 reads
+// SearchUpkeepMarksPresent before it queues it.
 func QueueSearchItemNodeMarks(b *WriteBatch, kinds, ids []string, sourceEvents []int64) {
 	b.Queue("mark the items whose node's visibility moved", queueSearchItemNodeMarksQuery, kinds, ids, sourceEvents)
+}
+
+// searchUpkeepMarksPresentQuery answers whether the schema holds search_upkeep_marks
+// (20261202123348), read from the catalogue as searchItemsCursorPresentQuery reads the worker's
+// cursor.
+const searchUpkeepMarksPresentQuery = `select to_regclass('public.search_upkeep_marks') is not null`
+
+// SearchUpkeepMarksPresent answers searchUpkeepMarksPresentQuery in tx. A store left by a release
+// before 20261202123348 holds no such table, and nothing there reads a `keyword` mark, so a write
+// this build runs over one, such as the backfill that reproduces such a store
+// (graphcensus.BackfillBeforeAskNodes), queues no QueueSearchItemNodeMarks there: graphstore's
+// Write and Caused read this once for a write of an item's node (graphstore's itemsMarkable). A
+// write queued on a request's or a worker's write phase reads nothing, since this build's boot
+// migrates past 20261202123348 before either runs.
+func SearchUpkeepMarksPresent(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var present bool
+	if err := tx.QueryRow(ctx, searchUpkeepMarksPresentQuery).Scan(&present); err != nil {
+		return false, fmt.Errorf("look for the search table's marks: %w", err)
+	}
+	return present, nil
 }
 
 // searchItemsEvent is what a batch reads of one event (searchItemsEventsQuery): its id, its type,
@@ -1032,7 +1054,7 @@ func indexSearchItems(ctx context.Context, tx pgx.Tx, keys []searchItemKey, buil
 			goneIDs = append(goneIDs, key.id)
 		}
 	}
-	written, err := upsertSearchItems(ctx, tx, items)
+	written, err := upsertSearchItems(ctx, tx, items, searchItemsLatest)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1431,7 +1453,7 @@ func (s *Store) refillSearchItemsBatch(ctx context.Context, read func(tx pgx.Tx)
 			return nil, err
 		}
 	} else {
-		if _, err := upsertSearchItems(ctx, tx, items); err != nil {
+		if _, err := upsertSearchItems(ctx, tx, items, searchItemsLatest); err != nil {
 			return nil, err
 		}
 		if _, err := countSearchItems(ctx, tx, keys, items, false); err != nil {

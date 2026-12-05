@@ -329,33 +329,73 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 	return items, nil
 }
 
+// searchItemsSchema is which of the two later additions to the search table the schema holds:
+// titleLexemes, the column search_items.title_lexemes (20261202123347), and statistics, the term
+// statistics beside the table (20261202123349). This build's boot migrates past both before any
+// writer of the table runs, so the worker, the release before's drain and the refill write both
+// (searchItemsLatest) and read no catalogue. The fill alone reads which the schema holds, in each
+// of its batches (fillSearchItemsSchemaQuery), since it also runs on the schema of
+// 20261201082432, which holds neither: that is the newest migration of the release whose server
+// fills the table, and a store migrated as a deployment was is filled there before it meets
+// 20261202203342's guard (cmd/dispatch's fillTheSearchTable, and api's
+// requireNoMigrationRewritesAPassStoredBeforeTheRule).
+type searchItemsSchema struct{ titleLexemes, statistics bool }
+
+// searchItemsLatest is the schema this build migrates to, which holds both additions.
+var searchItemsLatest = searchItemsSchema{titleLexemes: true, statistics: true}
+
 // upsertSearchItemsQuery writes a batch of items, one array a column, as one statement. An item
 // whose row holds every value already writes nothing - the `where` refuses the update - so a
 // worker that reads an item again after a write that changed none of its values (an edit
 // that left the text as it was, an artifact's write of a column the row does not hold) and a
 // fill that passes an item the worker already wrote leave the row's tuple as it is: every
 // rewrite of a row will cost an entry in the bm25 index a later release builds on the table.
-const upsertSearchItemsQuery = `
-	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search,
-	                          title_lexemes)
+//
+// upsertSearchItemsBeforeTitleLexemesQuery is the same statement over a table 20261202123347 has
+// not added title_lexemes to: it names no title_lexemes and binds no $12. Only the fill writes
+// it, on such a schema (searchItemsSchema).
+var (
+	upsertSearchItemsQuery                   = upsertSearchItemsStatement(true)
+	upsertSearchItemsBeforeTitleLexemesQuery = upsertSearchItemsStatement(false)
+)
+
+// upsertSearchItemsStatement is the text of upsertSearchItemsQuery, with title_lexemes in each of
+// its lists where titleLexemes says so and in none of them where it does not, so the two forms
+// differ in that column alone.
+func upsertSearchItemsStatement(titleLexemes bool) string {
+	ifTitleLexemes := func(text string) string {
+		if titleLexemes {
+			return text
+		}
+		return ""
+	}
+	return `
+	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search` +
+		ifTitleLexemes(`, title_lexemes`) + `)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
-	       u.search::tsvector, u.title_lexemes::text[]
+	       u.search::tsvector` + ifTitleLexemes(`, u.title_lexemes::text[]`) + `
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[],
-	              $9::text[], $10::text[], $11::text[], $12::text[])
-	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search, title_lexemes)
+	              $9::text[], $10::text[], $11::text[]` + ifTitleLexemes(`, $12::text[]`) + `)
+	       as u (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search` +
+		ifTitleLexemes(`, title_lexemes`) + `)
 	on conflict (kind, id) do update
 	   set project_key = excluded.project_key, issue_key = excluded.issue_key, author = excluded.author,
 	       written_at = excluded.written_at, node_kind = excluded.node_kind, node_id = excluded.node_id,
-	       name = excluded.name, text = excluded.text, search = excluded.search, title_lexemes = excluded.title_lexemes
+	       name = excluded.name, text = excluded.text, search = excluded.search` +
+		ifTitleLexemes(`, title_lexemes = excluded.title_lexemes`) + `
 	 where (search_items.project_key, search_items.issue_key, search_items.author, search_items.written_at,
-	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search,
-	        search_items.title_lexemes)
+	        search_items.node_kind, search_items.node_id, search_items.name, search_items.text, search_items.search` +
+		ifTitleLexemes(`, search_items.title_lexemes`) + `)
 	       is distinct from
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
-	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search, excluded.title_lexemes)`
+	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search` +
+		ifTitleLexemes(`, excluded.title_lexemes`) + `)`
+}
 
-// upsertSearchItems writes items and answers how many rows it inserted or changed.
-func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
+// upsertSearchItems writes items in the form schema's table holds, upsertSearchItemsQuery or, on
+// a table with no title_lexemes, upsertSearchItemsBeforeTitleLexemesQuery, and answers how many
+// rows it inserted or changed.
+func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem, schema searchItemsSchema) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
@@ -370,15 +410,27 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	names := make([]string, len(items))
 	texts := make([]string, len(items))
 	searches := make([]string, len(items))
-	titleLexemes := make([]*string, len(items))
+	// title_lexemes' array, which only upsertSearchItemsQuery binds, so none on an older table.
+	var titleLexemes []*string
+	if schema.titleLexemes {
+		titleLexemes = make([]*string, len(items))
+	}
 	for i, item := range items {
 		kinds[i], ids[i] = item.kind, item.id
 		projectKeys[i], issueKeys[i], authors[i] = item.projectKey, item.issueKey, item.author
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
-		names[i], texts[i], searches[i], titleLexemes[i] = item.name, item.text, item.search, item.titleLexemes
+		names[i], texts[i], searches[i] = item.name, item.text, item.search
+		if schema.titleLexemes {
+			titleLexemes[i] = item.titleLexemes
+		}
 	}
-	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
-		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches, titleLexemes)
+	// Room for the twelfth array, title_lexemes'.
+	args := append(make([]any, 0, 12), kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
+	query := upsertSearchItemsBeforeTitleLexemesQuery
+	if schema.titleLexemes {
+		query, args = upsertSearchItemsQuery, append(args, titleLexemes)
+	}
+	tag, err := tx.Exec(ctx, query, args...)
 	if err != nil {
 		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
 	}
@@ -516,7 +568,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		goneKinds = append(goneKinds, key.kind)
 		goneIDs = append(goneIDs, key.id)
 	}
-	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
+	if _, err := upsertSearchItems(ctx, tx, items, searchItemsLatest); err != nil {
 		return 0, err
 	}
 	if len(goneIDs) > 0 {
@@ -649,6 +701,15 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
 // cursor at its last committed batch, and the next pass resumes from it, at one item again.
 //
+// It fills the schema of 20261201082432 as well as this build's (searchItemsSchema): each batch
+// reads from the catalogue whether search_items has title_lexemes and whether the term statistics
+// are there, and writes each only where it is. On this build's schema every batch writes both. On
+// the older one a row holds no title_lexemes, and once 20261202123347 adds the column it holds
+// null until a writer of this build writes the item again, as that migration's header says of the
+// release before's rows; and the batches move no statistics, which the worker's first pass after
+// 20261202123349 builds for every project from the table (RebuildUnbuiltSearchItemsTerms), each
+// project having no totals row then.
+//
 // What it logs, in the shape FillEmbeddingProjectKeys logs: one line that it began and the cursor
 // it begins from, one every searchItemsFillProgressEvery while it runs with the rows and batches
 // so far and the size of the next batch, and one that it finished with the rows, the batches and
@@ -694,6 +755,19 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 // commit, so the batch and the cursor it moves commit together or not at all.
 const fillSearchItemsCursorQuery = `select kind, id, done from search_items_fill for update`
 
+// fillSearchItemsSchemaQuery reads searchItemsSchema from the catalogue: whether search_items, as
+// the upsert names it, has the column title_lexemes, and whether search_items_counted, as
+// countSearchItemsQuery names it, is there, one of the three tables of the statistics that
+// 20261202123349 creates in one transaction. It reads a column as graphcensus'
+// backfillMarkHeldQuery does and a table as searchItemsCursorPresentQuery does. Each batch reads
+// it in its own transaction, so a migration that adds either while a pass runs is read by the
+// next batch, and a batch that read the catalogue before that migration committed writes as a
+// batch on the older schema does (FillSearchItems).
+const fillSearchItemsSchemaQuery = `
+	select exists (select from pg_attribute
+	                where attrelid = to_regclass('search_items') and attname = 'title_lexemes' and not attisdropped),
+	       to_regclass('public.search_items_counted') is not null`
+
 // moveSearchItemsFillQuery moves the cursor, and records the pass finished where $3 says so.
 const moveSearchItemsFillQuery = `
 	update search_items_fill
@@ -717,14 +791,15 @@ type searchItemsFillBatchResult struct {
 // commit: the time a worker batch that came meanwhile waited behind it. The last two size the
 // next batch (nextSearchItemsFillBatch).
 //
-// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
-// then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
-// source: the very read the worker makes, by keyset rather than by id. It writes them, moves the
-// term statistics by them from their counted rows as the worker does (countSearchItems), so the
-// statistics stay right whichever writer wrote an item last, and moves the cursor to the last id
-// it read. A batch that read fewer than limit has read the kind to its end, and moves the cursor
-// to the next kind, at its start; after the message kind, the last, it records the pass done and
-// when.
+// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor, then
+// which of the search table's later additions the schema holds (fillSearchItemsSchemaQuery), then
+// up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
+// source: the very read the worker makes, by keyset rather than by id. It writes them in the form
+// the schema holds, moves the term statistics by them, where the schema holds them, from their
+// counted rows as the worker does (countSearchItems), so the statistics stay right whichever
+// writer wrote an item last, and moves the cursor to the last id it read. A batch that read fewer
+// than limit has read the kind to its end, and moves the cursor to the next kind, at its start;
+// after the message kind, the last, it records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -744,6 +819,10 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if done {
 		return searchItemsFillBatchResult{finished: true, held: time.Since(locked)}, nil
 	}
+	var schema searchItemsSchema
+	if err := tx.QueryRow(ctx, fillSearchItemsSchemaQuery).Scan(&schema.titleLexemes, &schema.statistics); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("read which of the search table's additions the schema holds: %w", err)
+	}
 	source, at, err := searchItemSourceOf(kind)
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
@@ -757,16 +836,18 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
 	}
-	written, err := upsertSearchItems(ctx, tx, items)
+	written, err := upsertSearchItems(ctx, tx, items, schema)
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
 	}
-	keys := make([]searchItemKey, len(items))
-	for i, item := range items {
-		keys[i] = searchItemKey{item.kind, item.id}
-	}
-	if _, err := countSearchItems(ctx, tx, keys, items, false); err != nil {
-		return searchItemsFillBatchResult{}, err
+	if schema.statistics {
+		keys := make([]searchItemKey, len(items))
+		for i, item := range items {
+			keys[i] = searchItemKey{item.kind, item.id}
+		}
+		if _, err := countSearchItems(ctx, tx, keys, items, false); err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
 	}
 	nextKind, nextID := source.kind, id
 	if len(items) > 0 {

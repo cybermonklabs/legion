@@ -242,8 +242,9 @@ const (
 // types to. The control is a plan_role migration that puts plan_role at version 6 and moves no
 // other block type: run over the store of the release before, it leaves plan_role at 6 and the
 // seven other types at 12, below the file's version, and this test fails while no later type
-// migration moves the types again. 20261201081635_graph_supertags_check_ci_repo is such a later type
-// migration: it writes each block type's whole attributes at version 14, plan_role's among them.
+// migration moves the types again. 20261201081635_graph_supertags_check_ci_repo is such a later
+// type migration: it writes each block type's whole attributes at version 14, plan_role's among
+// them.
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -539,13 +540,15 @@ func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations
 	return steps
 }
 
-// writesGraphNodes says whether a pending migration writes rows of graph_nodes, as a type migration
-// does: it names graph_nodes itself, not as a table a foreign key reaches, and the census exempts
-// it from the limit neither as catalog-only (TableSizeExemption) nor as a concurrent index build.
-// Among the migrations below backfillVersion, one that only adds a column or an index to
-// graph_nodes, or a foreign key into it, touches graph_nodes and writes none of its rows.
+// writesGraphNodes says whether a pending migration writes rows of graph_nodes, as a type
+// migration does: it names graph_nodes itself, not through a foreign key, and is neither
+// catalog-only nor a validated non-transactional index build (pgmigrate.Load). Such a build writes
+// no data row even when an earlier pending statement takes its census exemption away, as
+// 20261202010918's CREATE SEQUENCE does. ConcurrentIndex describes that exemption, not the
+// migration's shape. Among the migrations below backfillVersion, one that only adds a column or
+// an index to graph_nodes, or a foreign key into it, touches graph_nodes and writes none of its rows.
 func writesGraphNodes(entry pgmigrate.MigrationCensus) bool {
-	return entry.TableSizeExemption == "" && !entry.ConcurrentIndex &&
+	return entry.TableSizeExemption == "" && !entry.Migration.NonTransactional &&
 		slices.ContainsFunc(entry.Tables, func(table pgmigrate.TableCensus) bool { return table.Name == "graph_nodes" && table.Through == "" })
 }
 
