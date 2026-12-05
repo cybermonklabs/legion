@@ -29,7 +29,7 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 		{name: "a scalar", key: "models: m-one\n", refusal: `models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got "m-one"`},
 		{name: "a quoted null", key: "models: \"null\"\n", refusal: `models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got "null"`},
 		{name: "a mapping", key: "models: {m-one: x}\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got a mapping"},
-		{name: "a null", key: "models: null\n", refusal: "models"},
+		{name: "a null", key: "models: null\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got null"},
 		{name: "no value", key: "models:\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got null"},
 		{name: "a tilde", key: "models: ~\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got null"},
 		{name: "a number", key: "models: [7]\n", refusal: "models[0] must be a model's name"},

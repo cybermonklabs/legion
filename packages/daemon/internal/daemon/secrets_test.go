@@ -29,14 +29,6 @@ func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	}
 }
 
-// claimSecrets writes launchFiles for token and `<token>-grant` beside them, a name of token and a
-// "-" that no launch writes (runtime.ClaimOwns), so no claim's prune takes it and boot's does.
-func claimSecrets(t *testing.T, stateDir string, token claim.Token) {
-	t.Helper()
-	launchFiles(t, stateDir, token)
-	writeFile(t, runtime.SecretFilePath(stateDir, string(token)+"-grant"))
-}
-
 // secretEntries are the names under the secrets directory, directories included, sorted.
 func secretEntries(t *testing.T, stateDir string) []string {
 	t.Helper()
