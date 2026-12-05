@@ -389,9 +389,11 @@ other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
 and checks the other three launches.
 The `own-process` case also checks interactive Codex 0.154.0.
+For `codex agents`, the terminal check waits for the active composer to show the complete prompt before it presses Enter.
 
 Terminals can create hidden title threads that copy user messages, including nonces.
-The stand-in model returns valid title JSON and records these requests in `title-requests.jsonl` under the fixture's scratch directory.
+The stand-in model returns valid title JSON and waits for registration only before an actual standalone tool call.
+It records exempted requests in `title-requests.jsonl` under the fixture's scratch directory.
 Each title evidence line prints the unique request number, thread id, `thread_source` and log path.
 A request leaves the conversation checks only when all three conditions hold:
 

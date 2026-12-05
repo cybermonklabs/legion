@@ -11,6 +11,7 @@ body: |-
   Concurrent-start checks cover the same two versions, report the server count, and require one row per thread, isolated delivery and B's continued registration and delivery after A unloads.
   On 0.164.0, resume checks use codex resume in tmux, and terminal checks record the agents --no-daemon refusal before judging the other three launches.
   Interactive own-process checks also cover 0.154.0.
+  Terminal checks wait for the complete prompt in the active composer before submitting agent turns.
 time: 2026-11-27T19:30:00Z
 custom:
     Issue: pr5883

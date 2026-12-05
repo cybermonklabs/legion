@@ -1021,7 +1021,6 @@ scenario("delivered", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
     const ready = await idle(a)
-    // The original plugin must fail this case at the send, naming the message that did not arrive.
     const first = await delivery(a.id, "idle", ready.at + bound)
     expect(first.turn).not.toBe(ready.id)
     const idleTurn = first.turn
