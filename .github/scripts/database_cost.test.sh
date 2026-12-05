@@ -1403,7 +1403,6 @@ scratch_repo() {
 }
 
 echo "M5af: the script table holds every script a ci-job step runs that writes into go-test-events"
-check "over this repository's workflows, check named no script (the coherent run passed)" "true"
 scratch_repo "$work/repo-af"
 cp "$repo/packages/envoy/scripts/backend-count.sh" "$work/repo-af/packages/envoy/scripts/backend-count-copy.sh"
 awk '/^      - name: Test the database skip counter$/ {
@@ -1415,7 +1414,6 @@ fails_naming "a copy of backend-count.sh under another name in a step makes it f
   'packages/envoy/scripts/backend-count-copy.sh, which a step of .github/workflows/ci-job-envoy-go.yaml job envoy-go-skips runs, writes into go-test-events'
 
 echo "M5ag: the rig table holds every rig.test.ts row that runs batch-scored"
-check "over this repository's rig.test.ts, check named no batch-scored call (the coherent run passed)" "true"
 scratch_repo "$work/repo-ag"
 cat >>"$work/repo-ag/packages/pi-legion/scripts/skill-scenarios/rig.test.ts" <<'EOF'
 
