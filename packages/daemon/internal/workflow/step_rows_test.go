@@ -52,7 +52,7 @@ func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Entry: 4,
 		LastHandoff: "implement-of-the-generation-before", EntryRaisedAt: stepClock})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
 	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.Entry != 5 || row.LastHandoff != "implement-of-the-generation-before" {
 		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, raised to entry 5, keeping the record it last named", rows)
@@ -69,7 +69,7 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, root.Key)
 		if err != nil {
@@ -102,10 +102,10 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
-	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
@@ -121,7 +121,7 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 		t.Fatalf("the engine's implementer row in the retro = %+v, want the retro's", row)
 	}
 
-	move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	rows = rolesRows(t, pool, root.Key, claim.RoleImplementer)
 	step, retro = rows[rowStep{"a", 1}], rows[rowStep{"a", 0}]
@@ -232,12 +232,12 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		approves := func(n int) func() {
 			return func() {
 				completes(t, pool, engine, claim.RoleReviewer, "review", n)
-				move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			}
 		}
 
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, stepPlace(1), "the gate's opening", func() {
-			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		})
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the implementer's completion", func() {
 			completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
@@ -257,7 +257,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		})
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, retro, "the first approval", approves(1))
 		entered(t, pool, engine, root.Key, claim.RoleReviewer, stepPlace(3), "the retro's move back to reviewing", func() {
-			move(t, pool, engine, root.Key, TriggerBackward, phase.Reviewing, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(3), record.PhaseRow{})
 		})
 		if read, _ := readsOfRole(t, pool, engine, root.Key, claim.RoleImplementer); read.StepPlace != 1 {
 			t.Fatalf("the implementer's row where the task stands at the reviewer's step = %+v, want its step's, before the reviewer's", read)
@@ -267,7 +267,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		}
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, retro, "the second approval", approves(2))
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, stepPlace(1), "the retro's move back to implementing", func() {
-			move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 		})
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the implementer's second completion", func() {
 			completes(t, pool, engine, claim.RoleImplementer, "implement", 2)
@@ -277,7 +277,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		})
 		entered(t, pool, engine, root.Key, claim.RoleImplementer, retro, "the third approval", approves(3))
 		entered(t, pool, engine, root.Key, claim.RoleMerger, merge, "the retro's completion", func() {
-			move(t, pool, engine, root.Key, TriggerRetroCompleted, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 		})
 	})
 
@@ -315,7 +315,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 			if tc.opened {
-				move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			}
 			var before record.PhaseRow
 			raised := raisedRow(t, pool, root.Key, claim.RoleTester, func() {
@@ -354,7 +354,7 @@ func TestTheClearOfAHandoffAnswersTheRowItLeaves(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	if reported := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]; !reported.Completed() {
 		t.Fatalf("the implementer's row of step 1 before the clear = %+v, want its report: the clear would prove nothing", reported)
