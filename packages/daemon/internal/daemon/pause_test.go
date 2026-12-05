@@ -291,6 +291,7 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const others = 84
 			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the

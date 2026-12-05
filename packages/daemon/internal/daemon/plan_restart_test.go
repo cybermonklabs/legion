@@ -41,12 +41,14 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	}
 	t.Run("the restart", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		if err := r.restartBetweenStartAndCompletion(func() {}); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("control: the plan rows deleted before the second boot", func(t *testing.T) {
+		t.Parallel()
 		r := rig(t)
 		err := r.restartBetweenStartAndCompletion(r.deletePlanRows)
 		if err == nil {
@@ -163,6 +165,7 @@ func (r *ownerStepsRig) waitBoots(count int) {
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 		stopped := r.stopAtTesting()
 		r.on(r.issues[1].key)
@@ -187,6 +190,7 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 
 	t.Run("control: the hold cleared by SQL before the second boot", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {

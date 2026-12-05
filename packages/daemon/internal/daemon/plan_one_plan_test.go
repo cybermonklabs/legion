@@ -398,6 +398,7 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	t.Parallel()
 	t.Run("default steps with a planner", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 4, config.Project{})
 		r.ownersTextOverThePlannersBlocks()
 		r.on(r.issues[1].key)
@@ -408,6 +409,7 @@ func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 		r.ownerLeavesABlockAtTheTop()
 	})
 	t.Run("default steps with no planner", func(t *testing.T) {
+		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 			config.Project{DefaultSteps: []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}})
 		r.ownerWritesThePlan()
