@@ -535,7 +535,7 @@ cat <<EOF
       limits: {memory: $limit}
     volumeMounts:
     # One projected volume holds every file under /etc/answer-kind: a subPath file mount inside a
-    # projected volume's directory fails at container start ("not a directory", run 46651039044).
+    # projected volume's directory fails at container start ("not a directory").
     # The runner mounts answer-files at the same paths, so both containers name the same files.
     - {name: settings, mountPath: /etc/answer-kind, readOnly: true}
     - {name: driver, mountPath: /proof, readOnly: true}

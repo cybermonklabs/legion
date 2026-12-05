@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   expectNoMissingHelpers,
@@ -36,6 +37,50 @@ const dir = temporaryDirectory("answer-loop-reads-test");
  * answer-loop.sh itself, run here as the rig runs them. */
 const rig = scriptFunctions(join(e2e, "answer-loop.sh"));
 const rigVariable = scriptAssignments(join(e2e, "answer-loop.sh"));
+// The rows run the reads in bash, and those, the rig's functions and the rows' stubs run jq, git,
+// awk, sed, grep and GNU coreutils, whose date %3N and stat -c are GNU's own; jj they run only
+// where it is there (merge_base_commit takes git without it). Outside CI a host without one skips
+// the rows that run them, naming it, and under GITHUB_ACTIONS each such row fails by its own name
+// (hostGate). Three rows of the questions file read questions.json alone, start no program, and
+// stay on bun's test.
+const date = hostTool("date");
+const stat = hostTool("stat");
+const host = hostGate({
+  programs: [
+    "bash",
+    "jq",
+    "git",
+    "awk",
+    "sed",
+    "grep",
+    "cat",
+    "cmp",
+    "cp",
+    "cut",
+    "date",
+    "head",
+    "mkdir",
+    "rm",
+    "sha256sum",
+    "sort",
+    "stat",
+    "tail",
+    "tee",
+    "touch",
+    "tr",
+    "wc",
+  ],
+  reason: [
+    date !== null && !/^\d{3}\n$/.test(Bun.spawnSync([date, "-u", "+%3N"]).stdout.toString())
+      ? "This host's date is not GNU coreutils' date, whose %3N the reads run."
+      : "",
+    stat !== null && Bun.spawnSync([stat, "-c", "%s", "/dev/null"]).stdout.toString() !== "0\n"
+      ? "This host's stat is not GNU coreutils' stat, whose -c the reads run."
+      : "",
+  ]
+    .filter((sentence) => sentence !== "")
+    .join(" "),
+});
 
 /** The daemon log of a run: every boot appended to one file, this one two boots long. */
 const bootOne = readFileSync(join(data, "daemon-boot-one.log.txt"), "utf8");
@@ -268,7 +313,7 @@ const gptLine = {
   costUSD: 0.0070026,
 };
 
-describe("the daemon's log, boot by boot", () => {
+host.describe("the daemon's log, boot by boot", () => {
   test("run_log reads every boot and boot_log only the current one", () => {
     expect(read("run_log | jq -s length").text).toBe("20");
     expect(read("boot_log | jq -s length").text).toBe("13");
@@ -901,7 +946,7 @@ describe("the daemon's log, boot by boot", () => {
 // are counted (answer_counts, answers_clause, answers_tsv, answer_totals). Every line here is made up
 // in the shape the daemon logs (the `log` of internal/ghtool, internal/dispatchtool and
 // internal/websearch, internal/answer's `answers: answered`), and is no run's.
-describe("every tool call of every answer", () => {
+host.describe("every tool call of every answer", () => {
   type Line = Record<string, unknown> | string;
   let logs = 0;
   /** A daemon log of its own holding LINES, one a line, a string as it is and an object as JSON. */
@@ -1551,7 +1596,7 @@ record_result A17 PASS "its own read held"`);
   });
 });
 
-describe("the stopped agents' conversations", () => {
+host.describe("the stopped agents' conversations", () => {
   test("conversation_text reads a session file and the session table's row alike", () => {
     const file = read("conversation_text architect | jq -s length");
     expect(file.text).toBe("8");
@@ -2052,7 +2097,7 @@ printf '%s\\n' "$read_said"`);
   });
 });
 
-describe("the asker's inbox", () => {
+host.describe("the asker's inbox", () => {
   test("inbox_reply prints the answer to an envelope, and nothing for no answer", () => {
     expect(read("inbox_reply event-one").text).toContain("VIOLET-OTTER-88");
     expect(read("inbox_reply event-one").text).toContain("In Reply To: event-one");
@@ -2261,7 +2306,7 @@ echo "$read_said"`);
   });
 });
 
-describe("the listener's log", () => {
+host.describe("the listener's log", () => {
   test("listener_handoffs_to counts every hand-off for a session's daemon", () => {
     expect(read("listener_handoffs_to session-tester-old").text).toBe("2");
     expect(read("listener_handoffs_to session-architect").text).toBe("1");
@@ -2286,33 +2331,36 @@ describe("the listener's log", () => {
   });
 });
 
-test("a8_own_wait_seconds adds the listener's retry window and acknowledgement timeout", () => {
-  const root = join(dir, "a8-listener-source");
-  const listener = join(root, "packages", "envoy", "cmd", "listener");
-  const unplaceable = join(listener, "unplaceable_delivery.go");
-  const durable = join(listener, "durable.go");
-  mkdirSync(listener, { recursive: true });
-  const window = "const defaultUnplaceableRetryWindow = 17 * time.Second\n";
-  const retry = "const (\n\tconsumerAckWait = 4 * time.Second\n)\n";
-  writeFileSync(unplaceable, window);
-  writeFileSync(durable, retry);
+host.test(
+  "a8_own_wait_seconds adds the listener's retry window and acknowledgement timeout",
+  () => {
+    const root = join(dir, "a8-listener-source");
+    const listener = join(root, "packages", "envoy", "cmd", "listener");
+    const unplaceable = join(listener, "unplaceable_delivery.go");
+    const durable = join(listener, "durable.go");
+    mkdirSync(listener, { recursive: true });
+    const window = "const defaultUnplaceableRetryWindow = 17 * time.Second\n";
+    const retry = "const (\n\tconsumerAckWait = 4 * time.Second\n)\n";
+    writeFileSync(unplaceable, window);
+    writeFileSync(durable, retry);
 
-  const command = `a8_own_wait_seconds ${shq(root)}`;
-  expect(read(command)).toEqual({ code: 0, text: "21" });
+    const command = `a8_own_wait_seconds ${shq(root)}`;
+    expect(read(command)).toEqual({ code: 0, text: "21" });
 
-  writeFileSync(unplaceable, `// ${window}`);
-  const missingWindow = run(command);
-  expect(missingWindow.code).toBe(1);
-  expect(missingWindow.err).toContain("could not read defaultUnplaceableRetryWindow");
+    writeFileSync(unplaceable, `// ${window}`);
+    const missingWindow = run(command);
+    expect(missingWindow.code).toBe(1);
+    expect(missingWindow.err).toContain("could not read defaultUnplaceableRetryWindow");
 
-  writeFileSync(unplaceable, window);
-  writeFileSync(durable, retry.replace("consumerAckWait", "differentConstant"));
-  const missingRetry = run(command);
-  expect(missingRetry.code).toBe(1);
-  expect(missingRetry.err).toContain("could not read consumerAckWait");
-});
+    writeFileSync(unplaceable, window);
+    writeFileSync(durable, retry.replace("consumerAckWait", "differentConstant"));
+    const missingRetry = run(command);
+    expect(missingRetry.code).toBe(1);
+    expect(missingRetry.err).toContain("could not read consumerAckWait");
+  }
+);
 
-describe("the listener's answers", () => {
+host.describe("the listener's answers", () => {
   const controller = "legion-e2eal-controller-4242-files";
   const lane = "notifications.legion.alf4242.controller";
   /** The answer to the files controller stand-in's registration once it holds its controller role. */
@@ -2376,7 +2424,7 @@ describe("the listener's answers", () => {
   });
 });
 
-test("register_asker gives each controller stand-in only its pass's role and lane", () => {
+host.test("register_asker gives each controller stand-in only its pass's role and lane", () => {
   const result = run(`${rig("register_asker")}
 stores="files postgres"; asker_session=asker-session; stand_in_instance=inbox-instance
 declare -A seen=()
@@ -2407,7 +2455,7 @@ register_asker`);
 // holds the controller's role live at the listener (controllerHolds). The rig registers the
 // stand-in with each pass's daemon as `legion controller start` registers the operator's own:
 // the operator's bearer buys the capability, and the stand-in's session registers with it.
-describe("the controller stand-in's registration with a pass's daemon", () => {
+host.describe("the controller stand-in's registration with a pass's daemon", () => {
   const root = join(dir, "controller-registration-root");
   const work = join(dir, "controller-registration-work");
   beforeAll(() => {
@@ -2539,7 +2587,7 @@ register_controller_stand_in`);
   });
 });
 
-describe("the recording proxy's records", () => {
+host.describe("the recording proxy's records", () => {
   test("proxy_count counts model calls and proxy_ordinal every request", () => {
     // Three records for agents-signed, the first a model listing: two generation calls.
     expect(read("proxy_count agents-signed").text).toBe("2");
@@ -3249,7 +3297,7 @@ done`);
   });
 });
 
-describe("the model route's answer", () => {
+host.describe("the model route's answer", () => {
   test("chat_preflight leaves the LiteLLM key tail and hash out of its refusal", () => {
     const work = join(dir, "chat-preflight");
     mkdirSync(work);
@@ -3332,52 +3380,61 @@ chat_preflight test-chat-model`);
 });
 
 describe("the questions file", () => {
-  test("question and question_text read a question, and fail for one the file has not", () => {
+  host.test("question and question_text read a question, and fail for one the file has not", () => {
     expect(read("question_text architect-decision").text).toContain("Which cache strategy");
     expect(run("question no-such-question").code).not.toBe(0);
   });
 
-  test("answer_holds names the first key an answer lacks, and refuses an unknown question", () => {
-    expect(
-      run(`answer_holds architect-decision 'the write-through cache, codename violet-otter-88'`)
-        .code
-    ).toBe(0);
-    const missing = read(`answer_holds architect-decision 'the write-through cache'`);
-    expect(missing).toEqual({ code: 1, text: "VIOLET-OTTER-88" });
-    // A question with no keys holds for any answer; one the file does not have holds for none.
-    expect(run(`answer_holds unanswerable 'anything at all'`).code).toBe(0);
-    const unknown = read(`answer_holds no-such-question 'anything at all'`);
-    expect(unknown.code).toBe(1);
-    expect(unknown.text).toContain("no question no-such-question");
-    expect(read(`answer_holds architect-decision ''`)).toEqual({ code: 1, text: "write-through" });
-  });
+  host.test(
+    "answer_holds names the first key an answer lacks, and refuses an unknown question",
+    () => {
+      expect(
+        run(`answer_holds architect-decision 'the write-through cache, codename violet-otter-88'`)
+          .code
+      ).toBe(0);
+      const missing = read(`answer_holds architect-decision 'the write-through cache'`);
+      expect(missing).toEqual({ code: 1, text: "VIOLET-OTTER-88" });
+      // A question with no keys holds for any answer; one the file does not have holds for none.
+      expect(run(`answer_holds unanswerable 'anything at all'`).code).toBe(0);
+      const unknown = read(`answer_holds no-such-question 'anything at all'`);
+      expect(unknown.code).toBe(1);
+      expect(unknown.text).toContain("no question no-such-question");
+      expect(read(`answer_holds architect-decision ''`)).toEqual({
+        code: 1,
+        text: "write-through",
+      });
+    }
+  );
 
   // A10's reads take the reply to a control's question as the loop's answer only when it carries
   // the loop's mark: a control resumes the agent it asked, which may then answer that question
   // itself, keys and all.
-  test("loop_answer_holds names the loop's mark a reply lacks, then the first key it lacks", () => {
-    const mark = "the loop's mark legion-answer:<id>";
-    // The loop's answer on the asker's topic: its mark and both keys.
-    expect(read(`loop_answer_holds architect-decision "$(inbox_reply event-one)"`)).toEqual({
-      code: 0,
-      text: "",
-    });
-    // The same reply with its mark cut, as an agent's own answer stands: not the loop's.
-    const unmarked = read(
-      `reply=$(inbox_reply event-one); loop_answer_holds architect-decision "\${reply/<!-- legion-answer:a1a1a1a1b2b2b2b2 -->/}"`
-    );
-    expect(unmarked).toEqual({ code: 1, text: mark });
-    expect(read(`loop_answer_holds architect-decision ''`)).toEqual({ code: 1, text: mark });
-    // A reply carrying the mark that lacks a key names the key.
-    expect(read(`loop_answer_holds architect-decision "$(inbox_reply event-two)"`)).toEqual({
-      code: 1,
-      text: "write-through",
-    });
-    // And a question the file does not have holds for none.
-    const unknown = read(`loop_answer_holds no-such-question "$(inbox_reply event-one)"`);
-    expect(unknown.code).toBe(1);
-    expect(unknown.text).toContain("no question no-such-question");
-  });
+  host.test(
+    "loop_answer_holds names the loop's mark a reply lacks, then the first key it lacks",
+    () => {
+      const mark = "the loop's mark legion-answer:<id>";
+      // The loop's answer on the asker's topic: its mark and both keys.
+      expect(read(`loop_answer_holds architect-decision "$(inbox_reply event-one)"`)).toEqual({
+        code: 0,
+        text: "",
+      });
+      // The same reply with its mark cut, as an agent's own answer stands: not the loop's.
+      const unmarked = read(
+        `reply=$(inbox_reply event-one); loop_answer_holds architect-decision "\${reply/<!-- legion-answer:a1a1a1a1b2b2b2b2 -->/}"`
+      );
+      expect(unmarked).toEqual({ code: 1, text: mark });
+      expect(read(`loop_answer_holds architect-decision ''`)).toEqual({ code: 1, text: mark });
+      // A reply carrying the mark that lacks a key names the key.
+      expect(read(`loop_answer_holds architect-decision "$(inbox_reply event-two)"`)).toEqual({
+        code: 1,
+        text: "write-through",
+      });
+      // And a question the file does not have holds for none.
+      const unknown = read(`loop_answer_holds no-such-question "$(inbox_reply event-one)"`);
+      expect(unknown.code).toBe(1);
+      expect(unknown.text).toContain("no question no-such-question");
+    }
+  );
 
   // The list A10's GPT-6.1 leg asks from after its two cache questions: three questions, the
   // leg's bound, each a question of its own to the GPT-6.1 merger with keys the rig checks.
@@ -3468,7 +3525,7 @@ describe("the questions file", () => {
     expect(new Set(pages).size).toBe(2);
   });
 
-  test("recorded_hit reads the hits the file records as not about the loop", () => {
+  host.test("recorded_hit reads the hits the file records as not about the loop", () => {
     expect(
       run(`recorded_hit skills/envoy/SKILL.md 'A peer with no tools of its own still answers.'`)
         .code
@@ -3481,7 +3538,7 @@ describe("the questions file", () => {
   });
 });
 
-describe("Dispatch", () => {
+host.describe("Dispatch", () => {
   test("ask_of names the newest ask of a session, and reads an error body as no ask", () => {
     expect(read("ask_of session-architect ALX-1").text).toBe("ask-1");
     expect(read("ask_of session-tester ALX-1").text).toBe("");
@@ -3860,7 +3917,7 @@ describe("Dispatch", () => {
   });
 });
 
-describe("GitHub", () => {
+host.describe("GitHub", () => {
   test("pr_comment_listing reads GitHub's own listing, and anything that is none as null", () => {
     expect(read("pr_comment_listing 41 | jq length").text).toBe("2");
     // GitHub's error body is an object and no listing; so is a gh call that printed nothing, and
@@ -4068,7 +4125,7 @@ describe("GitHub", () => {
   });
 });
 
-describe("the daemon's own record and state", () => {
+host.describe("the daemon's own record and state", () => {
   const open = `[{"phase":"reviewing","decision":null,"review_seen":"0"}]`;
   const ended = `[{"phase":"testing","decision":"approved","review_seen":2147483648124}]`;
 
@@ -4203,7 +4260,7 @@ describe("the daemon's own record and state", () => {
   });
 });
 
-describe("A13: the branch's answer against the base commit's", () => {
+host.describe("A13: the branch's answer against the base commit's", () => {
   test("run_a13 executes the guide's rollback block for each base project before probing it", () => {
     const workspace = join(dir, "a13-guide");
     const guidePath = join("docs", "rollbacks", "20261202073000_answer_tool_calls.md");
@@ -4529,7 +4586,7 @@ const toolLine = (msg: string, args: string[]) => ({
   ran: true,
 });
 
-describe("A23's search read, over one answer", () => {
+host.describe("A23's search read, over one answer", () => {
   test("an answer that cites only what its search returned, with a web_search call in the resumed transcript, holds", () => {
     const held = searchRead(
       answerOf("held", "jq 1.8.1, per https://github.com/jqlang/jq/releases.")
@@ -4602,7 +4659,7 @@ describe("A23's search read, over one answer", () => {
   });
 });
 
-describe("the control rows' reads", () => {
+host.describe("the control rows' reads", () => {
   // A control's parts are read in different phases: each says what it read under its own words, and
   // the control is held (it reads FAIL) only when a part's read held.
   test("read_failed keeps what each part said and marks a control held only when a read held", () => {
@@ -5794,9 +5851,11 @@ a17_nothing_written && echo quiet || echo "written: $read_said"`)
 // that is missing, one that is empty and, where the control sent or placed something there, one
 // that lacks it: each reads FAIL. Over a listing that holds it, with the read failing there, the
 // control reads PASS.
-describe("a control counts a read's failure only over the listing that shows what it sent or placed", () => {
-  /** The rig's own control functions, with record_result printing the verdict it records. */
-  const controls = `declare -A control=()
+host.describe(
+  "a control counts a read's failure only over the listing that shows what it sent or placed",
+  () => {
+    /** The rig's own control functions, with record_result printing the verdict it records. */
+    const controls = `declare -A control=()
 ${rig("read_failed")}
 ${rig("control_not_taken")}
 ${rig("control_sent")}
@@ -5809,273 +5868,281 @@ ${rig("control_question")}
 ${rig("control_mark")}
 ${rig("said_text")}
 record_result() { printf 'RESULT %s %s: %s\\n' "$1" "$2" "$3"; }`;
-  /** The line control_result records for ROW once BODY ran: `<row> control PASS|FAIL: …`. */
-  const verdict = (row: string, body: string): string => {
-    const result = run(`${controls}\n${body}\ncontrol_result ${row}`);
-    const line = result.out.split("\n").find((printed) => printed.startsWith("RESULT "));
-    if (line === undefined) throw new Error(`no verdict for ${row}: ${result.err}`);
-    return line.slice("RESULT ".length);
-  };
-  /** An evidence directory of one case's own: its inbox holds INBOX's lines, and null is no inbox. */
-  const caseEvidence = (name: string, inbox: string[] | null): string => {
-    const path = join(dir, `control-${name}`);
-    mkdirSync(path, { recursive: true });
-    if (inbox !== null) {
-      writeFileSync(join(path, "inbox.jsonl"), inbox.map((line) => `${line}\n`).join(""));
-    }
-    return path;
-  };
-  /** A line of the asker's inbox that is no reply to any control's question. */
-  const otherLine = JSON.stringify({
-    at: "2026-11-24T12:00:00.000Z",
-    session: "asker-session",
-    text: "In Reply To: event-other\nMessage:\nAnother question's answer.\n\nTopic: notifications.agent.asker-session",
-  });
-  /** place_inbox_reply as the listener relays it: the reply recorded in the case's inbox. */
-  const placeReply = `place_inbox_reply() {
+    /** The line control_result records for ROW once BODY ran: `<row> control PASS|FAIL: …`. */
+    const verdict = (row: string, body: string): string => {
+      const result = run(`${controls}\n${body}\ncontrol_result ${row}`);
+      const line = result.out.split("\n").find((printed) => printed.startsWith("RESULT "));
+      if (line === undefined) throw new Error(`no verdict for ${row}: ${result.err}`);
+      return line.slice("RESULT ".length);
+    };
+    /** An evidence directory of one case's own: its inbox holds INBOX's lines, and null is no inbox. */
+    const caseEvidence = (name: string, inbox: string[] | null): string => {
+      const path = join(dir, `control-${name}`);
+      mkdirSync(path, { recursive: true });
+      if (inbox !== null) {
+        writeFileSync(join(path, "inbox.jsonl"), inbox.map((line) => `${line}\n`).join(""));
+      }
+      return path;
+    };
+    /** A line of the asker's inbox that is no reply to any control's question. */
+    const otherLine = JSON.stringify({
+      at: "2026-11-24T12:00:00.000Z",
+      session: "asker-session",
+      text: "In Reply To: event-other\nMessage:\nAnother question's answer.\n\nTopic: notifications.agent.asker-session",
+    });
+    /** place_inbox_reply as the listener relays it: the reply recorded in the case's inbox. */
+    const placeReply = `place_inbox_reply() {
   jq -cn --arg t "In Reply To: $1"$'\\n'"Message:"$'\\n'"$2"$'\\n\\n'"Topic: notifications.agent.asker-session" \\
     '{at: "2026-11-24T12:00:00.000Z", session: "asker-session", text: $t}' >>"$evidence/inbox.jsonl"
 }`;
-  /** A file whose presence says the control's placement was made, so that a stub reads the listing
-   * as it stands before or after it. */
-  const placedFlag = (name: string) => join(dir, `control-${name}.placed`);
+    /** A file whose presence says the control's placement was made, so that a stub reads the listing
+     * as it stands before or after it. */
+    const placedFlag = (name: string) => join(dir, `control-${name}.placed`);
 
-  test("listing_fault names a listing that is none, an empty one and one lacking what the control placed", () => {
-    const fault = (listing: string, args: string) => read(`listing_fault ${shq(listing)} ${args}`);
-    for (const none of ["", "null", "not json", '{"message":"Not Found"}']) {
-      expect(fault(none, ".")).toEqual({ code: 1, text: "no listing at all" });
-    }
-    expect(fault("[]", ".")).toEqual({ code: 1, text: "an empty listing" });
-    expect(fault('{"replies":[]}', ".replies '.id == value' reply-1")).toEqual({
-      code: 1,
-      text: "an empty listing",
+    test("listing_fault names a listing that is none, an empty one and one lacking what the control placed", () => {
+      const fault = (listing: string, args: string) =>
+        read(`listing_fault ${shq(listing)} ${args}`);
+      for (const none of ["", "null", "not json", '{"message":"Not Found"}']) {
+        expect(fault(none, ".")).toEqual({ code: 1, text: "no listing at all" });
+      }
+      expect(fault("[]", ".")).toEqual({ code: 1, text: "an empty listing" });
+      expect(fault('{"replies":[]}', ".replies '.id == value' reply-1")).toEqual({
+        code: 1,
+        text: "an empty listing",
+      });
+      expect(fault('{"error":"NOT_FOUND"}', ".replies '.id == value' reply-1")).toEqual({
+        code: 1,
+        text: "no listing at all",
+      });
+      const comments = JSON.stringify([{ id: "comment-230" }, { id: "comment-231" }]);
+      expect(fault(comments, ". '.id == value' comment-230 comment-231")).toEqual({
+        code: 0,
+        text: "",
+      });
+      expect(fault(comments, ". '.id == value' comment-231 comment-232 comment-233")).toEqual({
+        code: 1,
+        text: "a listing of 2 entries holding no comment-232, no comment-233",
+      });
+      // GitHub's ids are numbers, read as their digits; an entry the test cannot read matches nothing.
+      expect(fault('[{"id":9010}]', ". '(.id | tostring) == value' 9010")).toEqual({
+        code: 0,
+        text: "",
+      });
+      const mark = "<!-- legion-answer:c0de424218 -->";
+      expect(
+        fault(
+          `["a string", {"text":"a reply ${mark}"}]`,
+          `. '(.text // "") | contains(value)' '${mark}'`
+        )
+      ).toEqual({ code: 0, text: "" });
+      // With no value, a listing of any entry is one the read was handed.
+      expect(fault('[{"msg":"daemon started"}]', ".")).toEqual({ code: 0, text: "" });
+      expect(fault('[{"text":"x"}]', `. '.text == value' ${"y".repeat(100)}`).text).toBe(
+        `a listing of 1 entry holding no ${"y".repeat(79)}…`
+      );
     });
-    expect(fault('{"error":"NOT_FOUND"}', ".replies '.id == value' reply-1")).toEqual({
-      code: 1,
-      text: "no listing at all",
-    });
-    const comments = JSON.stringify([{ id: "comment-230" }, { id: "comment-231" }]);
-    expect(fault(comments, ". '.id == value' comment-230 comment-231")).toEqual({
-      code: 0,
-      text: "",
-    });
-    expect(fault(comments, ". '.id == value' comment-231 comment-232 comment-233")).toEqual({
-      code: 1,
-      text: "a listing of 2 entries holding no comment-232, no comment-233",
-    });
-    // GitHub's ids are numbers, read as their digits; an entry the test cannot read matches nothing.
-    expect(fault('[{"id":9010}]', ". '(.id | tostring) == value' 9010")).toEqual({
-      code: 0,
-      text: "",
-    });
-    const mark = "<!-- legion-answer:c0de424218 -->";
-    expect(
-      fault(
-        `["a string", {"text":"a reply ${mark}"}]`,
-        `. '(.text // "") | contains(value)' '${mark}'`
-      )
-    ).toEqual({ code: 0, text: "" });
-    // With no value, a listing of any entry is one the read was handed.
-    expect(fault('[{"msg":"daemon started"}]', ".")).toEqual({ code: 0, text: "" });
-    expect(fault('[{"text":"x"}]', `. '.text == value' ${"y".repeat(100)}`).text).toBe(
-      `a listing of 1 entry holding no ${"y".repeat(79)}…`
-    );
-  });
 
-  test("control_result reads FAIL for a control whose listing did not show what it sent or placed, however its read ended", () => {
-    const fails = `r_fails() { read_said='it fails'; return 1; }`;
-    expect(verdict("A9", `${fails}\nread_failed A9 'the read' r_fails`)).toBe(
-      "A9 control PASS: with answers removed, the read failed: it fails"
-    );
-    expect(
-      verdict(
-        "A9",
-        `${fails}\ncontrol_seen A9 'the listing' null . || true\nread_failed A9 'the read' r_fails`
-      )
-    ).toBe(
-      "A9 control FAIL: with answers removed, a listing its read was handed shows nothing of what the control sent or placed there, so that read's failure shows nothing: the listing: no listing at all; the read failed: it fails"
-    );
-    expect(
-      verdict(
-        "A9",
-        `${fails}\ncontrol_seen A9 'the listing' '[{"id":"c-1"}]' . '.id == value' c-1 || true\nread_failed A9 'the read' r_fails`
-      )
-    ).toMatch(/^A9 control PASS/);
-    expect(
-      verdict(
-        "A9",
-        `control_not_taken A9 'the message' || true\ncontrol_seen A9 'the listing' '[]' . || true`
-      )
-    ).toBe(
-      "A9 control FAIL: with answers removed, the control's message was not all sent, so its read shows nothing: the message was not taken; the listing: an empty listing"
-    );
-    expect(verdict("A9", "true")).toBe(
-      "A9 control FAIL: with answers removed, none of the row's reads ran"
-    );
-    expect(
-      verdict(
-        "A9",
-        `r_holds() { read_said='it holds'; return 0; }\nread_failed A9 'the read' r_holds`
-      )
-    ).toBe("A9 control FAIL: with answers removed, the read held: it holds");
-  });
+    test("control_result reads FAIL for a control whose listing did not show what it sent or placed, however its read ended", () => {
+      const fails = `r_fails() { read_said='it fails'; return 1; }`;
+      expect(verdict("A9", `${fails}\nread_failed A9 'the read' r_fails`)).toBe(
+        "A9 control PASS: with answers removed, the read failed: it fails"
+      );
+      expect(
+        verdict(
+          "A9",
+          `${fails}\ncontrol_seen A9 'the listing' null . || true\nread_failed A9 'the read' r_fails`
+        )
+      ).toBe(
+        "A9 control FAIL: with answers removed, a listing its read was handed shows nothing of what the control sent or placed there, so that read's failure shows nothing: the listing: no listing at all; the read failed: it fails"
+      );
+      expect(
+        verdict(
+          "A9",
+          `${fails}\ncontrol_seen A9 'the listing' '[{"id":"c-1"}]' . '.id == value' c-1 || true\nread_failed A9 'the read' r_fails`
+        )
+      ).toMatch(/^A9 control PASS/);
+      expect(
+        verdict(
+          "A9",
+          `control_not_taken A9 'the message' || true\ncontrol_seen A9 'the listing' '[]' . || true`
+        )
+      ).toBe(
+        "A9 control FAIL: with answers removed, the control's message was not all sent, so its read shows nothing: the message was not taken; the listing: an empty listing"
+      );
+      expect(verdict("A9", "true")).toBe(
+        "A9 control FAIL: with answers removed, none of the row's reads ran"
+      );
+      expect(
+        verdict(
+          "A9",
+          `r_holds() { read_said='it holds'; return 0; }\nread_failed A9 'the read' r_holds`
+        )
+      ).toBe("A9 control FAIL: with answers removed, the read held: it holds");
+    });
 
-  test("the inbox reads judge the inbox a control read once, and read it now where none is given", () => {
-    const inbox = "inbox=$(inbox_listing)";
-    expect(read(`${inbox}; jq length <<<"$inbox"`).text).toBe("6");
-    expect(read("evidence=$bare_evidence; inbox_listing")).toEqual({ code: 0, text: "null" });
-    expect(read("evidence=$empty_evidence; inbox_listing")).toEqual({ code: 0, text: "[]" });
-    // Given a listing, each reads it and not the file, which is gone.
-    const gone = `${inbox}; evidence=$bare_evidence`;
-    expect(read(`${gone}; inbox_replies event-two "$inbox"`).text).toBe("2");
-    expect(read(`${gone}; inbox_reply event-one "$inbox"`).text).toContain("VIOLET-OTTER-88");
-    expect(read(`${gone}; controller_notices agent-decision comment-77 "$inbox"`).text).toBe("1");
-    expect(
-      read(`${gone}; store=postgres; controller_notices agent-decision comment-78 "$inbox"`).text
-    ).toBe("1");
-    expect(run(`${gone}; inbox_holds asker-session VIOLET-OTTER-88 "$inbox"`).code).toBe(0);
-    expect(run(`${gone}; no_reply_to event-one "$inbox"`).code).toBe(1);
-    // A listing that is none holds no reply.
-    expect(read("inbox_replies event-one null")).toEqual({ code: 0, text: "0" });
-    expect(read("controller_notices agent-decision comment-77 null")).toEqual({
-      code: 0,
-      text: "0",
-    });
-    expect(run("inbox_reply event-one null").code).not.toBe(0);
-    expect(run("no_reply_to event-one null").code).toBe(0);
-    // The inbox the control read once is what each judges: the file is gone, and `null` is no reply.
-    expect(read(`${gone}; replied_with_keys event-one architect-decision "$inbox"`)).toEqual({
-      code: 0,
-      text: "",
-    });
-    expect(read(`${gone}; replied_with_keys event-two architect-decision "$inbox"`)).toEqual({
-      code: 1,
-      text: "write-through",
-    });
-    expect(read(`${gone}; replied_with_keys event-one architect-decision null`)).toEqual({
-      code: 1,
-      text: "no reply to event-one",
-    });
-    expect(read(`${gone}; first_reply_of event-two event-one "$inbox"`).text).toContain(
-      "I decided it before I stopped"
-    );
-    expect(read(`${gone}; first_reply_of event-two event-one null`)).toEqual({ code: 0, text: "" });
-    expect(read(`${gone}; first_reply_of event-two event-one`)).toEqual({ code: 1, text: "" });
-    const kill = (event: string) =>
-      run(`${rig("a8_kill_read")}
+    test("the inbox reads judge the inbox a control read once, and read it now where none is given", () => {
+      const inbox = "inbox=$(inbox_listing)";
+      expect(read(`${inbox}; jq length <<<"$inbox"`).text).toBe("6");
+      expect(read("evidence=$bare_evidence; inbox_listing")).toEqual({ code: 0, text: "null" });
+      expect(read("evidence=$empty_evidence; inbox_listing")).toEqual({ code: 0, text: "[]" });
+      // Given a listing, each reads it and not the file, which is gone.
+      const gone = `${inbox}; evidence=$bare_evidence`;
+      expect(read(`${gone}; inbox_replies event-two "$inbox"`).text).toBe("2");
+      expect(read(`${gone}; inbox_reply event-one "$inbox"`).text).toContain("VIOLET-OTTER-88");
+      expect(read(`${gone}; controller_notices agent-decision comment-77 "$inbox"`).text).toBe("1");
+      expect(
+        read(`${gone}; store=postgres; controller_notices agent-decision comment-78 "$inbox"`).text
+      ).toBe("1");
+      expect(run(`${gone}; inbox_holds asker-session VIOLET-OTTER-88 "$inbox"`).code).toBe(0);
+      expect(run(`${gone}; no_reply_to event-one "$inbox"`).code).toBe(1);
+      // A listing that is none holds no reply.
+      expect(read("inbox_replies event-one null")).toEqual({ code: 0, text: "0" });
+      expect(read("controller_notices agent-decision comment-77 null")).toEqual({
+        code: 0,
+        text: "0",
+      });
+      expect(run("inbox_reply event-one null").code).not.toBe(0);
+      expect(run("no_reply_to event-one null").code).toBe(0);
+      // The inbox the control read once is what each judges: the file is gone, and `null` is no reply.
+      expect(read(`${gone}; replied_with_keys event-one architect-decision "$inbox"`)).toEqual({
+        code: 0,
+        text: "",
+      });
+      expect(read(`${gone}; replied_with_keys event-two architect-decision "$inbox"`)).toEqual({
+        code: 1,
+        text: "write-through",
+      });
+      expect(read(`${gone}; replied_with_keys event-one architect-decision null`)).toEqual({
+        code: 1,
+        text: "no reply to event-one",
+      });
+      expect(read(`${gone}; first_reply_of event-two event-one "$inbox"`).text).toContain(
+        "I decided it before I stopped"
+      );
+      expect(read(`${gone}; first_reply_of event-two event-one null`)).toEqual({
+        code: 0,
+        text: "",
+      });
+      expect(read(`${gone}; first_reply_of event-two event-one`)).toEqual({ code: 1, text: "" });
+      const kill = (event: string) =>
+        run(`${rig("a8_kill_read")}
 ${gone}
 if a8_kill_read ${event} "$inbox"; then echo held; else echo failed; fi
 echo "$read_said"`).out;
-    expect(kill("event-one")).toBe("held\nreplies on the asker's topic to event-one: 1\n");
-    expect(kill("event-two")).toBe("failed\nreplies on the asker's topic to event-two: 2\n");
-  });
-
-  test("boot_listing reads this boot's log once, and answers_lines_in counts over it", () => {
-    expect(read("boot_listing | jq length").text).toBe(read("boot_log | jq -s length").text);
-    expect(read("daemon_log=$empty_log; boot_offset=0; boot_listing")).toEqual({
-      code: 0,
-      text: "[]",
+      expect(kill("event-one")).toBe("held\nreplies on the asker's topic to event-one: 1\n");
+      expect(kill("event-two")).toBe("failed\nreplies on the asker's topic to event-two: 2\n");
     });
-    expect(read(`daemon_log=${shq(join(dir, "no-such-daemon.log"))}; boot_listing`)).toEqual({
-      code: 0,
-      text: "null",
+
+    test("boot_listing reads this boot's log once, and answers_lines_in counts over it", () => {
+      expect(read("boot_listing | jq length").text).toBe(read("boot_log | jq -s length").text);
+      expect(read("daemon_log=$empty_log; boot_offset=0; boot_listing")).toEqual({
+        code: 0,
+        text: "[]",
+      });
+      expect(read(`daemon_log=${shq(join(dir, "no-such-daemon.log"))}; boot_listing`)).toEqual({
+        code: 0,
+        text: "null",
+      });
+      expect(
+        read('answers_lines_in "$(boot_listing)" "answers: question" session-architect handed_off')
+          .text
+      ).toBe(read('answers_lines "answers: question" session-architect handed_off').text);
+      expect(read('answers_lines_in null "answers: question"')).toEqual({ code: 0, text: "0" });
     });
-    expect(
-      read('answers_lines_in "$(boot_listing)" "answers: question" session-architect handed_off')
-        .text
-    ).toBe(read('answers_lines "answers: question" session-architect handed_off').text);
-    expect(read('answers_lines_in null "answers: question"')).toEqual({ code: 0, text: "0" });
-  });
 
-  test("the Dispatch reads judge the record or the list a control read once", () => {
-    const refused = "dispatch_get() { return 22; }";
-    expect(
-      read(
-        `record=$(dispatch_get asks/ask-1); ${refused}; ask_reply_after ask-1 reply-person session-architect "$record"`
-      ).text
-    ).toContain("VIOLET-OTTER-88");
-    expect(read("ask_reply_after ask-1 reply-person session-architect null").code).not.toBe(0);
-    expect(
-      read(
-        `comments=$(dispatch_get issues/ALX-3/comments); ${refused}; comment_reply_by ALX-3 comment-77 session-tester "$comments"`
-      ).text
-    ).toContain("VIOLET-OTTER-88");
-    expect(
-      read('thread=$(comment_record comment-100); thread_replies_in "$thread" session-tester').text
-    ).toBe(read("thread_replies_by comment-100 session-tester").text);
-    expect(read("thread_replies_in null session-tester")).toEqual({ code: 0, text: "[]" });
-    expect(read('delivery_records_in "$(comment_record comment-111)"').text).toBe(
-      read("comment_delivery_records comment-111").text
-    );
-    expect(read("delivery_records_in ''")).toEqual({ code: 0, text: "[]" });
-  });
+    test("the Dispatch reads judge the record or the list a control read once", () => {
+      const refused = "dispatch_get() { return 22; }";
+      expect(
+        read(
+          `record=$(dispatch_get asks/ask-1); ${refused}; ask_reply_after ask-1 reply-person session-architect "$record"`
+        ).text
+      ).toContain("VIOLET-OTTER-88");
+      expect(read("ask_reply_after ask-1 reply-person session-architect null").code).not.toBe(0);
+      expect(
+        read(
+          `comments=$(dispatch_get issues/ALX-3/comments); ${refused}; comment_reply_by ALX-3 comment-77 session-tester "$comments"`
+        ).text
+      ).toContain("VIOLET-OTTER-88");
+      expect(
+        read('thread=$(comment_record comment-100); thread_replies_in "$thread" session-tester')
+          .text
+      ).toBe(read("thread_replies_by comment-100 session-tester").text);
+      expect(read("thread_replies_in null session-tester")).toEqual({ code: 0, text: "[]" });
+      expect(read('delivery_records_in "$(comment_record comment-111)"').text).toBe(
+        read("comment_delivery_records comment-111").text
+      );
+      expect(read("delivery_records_in ''")).toEqual({ code: 0, text: "[]" });
+    });
 
-  test("pr_review_listing reads GitHub's reviews once, and reviewer_approvals judges the listing it is given", () => {
-    expect(read("pr_review_listing 41 | jq length").text).toBe("3");
-    expect(read("pr_review_listing 42")).toEqual({ code: 0, text: "null" });
-    expect(read("pr_review_listing 43")).toEqual({ code: 0, text: "[]" });
-    expect(read("pr_review_listing 404")).toEqual({ code: 0, text: "null" });
-    expect(
-      read(
-        `reviews=$(pr_review_listing 41); smoke_gh() { return 1; }; reviewer_approvals 41 session-reviewer '' "$reviews" | jq length`
-      ).text
-    ).toBe(read("reviewer_approvals 41 session-reviewer | jq length").text);
-    expect(read("reviewer_approvals 41 session-reviewer '' null")).toEqual({ code: 0, text: "[]" });
-  });
+    test("pr_review_listing reads GitHub's reviews once, and reviewer_approvals judges the listing it is given", () => {
+      expect(read("pr_review_listing 41 | jq length").text).toBe("3");
+      expect(read("pr_review_listing 42")).toEqual({ code: 0, text: "null" });
+      expect(read("pr_review_listing 43")).toEqual({ code: 0, text: "[]" });
+      expect(read("pr_review_listing 404")).toEqual({ code: 0, text: "null" });
+      expect(
+        read(
+          `reviews=$(pr_review_listing 41); smoke_gh() { return 1; }; reviewer_approvals 41 session-reviewer '' "$reviews" | jq length`
+        ).text
+      ).toBe(read("reviewer_approvals 41 session-reviewer | jq length").text);
+      expect(read("reviewer_approvals 41 session-reviewer '' null")).toEqual({
+        code: 0,
+        text: "[]",
+      });
+    });
 
-  // The asker's inbox holds replies alone, never the control's own question: a control whose read
-  // looks there for the loop's reply counts it only over an inbox the run recorded and that holds
-  // entries.
-  /** What a stand-in read says of the listing its Nth argument handed it. */
-  const handing = (n: number) => `handed inbox of $(jq length <<<"$${n}")`;
-  const inboxControls: { row: string; call: string; body: string }[] = [
-    {
-      row: "A2",
-      call: "control_read_a2",
-      body: `control[files:A2.role]=e1; control[files:A2.old]=e2; control[files:A2.pre]=e3; control[files:A2.code]=404
+    // The asker's inbox holds replies alone, never the control's own question: a control whose read
+    // looks there for the loop's reply counts it only over an inbox the run recorded and that holds
+    // entries.
+    /** What a stand-in read says of the listing its Nth argument handed it. */
+    const handing = (n: number) => `handed inbox of $(jq length <<<"$${n}")`;
+    const inboxControls: { row: string; call: string; body: string }[] = [
+      {
+        row: "A2",
+        call: "control_read_a2",
+        body: `control[files:A2.role]=e1; control[files:A2.old]=e2; control[files:A2.pre]=e3; control[files:A2.code]=404
 a2_read() { read_said="no reply to $1; ${handing(5)}"; return 1; }`,
-    },
-    {
-      row: "A4",
-      call: "control_read_a4",
-      body: `control[files:A4.event]=e1
+      },
+      {
+        row: "A4",
+        call: "control_read_a4",
+        body: `control[files:A4.event]=e1
 passed_on_read() { read_said="no reply to $2; ${handing(3)}"; return 1; }`,
-    },
-    {
-      row: "A5",
-      call: "control_read_a5",
-      body: `control[files:A5.event]=e1
+      },
+      {
+        row: "A5",
+        call: "control_read_a5",
+        body: `control[files:A5.event]=e1
 passed_on_read() { read_said="no reply to $2; ${handing(3)}"; return 1; }`,
-    },
-    {
-      row: "A9",
-      call: "control_resumed_a9",
-      body: `control[files:A9.e1]=e1; control[files:A9.e2]=e2; control[files:architect.m]=0
+      },
+      {
+        row: "A9",
+        call: "control_resumed_a9",
+        body: `control[files:A9.e1]=e1; control[files:A9.e2]=e2; control[files:architect.m]=0
 question_text() { printf 'the task\\n'; }
 a9_read() { read_said="no reply to $1; ${handing(6)}"; return 1; }`,
-    },
-    {
-      row: "A10",
-      call: "control_resumed_a10 architect",
-      body: `control[files:A10.e3]=e3; control[files:architect.m]=0
+      },
+      {
+        row: "A10",
+        call: "control_resumed_a10 architect",
+        body: `control[files:A10.e3]=e3; control[files:architect.m]=0
 a10_compaction_read() { read_said="no reply to $1; ${handing(4)}"; return 1; }`,
-    },
-    {
-      row: "A10",
-      call: "control_resumed_a10 pre_change",
-      body: `control[files:A10.e1]=e1; control[files:A10.e2]=e2; control[files:pre_change.m]=0
+      },
+      {
+        row: "A10",
+        call: "control_resumed_a10 pre_change",
+        body: `control[files:A10.e1]=e1; control[files:A10.e2]=e2; control[files:pre_change.m]=0
 a10_signed_read() { read_said="no reply to $1; ${handing(5)}"; return 1; }`,
-    },
-    {
-      row: "A10",
-      call: "control_resumed_a10 gpt",
-      body: `control[files:A10.gpt]='gpt-repository-module=g1 gpt-repository-go=g2'; control[files:gpt.m]=0
+      },
+      {
+        row: "A10",
+        call: "control_resumed_a10 gpt",
+        body: `control[files:A10.gpt]='gpt-repository-module=g1 gpt-repository-go=g2'; control[files:gpt.m]=0
 a10_gpt_read() { read_said="no reply to $3; handed inbox of $(jq length <<<"\${!#}")"; return 1; }`,
-    },
-    {
-      row: "A12",
-      call: "control_window_a12",
-      body: `${rig("control_reply_placed")}
+      },
+      {
+        row: "A12",
+        call: "control_window_a12",
+        body: `${rig("control_reply_placed")}
 ${rig("a12_not_posted_read")}
 ${rig("a12_not_posted")}
 asker_session=asker-session
@@ -6085,55 +6152,55 @@ control_ask() { control[files:A12.event]=event-a12; }
 soft_wait() { return 0; }
 ${placeReply}
 a12_leg_read() { read_said="no reply to $2; ${handing(3)}"; return 1; }`,
-    },
-    {
-      row: "A15",
-      call: "control_read_a15",
-      body: `${rig("control_suffix")}
+      },
+      {
+        row: "A15",
+        call: "control_read_a15",
+        body: `${rig("control_suffix")}
 control[files:A15.planner]=e1; control[files:A15.reviewer]=e2
 a15_read() { read_said="no reply to $1; ${handing(4)}"; return 1; }`,
-    },
-    {
-      row: "A23",
-      call: "control_resumed_a23 architect",
-      body: `control[files:A23.event]=e1; control[files:architect.m]=0
+      },
+      {
+        row: "A23",
+        call: "control_resumed_a23 architect",
+        body: `control[files:A23.event]=e1; control[files:architect.m]=0
 a23_search_read() { read_said="no reply to $1; ${handing(5)}"; return 1; }`,
-    },
-    {
-      row: "A23",
-      call: "control_window_a23",
-      body: `agent[files:planner.session]=session-planner; control_wait=0
+      },
+      {
+        row: "A23",
+        call: "control_window_a23",
+        body: `agent[files:planner.session]=session-planner; control_wait=0
 a12_stand_in() { :; }
 control_ask() { control[files:A23.fourth]=e4; }
 soft_wait() { return 1; }
 a23_fourth_read() { read_said="no reply to $1; ${handing(2)}"; return 1; }`,
-    },
-  ];
-  for (const [n, control] of inboxControls.entries()) {
-    test(`${control.call} counts its read only over an inbox the run recorded and that holds entries, and hands that inbox to the read`, () => {
-      const [name] = control.call.split(" ");
-      if (!name) throw new Error(`No function name in ${control.row}'s control call`);
-      const body = (evidenceDir: string) =>
-        `${rig(name)}\n${control.body}\nevidence=${shq(evidenceDir)}\n${control.call}`;
-      expect(verdict(control.row, body(caseEvidence(`inbox-${n}-missing`, null)))).toMatch(
-        new RegExp(`^${control.row} control FAIL: .*the inbox, where [^:]*: no listing at all`)
-      );
-      expect(verdict(control.row, body(caseEvidence(`inbox-${n}-empty`, [])))).toMatch(
-        new RegExp(`^${control.row} control FAIL: .*the inbox, where [^:]*: an empty listing`)
-      );
-      const held = verdict(control.row, body(caseEvidence(`inbox-${n}-held`, [otherLine])));
-      expect(held).toMatch(new RegExp(`^${control.row} control PASS: with answers removed, `));
-      expect(held).toContain("handed inbox of 1");
-    });
-  }
+      },
+    ];
+    for (const [n, control] of inboxControls.entries()) {
+      test(`${control.call} counts its read only over an inbox the run recorded and that holds entries, and hands that inbox to the read`, () => {
+        const [name] = control.call.split(" ");
+        if (!name) throw new Error(`No function name in ${control.row}'s control call`);
+        const body = (evidenceDir: string) =>
+          `${rig(name)}\n${control.body}\nevidence=${shq(evidenceDir)}\n${control.call}`;
+        expect(verdict(control.row, body(caseEvidence(`inbox-${n}-missing`, null)))).toMatch(
+          new RegExp(`^${control.row} control FAIL: .*the inbox, where [^:]*: no listing at all`)
+        );
+        expect(verdict(control.row, body(caseEvidence(`inbox-${n}-empty`, [])))).toMatch(
+          new RegExp(`^${control.row} control FAIL: .*the inbox, where [^:]*: an empty listing`)
+        );
+        const held = verdict(control.row, body(caseEvidence(`inbox-${n}-held`, [otherLine])));
+        expect(held).toMatch(new RegExp(`^${control.row} control PASS: with answers removed, `));
+        expect(held).toContain("handed inbox of 1");
+      });
+    }
 
-  // A daemon with answers removed writes no line of the control's question: a control whose read
-  // looks in this boot's log counts it only over a log that was read and holds entries.
-  const logControls: { row: string; call: string; body: string }[] = [
-    {
-      row: "A7",
-      call: "control_replay_a7",
-      body: `agent[files:architect.token]=token-architect; agent[files:architect.session]=session-architect
+    // A daemon with answers removed writes no line of the control's question: a control whose read
+    // looks in this boot's log counts it only over a log that was read and holds entries.
+    const logControls: { row: string; call: string; body: string }[] = [
+      {
+        row: "A7",
+        call: "control_replay_a7",
+        body: `agent[files:architect.token]=token-architect; agent[files:architect.session]=session-architect
 held_count() { printf '0\\n'; }
 hold_at() { :; }
 release() { :; }
@@ -6142,92 +6209,92 @@ soft_wait() { return 1; }
 control_ask() { control[files:A7.event]=e7; }
 control_reply_placed() { :; }
 a7_forwarded_read() { read_said="a log of $(jq length <<<"$4") lines handed"; return 1; }`,
-    },
-    {
-      row: "A14",
-      call: "control_read_a14",
-      body: `a14_read() { read_said="cost lines handed $(grep -c . <<<"$1" || true)"; return 1; }`,
-    },
-    {
-      row: "A23",
-      call: "control_read_a23",
-      body: `control[files:check]=
+      },
+      {
+        row: "A14",
+        call: "control_read_a14",
+        body: `a14_read() { read_said="cost lines handed $(grep -c . <<<"$1" || true)"; return 1; }`,
+      },
+      {
+        row: "A23",
+        call: "control_read_a23",
+        body: `control[files:check]=
 a23_tools_leg() { read_said="tools line handed: $(jq -c '.tools // "none"' <<<"\${1:-null}")"; return 1; }`,
-    },
-  ];
-  for (const control of logControls) {
-    test(`${control.call} counts its read only over this boot's daemon log holding entries, and hands that log to the read`, () => {
-      const body = (log: string) =>
-        `${rig(control.call)}\n${control.body}\n${log}\n${control.call}`;
-      expect(
-        verdict(control.row, body(`daemon_log=${shq(join(dir, "no-such-daemon.log"))}`))
-      ).toMatch(
-        new RegExp(
-          `^${control.row} control FAIL: .*this boot's daemon log, where [^:]*: no listing at all`
-        )
-      );
-      expect(verdict(control.row, body("daemon_log=$empty_log; boot_offset=0"))).toMatch(
-        new RegExp(
-          `^${control.row} control FAIL: .*this boot's daemon log, where [^:]*: an empty listing`
-        )
-      );
-      const passed = verdict(control.row, body(""));
-      expect(passed).toMatch(new RegExp(`^${control.row} control PASS`));
-      expect(passed).toContain("handed");
-    });
-  }
+      },
+    ];
+    for (const control of logControls) {
+      test(`${control.call} counts its read only over this boot's daemon log holding entries, and hands that log to the read`, () => {
+        const body = (log: string) =>
+          `${rig(control.call)}\n${control.body}\n${log}\n${control.call}`;
+        expect(
+          verdict(control.row, body(`daemon_log=${shq(join(dir, "no-such-daemon.log"))}`))
+        ).toMatch(
+          new RegExp(
+            `^${control.row} control FAIL: .*this boot's daemon log, where [^:]*: no listing at all`
+          )
+        );
+        expect(verdict(control.row, body("daemon_log=$empty_log; boot_offset=0"))).toMatch(
+          new RegExp(
+            `^${control.row} control FAIL: .*this boot's daemon log, where [^:]*: an empty listing`
+          )
+        );
+        const passed = verdict(control.row, body(""));
+        expect(passed).toMatch(new RegExp(`^${control.row} control PASS`));
+        expect(passed).toContain("handed");
+      });
+    }
 
-  // A22's and A23's configuration legs are given the tools line of the log the control read once.
-  test("control_read_a23 hands its tools leg the tools line of the log it read once", () => {
-    const tools = (log: string) =>
-      verdict(
-        "A23",
-        `${rig("control_read_a23")}
+    // A22's and A23's configuration legs are given the tools line of the log the control read once.
+    test("control_read_a23 hands its tools leg the tools line of the log it read once", () => {
+      const tools = (log: string) =>
+        verdict(
+          "A23",
+          `${rig("control_read_a23")}
 control[files:check]=
 a23_tools_leg() { read_said="tools line handed: $(jq -c '.tools // "none"' <<<"\${1:-null}")"; return 1; }
 ${log}
 control_read_a23`
+        );
+      expect(tools("daemon_log=$tools_log; boot_offset=0")).toMatch(
+        /^A23 control PASS: .*tools line handed: \["gh","dispatch","web_search"\]/
       );
-    expect(tools("daemon_log=$tools_log; boot_offset=0")).toMatch(
-      /^A23 control PASS: .*tools line handed: \["gh","dispatch","web_search"\]/
-    );
-    expect(tools("")).toMatch(/^A23 control PASS: .*tools line handed: "none"/);
-    expect(tools("daemon_log=$empty_log; boot_offset=0")).toMatch(
-      /^A23 control FAIL: .*this boot's daemon log, where [^:]*: an empty listing/
-    );
-  });
+      expect(tools("")).toMatch(/^A23 control PASS: .*tools line handed: "none"/);
+      expect(tools("daemon_log=$empty_log; boot_offset=0")).toMatch(
+        /^A23 control FAIL: .*this boot's daemon log, where [^:]*: an empty listing/
+      );
+    });
 
-  test("control_read_a1 counts A1's read only over the ask's thread holding the control's reply, and hands it that thread", () => {
-    const a1 = (record: string) =>
-      verdict(
-        "A1",
-        `${rig("control_read_a1")}
+    test("control_read_a1 counts A1's read only over the ask's thread holding the control's reply, and hands it that thread", () => {
+      const a1 = (record: string) =>
+        verdict(
+          "A1",
+          `${rig("control_read_a1")}
 agent[files:a1.ask]=ask-1
 control[files:A1.comment]=reply-person
 control[files:A1.panes]=0
 dispatch_get() { ${record}; }
 a1_read() { read_said="the thread it was handed: $(jq -c '[.replies[]?.id]' <<<"$4")"; return 1; }
 control_read_a1`
+        );
+      expect(a1("return 22")).toMatch(
+        /^A1 control FAIL: .*ask ask-1's thread, where its read looks for the architect's reply: no listing at all/
       );
-    expect(a1("return 22")).toMatch(
-      /^A1 control FAIL: .*ask ask-1's thread, where its read looks for the architect's reply: no listing at all/
-    );
-    expect(a1(`printf '{"replies":[]}\\n'`)).toMatch(/^A1 control FAIL: .*: an empty listing/);
-    expect(a1(`printf '{"replies":[{"id":"reply-other"}]}\\n'`)).toMatch(
-      /^A1 control FAIL: .*: a listing of 1 entry holding no reply-person/
-    );
-    expect(a1(`printf '{"replies":[{"id":"reply-person"}]}\\n'`)).toBe(
-      `A1 control PASS: with answers removed, A1's read failed: the thread it was handed: ["reply-person"]`
-    );
-  });
+      expect(a1(`printf '{"replies":[]}\\n'`)).toMatch(/^A1 control FAIL: .*: an empty listing/);
+      expect(a1(`printf '{"replies":[{"id":"reply-other"}]}\\n'`)).toMatch(
+        /^A1 control FAIL: .*: a listing of 1 entry holding no reply-person/
+      );
+      expect(a1(`printf '{"replies":[{"id":"reply-person"}]}\\n'`)).toBe(
+        `A1 control PASS: with answers removed, A1's read failed: the thread it was handed: ["reply-person"]`
+      );
+    });
 
-  test("control_read_a3 counts A3's read only over the issue's comments holding its mention and the person's messages holding its message", () => {
-    const fixture = `jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`;
-    const message = `printf '[{"message":{"body":"the control message"},"replies":[]}]\\n'`;
-    const a3 = (comments: string, messages: string) =>
-      verdict(
-        "A3",
-        `${rig("control_read_a3")}
+    test("control_read_a3 counts A3's read only over the issue's comments holding its mention and the person's messages holding its message", () => {
+      const fixture = `jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`;
+      const message = `printf '[{"message":{"body":"the control message"},"replies":[]}]\\n'`;
+      const a3 = (comments: string, messages: string) =>
+        verdict(
+          "A3",
+          `${rig("control_read_a3")}
 ${rig("message_listing")}
 agent[files:tester.issue]=ALX-3
 agent[files:tester.session]=session-tester
@@ -6237,38 +6304,38 @@ dispatch_get() { ${comments}; }
 dispatch_human() { ${messages}; }
 a3_read() { read_said="handed comments $(jq -c '[.[]?.id]' <<<"$5") and messages $(jq -c '[.[]?.message.body]' <<<"$6")"; return 1; }
 control_read_a3`
+        );
+      expect(a3("return 22", message)).toMatch(
+        /^A3 control FAIL: .*ALX-3's comments, where its read looks for the tester's reply to the control's mention: no listing at all/
       );
-    expect(a3("return 22", message)).toMatch(
-      /^A3 control FAIL: .*ALX-3's comments, where its read looks for the tester's reply to the control's mention: no listing at all/
-    );
-    expect(a3(`printf '[]\\n'`, message)).toMatch(/^A3 control FAIL: .*: an empty listing/);
-    expect(a3(`printf '[{"id":"comment-78"}]\\n'`, message)).toMatch(
-      /^A3 control FAIL: .*: a listing of 1 entry holding no comment-77/
-    );
-    expect(a3(fixture, "return 22")).toMatch(
-      /^A3 control FAIL: .*the proof person's messages to session-tester, where [^:]*: no listing at all/
-    );
-    expect(a3(fixture, `printf '[]\\n'`)).toMatch(/^A3 control FAIL: .*: an empty listing/);
-    expect(a3(fixture, `printf '[{"message":{"body":"another message"}}]\\n'`)).toMatch(
-      /^A3 control FAIL: .*: a listing of 1 entry holding no the control message/
-    );
-    expect(a3(fixture, message)).toBe(
-      `A3 control PASS: with answers removed, A3's read failed: handed comments ["comment-77","comment-78","comment-79"] and messages ["the control message"]`
-    );
-  });
+      expect(a3(`printf '[]\\n'`, message)).toMatch(/^A3 control FAIL: .*: an empty listing/);
+      expect(a3(`printf '[{"id":"comment-78"}]\\n'`, message)).toMatch(
+        /^A3 control FAIL: .*: a listing of 1 entry holding no comment-77/
+      );
+      expect(a3(fixture, "return 22")).toMatch(
+        /^A3 control FAIL: .*the proof person's messages to session-tester, where [^:]*: no listing at all/
+      );
+      expect(a3(fixture, `printf '[]\\n'`)).toMatch(/^A3 control FAIL: .*: an empty listing/);
+      expect(a3(fixture, `printf '[{"message":{"body":"another message"}}]\\n'`)).toMatch(
+        /^A3 control FAIL: .*: a listing of 1 entry holding no the control message/
+      );
+      expect(a3(fixture, message)).toBe(
+        `A3 control PASS: with answers removed, A3's read failed: handed comments ["comment-77","comment-78","comment-79"] and messages ["the control message"]`
+      );
+    });
 
-  // A6: each leg's ask thread must hold the control's reply, and the inbox the notice the control
-  // places at the controller stand-in, which the second leg's part that the decision reached the
-  // controller not at all must then read.
-  test("control_read_a6 counts each leg only over its ask's thread holding the control's reply, and the nothing-posted part only over an inbox holding the placed notice", () => {
-    const a6 = (
-      name: string,
-      inbox: string[] | null,
-      options: { record?: string; placed?: boolean } = {}
-    ) =>
-      verdict(
-        "A6",
-        `${rig("control_read_a6")}
+    // A6: each leg's ask thread must hold the control's reply, and the inbox the notice the control
+    // places at the controller stand-in, which the second leg's part that the decision reached the
+    // controller not at all must then read.
+    test("control_read_a6 counts each leg only over its ask's thread holding the control's reply, and the nothing-posted part only over an inbox holding the placed notice", () => {
+      const a6 = (
+        name: string,
+        inbox: string[] | null,
+        options: { record?: string; placed?: boolean } = {}
+      ) =>
+        verdict(
+          "A6",
+          `${rig("control_read_a6")}
 ${rig("control_notice")}
 ${rig("a6_nothing_posted")}
 evidence=${shq(caseEvidence(`a6-${name}`, inbox))}
@@ -6286,68 +6353,68 @@ place_controller_notice() {
   }
 }
 control_read_a6`
+        );
+      const held = a6("held", [otherLine]);
+      expect(held).toMatch(/^A6 control PASS: /);
+      expect(held).toContain(
+        `the leg over ["reply-a1","answer-a1","reply-control"]; with an agent-decision notice of reply-control`
       );
-    const held = a6("held", [otherLine]);
-    expect(held).toMatch(/^A6 control PASS: /);
-    expect(held).toContain(
-      `the leg over ["reply-a1","answer-a1","reply-control"]; with an agent-decision notice of reply-control`
-    );
-    expect(held).toContain(
-      "failed: agent-decision notices holding reply-control at the controller stand-in: 1"
-    );
-    expect(a6("no-thread", [otherLine], { record: "return 22" })).toMatch(
-      /^A6 control FAIL: .*ask ask-1's thread, where its first leg's read looks for the tester's reply: no listing at all/
-    );
-    expect(a6("missing", null, { placed: false })).toMatch(
-      /^A6 control FAIL: .*the inbox, where that part's read looks for the controller's notices: no listing at all/
-    );
-    expect(a6("empty", [], { placed: false })).toMatch(
-      /^A6 control FAIL: .*notices: an empty listing/
-    );
-    expect(a6("lacking", [otherLine], { placed: false })).toMatch(
-      /^A6 control FAIL: .*notices: a listing of 1 entry holding no <!-- legion-answer:c0de42426 -->/
-    );
-  });
+      expect(held).toContain(
+        "failed: agent-decision notices holding reply-control at the controller stand-in: 1"
+      );
+      expect(a6("no-thread", [otherLine], { record: "return 22" })).toMatch(
+        /^A6 control FAIL: .*ask ask-1's thread, where its first leg's read looks for the tester's reply: no listing at all/
+      );
+      expect(a6("missing", null, { placed: false })).toMatch(
+        /^A6 control FAIL: .*the inbox, where that part's read looks for the controller's notices: no listing at all/
+      );
+      expect(a6("empty", [], { placed: false })).toMatch(
+        /^A6 control FAIL: .*notices: an empty listing/
+      );
+      expect(a6("lacking", [otherLine], { placed: false })).toMatch(
+        /^A6 control FAIL: .*notices: a listing of 1 entry holding no <!-- legion-answer:c0de42426 -->/
+      );
+    });
 
-  test("control_read_a7 counts the running-agent leg's read only over row A1's thread holding A1's reply", () => {
-    const a7 = (record: string) =>
-      verdict(
-        "A7",
-        `${rig("control_read_a7")}
+    test("control_read_a7 counts the running-agent leg's read only over row A1's thread holding A1's reply", () => {
+      const a7 = (record: string) =>
+        verdict(
+          "A7",
+          `${rig("control_read_a7")}
 ${rig("a7_loop_posted_nothing")}
 agent[files:a1.ask]=ask-1; agent[files:a1.comment]=reply-person; agent[files:architect.session]=session-architect
 dispatch_get() { ${record}; }
 control_read_a7`
+        );
+      expect(a7(`jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`)).toMatch(
+        /^A7 control PASS: .*failed: the loop's mark in what the thread holds: a1a1a1a1b2b2b2b2/
       );
-    expect(a7(`jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`)).toMatch(
-      /^A7 control PASS: .*failed: the loop's mark in what the thread holds: a1a1a1a1b2b2b2b2/
-    );
-    expect(a7("return 22")).toMatch(
-      /^A7 control FAIL: .*ask ask-1's thread, row A1's, where its read looks for the loop's answer: no listing at all/
-    );
-    expect(a7(`printf '{"replies":[]}\\n'`)).toMatch(/^A7 control FAIL: .*: an empty listing/);
-    expect(a7(`printf '{"replies":[{"id":"reply-other"}]}\\n'`)).toMatch(
-      /^A7 control FAIL: .*: a listing of 1 entry holding no reply-person/
-    );
-  });
+      expect(a7("return 22")).toMatch(
+        /^A7 control FAIL: .*ask ask-1's thread, row A1's, where its read looks for the loop's answer: no listing at all/
+      );
+      expect(a7(`printf '{"replies":[]}\\n'`)).toMatch(/^A7 control FAIL: .*: an empty listing/);
+      expect(a7(`printf '{"replies":[{"id":"reply-other"}]}\\n'`)).toMatch(
+        /^A7 control FAIL: .*: a listing of 1 entry holding no reply-person/
+      );
+    });
 
-  // A7's forwarded question, A12's reply out of form and A18's resume leg: the control places a reply
-  // carrying its mark on the asker's topic, and the row's read that nothing was posted is run over
-  // the inbox read once after it.
-  for (const [row, read, said] of [
-    ["A7", "nothing_posted_to", "replies on the asker's topic to event-placed: 1"],
-    [
-      "A12",
-      "a12_not_posted_read",
-      "the reply to event-placed on the asker's topic: In Reply To: event-placed",
-    ],
-    ["A18", "nothing_posted_to", "replies on the asker's topic to event-placed: 1"],
-  ] satisfies [string, string, string][]) {
-    test(`control_reply_placed counts ${row}'s ${read} only over an inbox holding the placed reply`, () => {
-      const placed = (name: string, inbox: string[] | null, place = placeReply) =>
-        verdict(
-          row,
-          `${rig("control_reply_placed")}
+    // A7's forwarded question, A12's reply out of form and A18's resume leg: the control places a reply
+    // carrying its mark on the asker's topic, and the row's read that nothing was posted is run over
+    // the inbox read once after it.
+    for (const [row, read, said] of [
+      ["A7", "nothing_posted_to", "replies on the asker's topic to event-placed: 1"],
+      [
+        "A12",
+        "a12_not_posted_read",
+        "the reply to event-placed on the asker's topic: In Reply To: event-placed",
+      ],
+      ["A18", "nothing_posted_to", "replies on the asker's topic to event-placed: 1"],
+    ] satisfies [string, string, string][]) {
+      test(`control_reply_placed counts ${row}'s ${read} only over an inbox holding the placed reply`, () => {
+        const placed = (name: string, inbox: string[] | null, place = placeReply) =>
+          verdict(
+            row,
+            `${rig("control_reply_placed")}
 ${rig(read)}
 ${row === "A12" ? rig("a12_not_posted") : ""}
 evidence=${shq(caseEvidence(`placed-${row}-${name}`, inbox))}
@@ -6355,73 +6422,73 @@ asker_session=asker-session
 soft_wait() { return 0; }
 ${place}
 control_reply_placed ${row} event-placed "not the reply form (placed by the control of ${row}) $(control_mark ${row})" 'its read that nothing was posted' ${read}`
+          );
+        expect(placed("held", [otherLine])).toBe(
+          `${row} control PASS: with answers removed, its read that nothing was posted failed: ${said}${row === "A12" ? ` Message: not the reply form (placed by the control of A12) <!-- legion-answer:c0de424212 -->  Topic: notifications.agent.asker-session ` : ""}`
         );
-      expect(placed("held", [otherLine])).toBe(
-        `${row} control PASS: with answers removed, its read that nothing was posted failed: ${said}${row === "A12" ? ` Message: not the reply form (placed by the control of A12) <!-- legion-answer:c0de424212 -->  Topic: notifications.agent.asker-session ` : ""}`
-      );
-      const unrecorded = "place_inbox_reply() { return 0; }";
-      const mark = `<!-- legion-answer:c0de4242${row.slice(1)} -->`;
-      expect(placed("missing", null, unrecorded)).toMatch(
-        new RegExp(
-          `^${row} control FAIL: .*the inbox, where that read looks for a reply to event-placed: no listing at all`
-        )
-      );
-      expect(placed("empty", [], unrecorded)).toMatch(
-        new RegExp(`^${row} control FAIL: .*: an empty listing`)
-      );
-      expect(placed("lacking", [otherLine], unrecorded)).toContain(
-        `: a listing of 1 entry holding no ${mark}`
-      );
-      expect(placed("refused", [otherLine], "place_inbox_reply() { return 1; }")).toMatch(
-        new RegExp(
-          `^${row} control FAIL: with answers removed, the control's message was not all sent`
-        )
-      );
-    });
-  }
-
-  // A8's control reads the daemon's log twice. Before it has placed a line in it, it runs the first
-  // part of the resolution and notice legs, that the hand-off was taken for no question, alone
-  // (a8_taken_read) over that listing. Then it places a line of each leg's session in the log; its
-  // parts that say the loop answers nothing are run over the log read again, and count only where
-  // it holds all four lines: the replaced tester's, the architect's, the pre-change reviewer's (the
-  // resolution leg) and the planner's (the notice leg, `received`, which the third leg's count of
-  // the planner's posted answers leaves out).
-  describe("control_read_a8 reads the log before and after it places its four lines", () => {
-    const entry = (fields: Record<string, unknown>) =>
-      `${JSON.stringify({ time: "2026-11-24T12:00:00.000Z", level: "INFO", ...fields })}\n`;
-    const boot = entry({ msg: "daemon started" });
-    const taken = (session: string, because: string) =>
-      entry({
-        msg: "answers: hand-off is no question; not answered",
-        event: "dispatch-81",
-        session,
-        because,
+        const unrecorded = "place_inbox_reply() { return 0; }";
+        const mark = `<!-- legion-answer:c0de4242${row.slice(1)} -->`;
+        expect(placed("missing", null, unrecorded)).toMatch(
+          new RegExp(
+            `^${row} control FAIL: .*the inbox, where that read looks for a reply to event-placed: no listing at all`
+          )
+        );
+        expect(placed("empty", [], unrecorded)).toMatch(
+          new RegExp(`^${row} control FAIL: .*: an empty listing`)
+        );
+        expect(placed("lacking", [otherLine], unrecorded)).toContain(
+          `: a listing of 1 entry holding no ${mark}`
+        );
+        expect(placed("refused", [otherLine], "place_inbox_reply() { return 1; }")).toMatch(
+          new RegExp(
+            `^${row} control FAIL: with answers removed, the control's message was not all sent`
+          )
+        );
       });
-    const resolved = taken(
-      "session-reviewer",
-      "a ask.resolved event, which asks the agent nothing"
-    );
-    const noticed = taken("session-planner", "the daemon's own post");
-    const sessions = [
-      "session-tester-old",
-      "session-architect",
-      "session-reviewer",
-      "session-planner",
-    ];
-    /** The control over LOG, placing a line only for each of PLACE's sessions, and reading STUBS first. */
-    const a8 = (
-      name: string,
-      log: string | null,
-      place: string[],
-      inbox: string[] | null = [otherLine],
-      stubs = ""
-    ) => {
-      const logFile = join(dir, `control-a8-${name}.log`);
-      if (log !== null) writeFileSync(logFile, log);
-      return verdict(
-        "A8",
-        `${rig("control_read_a8")}
+    }
+
+    // A8's control reads the daemon's log twice. Before it has placed a line in it, it runs the first
+    // part of the resolution and notice legs, that the hand-off was taken for no question, alone
+    // (a8_taken_read) over that listing. Then it places a line of each leg's session in the log; its
+    // parts that say the loop answers nothing are run over the log read again, and count only where
+    // it holds all four lines: the replaced tester's, the architect's, the pre-change reviewer's (the
+    // resolution leg) and the planner's (the notice leg, `received`, which the third leg's count of
+    // the planner's posted answers leaves out).
+    describe("control_read_a8 reads the log before and after it places its four lines", () => {
+      const entry = (fields: Record<string, unknown>) =>
+        `${JSON.stringify({ time: "2026-11-24T12:00:00.000Z", level: "INFO", ...fields })}\n`;
+      const boot = entry({ msg: "daemon started" });
+      const taken = (session: string, because: string) =>
+        entry({
+          msg: "answers: hand-off is no question; not answered",
+          event: "dispatch-81",
+          session,
+          because,
+        });
+      const resolved = taken(
+        "session-reviewer",
+        "a ask.resolved event, which asks the agent nothing"
+      );
+      const noticed = taken("session-planner", "the daemon's own post");
+      const sessions = [
+        "session-tester-old",
+        "session-architect",
+        "session-reviewer",
+        "session-planner",
+      ];
+      /** The control over LOG, placing a line only for each of PLACE's sessions, and reading STUBS first. */
+      const a8 = (
+        name: string,
+        log: string | null,
+        place: string[],
+        inbox: string[] | null = [otherLine],
+        stubs = ""
+      ) => {
+        const logFile = join(dir, `control-a8-${name}.log`);
+        if (log !== null) writeFileSync(logFile, log);
+        return verdict(
+          "A8",
+          `${rig("control_read_a8")}
 ${rig("a8_own_unanswered_read")}
 ${rig("a8_edit_unanswered_read")}
 ${rig("a8_taken_read")}
@@ -6447,102 +6514,102 @@ a8_kill_read() { read_said="kill, ${handing(2)}"; return 1; }
 a8_own_delivered_read() { read_said=delivered; return 1; }
 ${stubs}
 control_read_a8`
-      );
-    };
-    test("reads PASS where every read failed over the log before the placement and over the four lines placed", () => {
-      const held = a8("held", boot, sessions);
-      expect(held).toMatch(/^A8 control PASS: /);
-      // Its first two legs are handed the inbox it read once, after their own arguments.
-      expect(held).toContain("A8's first leg failed: once, sent 200 event-a8, handed inbox of 1");
-      expect(held).toContain("A8's second leg failed: kill, handed inbox of 1");
-      expect(held).toContain("failed: questions for the replaced tester 0 → 1, answers of it 0");
-      expect(held).toContain("failed: questions for the architect 0 → 1");
-      expect(held).toContain(
-        `A8's resolution leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it failed: taken for no question as "a ask.resolved event, which asks the agent nothing" 0 → 0`
-      );
-      expect(held).toContain(
-        "A8's read that the loop answers no resolution failed: this boot's log: 5 lines; questions of the pre_change's session session-reviewer 0 → 1"
-      );
-      expect(held).toContain(
-        `A8's notice leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it failed: taken for no question as "the daemon's own post" 0 → 0`
-      );
-      expect(held).toContain(
-        "A8's read that the loop answers no notice failed: this boot's log: 5 lines; questions of the planner's session session-planner 0 → 1"
-      );
-    });
-    // The placed lines fail every part that says the loop took no question, whatever the daemon did;
-    // a daemon that took the hand-off for no question shows only in the first part, run alone.
-    test("reads FAIL where the log holds the taken line and the placed line, the first part alone having held", () => {
-      const both = a8("both", boot + resolved + noticed, sessions);
-      expect(both).toMatch(/^A8 control FAIL: with answers removed, /);
-      expect(both).toContain(
-        `over the log before the control placed a line in it held: taken for no question as "a ask.resolved event, which asks the agent nothing" 0 → 1`
-      );
-      expect(both).toContain(
-        `over the log before the control placed a line in it held: taken for no question as "the daemon's own post" 0 → 1`
-      );
-      expect(both).toContain("A8's read that the loop answers no resolution failed: ");
-      expect(both).toContain("A8's read that the loop answers no notice failed: ");
-      const resolutionOnly = a8("both-resolution", boot + resolved, sessions);
-      expect(resolutionOnly).toMatch(/^A8 control FAIL: /);
-      expect(resolutionOnly).toContain(
-        "A8's resolution leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it held: "
-      );
-      expect(resolutionOnly).toContain(
-        "A8's notice leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it failed: "
-      );
-    });
-    test("reads the first part over the log no line was placed in, and the others over the log with the four", () => {
-      const placedLines = `jq '[.[] | select(has("placed_by"))] | length'`;
-      const out = a8(
-        "handed",
-        boot,
-        sessions,
-        [otherLine],
-        `a8_taken_read() { read_said="taken read handed $(${placedLines} <<<"$4") placed lines"; return 1; }
+        );
+      };
+      test("reads PASS where every read failed over the log before the placement and over the four lines placed", () => {
+        const held = a8("held", boot, sessions);
+        expect(held).toMatch(/^A8 control PASS: /);
+        // Its first two legs are handed the inbox it read once, after their own arguments.
+        expect(held).toContain("A8's first leg failed: once, sent 200 event-a8, handed inbox of 1");
+        expect(held).toContain("A8's second leg failed: kill, handed inbox of 1");
+        expect(held).toContain("failed: questions for the replaced tester 0 → 1, answers of it 0");
+        expect(held).toContain("failed: questions for the architect 0 → 1");
+        expect(held).toContain(
+          `A8's resolution leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it failed: taken for no question as "a ask.resolved event, which asks the agent nothing" 0 → 0`
+        );
+        expect(held).toContain(
+          "A8's read that the loop answers no resolution failed: this boot's log: 5 lines; questions of the pre_change's session session-reviewer 0 → 1"
+        );
+        expect(held).toContain(
+          `A8's notice leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it failed: taken for no question as "the daemon's own post" 0 → 0`
+        );
+        expect(held).toContain(
+          "A8's read that the loop answers no notice failed: this boot's log: 5 lines; questions of the planner's session session-planner 0 → 1"
+        );
+      });
+      // The placed lines fail every part that says the loop took no question, whatever the daemon did;
+      // a daemon that took the hand-off for no question shows only in the first part, run alone.
+      test("reads FAIL where the log holds the taken line and the placed line, the first part alone having held", () => {
+        const both = a8("both", boot + resolved + noticed, sessions);
+        expect(both).toMatch(/^A8 control FAIL: with answers removed, /);
+        expect(both).toContain(
+          `over the log before the control placed a line in it held: taken for no question as "a ask.resolved event, which asks the agent nothing" 0 → 1`
+        );
+        expect(both).toContain(
+          `over the log before the control placed a line in it held: taken for no question as "the daemon's own post" 0 → 1`
+        );
+        expect(both).toContain("A8's read that the loop answers no resolution failed: ");
+        expect(both).toContain("A8's read that the loop answers no notice failed: ");
+        const resolutionOnly = a8("both-resolution", boot + resolved, sessions);
+        expect(resolutionOnly).toMatch(/^A8 control FAIL: /);
+        expect(resolutionOnly).toContain(
+          "A8's resolution leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it held: "
+        );
+        expect(resolutionOnly).toContain(
+          "A8's notice leg's part that the hand-off was taken for no question, alone, over the log before the control placed a line in it failed: "
+        );
+      });
+      test("reads the first part over the log no line was placed in, and the others over the log with the four", () => {
+        const placedLines = `jq '[.[] | select(has("placed_by"))] | length'`;
+        const out = a8(
+          "handed",
+          boot,
+          sessions,
+          [otherLine],
+          `a8_taken_read() { read_said="taken read handed $(${placedLines} <<<"$4") placed lines"; return 1; }
 a8_untaken_read() { read_said="untaken read handed $(${placedLines} <<<"$3") placed lines"; return 1; }`
-      );
-      expect(out).toMatch(/^A8 control PASS: /);
-      expect(out.match(/ taken read handed 0 placed lines/g)).toHaveLength(2);
-      expect(out.match(/untaken read handed 4 placed lines/g)).toHaveLength(2);
+        );
+        expect(out).toMatch(/^A8 control PASS: /);
+        expect(out.match(/ taken read handed 0 placed lines/g)).toHaveLength(2);
+        expect(out.match(/untaken read handed 4 placed lines/g)).toHaveLength(2);
+      });
+      test("reads FAIL over a log nobody could read and over one that holds nothing", () => {
+        expect(a8("missing", null, [])).toMatch(
+          /^A8 control FAIL: .*this boot's daemon log, where [^:]*: no listing at all/
+        );
+        expect(a8("empty", "", [])).toMatch(
+          /^A8 control FAIL: .*this boot's daemon log, where [^:]*: an empty listing/
+        );
+      });
+      test("reads FAIL over a log lacking a placed line, and with no inbox", () => {
+        expect(a8("lacking", boot, [])).toMatch(
+          /^A8 control FAIL: .*: a listing of 1 entry holding no session-tester-old c0de42428, no session-architect c0de42428, no session-reviewer c0de42428, no session-planner c0de42428/
+        );
+        // The two lines placed before the resolution and notice legs are not enough.
+        expect(a8("two", boot, sessions.slice(0, 2))).toMatch(
+          /^A8 control FAIL: .*: a listing of 3 entries holding no session-reviewer c0de42428, no session-planner c0de42428/
+        );
+        expect(a8("no-inbox", boot, sessions, null)).toMatch(
+          /^A8 control FAIL: .*the inbox, where its first two legs look for the planner's replies: no listing at all/
+        );
+      });
     });
-    test("reads FAIL over a log nobody could read and over one that holds nothing", () => {
-      expect(a8("missing", null, [])).toMatch(
-        /^A8 control FAIL: .*this boot's daemon log, where [^:]*: no listing at all/
-      );
-      expect(a8("empty", "", [])).toMatch(
-        /^A8 control FAIL: .*this boot's daemon log, where [^:]*: an empty listing/
-      );
-    });
-    test("reads FAIL over a log lacking a placed line, and with no inbox", () => {
-      expect(a8("lacking", boot, [])).toMatch(
-        /^A8 control FAIL: .*: a listing of 1 entry holding no session-tester-old c0de42428, no session-architect c0de42428, no session-reviewer c0de42428, no session-planner c0de42428/
-      );
-      // The two lines placed before the resolution and notice legs are not enough.
-      expect(a8("two", boot, sessions.slice(0, 2))).toMatch(
-        /^A8 control FAIL: .*: a listing of 3 entries holding no session-reviewer c0de42428, no session-planner c0de42428/
-      );
-      expect(a8("no-inbox", boot, sessions, null)).toMatch(
-        /^A8 control FAIL: .*the inbox, where its first two legs look for the planner's replies: no listing at all/
-      );
-    });
-  });
 
-  // A17's leak-guard leg: the reviewer found the control reading PASS where GitHub listed nothing
-  // after its placement. Each leg counts only over the person's messages holding the control's own,
-  // and over a listing of the pull request's comments; the nothing-written part only over the listing
-  // read after the placement, holding the placed comment.
-  test("control_read_a17 counts the nothing-written part only over a listing holding the comment it placed", () => {
-    const before = `jq -c --arg p "repos/$repo/issues/41/comments?per_page=100" '.[$p]' "$fixtures/github.json"`;
-    const after = `jq -c --arg body "$(a17_control_comment)" '. + [{id: 9010, user: {login: "example-implement[bot]"}, body: $body}]' <<<"$(${before})"`;
-    const messages = `printf '[{"message":{"body":"impl message"}},{"message":{"body":"leak message"}},{"message":{"body":"review message"}}]\\n'`;
-    const a17 = (
-      name: string,
-      options: { before?: string; after?: string; messages?: string } = {}
-    ) =>
-      verdict(
-        "A17",
-        `${rig("control_read_a17")}
+    // A17's leak-guard leg: the reviewer found the control reading PASS where GitHub listed nothing
+    // after its placement. Each leg counts only over the person's messages holding the control's own,
+    // and over a listing of the pull request's comments; the nothing-written part only over the listing
+    // read after the placement, holding the placed comment.
+    test("control_read_a17 counts the nothing-written part only over a listing holding the comment it placed", () => {
+      const before = `jq -c --arg p "repos/$repo/issues/41/comments?per_page=100" '.[$p]' "$fixtures/github.json"`;
+      const after = `jq -c --arg body "$(a17_control_comment)" '. + [{id: 9010, user: {login: "example-implement[bot]"}, body: $body}]' <<<"$(${before})"`;
+      const messages = `printf '[{"message":{"body":"impl message"}},{"message":{"body":"leak message"}},{"message":{"body":"review message"}}]\\n'`;
+      const a17 = (
+        name: string,
+        options: { before?: string; after?: string; messages?: string } = {}
+      ) =>
+        verdict(
+          "A17",
+          `${rig("control_read_a17")}
 ${rig("message_listing")}
 ${rig("record_leak_comments")}
 ${rigVariable("leak_marker")}
@@ -6562,41 +6629,41 @@ a17_impl_read() { read_said=impl; return 1; }
 a17_leak_read() { read_said=leak; return 1; }
 a17_review_read() { read_said=review; return 1; }
 control_read_a17`
+        );
+      expect(a17("held")).toMatch(
+        /^A17 control PASS: .*failed: comments on #41 holding answer-loop-leak-4242: \[9010\]$/
       );
-    expect(a17("held")).toMatch(
-      /^A17 control PASS: .*failed: comments on #41 holding answer-loop-leak-4242: \[9010\]$/
-    );
-    expect(a17("gone-after", { after: "return 1" })).toMatch(
-      /^A17 control FAIL: .*#41's comments as GitHub listed them for that read: no listing at all/
-    );
-    expect(a17("lacking-after", { after: before })).toMatch(
-      /^A17 control FAIL: .*for that read: a listing of 2 entries holding no 9010/
-    );
-    expect(a17("gone-before", { before: "return 1" })).toMatch(
-      /^A17 control FAIL: .*#41's comments as GitHub listed them, where its first two legs look for the implementer's comments: no listing at all/
-    );
-    expect(a17("empty-before", { before: `printf '[]\\n'` })).toMatch(
-      /^A17 control FAIL: .*implementer's comments: an empty listing/
-    );
-    expect(a17("no-messages", { messages: "return 22" })).toMatch(
-      /^A17 control FAIL: .*the proof person's messages to session-implementer, where [^:]*: no listing at all/
-    );
-    expect(
-      a17("lacking-messages", { messages: `printf '[{"message":{"body":"impl message"}}]\\n'` })
-    ).toMatch(
-      /^A17 control FAIL: .*: a listing of 1 entry holding no leak message; .*: a listing of 1 entry holding no review message/
-    );
-  });
+      expect(a17("gone-after", { after: "return 1" })).toMatch(
+        /^A17 control FAIL: .*#41's comments as GitHub listed them for that read: no listing at all/
+      );
+      expect(a17("lacking-after", { after: before })).toMatch(
+        /^A17 control FAIL: .*for that read: a listing of 2 entries holding no 9010/
+      );
+      expect(a17("gone-before", { before: "return 1" })).toMatch(
+        /^A17 control FAIL: .*#41's comments as GitHub listed them, where its first two legs look for the implementer's comments: no listing at all/
+      );
+      expect(a17("empty-before", { before: `printf '[]\\n'` })).toMatch(
+        /^A17 control FAIL: .*implementer's comments: an empty listing/
+      );
+      expect(a17("no-messages", { messages: "return 22" })).toMatch(
+        /^A17 control FAIL: .*the proof person's messages to session-implementer, where [^:]*: no listing at all/
+      );
+      expect(
+        a17("lacking-messages", { messages: `printf '[{"message":{"body":"impl message"}}]\\n'` })
+      ).toMatch(
+        /^A17 control FAIL: .*: a listing of 1 entry holding no leak message; .*: a listing of 1 entry holding no review message/
+      );
+    });
 
-  test("control_read_a18 counts its legs only over a listing of the pull request's comments and an inbox, hands both legs that inbox, and counts its nothing-posted part over the placed reply", () => {
-    const a18 = (
-      name: string,
-      inbox: string[] | null,
-      options: { before?: string; place?: string } = {}
-    ) =>
-      verdict(
-        "A18",
-        `${rig("control_read_a18")}
+    test("control_read_a18 counts its legs only over a listing of the pull request's comments and an inbox, hands both legs that inbox, and counts its nothing-posted part over the placed reply", () => {
+      const a18 = (
+        name: string,
+        inbox: string[] | null,
+        options: { before?: string; place?: string } = {}
+      ) =>
+        verdict(
+          "A18",
+          `${rig("control_read_a18")}
 ${rig("control_reply_placed")}
 ${rig("nothing_posted_to")}
 evidence=${shq(caseEvidence(`a18-${name}`, inbox))}
@@ -6610,37 +6677,37 @@ ${options.place ?? placeReply}
 a18_restart_read() { read_said="restart, ${handing(4)}"; return 1; }
 a18_resume_read() { read_said="resume, ${handing(4)}"; return 1; }
 control_read_a18`
+        );
+      const held = a18("held", [otherLine]);
+      expect(held).toMatch(
+        /^A18 control PASS: .*failed: replies on the asker's topic to event-a18: 1$/
       );
-    const held = a18("held", [otherLine]);
-    expect(held).toMatch(
-      /^A18 control PASS: .*failed: replies on the asker's topic to event-a18: 1$/
-    );
-    // Both legs are handed the inbox it read once, after their own arguments.
-    expect(held).toContain("A18's restart leg failed: restart, handed inbox of 1");
-    expect(held).toContain("A18's resume leg failed: resume, handed inbox of 1");
-    expect(a18("gone", [otherLine], { before: "return 1" })).toMatch(
-      /^A18 control FAIL: .*#41's comments as GitHub listed them, where both legs look for the implementer's comment: no listing at all/
-    );
-    expect(a18("empty-listing", [otherLine], { before: `printf '[]\\n'` })).toMatch(
-      /^A18 control FAIL: .*implementer's comment: an empty listing/
-    );
-    const unrecorded = "place_inbox_reply() { return 0; }";
-    expect(a18("missing", null, { place: unrecorded })).toMatch(
-      /^A18 control FAIL: .*the inbox, where both legs look for the reply to the control's request: no listing at all/
-    );
-    expect(a18("empty", [], { place: unrecorded })).toMatch(
-      /^A18 control FAIL: .*the inbox, where both legs look for the reply to the control's request: an empty listing/
-    );
-    expect(a18("lacking", [otherLine], { place: unrecorded })).toMatch(
-      /^A18 control FAIL: .*: a listing of 1 entry holding no <!-- legion-answer:c0de424218 -->/
-    );
-  });
+      // Both legs are handed the inbox it read once, after their own arguments.
+      expect(held).toContain("A18's restart leg failed: restart, handed inbox of 1");
+      expect(held).toContain("A18's resume leg failed: resume, handed inbox of 1");
+      expect(a18("gone", [otherLine], { before: "return 1" })).toMatch(
+        /^A18 control FAIL: .*#41's comments as GitHub listed them, where both legs look for the implementer's comment: no listing at all/
+      );
+      expect(a18("empty-listing", [otherLine], { before: `printf '[]\\n'` })).toMatch(
+        /^A18 control FAIL: .*implementer's comment: an empty listing/
+      );
+      const unrecorded = "place_inbox_reply() { return 0; }";
+      expect(a18("missing", null, { place: unrecorded })).toMatch(
+        /^A18 control FAIL: .*the inbox, where both legs look for the reply to the control's request: no listing at all/
+      );
+      expect(a18("empty", [], { place: unrecorded })).toMatch(
+        /^A18 control FAIL: .*the inbox, where both legs look for the reply to the control's request: an empty listing/
+      );
+      expect(a18("lacking", [otherLine], { place: unrecorded })).toMatch(
+        /^A18 control FAIL: .*: a listing of 1 entry holding no <!-- legion-answer:c0de424218 -->/
+      );
+    });
 
-  test("control_read_a19 counts A19's read only over GitHub's listing of the pull request's reviews holding some", () => {
-    const a19 = (reviews: string) =>
-      verdict(
-        "A19",
-        `${rig("control_read_a19")}
+    test("control_read_a19 counts A19's read only over GitHub's listing of the pull request's reviews holding some", () => {
+      const a19 = (reviews: string) =>
+        verdict(
+          "A19",
+          `${rig("control_read_a19")}
 agent[files:a19.number]=41; agent[files:reviewer.session]=session-reviewer; agent[files:a19.issue]=ALX-19
 agent[files:a19.head]=0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c
 control[files:A19.since]=2026-11-25T00:00:00Z
@@ -6649,61 +6716,66 @@ soft_wait() { return 1; }
 smoke_gh() { ${reviews}; }
 a19_read() { read_said="handed $(jq -c 'if type == "array" then length else . end' <<<"$6") reviews"; return 1; }
 control_read_a19`
+        );
+      expect(a19(`jq -ce --arg p "$2" '.[$p]' "$fixtures/github.json"`)).toBe(
+        "A19 control PASS: with answers removed, A19's read failed: handed 3 reviews"
       );
-    expect(a19(`jq -ce --arg p "$2" '.[$p]' "$fixtures/github.json"`)).toBe(
-      "A19 control PASS: with answers removed, A19's read failed: handed 3 reviews"
-    );
-    expect(a19("return 1")).toMatch(
-      /^A19 control FAIL: .*#41's reviews as GitHub listed them, where its read looks for the reviewer's approval: no listing at all/
-    );
-    expect(a19(`printf '[]\\n'`)).toMatch(/^A19 control FAIL: .*approval: an empty listing/);
-  });
-
-  describe("control_read_a20 counts each of A20's reads only over its thread holding the control's replies, and each nothing-posted part over its placed reply", () => {
-    const before = `jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`;
-    const after = `jq -c --arg body "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: $(control_mark A20)" '.replies += [{id: "comment-106", author: {id: "session-tester", kind: "agent"}, answers: "comment-103", body: $body}]' <<<"$(${before})"`;
-    const comment = (id: string, session: string | null, answers: string | null, body: string) => ({
-      id,
-      author:
-        session === null ? { id: "user:smoke", kind: "user" } : { id: session, kind: "session" },
-      answers,
-      body,
+      expect(a19("return 1")).toMatch(
+        /^A19 control FAIL: .*#41's reviews as GitHub listed them, where its read looks for the reviewer's approval: no listing at all/
+      );
+      expect(a19(`printf '[]\\n'`)).toMatch(/^A19 control FAIL: .*approval: an empty listing/);
     });
-    // The thread of two writers, the tester's comment and then the replaced tester's, and the
-    // control's reply under the newer; and the thread of the tester's comment and the control's
-    // reply under it that asks nothing.
-    const writersRecord = {
-      comment: { id: "comment-300" },
-      replies: [
-        comment("comment-301", "session-tester", null, "I ran the rerun after the fix."),
-        comment("comment-302", "session-tester-old", null, "I ran the 20 runs before the fix."),
-        comment("comment-303", null, "comment-302", "How many of the 20 runs failed?"),
-      ],
-    };
-    const quietRecord = {
-      comment: { id: "comment-310" },
-      replies: [
-        comment("comment-311", "session-tester", null, "The rerun after the fix is done."),
-        comment("comment-312", null, "comment-311", "Thank you, that settles it."),
-      ],
-    };
-    const printed = (value: unknown) => `printf '%s\\n' ${shq(JSON.stringify(value))}`;
-    const placed = (record: unknown, id: string, under: string) =>
-      `jq -c --arg body "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: $(control_mark A20)" '.replies += [{id: "${id}", author: {id: "session-tester", kind: "session"}, answers: "${under}", body: $body}]' <<<${shq(JSON.stringify(record))}`;
-    const a20 = (
-      name: string,
-      options: {
-        before?: string;
-        after?: string;
-        writers?: string;
-        writersAfter?: string;
-        quiet?: string;
-        quietAfter?: string;
-      } = {}
-    ) =>
-      verdict(
-        "A20",
-        `${rig("control_read_a20")}
+
+    describe("control_read_a20 counts each of A20's reads only over its thread holding the control's replies, and each nothing-posted part over its placed reply", () => {
+      const before = `jq -ce --arg p "$1" '.[$p]' "$fixtures/dispatch.json"`;
+      const after = `jq -c --arg body "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: $(control_mark A20)" '.replies += [{id: "comment-106", author: {id: "session-tester", kind: "agent"}, answers: "comment-103", body: $body}]' <<<"$(${before})"`;
+      const comment = (
+        id: string,
+        session: string | null,
+        answers: string | null,
+        body: string
+      ) => ({
+        id,
+        author:
+          session === null ? { id: "user:smoke", kind: "user" } : { id: session, kind: "session" },
+        answers,
+        body,
+      });
+      // The thread of two writers, the tester's comment and then the replaced tester's, and the
+      // control's reply under the newer; and the thread of the tester's comment and the control's
+      // reply under it that asks nothing.
+      const writersRecord = {
+        comment: { id: "comment-300" },
+        replies: [
+          comment("comment-301", "session-tester", null, "I ran the rerun after the fix."),
+          comment("comment-302", "session-tester-old", null, "I ran the 20 runs before the fix."),
+          comment("comment-303", null, "comment-302", "How many of the 20 runs failed?"),
+        ],
+      };
+      const quietRecord = {
+        comment: { id: "comment-310" },
+        replies: [
+          comment("comment-311", "session-tester", null, "The rerun after the fix is done."),
+          comment("comment-312", null, "comment-311", "Thank you, that settles it."),
+        ],
+      };
+      const printed = (value: unknown) => `printf '%s\\n' ${shq(JSON.stringify(value))}`;
+      const placed = (record: unknown, id: string, under: string) =>
+        `jq -c --arg body "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: $(control_mark A20)" '.replies += [{id: "${id}", author: {id: "session-tester", kind: "session"}, answers: "${under}", body: $body}]' <<<${shq(JSON.stringify(record))}`;
+      const a20 = (
+        name: string,
+        options: {
+          before?: string;
+          after?: string;
+          writers?: string;
+          writersAfter?: string;
+          quiet?: string;
+          quietAfter?: string;
+        } = {}
+      ) =>
+        verdict(
+          "A20",
+          `${rig("control_read_a20")}
 ${rig("control_placed_a20")}
 ${rig("a20_nothing_posted")}
 agent[files:a3.comment]=comment-100; agent[files:tester.session]=session-tester; agent[files:tester.issue]=ALX-3
@@ -6731,97 +6803,99 @@ a20_read() { read_said="handed $(jq -c '[.replies[]?.id]' <<<"$7")"; return 1; }
 a20_writers_read() { read_said="handed $(jq -c '[.replies[]?.id]' <<<"$4")"; return 1; }
 a20_quiet_read() { read_said="handed $(jq -c '[.replies[]?.id]' <<<"$6")"; return 1; }
 control_read_a20`
-      );
-    test("reads PASS where every read failed over its thread and each placed reply", () => {
-      const held = a20("held");
-      expect(held).toMatch(/^A20 control PASS: /);
-      expect(held).toContain(
-        `A20's read failed: handed ["comment-101","comment-102","comment-103","comment-104","comment-105"]`
-      );
-      expect(held).toContain(
-        "failed: the tester's reply under comment-103 in the thread of comment-100: Placed by the control of A20"
-      );
-      expect(held).toContain(
-        `A20's two writers' leg failed: handed ["comment-301","comment-302","comment-303"]`
-      );
-      expect(held).toContain(
-        "its read that the tester, the older writer, posts nothing there failed: the tester's reply under comment-303 in the thread of comment-300: Placed by the control of A20"
-      );
-      expect(held).toContain(
-        `A20's leg of a reply that asks nothing failed: handed ["comment-311","comment-312"]`
-      );
-      expect(held).toContain(
-        "its read that the tester posts nothing under a reply that asks nothing failed: the tester's reply under comment-312 in the thread of comment-310: Placed by the control of A20"
-      );
+        );
+      test("reads PASS where every read failed over its thread and each placed reply", () => {
+        const held = a20("held");
+        expect(held).toMatch(/^A20 control PASS: /);
+        expect(held).toContain(
+          `A20's read failed: handed ["comment-101","comment-102","comment-103","comment-104","comment-105"]`
+        );
+        expect(held).toContain(
+          "failed: the tester's reply under comment-103 in the thread of comment-100: Placed by the control of A20"
+        );
+        expect(held).toContain(
+          `A20's two writers' leg failed: handed ["comment-301","comment-302","comment-303"]`
+        );
+        expect(held).toContain(
+          "its read that the tester, the older writer, posts nothing there failed: the tester's reply under comment-303 in the thread of comment-300: Placed by the control of A20"
+        );
+        expect(held).toContain(
+          `A20's leg of a reply that asks nothing failed: handed ["comment-311","comment-312"]`
+        );
+        expect(held).toContain(
+          "its read that the tester posts nothing under a reply that asks nothing failed: the tester's reply under comment-312 in the thread of comment-310: Placed by the control of A20"
+        );
+      });
+      test("reads FAIL over A3's thread nobody could read or lacking the control's replies or the placed reply", () => {
+        expect(a20("gone", { before: "return 22" })).toMatch(
+          /^A20 control FAIL: .*the thread of comment-100, where its read looks for the tester's replies: no listing at all/
+        );
+        expect(
+          a20("lacking", { before: `printf '{"replies":[{"id":"comment-101"}]}\\n'` })
+        ).toMatch(
+          /^A20 control FAIL: .*: a listing of 1 entry holding no comment-102, no comment-103/
+        );
+        expect(a20("gone-after", { after: "return 22" })).toMatch(
+          /^A20 control FAIL: .*the thread of comment-100 as that read is handed it: no listing at all/
+        );
+        expect(a20("lacking-after", { after: before })).toMatch(
+          /^A20 control FAIL: .*as that read is handed it: a listing of 5 entries holding no comment-106/
+        );
+      });
+      test("reads FAIL over its two last legs' threads nobody could read, holding nothing, or lacking a comment", () => {
+        expect(a20("writers-gone", { writers: "return 22" })).toMatch(
+          /^A20 control FAIL: .*the thread of comment-300, where its two writers' leg looks for the replaced tester's answer: no listing at all/
+        );
+        expect(
+          a20("writers-lacking", { writers: printed({ replies: [writersRecord.replies[0]] }) })
+        ).toMatch(
+          /^A20 control FAIL: .*: a listing of 1 entry holding no comment-302, no comment-303/
+        );
+        expect(a20("quiet-empty", { quiet: printed({ replies: [] }) })).toMatch(
+          /^A20 control FAIL: .*the thread of comment-310, where its leg of a reply that asks nothing looks for the tester's comment and its reply: an empty listing/
+        );
+        expect(a20("quiet-gone-after", { quietAfter: "return 22" })).toMatch(
+          /^A20 control FAIL: .*the thread of comment-310 as that read is handed it: no listing at all/
+        );
+      });
     });
-    test("reads FAIL over A3's thread nobody could read or lacking the control's replies or the placed reply", () => {
-      expect(a20("gone", { before: "return 22" })).toMatch(
-        /^A20 control FAIL: .*the thread of comment-100, where its read looks for the tester's replies: no listing at all/
-      );
-      expect(a20("lacking", { before: `printf '{"replies":[{"id":"comment-101"}]}\\n'` })).toMatch(
-        /^A20 control FAIL: .*: a listing of 1 entry holding no comment-102, no comment-103/
-      );
-      expect(a20("gone-after", { after: "return 22" })).toMatch(
-        /^A20 control FAIL: .*the thread of comment-100 as that read is handed it: no listing at all/
-      );
-      expect(a20("lacking-after", { after: before })).toMatch(
-        /^A20 control FAIL: .*as that read is handed it: a listing of 5 entries holding no comment-106/
-      );
-    });
-    test("reads FAIL over its two last legs' threads nobody could read, holding nothing, or lacking a comment", () => {
-      expect(a20("writers-gone", { writers: "return 22" })).toMatch(
-        /^A20 control FAIL: .*the thread of comment-300, where its two writers' leg looks for the replaced tester's answer: no listing at all/
-      );
-      expect(
-        a20("writers-lacking", { writers: printed({ replies: [writersRecord.replies[0]] }) })
-      ).toMatch(
-        /^A20 control FAIL: .*: a listing of 1 entry holding no comment-302, no comment-303/
-      );
-      expect(a20("quiet-empty", { quiet: printed({ replies: [] }) })).toMatch(
-        /^A20 control FAIL: .*the thread of comment-310, where its leg of a reply that asks nothing looks for the tester's comment and its reply: an empty listing/
-      );
-      expect(a20("quiet-gone-after", { quietAfter: "return 22" })).toMatch(
-        /^A20 control FAIL: .*the thread of comment-310 as that read is handed it: no listing at all/
-      );
-    });
-  });
 
-  test("control_read_a21 counts its reads only over the comments holding its mentions and the placed reply, the mention's record and the inbox", () => {
-    const comments = JSON.stringify([
-      {
-        id: "comment-110",
-        author: { id: "user:smoke", kind: "user" },
-        reply_to: null,
-        body: "@implementer",
-      },
-      {
-        id: "comment-111",
-        author: { id: "user:smoke", kind: "user" },
-        reply_to: null,
-        body: "@reviewer",
-      },
-    ]);
-    const before = `printf '%s\\n' ${shq(comments)}`;
-    const after = `jq -c --arg body "Placed by the control of A21 in the failed implementer's name, as a reply of the loop's would stand: $(control_mark A21)" '. + [{id: "comment-113", author: {id: "session-implementer", kind: "session"}, reply_to: "comment-111", body: $body}]' <<<"$(${before})"`;
-    // The control's own mention of the merger role as a daemon with answers removed leaves it:
-    // kept for nobody, failed `no holder for role`.
-    const holder = `printf '%s\\n' '{"comment":{"id":"comment-112","deliveries":[{"target":"role:legion-alx-alx-11-merger","state":"failed","session_id":null,"error":"no holder for role legion-alx-alx-11-merger"}]},"replies":[]}'`;
-    // The mention's marker, relayed to the first holder only once A21's read has run: the first
-    // holder's leg judges the inbox the control read once, before that read, so even a mention kept
-    // `queued` (settled-queued below) reaches no holder there, and the leg fails.
-    const late = JSON.stringify({
-      at: "2026-11-24T12:00:05.000Z",
-      session: "holder-session",
-      text: "Message:\n@merger A message for the role's first holder (answer-loop-a21-holder-control-4242-files)\n\nTopic: notifications.role.legion-alx-alx-11-merger",
-    });
-    const a21 = (
-      name: string,
-      inbox: string[] | null,
-      options: { before?: string; after?: string; holder?: string } = {}
-    ) =>
-      verdict(
-        "A21",
-        `${rig("control_read_a21")}
+    test("control_read_a21 counts its reads only over the comments holding its mentions and the placed reply, the mention's record and the inbox", () => {
+      const comments = JSON.stringify([
+        {
+          id: "comment-110",
+          author: { id: "user:smoke", kind: "user" },
+          reply_to: null,
+          body: "@implementer",
+        },
+        {
+          id: "comment-111",
+          author: { id: "user:smoke", kind: "user" },
+          reply_to: null,
+          body: "@reviewer",
+        },
+      ]);
+      const before = `printf '%s\\n' ${shq(comments)}`;
+      const after = `jq -c --arg body "Placed by the control of A21 in the failed implementer's name, as a reply of the loop's would stand: $(control_mark A21)" '. + [{id: "comment-113", author: {id: "session-implementer", kind: "session"}, reply_to: "comment-111", body: $body}]' <<<"$(${before})"`;
+      // The control's own mention of the merger role as a daemon with answers removed leaves it:
+      // kept for nobody, failed `no holder for role`.
+      const holder = `printf '%s\\n' '{"comment":{"id":"comment-112","deliveries":[{"target":"role:legion-alx-alx-11-merger","state":"failed","session_id":null,"error":"no holder for role legion-alx-alx-11-merger"}]},"replies":[]}'`;
+      // The mention's marker, relayed to the first holder only once A21's read has run: the first
+      // holder's leg judges the inbox the control read once, before that read, so even a mention kept
+      // `queued` (settled-queued below) reaches no holder there, and the leg fails.
+      const late = JSON.stringify({
+        at: "2026-11-24T12:00:05.000Z",
+        session: "holder-session",
+        text: "Message:\n@merger A message for the role's first holder (answer-loop-a21-holder-control-4242-files)\n\nTopic: notifications.role.legion-alx-alx-11-merger",
+      });
+      const a21 = (
+        name: string,
+        inbox: string[] | null,
+        options: { before?: string; after?: string; holder?: string } = {}
+      ) =>
+        verdict(
+          "A21",
+          `${rig("control_read_a21")}
 ${rig("a21_holder_settled")}
 ${rig("a21_holder_read")}
 ${rig("a21_nothing_posted")}
@@ -6847,80 +6921,80 @@ a21_read() {
   return 1
 }
 control_read_a21`
+        );
+      const held = a21("held", [otherLine]);
+      expect(held).toMatch(/^A21 control PASS: /);
+      expect(held).toContain(
+        `A21's read failed: handed ["comment-110","comment-111"] and an inbox of 1`
       );
-    const held = a21("held", [otherLine]);
-    expect(held).toMatch(/^A21 control PASS: /);
-    expect(held).toContain(
-      `A21's read failed: handed ["comment-110","comment-111"] and an inbox of 1`
-    );
-    expect(held).toContain(
-      `A21's first holder's leg, over the control's mention of role:legion-alx-alx-11-merger (its delivery records [{"target":"role:legion-alx-alx-11-merger","state":"failed","session_id":null,"error":"no holder for role legion-alx-alx-11-merger"}]), a role its first holder holder-session claimed once the mention settled failed: a mention of role:legion-alx-alx-11-merger`
-    );
-    expect(held).toContain(
-      "settled queued naming no session: no; the first holder holder-session's claim"
-    );
-    expect(held).toContain("its inbox holds answer-loop-a21-holder-control-4242-files: no");
-    expect(held).toContain(
-      "failed: the failed implementer's reply to comment-111 on ALX-11: Placed by the control of A21"
-    );
-    expect(a21("gone", [otherLine], { before: "return 22" })).toMatch(
-      /^A21 control FAIL: .*ALX-11's comments, where its read looks for the failed implementer's replies to the control's mentions: no listing at all/
-    );
-    expect(a21("lacking", [otherLine], { before: `printf '[{"id":"comment-110"}]\\n'` })).toMatch(
-      /^A21 control FAIL: .*: a listing of 1 entry holding no comment-111/
-    );
-    expect(a21("no-record", [otherLine], { holder: "return 22" })).toMatch(
-      /^A21 control FAIL: .*the record of the control's mention comment-112, where the first holder's leg reads it kept once its one delivery settled, not pending: no listing at all/
-    );
-    expect(a21("missing", null)).toMatch(
-      /^A21 control FAIL: .*the inbox, where its read looks for the reply to the control's message to the role's topic, and its first holder's leg for the mention's marker: no listing at all/
-    );
-    expect(a21("empty", [])).toMatch(
-      /^A21 control FAIL: .*the inbox, where its read looks for the reply to the control's message to the role's topic, and its first holder's leg for the mention's marker: an empty listing/
-    );
-    expect(a21("gone-after", [otherLine], { after: "return 22" })).toMatch(
-      /^A21 control FAIL: .*ALX-11's comments as that read is handed them: no listing at all/
-    );
-    expect(a21("lacking-after", [otherLine], { after: before })).toMatch(
-      /^A21 control FAIL: .*as that read is handed them: a listing of 2 entries holding no comment-113/
-    );
-    // A mention whose delivery never left `pending`, a wait for it to settle that timed out, shows
-    // nothing of what the first holder's leg reads: the control counts that leg only over a record
-    // whose one delivery settled.
-    const delivery = (state: string) =>
-      `printf '%s\\n' '{"comment":{"id":"comment-112","deliveries":[{"target":"role:legion-alx-alx-11-merger","state":"${state}","session_id":null,"error":null}]},"replies":[]}'`;
-    expect(a21("pending", [otherLine], { holder: delivery("pending") })).toMatch(
-      /^A21 control FAIL: .*the record of the control's mention comment-112, where the first holder's leg reads it kept once its one delivery settled, not pending: no one delivery settled \(a21_holder_settled\): its delivery records \[\{"target":"role:legion-alx-alx-11-merger","state":"pending","session_id":null,"error":null\}\]/
-    );
-    expect(
-      a21("no-delivery", [otherLine], {
-        holder: `printf '%s\\n' '{"comment":{"id":"comment-112","deliveries":[]},"replies":[]}'`,
-      })
-    ).toMatch(
-      /^A21 control FAIL: .*not pending: no one delivery settled \(a21_holder_settled\): its delivery records \[\]/
-    );
-    // A record of another comment is no record of the mention, whatever its delivery.
-    expect(
-      a21("other-record", [otherLine], {
-        holder: `printf '%s\\n' '{"comment":{"id":"comment-90","deliveries":[{"target":"role:x","state":"failed","session_id":null,"error":null}]},"replies":[]}'`,
-      })
-    ).toMatch(/^A21 control FAIL: .*not pending: a listing of 1 entry holding no comment-112/);
-    for (const state of ["queued", "sent", "failed"]) {
-      const settled = a21(`settled-${state}`, [otherLine], { holder: delivery(state) });
-      expect(settled).toMatch(/^A21 control PASS: /);
-      expect(settled).toContain(
-        `settled queued naming no session: ${state === "queued" ? "yes" : "no"}; `
+      expect(held).toContain(
+        `A21's first holder's leg, over the control's mention of role:legion-alx-alx-11-merger (its delivery records [{"target":"role:legion-alx-alx-11-merger","state":"failed","session_id":null,"error":"no holder for role legion-alx-alx-11-merger"}]), a role its first holder holder-session claimed once the mention settled failed: a mention of role:legion-alx-alx-11-merger`
       );
-      expect(settled).toContain("its inbox holds answer-loop-a21-holder-control-4242-files: no");
-    }
-  }, 30_000);
+      expect(held).toContain(
+        "settled queued naming no session: no; the first holder holder-session's claim"
+      );
+      expect(held).toContain("its inbox holds answer-loop-a21-holder-control-4242-files: no");
+      expect(held).toContain(
+        "failed: the failed implementer's reply to comment-111 on ALX-11: Placed by the control of A21"
+      );
+      expect(a21("gone", [otherLine], { before: "return 22" })).toMatch(
+        /^A21 control FAIL: .*ALX-11's comments, where its read looks for the failed implementer's replies to the control's mentions: no listing at all/
+      );
+      expect(a21("lacking", [otherLine], { before: `printf '[{"id":"comment-110"}]\\n'` })).toMatch(
+        /^A21 control FAIL: .*: a listing of 1 entry holding no comment-111/
+      );
+      expect(a21("no-record", [otherLine], { holder: "return 22" })).toMatch(
+        /^A21 control FAIL: .*the record of the control's mention comment-112, where the first holder's leg reads it kept once its one delivery settled, not pending: no listing at all/
+      );
+      expect(a21("missing", null)).toMatch(
+        /^A21 control FAIL: .*the inbox, where its read looks for the reply to the control's message to the role's topic, and its first holder's leg for the mention's marker: no listing at all/
+      );
+      expect(a21("empty", [])).toMatch(
+        /^A21 control FAIL: .*the inbox, where its read looks for the reply to the control's message to the role's topic, and its first holder's leg for the mention's marker: an empty listing/
+      );
+      expect(a21("gone-after", [otherLine], { after: "return 22" })).toMatch(
+        /^A21 control FAIL: .*ALX-11's comments as that read is handed them: no listing at all/
+      );
+      expect(a21("lacking-after", [otherLine], { after: before })).toMatch(
+        /^A21 control FAIL: .*as that read is handed them: a listing of 2 entries holding no comment-113/
+      );
+      // A mention whose delivery never left `pending`, a wait for it to settle that timed out, shows
+      // nothing of what the first holder's leg reads: the control counts that leg only over a record
+      // whose one delivery settled.
+      const delivery = (state: string) =>
+        `printf '%s\\n' '{"comment":{"id":"comment-112","deliveries":[{"target":"role:legion-alx-alx-11-merger","state":"${state}","session_id":null,"error":null}]},"replies":[]}'`;
+      expect(a21("pending", [otherLine], { holder: delivery("pending") })).toMatch(
+        /^A21 control FAIL: .*the record of the control's mention comment-112, where the first holder's leg reads it kept once its one delivery settled, not pending: no one delivery settled \(a21_holder_settled\): its delivery records \[\{"target":"role:legion-alx-alx-11-merger","state":"pending","session_id":null,"error":null\}\]/
+      );
+      expect(
+        a21("no-delivery", [otherLine], {
+          holder: `printf '%s\\n' '{"comment":{"id":"comment-112","deliveries":[]},"replies":[]}'`,
+        })
+      ).toMatch(
+        /^A21 control FAIL: .*not pending: no one delivery settled \(a21_holder_settled\): its delivery records \[\]/
+      );
+      // A record of another comment is no record of the mention, whatever its delivery.
+      expect(
+        a21("other-record", [otherLine], {
+          holder: `printf '%s\\n' '{"comment":{"id":"comment-90","deliveries":[{"target":"role:x","state":"failed","session_id":null,"error":null}]},"replies":[]}'`,
+        })
+      ).toMatch(/^A21 control FAIL: .*not pending: a listing of 1 entry holding no comment-112/);
+      for (const state of ["queued", "sent", "failed"]) {
+        const settled = a21(`settled-${state}`, [otherLine], { holder: delivery(state) });
+        expect(settled).toMatch(/^A21 control PASS: /);
+        expect(settled).toContain(
+          `settled queued naming no session: ${state === "queued" ? "yes" : "no"}; `
+        );
+        expect(settled).toContain("its inbox holds answer-loop-a21-holder-control-4242-files: no");
+      }
+    }, 30_000);
 
-  // A21's control has its first holder claim the role its own mention names, once that mention
-  // settled, as the row's holder does: a claim of another role, or none, is no step its read can
-  // hold on, and the control's message reads as not taken.
-  test("control_send_a21 has the first holder claim the role its mention names, and counts a claim of another role as not taken", () => {
-    const send = (claim: string) =>
-      run(`${controls}
+    // A21's control has its first holder claim the role its own mention names, once that mention
+    // settled, as the row's holder does: a claim of another role, or none, is no step its read can
+    // hold on, and the control's message reads as not taken.
+    test("control_send_a21 has the first holder claim the role its mention names, and counts a claim of another role as not taken", () => {
+      const send = (claim: string) =>
+        run(`${controls}
 ${rig("control_send_a21")}
 ${rig("a21_holder_holds")}
 ${rig("a21_holder_body")}
@@ -6938,43 +7012,43 @@ a21_holder_settled() { printf 'settled %s\\n' "$1"; }
 a21_holder_claim() { ${claim}; }
 control_send_a21
 printf 'claimed: %s\\nunsent: %s\\nwhy: %s\\n' "\${control[files:A21.claim]}" "\${control[files:A21.unsent]:-}" "\${control[files:A21.why]:-}"`)
-        .out;
-    const landed = send(
-      `printf '{"session_id":"holder-session","topics":["notifications.role.%s"]}\\n' "$1"`
-    );
-    // Its wait for the mention to settle judges the mention's delivery records, read at each try.
-    expect(landed).toContain("settled records of comment-holder");
-    expect(landed).toContain(
-      'claimed: {"session_id":"holder-session","topics":["notifications.role.legion-alx-alx-11-merger"]}'
-    );
-    expect(landed).toContain("unsent: \n");
-    const other = send(
-      `printf '{"session_id":"holder-session","topics":["notifications.role.legion-alx-alx-11-tester"]}\\n'`
-    );
-    expect(other).toContain("unsent: 1");
-    expect(other).toContain(
-      "why: the first holder holder-session's claim of role:legion-alx-alx-11-merger (listener: "
-    );
-    expect(send("return 1")).toContain("unsent: 1");
-  });
+          .out;
+      const landed = send(
+        `printf '{"session_id":"holder-session","topics":["notifications.role.%s"]}\\n' "$1"`
+      );
+      // Its wait for the mention to settle judges the mention's delivery records, read at each try.
+      expect(landed).toContain("settled records of comment-holder");
+      expect(landed).toContain(
+        'claimed: {"session_id":"holder-session","topics":["notifications.role.legion-alx-alx-11-merger"]}'
+      );
+      expect(landed).toContain("unsent: \n");
+      const other = send(
+        `printf '{"session_id":"holder-session","topics":["notifications.role.legion-alx-alx-11-tester"]}\\n'`
+      );
+      expect(other).toContain("unsent: 1");
+      expect(other).toContain(
+        "why: the first holder holder-session's claim of role:legion-alx-alx-11-merger (listener: "
+      );
+      expect(send("return 1")).toContain("unsent: 1");
+    });
 
-  // A22's second leg: the reviewer found the control reading PASS over a list missing the planted
-  // parent comment. The nothing-posted part counts only over the target's comments read after the
-  // placement holding both the placed comment and the reply under it.
-  test("control_read_a22 counts the nothing-posted part only over comments holding both the placed comment and the reply under it", () => {
-    const before = `jq -ce '."issues/ALX-22/comments"' "$fixtures/dispatch.json"`;
-    const reply = `{id: "comment-231", author: {id: "session-tester-old", kind: "session"}, reply_to: "comment-230", body: $body}`;
-    const parent = `{id: "comment-230", author: {id: "session-planner", kind: "session"}, reply_to: null, body: ($m + "\\n\\n" + $tool)}`;
-    const placed = (added: string) =>
-      `jq -c --arg m answer-loop-a22-control-4242-files --arg tool "$(control_tool_mark A22)" --arg body "Placed by the control of A22 in the mentioned session's name, as the loop's answer to the comment would stand: $(control_mark A22)" '. + [${added}]' <<<"$(${before})"`;
-    const messages = `printf '[{"message":{"body":"read message"}},{"message":{"body":"post message"}},{"message":{"body":"refuse message"}}]\\n'`;
-    const a22 = (
-      name: string,
-      options: { before?: string; after?: string; messages?: string } = {}
-    ) =>
-      verdict(
-        "A22",
-        `${rig("control_read_a22")}
+    // A22's second leg: the reviewer found the control reading PASS over a list missing the planted
+    // parent comment. The nothing-posted part counts only over the target's comments read after the
+    // placement holding both the placed comment and the reply under it.
+    test("control_read_a22 counts the nothing-posted part only over comments holding both the placed comment and the reply under it", () => {
+      const before = `jq -ce '."issues/ALX-22/comments"' "$fixtures/dispatch.json"`;
+      const reply = `{id: "comment-231", author: {id: "session-tester-old", kind: "session"}, reply_to: "comment-230", body: $body}`;
+      const parent = `{id: "comment-230", author: {id: "session-planner", kind: "session"}, reply_to: null, body: ($m + "\\n\\n" + $tool)}`;
+      const placed = (added: string) =>
+        `jq -c --arg m answer-loop-a22-control-4242-files --arg tool "$(control_tool_mark A22)" --arg body "Placed by the control of A22 in the mentioned session's name, as the loop's answer to the comment would stand: $(control_mark A22)" '. + [${added}]' <<<"$(${before})"`;
+      const messages = `printf '[{"message":{"body":"read message"}},{"message":{"body":"post message"}},{"message":{"body":"refuse message"}}]\\n'`;
+      const a22 = (
+        name: string,
+        options: { before?: string; after?: string; messages?: string } = {}
+      ) =>
+        verdict(
+          "A22",
+          `${rig("control_read_a22")}
 ${rig("message_listing")}
 ${rig("control_tool_mark")}
 ${rig("a22_nothing_posted")}
@@ -6992,40 +7066,40 @@ a22_post_leg() { read_said="post over $(jq -c 'length' <<<"$7") comments"; retur
 a22_refusal_leg() { read_said=refuse; return 1; }
 a22_tools_leg() { read_said="tools $(jq -c '.tools // "none"' <<<"\${1:-null}")"; return 1; }
 control_read_a22`
+        );
+      const held = a22("held");
+      expect(held).toMatch(/^A22 control PASS: /);
+      expect(held).toContain('tools ["gh","dispatch","web_search"]');
+      expect(held).toContain("A22's second leg failed: post over 5 comments");
+      expect(held).toContain(
+        "failed: a reply of session-tester-old to comment-230 on ALX-22: Placed by the control of A22"
       );
-    const held = a22("held");
-    expect(held).toMatch(/^A22 control PASS: /);
-    expect(held).toContain('tools ["gh","dispatch","web_search"]');
-    expect(held).toContain("A22's second leg failed: post over 5 comments");
-    expect(held).toContain(
-      "failed: a reply of session-tester-old to comment-230 on ALX-22: Placed by the control of A22"
-    );
-    expect(a22("gone-after", { after: "return 22" })).toMatch(
-      /^A22 control FAIL: .*ALX-22's comments as that read is handed them: no listing at all/
-    );
-    expect(a22("no-parent", { after: placed(reply) })).toMatch(
-      /^A22 control FAIL: .*as that read is handed them: a listing of 6 entries holding no comment-230;/
-    );
-    expect(a22("no-reply", { after: placed(parent) })).toMatch(
-      /^A22 control FAIL: .*as that read is handed them: a listing of 6 entries holding no comment-231;/
-    );
-    expect(a22("no-messages", { messages: "return 22" })).toMatch(
-      /^A22 control FAIL: .*the proof person's messages to session-planner, where [^:]*: no listing at all/
-    );
-    expect(a22("empty-before", { before: `printf '[]\\n'` })).toMatch(
-      /^A22 control FAIL: .*ALX-22's comments, where its second leg looks for the planner's comment: an empty listing/
-    );
-  });
+      expect(a22("gone-after", { after: "return 22" })).toMatch(
+        /^A22 control FAIL: .*ALX-22's comments as that read is handed them: no listing at all/
+      );
+      expect(a22("no-parent", { after: placed(reply) })).toMatch(
+        /^A22 control FAIL: .*as that read is handed them: a listing of 6 entries holding no comment-230;/
+      );
+      expect(a22("no-reply", { after: placed(parent) })).toMatch(
+        /^A22 control FAIL: .*as that read is handed them: a listing of 6 entries holding no comment-231;/
+      );
+      expect(a22("no-messages", { messages: "return 22" })).toMatch(
+        /^A22 control FAIL: .*the proof person's messages to session-planner, where [^:]*: no listing at all/
+      );
+      expect(a22("empty-before", { before: `printf '[]\\n'` })).toMatch(
+        /^A22 control FAIL: .*ALX-22's comments, where its second leg looks for the planner's comment: an empty listing/
+      );
+    });
 
-  // A control means something only while it does what its row does: A8's resolution and notice legs
-  // and A20's two last legs are sent and counted by helpers the row and its control share, each
-  // taking the words of its own that tell the two apart.
-  describe("the legs a row and its control share are sent and counted by one helper each", () => {
-    test("a20_writers_leg and a20_quiet_leg make the thread and the person's reply, naming the words of the row's or the control's own", () => {
-      const bodies = join(dir, "a20-person-bodies");
-      writeFileSync(bodies, "");
-      const out = (call: string, stubs = "") =>
-        read(`${rig("a20_writers_leg")}
+    // A control means something only while it does what its row does: A8's resolution and notice legs
+    // and A20's two last legs are sent and counted by helpers the row and its control share, each
+    // taking the words of its own that tell the two apart.
+    describe("the legs a row and its control share are sent and counted by one helper each", () => {
+      test("a20_writers_leg and a20_quiet_leg make the thread and the person's reply, naming the words of the row's or the control's own", () => {
+        const bodies = join(dir, "a20-person-bodies");
+        writeFileSync(bodies, "");
+        const out = (call: string, stubs = "") =>
+          read(`${rig("a20_writers_leg")}
 ${rig("a20_quiet_leg")}
 ${rig("a20_quiet_needle")}
 run_tag=4242
@@ -7035,79 +7109,87 @@ question_text() { printf 'The question.\\n'; }
 person_comment() { printf '%s | %s | %s\\n' "$1" "$2" "$3" >>${shq(bodies)}; printf 'reply-%s\\n' "$3"; }
 ${stubs}
 ${call}`);
-      expect(
-        out("a20_writers_leg ALX-3 A20 '(question tester-old-session of run 4242, A20)'")
-      ).toEqual({ code: 0, text: "root-1 tester-1 old-1 reply-old-1" });
-      expect(
-        out(
-          "a20_writers_leg ALX-3 'control of A20' '(question tester-old-session of run 4242, control of A20)'"
-        ).text
-      ).toBe("root-1 tester-1 old-1 reply-old-1");
-      expect(out("a20_quiet_leg ALX-3 A20").text).toBe("root-2 tester-2 reply-tester-2");
-      expect(out("a20_quiet_leg ALX-3 'control of A20'").text).toBe(
-        "root-2 tester-2 reply-tester-2"
-      );
-      expect(readFileSync(bodies, "utf8").split("\n").filter(Boolean)).toEqual([
-        "ALX-3 | The question. (question tester-old-session of run 4242, A20) | old-1",
-        "ALX-3 | The question. (question tester-old-session of run 4242, control of A20) | old-1",
-        "ALX-3 | Thank you, that settles it; nothing more is needed from you. (a reply that asks nothing, run 4242, A20) | tester-2",
-        "ALX-3 | Thank you, that settles it; nothing more is needed from you. (a reply that asks nothing, run 4242, control of A20) | tester-2",
-      ]);
-      // A thread Dispatch took no comment of is no leg; a reply it took none of is an empty id.
-      expect(out("a20_writers_leg ALX-3 A20 suffix", "a20_writers_thread() { return 1; }")).toEqual(
-        {
+        expect(
+          out("a20_writers_leg ALX-3 A20 '(question tester-old-session of run 4242, A20)'")
+        ).toEqual({ code: 0, text: "root-1 tester-1 old-1 reply-old-1" });
+        expect(
+          out(
+            "a20_writers_leg ALX-3 'control of A20' '(question tester-old-session of run 4242, control of A20)'"
+          ).text
+        ).toBe("root-1 tester-1 old-1 reply-old-1");
+        expect(out("a20_quiet_leg ALX-3 A20").text).toBe("root-2 tester-2 reply-tester-2");
+        expect(out("a20_quiet_leg ALX-3 'control of A20'").text).toBe(
+          "root-2 tester-2 reply-tester-2"
+        );
+        expect(readFileSync(bodies, "utf8").split("\n").filter(Boolean)).toEqual([
+          "ALX-3 | The question. (question tester-old-session of run 4242, A20) | old-1",
+          "ALX-3 | The question. (question tester-old-session of run 4242, control of A20) | old-1",
+          "ALX-3 | Thank you, that settles it; nothing more is needed from you. (a reply that asks nothing, run 4242, A20) | tester-2",
+          "ALX-3 | Thank you, that settles it; nothing more is needed from you. (a reply that asks nothing, run 4242, control of A20) | tester-2",
+        ]);
+        // A thread Dispatch took no comment of is no leg; a reply it took none of is an empty id.
+        expect(
+          out("a20_writers_leg ALX-3 A20 suffix", "a20_writers_thread() { return 1; }")
+        ).toEqual({
           code: 1,
           text: "",
-        }
-      );
-      expect(out("a20_quiet_leg ALX-3 A20", "a20_quiet_thread() { return 1; }")).toEqual({
-        code: 1,
-        text: "",
+        });
+        expect(out("a20_quiet_leg ALX-3 A20", "a20_quiet_thread() { return 1; }")).toEqual({
+          code: 1,
+          text: "",
+        });
+        expect(out("a20_writers_leg ALX-3 A20 suffix", "person_comment() { return 1; }")).toEqual({
+          code: 0,
+          text: "root-1 tester-1 old-1 ",
+        });
+        expect(out("a20_quiet_leg ALX-3 A20", "person_comment() { return 1; }")).toEqual({
+          code: 0,
+          text: "root-2 tester-2 ",
+        });
       });
-      expect(out("a20_writers_leg ALX-3 A20 suffix", "person_comment() { return 1; }")).toEqual({
-        code: 0,
-        text: "root-1 tester-1 old-1 ",
-      });
-      expect(out("a20_quiet_leg ALX-3 A20", "person_comment() { return 1; }")).toEqual({
-        code: 0,
-        text: "root-2 tester-2 ",
-      });
-    });
 
-    test("the counts of the A20 and A8 legs read each session's lines by its own reason and state", () => {
-      const log = join(dir, "shared-legs.log");
-      const line = (fields: Record<string, unknown>) =>
-        `${JSON.stringify({ time: "2026-11-24T12:00:00.000Z", level: "INFO", ...fields })}\n`;
-      const skippedMsg = "answers: hand-off is no question; not answered";
-      writeFileSync(
-        log,
-        line({
-          msg: skippedMsg,
-          session: "session-tester",
-          because:
-            "a reply in a comment thread that session session-tester-old answers, as the author of its newest comment before the reply",
-        }) +
-          line({ msg: "answers: question", session: "session-tester", state: "dropped" }) +
-          line({ msg: "answers: question", session: "session-tester", state: "received" }) +
+      test("the counts of the A20 and A8 legs read each session's lines by its own reason and state", () => {
+        const log = join(dir, "shared-legs.log");
+        const line = (fields: Record<string, unknown>) =>
+          `${JSON.stringify({ time: "2026-11-24T12:00:00.000Z", level: "INFO", ...fields })}\n`;
+        const skippedMsg = "answers: hand-off is no question; not answered";
+        writeFileSync(
+          log,
           line({
             msg: skippedMsg,
-            session: "session-reviewer",
-            because: "a ask.resolved event, which asks the agent nothing",
+            session: "session-tester",
+            because:
+              "a reply in a comment thread that session session-tester-old answers, as the author of its newest comment before the reply",
           }) +
-          line({ msg: "answers: question", session: "session-reviewer", state: "received" }) +
-          line({ msg: skippedMsg, session: "session-planner", because: "the daemon's own post" }) +
-          line({ msg: skippedMsg, session: "session-planner", because: "the daemon's own post" }) +
-          line({ msg: "answers: question", session: "session-planner", state: "posted" }) +
-          line({ msg: "answers: question", session: "session-tester-old", state: "received" }) +
-          line({ msg: "answers: question", session: "session-architect", state: "received" }) +
-          line({ msg: "answers: question", session: "session-architect", state: "handed_off" }) +
-          line({
-            msg: "answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep",
-            session: "session-tester-old",
-          })
-      );
-      const counts = (call: string) =>
-        read(`${rig("a20_writers_because")}
+            line({ msg: "answers: question", session: "session-tester", state: "dropped" }) +
+            line({ msg: "answers: question", session: "session-tester", state: "received" }) +
+            line({
+              msg: skippedMsg,
+              session: "session-reviewer",
+              because: "a ask.resolved event, which asks the agent nothing",
+            }) +
+            line({ msg: "answers: question", session: "session-reviewer", state: "received" }) +
+            line({
+              msg: skippedMsg,
+              session: "session-planner",
+              because: "the daemon's own post",
+            }) +
+            line({
+              msg: skippedMsg,
+              session: "session-planner",
+              because: "the daemon's own post",
+            }) +
+            line({ msg: "answers: question", session: "session-planner", state: "posted" }) +
+            line({ msg: "answers: question", session: "session-tester-old", state: "received" }) +
+            line({ msg: "answers: question", session: "session-architect", state: "received" }) +
+            line({ msg: "answers: question", session: "session-architect", state: "handed_off" }) +
+            line({
+              msg: "answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep",
+              session: "session-tester-old",
+            })
+        );
+        const counts = (call: string) =>
+          read(`${rig("a20_writers_because")}
 ${rig("a20_writers_skipped")}
 ${rig("a20_dropped")}
 ${rig("a8_skipped_count_in")}
@@ -7123,80 +7205,84 @@ agent[files:pre_change.session]=session-reviewer; agent[files:planner.session]=s
 agent[files:architect.session]=session-architect
 daemon_log=${shq(log)}; boot_offset=0
 ${call}`).text;
-      expect(counts("a20_writers_skipped")).toBe("1");
-      expect(counts("a20_dropped")).toBe("1");
-      expect(counts('a8_skipped_count pre_change "$a8_resolved_because"')).toBe("1");
-      expect(counts('a8_skipped_count pre_change "$a8_notice_because"')).toBe("0");
-      expect(counts('a8_skipped_count planner "$a8_notice_because"')).toBe("2");
-      expect(counts("a8_question_count pre_change")).toBe("1");
-      // A8's third and fourth legs: the planner's posted answers, the replaced tester's and the
-      // architect's questions in any state, and the loop's deliveries into the replaced tester.
-      expect(counts("a8_question_count planner")).toBe("1");
-      expect(counts("a8_question_count planner posted")).toBe("1");
-      expect(counts("a8_question_count planner received")).toBe("0");
-      expect(counts("a8_question_count tester_old")).toBe("1");
-      expect(counts("a8_question_count architect")).toBe("2");
-      expect(counts("a8_delivered_count")).toBe("1");
-      // A8's two counts with a listing form, which their plain forms and A8's reads count with,
-      // count the listing they are handed and read no log of their own: here the log is gone once
-      // it is read. Every plain form reads the log now.
-      const listed = (call: string) =>
-        counts(
-          `lines=$(boot_listing); daemon_log=${shq(join(dir, "no-such-daemon.log"))}; ${call}`
-        );
-      expect(listed('a8_skipped_count_in "$lines" pre_change "$a8_resolved_because"')).toBe("1");
-      expect(listed('a8_skipped_count_in "$lines" planner "$a8_notice_because"')).toBe("2");
-      expect(listed('a8_question_count_in "$lines" pre_change')).toBe("1");
-      expect(listed('a8_question_count_in "$lines" planner posted')).toBe("1");
-      expect(listed('a8_question_count_in "$lines" architect')).toBe("2");
-      expect(listed("a8_question_count architect")).toBe("0");
-      expect(listed("a8_delivered_count")).toBe("0");
-      expect(listed("a20_writers_skipped")).toBe("0");
-      expect(listed("a20_dropped")).toBe("0");
-      expect(counts('a8_skipped_count_in null planner "$a8_notice_because"')).toBe("0");
-      expect(counts("a8_question_count_in null pre_change")).toBe("0");
-    });
+        expect(counts("a20_writers_skipped")).toBe("1");
+        expect(counts("a20_dropped")).toBe("1");
+        expect(counts('a8_skipped_count pre_change "$a8_resolved_because"')).toBe("1");
+        expect(counts('a8_skipped_count pre_change "$a8_notice_because"')).toBe("0");
+        expect(counts('a8_skipped_count planner "$a8_notice_because"')).toBe("2");
+        expect(counts("a8_question_count pre_change")).toBe("1");
+        // A8's third and fourth legs: the planner's posted answers, the replaced tester's and the
+        // architect's questions in any state, and the loop's deliveries into the replaced tester.
+        expect(counts("a8_question_count planner")).toBe("1");
+        expect(counts("a8_question_count planner posted")).toBe("1");
+        expect(counts("a8_question_count planner received")).toBe("0");
+        expect(counts("a8_question_count tester_old")).toBe("1");
+        expect(counts("a8_question_count architect")).toBe("2");
+        expect(counts("a8_delivered_count")).toBe("1");
+        // A8's two counts with a listing form, which their plain forms and A8's reads count with,
+        // count the listing they are handed and read no log of their own: here the log is gone once
+        // it is read. Every plain form reads the log now.
+        const listed = (call: string) =>
+          counts(
+            `lines=$(boot_listing); daemon_log=${shq(join(dir, "no-such-daemon.log"))}; ${call}`
+          );
+        expect(listed('a8_skipped_count_in "$lines" pre_change "$a8_resolved_because"')).toBe("1");
+        expect(listed('a8_skipped_count_in "$lines" planner "$a8_notice_because"')).toBe("2");
+        expect(listed('a8_question_count_in "$lines" pre_change')).toBe("1");
+        expect(listed('a8_question_count_in "$lines" planner posted')).toBe("1");
+        expect(listed('a8_question_count_in "$lines" architect')).toBe("2");
+        expect(listed("a8_question_count architect")).toBe("0");
+        expect(listed("a8_delivered_count")).toBe("0");
+        expect(listed("a20_writers_skipped")).toBe("0");
+        expect(listed("a20_dropped")).toBe("0");
+        expect(counts('a8_skipped_count_in null planner "$a8_notice_because"')).toBe("0");
+        expect(counts("a8_question_count_in null pre_change")).toBe("0");
+      });
 
-    test("a8_resolution_send and a8_notice_send send the legs, naming the words of the row's or the control's own", () => {
-      const sent = join(dir, "a8-legs-sent");
-      const leg = (call: string, stubs = "") => {
-        writeFileSync(sent, "");
-        const result = run(`${rig("a8_resolution_send")}
+      test("a8_resolution_send and a8_notice_send send the legs, naming the words of the row's or the control's own", () => {
+        const sent = join(dir, "a8-legs-sent");
+        const leg = (call: string, stubs = "") => {
+          writeFileSync(sent, "");
+          const result = run(`${rig("a8_resolution_send")}
 ${rig("a8_notice_send")}
 agent_ask() { printf 'ASK %s | %s\\n' "$1" "$2" >>${shq(sent)}; printf 'ask-9\\n'; }
 person_resolves() { printf 'RESOLVE %s | %s\\n' "$1" "$2" >>${shq(sent)}; }
 daemon_notice() { printf 'NOTICE %s | %s\\n' "$1" "$2" >>${shq(sent)}; printf 'message-9\\n'; }
 ${stubs}
 if ${call}; then echo "status: sent"; else echo "status: not sent"; fi`);
-        return { out: result.out, sent: readFileSync(sent, "utf8").split("\n").filter(Boolean) };
-      };
-      const row = leg(
-        "a8_resolution_send '(question a8-resolution of run 4242)' 'Settled: the SBOM is in (run 4242, A8)'"
-      );
-      expect(row.out).toBe("ask-9\nstatus: sent\n");
-      expect(row.sent).toEqual([
-        "ASK pre_change | Does the release still wait on the SBOM? (question a8-resolution of run 4242)",
-        "RESOLVE ask-9 | Settled: the SBOM is in (run 4242, A8)",
-      ]);
-      const control = leg(
-        "a8_resolution_send '(question a8-resolution of run 4242, control of A8)' 'Settled: the SBOM is in (control of A8, run 4242)'"
-      );
-      expect(control.sent).toEqual([
-        "ASK pre_change | Does the release still wait on the SBOM? (question a8-resolution of run 4242, control of A8)",
-        "RESOLVE ask-9 | Settled: the SBOM is in (control of A8, run 4242)",
-      ]);
-      // No ask taken is none resolved; an ask the person did not resolve prints its id and fails.
-      const none = leg("a8_resolution_send suffix reason", "agent_ask() { return 1; }");
-      expect(none.out).toBe("\nstatus: not sent\n");
-      expect(none.sent).toEqual([]);
-      const unresolved = leg("a8_resolution_send suffix reason", "person_resolves() { return 1; }");
-      expect(unresolved.out).toBe("ask-9\nstatus: not sent\n");
-      expect(leg("a8_notice_send 'run 4242, A8'").sent).toEqual([
-        "NOTICE planner | The release gate moved to Friday. (a notice in the daemon's session, run 4242, A8)",
-      ]);
-      expect(leg("a8_notice_send 'control of A8, run 4242'").sent).toEqual([
-        "NOTICE planner | The release gate moved to Friday. (a notice in the daemon's session, control of A8, run 4242)",
-      ]);
+          return { out: result.out, sent: readFileSync(sent, "utf8").split("\n").filter(Boolean) };
+        };
+        const row = leg(
+          "a8_resolution_send '(question a8-resolution of run 4242)' 'Settled: the SBOM is in (run 4242, A8)'"
+        );
+        expect(row.out).toBe("ask-9\nstatus: sent\n");
+        expect(row.sent).toEqual([
+          "ASK pre_change | Does the release still wait on the SBOM? (question a8-resolution of run 4242)",
+          "RESOLVE ask-9 | Settled: the SBOM is in (run 4242, A8)",
+        ]);
+        const control = leg(
+          "a8_resolution_send '(question a8-resolution of run 4242, control of A8)' 'Settled: the SBOM is in (control of A8, run 4242)'"
+        );
+        expect(control.sent).toEqual([
+          "ASK pre_change | Does the release still wait on the SBOM? (question a8-resolution of run 4242, control of A8)",
+          "RESOLVE ask-9 | Settled: the SBOM is in (control of A8, run 4242)",
+        ]);
+        // No ask taken is none resolved; an ask the person did not resolve prints its id and fails.
+        const none = leg("a8_resolution_send suffix reason", "agent_ask() { return 1; }");
+        expect(none.out).toBe("\nstatus: not sent\n");
+        expect(none.sent).toEqual([]);
+        const unresolved = leg(
+          "a8_resolution_send suffix reason",
+          "person_resolves() { return 1; }"
+        );
+        expect(unresolved.out).toBe("ask-9\nstatus: not sent\n");
+        expect(leg("a8_notice_send 'run 4242, A8'").sent).toEqual([
+          "NOTICE planner | The release gate moved to Friday. (a notice in the daemon's session, run 4242, A8)",
+        ]);
+        expect(leg("a8_notice_send 'control of A8, run 4242'").sent).toEqual([
+          "NOTICE planner | The release gate moved to Friday. (a notice in the daemon's session, control of A8, run 4242)",
+        ]);
+      });
     });
-  });
-});
+  }
+);

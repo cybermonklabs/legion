@@ -1127,7 +1127,7 @@ The daemon answers for stopped agents on their own sessions, under file and Post
 The PostgreSQL pass includes a session written by a pane that the base daemon launched.
 The rig asks the questions in [`answer-loop/questions.json`](answer-loop/questions.json).
 
-Run `theorem-labs/agent-infra`'s `answer-loop-proof.yaml` for the full proof.
+Run the deployment repository's answer-loop proof workflow for the full proof.
 Use a branch head in `cybermonklabs/legion` and the `files postgres` store selection.
 The workflow supplies both Legion App key commands, a second repository owner and the gateway credential.
 The gateway URL must be the LiteLLM root, not its Anthropic pass-through.

@@ -631,13 +631,13 @@ func TestIdleReleasedAgentsWakeRowIsWrittenOnceAndThePauseHoldsIt(t *testing.T) 
 
 // holdForCyberPolicy has the released implementer woken, as a wake row resumes it
 // (supervise.RequestRuleResume), registered and ready on its session, and failed by a turn its
-// plugin reports the provider refused with a 400 that cannot clear. It then holds the claim as a
-// daemon before main's #6963 left a claim after OpenAI's cyber-policy refusal, which this daemon
+// plugin reports the provider refused with a 400 that cannot clear. It then holds the claim as an
+// older daemon left a claim after OpenAI's cyber-policy refusal, which this daemon
 // still honours: the store takes the claim failed under supervise.CauseCyberPolicy, with that
 // daemon's sentence, on its session (heldForCyberPolicy), and the daemon's supervisor starts again
 // over the store, as the boot restores a claim (supervisor.restore), so the claim's machine and
-// the view the answer gate reads hold it (supervise.Claim.HeldForCyberPolicy). Since #6963 that
-// refusal fails no claim (supervise's classifyProviderError); supervise's own holdForCyberPolicy
+// the view the answer gate reads hold it (supervise.Claim.HeldForCyberPolicy). That refusal now
+// fails no claim (supervise's classifyProviderError); supervise's own holdForCyberPolicy
 // builds the hold the same way.
 func (r *releasedRig) holdForCyberPolicy() {
 	r.t.Helper()

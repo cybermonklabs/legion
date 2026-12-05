@@ -466,7 +466,7 @@
   "elsewhere": [
     {
       "script": "answer-loop.sh",
-      "needs": "the pinned Oh My Pi, a model gateway serving Anthropic Messages, OpenAI Responses and Chat Completions, both Legion App key commands, and a second repository owner. Run theorem-labs/agent-infra's answer-loop-proof.yaml for a full proof."
+      "needs": "the pinned Oh My Pi, a model gateway serving Anthropic Messages, OpenAI Responses and Chat Completions, both Legion App key commands, and a second repository owner. Run the deployment repository's answer-loop proof workflow for a full proof."
     },
     {
       "script": "approved-version-news.sh",

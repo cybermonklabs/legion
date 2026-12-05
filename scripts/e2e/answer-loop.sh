@@ -2008,9 +2008,9 @@ pass
 # criterion ID DESCRIPTION PREREQ... records WAITING for each blocker that applies (and returns 1),
 # or returns 0 so the caller runs the check, and then counts ID among the rows that ran in the
 # pass (rows_ran), each of which has a control row in A13's phase (run_controls). A PREREQ names a
-# prerequisite beyond the answering ones, each read from what the run has: infra448 (the listener's
-# registry routes in this checkout, A3, A20 and A21), openai (a model route that serves the GPT
-# model, as gpt_preflight asked it, A10's and A23's GPT-6.1 clauses), second-owner
+# prerequisite beyond the answering ones, each read from what the run has: agent-registry (the
+# listener's registry routes in this checkout, A3, A20 and A21), openai (a model route that serves
+# the GPT model, as gpt_preflight asked it, A10's and A23's GPT-6.1 clauses), second-owner
 # (LEGION_E2E_REPO_SECOND_OWNER). A row it lets run begins here (answers_begin): it ends the row
 # before it, and notes the daemon log's lines now, so record_result reads as the row's answers each
 # question that log first names after them (row_answers), however often the row restarts the
@@ -2023,8 +2023,8 @@ criterion() {
   blockers=$(answering_blockers)
   for line in "$@"; do
     case "$line" in
-      infra448) grep -rqF '/v1/legion/agents' "$root/packages/envoy/cmd/listener" ||
-        blockers+=$'\n'"WAITING (needs INFRA-448): the listener in this checkout has no /v1/legion/agents routes, and Dispatch no Collaborators view" ;;
+      agent-registry) grep -rqF '/v1/legion/agents' "$root/packages/envoy/cmd/listener" ||
+        blockers+=$'\n'"WAITING (needs the listener's /v1/legion/agents routes): the listener in this checkout has no /v1/legion/agents routes, and Dispatch no Collaborators view" ;;
       openai) [ -z "$gpt_refusal" ] ||
         blockers+=$'\n'"WAITING (needs a model route serving $gpt_model): $gpt_refusal; no GPT-6.1 conversation is made" ;;
       second-owner) [ -n "$second_repo" ] || blockers+=$'\n'"WAITING (needs LEGION_E2E_REPO_SECOND_OWNER): no second owner's repository was given" ;;
@@ -2354,7 +2354,7 @@ a3_read() {
   [ "$thread$delivered$record" = yesyesyes ]
 }
 check_a3() {
-  criterion A3 "a question on a closed issue's own thread, by a role mention of its stopped tester, is answered there, and a second asked from the tester's conversation page reached through the issue's Collaborators view is answered there" infra448 || return 0
+  criterion A3 "a question on a closed issue's own thread, by a role mention of its stopped tester, is answered there, and a second asked from the tester's conversation page reached through the issue's Collaborators view is answered there" agent-registry || return 0
   local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]} collaborators token comment id reply='' control control_id nobody=legion-e2eal-nobody-$run_tag before refused='' page_leg='' page_body
   set_status "$issue" "done"
   note "closed $issue: status $(dispatch_get "issues/$issue" | jq -r .status)"
@@ -2628,7 +2628,7 @@ a20_quiet_read() {
   [ "$wrote" = yes ] && [ "$nothing" = yes ] && [ "$dropped" -gt 0 ] && [ "$held" = yes ]
 }
 check_a20() {
-  criterion A20 "a person's reply that mentions nobody, under the loop's own answer in a closed issue's thread, is answered there by the stopped tester, nothing of it starting; a reply that follows the person's own is no agent's to answer; a reply that asks nothing gets no post; and of two stopped writers in a thread the newest answers" infra448 || return 0
+  criterion A20 "a person's reply that mentions nobody, under the loop's own answer in a closed issue's thread, is answered there by the stopped tester, nothing of it starting; a reply that follows the person's own is no agent's to answer; a reply that asks nothing gets no post; and of two stopped writers in a thread the newest answers" agent-registry || return 0
   local issue=${agent[$store:tester.issue]} session=${agent[$store:tester.session]}
   local old=${agent[$store:tester_old.session]}
   local head=${agent[$store:a3.comment]:-} replies first reply_id control_id skipped_before panes_before before deadline ok=0 said
@@ -4609,7 +4609,7 @@ a19_read() {
 # deliveries, the replies and the claims listing the row read and printed, and the FAIL prints the
 # control's deliveries beside the mention's.
 check_a21() {
-  criterion A21 "a picker mention of a failed implementer's role and a message to its role topic, on an issue still in the workflow (implementing, or held from it), are answered from its conversation, nothing of the issue starting; a message kept for a role nobody holds reaches its first holder" infra448 || return 0
+  criterion A21 "a picker mention of a failed implementer's role and a message to its role topic, on an issue still in the workflow (implementing, or held from it), are answered from its conversation, nothing of the issue starting; a message kept for a role nobody holds reaches its first holder" agent-registry || return 0
   local issue token architect reviewer session title comment id control_id before why='' panes_before role_sent role_event
   title="Answer loop proof: an issue in implementing whose implementer failed ($store)"
   issue=$(new_rig_issue "$title")

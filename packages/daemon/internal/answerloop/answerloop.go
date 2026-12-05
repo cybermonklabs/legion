@@ -36,10 +36,10 @@
 // question whose answer OpenAI refused so (answer.CyberPolicy), whose refusal the loop records on
 // the claim first (Gate.CyberPolicyRefused), so the hold reads it for every later question. The
 // loop holds a conversation only on evidence of the refusal: an answer's Oh My Pi met it, which
-// that record keeps, or a daemon before main's #6963 held the claim for it. An answer runs with no
+// that record keeps, or an older daemon held the claim for it. An answer runs with no
 // model fallback (internal/answer's settings), so each new question to such a conversation would
 // send the refused content to OpenAI again, with no other model to move to. A refusal the claim's
-// running agent meets is not recorded: since main's #6963 the agent's turn goes on in the same
+// running agent meets is not recorded: the agent's turn goes on in the same
 // session on the next model of its chain, and the session goes back to OpenAI once the refused
 // model's cooldown ends (supervise's classifyProviderError), so such a record would protect nothing
 // the agent honours.
@@ -137,8 +137,8 @@ type Envoy interface {
 // Wakes. HeldForCyberPolicy is whether the loop has evidence that OpenAI refused the content of
 // session's conversation, of token's claim, under its cyber policy
 // (supervise.Claim.SessionHeldForCyberPolicy): the claim's cyber_policy_sessions lists the session,
-// or the claim is held for such a refusal now (supervise.Claim.HeldForCyberPolicy), which only a
-// daemon before main's #6963 failed claims under. The loop calls no model for such a conversation
+// or the claim is held for such a refusal now (supervise.Claim.HeldForCyberPolicy), which only an
+// older daemon failed claims under. The loop calls no model for such a conversation
 // (generate): an answer runs with no model fallback (retry.modelFallback false in the settings
 // internal/answer writes), so each new question would send the refused content to OpenAI again,
 // with no other model of a chain to move to. A retry of the claim, which starts its agent in a new
@@ -148,8 +148,8 @@ type Envoy interface {
 // (supervise.Claim.CyberPolicySessions, the column claims.cyber_policy_sessions), so
 // HeldForCyberPolicy reads the refusal from then on and no later question sends that content to
 // OpenAI again. An error records nothing, and the loop passes the question on only once the refusal
-// is recorded (generate). No refusal that the claim's running agent meets is recorded there: since
-// main's #6963 that agent's turn goes on in the same session on the next model of its chain, and
+// is recorded (generate). No refusal that the claim's running agent meets is recorded there: that
+// agent's turn goes on in the same session on the next model of its chain, and
 // the session goes back to OpenAI once the refused model's cooldown ends (supervise's
 // classifyProviderError), so such a record would protect nothing the agent honours.
 type Gate interface {

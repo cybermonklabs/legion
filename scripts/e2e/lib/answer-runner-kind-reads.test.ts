@@ -1,11 +1,25 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
 const reads = join(import.meta.dir, "answer-runner-kind-reads.sh");
 const scratch = temporaryDirectories("answer-runner-kind-reads");
+// Every row runs the reads in bash: they run jq, runner_ready_at_us runs GNU coreutils' date (-d
+// and %6N), and the kubectl stand-ins and the watch harness run cat and sleep. Outside CI a host
+// without one skips the rows, naming it, and under GITHUB_ACTIONS each row fails by its own name
+// (hostGate).
+const date = hostTool("date");
+const gnuDate =
+  date === null || Bun.spawnSync([date, "-u", "-d", "@0", "+%6N"]).stdout.toString() === "000000\n";
+const host = hostGate({
+  programs: ["bash", "jq", "date", "cat", "sleep"],
+  reason: gnuDate
+    ? ""
+    : "This host's date is not GNU coreutils' date, which runner_ready_at_us runs with -d and %6N.",
+});
 
 // Only the fields used by the reads are needed from the captures.
 const podUID = "e3a7ef76-83ff-4396-98af-c4c951dbc61e";
@@ -165,7 +179,7 @@ function recovery(recoveredSample: string) {
 
 const passed = { status: 0, stdout: "", stderr: "" };
 
-test("EndpointSlice watch command requests JSON events and the captured drop passes", () => {
+host.test("EndpointSlice watch command requests JSON events and the captured drop passes", () => {
   const dir = scratch();
   writeFileSync(join(dir, "kubectl"), '#!/bin/bash\nprintf "%s\\n" "$@" >&2\ncat\n', {
     mode: 0o700,
@@ -201,19 +215,19 @@ test("EndpointSlice watch command requests JSON events and the captured drop pas
   expect(endpointDrop(watched.stdout)).toEqual(passed);
 });
 
-test("EndpointSlice watch stops a running kubectl", () => {
+host.test("EndpointSlice watch stops a running kubectl", () => {
   const watch = runEndpointWatch(readyEvent, '[[ -s "$endpoint_events" ]]');
   expect(watch).toMatchObject({ status: 0, stderr: "", errors: "" });
   expect(JSON.parse(watch.events)).toMatchObject({ endpoint_ready: true, event: readyEvent });
 });
 
-test("EndpointSlice watch rejects kubectl that ended on its own", () => {
+host.test("EndpointSlice watch rejects kubectl that ended on its own", () => {
   const watch = runEndpointWatch(readyEvent, "[[ ! -e /proc/$watch_pid ]]", true);
   expect(watch).toMatchObject({ status: 1, stderr: "", errors: "" });
   expect(JSON.parse(watch.events)).toMatchObject({ endpoint_ready: true, event: readyEvent });
 });
 
-test("EndpointSlice watch rejects a reader that cannot read the stream", () => {
+host.test("EndpointSlice watch rejects a reader that cannot read the stream", () => {
   const watch = runEndpointWatch(
     { type: "ERROR", object: { kind: "Status" } },
     '[[ -s "$evidence/endpoint-watch-errors.log" ]]'
@@ -223,7 +237,7 @@ test("EndpointSlice watch rejects a reader that cannot read the stream", () => {
   expect(watch.errors).not.toContain("stub did not receive SIGTERM");
 });
 
-test("EndpointSlice fails when only the Service GET showed an outage", () => {
+host.test("EndpointSlice fails when only the Service GET showed an outage", () => {
   const unrelated = {
     ...absentEvent,
     object: { ...absentEvent.object, metadata: { name: "other-slice" } },
@@ -237,17 +251,20 @@ test("EndpointSlice fails when only the Service GET showed an outage", () => {
   expect(getDrop(serviceSamples)).toEqual(passed);
 });
 
-test("EndpointSlice recognizes an absent endpoint but ignores drops before the overrun", () => {
-  const stream = eventStream(readyEvent, absentEvent, recoveredEvent);
-  expect(endpointDrop(stream)).toEqual(passed);
-  expect(endpointDrop(stream, Number.MAX_SAFE_INTEGER).status).toBe(1);
-});
+host.test(
+  "EndpointSlice recognizes an absent endpoint but ignores drops before the overrun",
+  () => {
+    const stream = eventStream(readyEvent, absentEvent, recoveredEvent);
+    expect(endpointDrop(stream)).toEqual(passed);
+    expect(endpointDrop(stream, Number.MAX_SAFE_INTEGER).status).toBe(1);
+  }
+);
 
-test("Service GET /healthz observed a non-200 during the captured overrun", () => {
+host.test("Service GET /healthz observed a non-200 during the captured overrun", () => {
   expect(getDrop(serviceSamples)).toEqual(passed);
 });
 
-test("Service GET /healthz fails when only EndpointSlice showed an outage", () => {
+host.test("Service GET /healthz fails when only EndpointSlice showed an outage", () => {
   expect(getDrop(serviceSamples.replace("HTTP 000", "HTTP 200"))).toEqual({
     status: 1,
     stdout: "no Service GET /healthz sample showed a non-200 response during the overrun\n",
@@ -255,23 +272,26 @@ test("Service GET /healthz fails when only EndpointSlice showed an outage", () =
   });
 });
 
-test("Service GET /healthz distinguishes an empty probe from HTTP 000", () => {
+host.test("Service GET /healthz distinguishes an empty probe from HTTP 000", () => {
   expect(bash('service_http_status ""').status).toBe(1);
   expect(bash("service_http_status 000")).toEqual({ ...passed, stdout: "000\n" });
 });
 
-test("the captured Service recovery is within 30 s of runner readiness in pod status", () => {
+host.test("the captured Service recovery is within 30 s of runner readiness in pod status", () => {
   expect(recovery("2026-12-03T02:21:56.355Z")).toEqual({
     ...passed,
     stdout: "1355000\n",
   });
 });
 
-test("Service recovery at 31 s fails from runner readiness in pod status, not the first sample", () => {
-  expect(recovery("2026-12-03T02:22:26Z")).toEqual({
-    status: 1,
-    stdout:
-      "Service recovery after runner readiness in pod status took 31000000 us (limit 30000000)\n",
-    stderr: "",
-  });
-});
+host.test(
+  "Service recovery at 31 s fails from runner readiness in pod status, not the first sample",
+  () => {
+    expect(recovery("2026-12-03T02:22:26Z")).toEqual({
+      status: 1,
+      stdout:
+        "Service recovery after runner readiness in pod status took 31000000 us (limit 30000000)\n",
+      stderr: "",
+    });
+  }
+);
