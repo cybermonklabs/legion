@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-05T10:00:00Z",
+  "to": "2001-03-05T13:00:00Z",
+  "before": "1h0m0s",
+  "parts": [
+    {
+      "start": "2001-03-05T09:00:00Z",
+      "release": "legion-v19.57.3",
+      "commit": "1111111111111111111111111111111111111111",
+      "rule": "legion-v19.57.3"
+    },
+    {
+      "start": "2001-03-05T11:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "2222222222222222222222222222222222222222",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "tickInterval": "5m0s",
+  "files": {
+    "log.jsonl": "d4bdcc75fc1484eabb019eb57c1fff42632746200c7bc9138fbb984bfd8980a6"
+  }
+}

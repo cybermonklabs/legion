@@ -1,0 +1,1 @@
+{"id":11,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T10:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"b0","priority":null,"labels":["legion"],"parent":"OTHERA-1","blocked_by":[],"changed":["status","parent"]}}

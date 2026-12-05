@@ -1,0 +1,13 @@
+[
+  {
+    "timestamp": "2026-12-01T20:45:10.597346609Z",
+    "jsonPayload": {
+      "generation": 2,
+      "issue": "ACME-1",
+      "level": "INFO",
+      "msg": "outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake",
+      "time": "2026-12-01T20:45:10.597179089Z",
+      "tree": "ACME-2"
+    }
+  }
+]
