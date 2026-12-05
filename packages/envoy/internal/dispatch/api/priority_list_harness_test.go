@@ -19,25 +19,27 @@ import (
 
 // The harness the listing's tests share: the request that reads back the listing statement it
 // sent, a server whose one connection runs every statement under a forced plan, and that
-// statement's plan and counts on that connection. Its readers are the seven tests
+// statement's plan and counts on that connection. Its readers are the eight tests
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
-// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
-// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
+// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText,
+// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart and
+// TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill.
 
 // listingStatements are the statement texts the issue listings send that these tests read: the
 // four of the listing's own order listIssues sends (issueSummaryQuery) and the four GET
 // /api/v2/issues sends over the filters of /api/v2 (listIssuesV2Query and the three beside it),
 // which issueListingQuery writes as it writes the others, each of them as walked and as read from
 // priority_members (the stored texts, which the server sends once the fill is done, and only for
-// a request that names an `advances` key), and the paged and the unpaged walking one of Done's
-// order, newest close first (issueListTextsBySort[issueSortClosedAtDescending], which the Issues
-// tab's Done reads a page of).
+// a request that names an `advances` key), and the paged and the unpaged text of Done's order,
+// newest close first (issueListTextsBySort[issueSortClosedAtDescending], which the Issues tab's
+// Done reads a page of), each walked and stored.
 var listingStatements = []string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
 	issueListTextsBySort[issueSortClosedAtDescending].paged, issueListTextsBySort[issueSortClosedAtDescending].unpaged,
+	issueListTextsBySort[issueSortClosedAtDescending].pagedStored, issueListTextsBySort[issueSortClosedAtDescending].unpagedStored,
 	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
 	listIssuesStoredQuery, listPinnedIssuesStoredQuery, listIssuesPageStoredQuery, listPinnedIssuesPageStoredQuery,
 	listIssuesV2StoredQuery, listPinnedIssuesV2StoredQuery, listIssuesV2PageStoredQuery, listPinnedIssuesV2PageStoredQuery,

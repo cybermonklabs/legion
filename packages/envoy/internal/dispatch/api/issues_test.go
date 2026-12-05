@@ -552,6 +552,86 @@ func TestListIssuesSortsByClosedAt(t *testing.T) {
 	}
 }
 
+// A priority's list sorted by closed_at, newest first (Done's order, sort=-closed_at), answers its
+// done issues newest close first, a done issue with no closed_at last, unpaged and a page at a
+// time, from the walking text before the fill of priority_members is done and from the stored
+// text after it: a listing that names an `advances` key sends the stored text once the fill is
+// done (server.storedListing), written in the order its request asks for as the walking text is
+// (issueListTextsOrderedBy). Four issues advancing one priority are created, and so ranked, in an
+// order that is not their close order; an issue of the project that advances nothing, closed
+// after them all, is in neither answer.
+func TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+	createTestProject(t, handler, "CORE")
+	priority := createTestPriority(t, handler, map[string]any{
+		"id": "close-in-order", "title": "Close in order", "owner": "alice",
+	}, "alice").ID
+	advancing := func(title string) string {
+		t.Helper()
+		return createAdvancingIssue(t, handler, map[string]any{
+			"project": "CORE", "title": title, "advances": []string{priority},
+		}, "alice").Key
+	}
+	late, earliest, unclosed, middle := advancing("Closed last"), advancing("Closed first"),
+		advancing("Done with no closed_at"), advancing("Closed second")
+	unrelated := createAdvancingIssue(t, handler, map[string]any{
+		"project": "CORE", "title": "Advances nothing, closed after them all",
+	}, "alice").Key
+	for key, at := range map[string]any{
+		late:      time.Date(2026, time.November, 3, 12, 0, 0, 0, time.UTC),
+		earliest:  time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC),
+		unclosed:  nil,
+		middle:    time.Date(2026, time.November, 2, 12, 0, 0, 0, time.UTC),
+		unrelated: time.Date(2026, time.November, 4, 12, 0, 0, 0, time.UTC),
+	} {
+		if _, err := database.Pool.Exec(ctx,
+			"update issues set status = 'done', closed_at = $2 where key = $1", key, at); err != nil {
+			t.Fatalf("close %s at %v: %v", key, at, err)
+		}
+	}
+	newestFirst := []string{late, middle, earliest, unclosed}
+	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = false`); err != nil {
+		t.Fatalf("write the fill of priority_members not done: %v", err)
+	}
+
+	texts := issueListTextsBySort[issueSortClosedAtDescending]
+	listing := "/api/v1/issues?advances=" + priority + "&status=done&sort=-closed_at"
+	for _, filled := range []bool{false, true} {
+		path := "walking"
+		if filled {
+			path = "stored"
+			fillPriorityMembers(t, database)
+		}
+		// A server of its own for each side of the fill, which reads the fill's record at its first
+		// read (priorityMembersFilled).
+		trace := &speedTrace{}
+		traced, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+		requirePriorityMembersRead(t, served, filled, "the "+path+" text's database")
+
+		response, sent := listingRequest(t, traced, trace, listing)
+		if sent.sql != texts.selectText(false, false, filled) {
+			t.Fatalf("%s sent a statement that is not the %s text of sort=-closed_at", listing, path)
+		}
+		if got := summaryKeys(decodeBody[[]model.IssueSummary](t, response)); !slices.Equal(got, newestFirst) {
+			t.Errorf("%s over the %s text lists %v, want newest close first %v", listing, path, got, newestFirst)
+		}
+		for offset := 0; offset < len(newestFirst); offset += 2 {
+			target := listing + "&limit=2&offset=" + strconv.Itoa(offset)
+			response, sent := listingRequest(t, traced, trace, target)
+			if sent.sql != texts.selectText(false, true, filled) {
+				t.Fatalf("%s sent a statement that is not the paged %s text of sort=-closed_at", target, path)
+			}
+			page := decodeBody[model.IssueSummaryPage](t, response)
+			want := newestFirst[offset:min(offset+2, len(newestFirst))]
+			if got := summaryKeys(page.Issues); !slices.Equal(got, want) || page.Total != len(newestFirst) {
+				t.Errorf("%s over the %s text pages %v total %d, want %v total %d", target, path, got, page.Total, want, len(newestFirst))
+			}
+		}
+	}
+}
+
 // sort=closed_at and sort=-closed_at at a cut (as_of) order the listing by closed_at as it stood
 // at the cut, which the issues shadow reads from each issue's newest payload at the cut, never
 // the row's present closed_at. Three issues close before the cut in an order that is not their

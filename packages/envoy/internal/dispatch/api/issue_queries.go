@@ -55,12 +55,11 @@ type issueListTexts struct {
 	unpagedAtCut, pagedAtCut string
 }
 
-// issueListTextsOrderedBy writes the ten listing texts of one order, which reads orderColumns of
-// each issue: the walking and the stored texts take the same order, so a listing answers in it
-// whichever of the two it sends.
-func issueListTextsOrderedBy(order, orderColumns string) issueListTexts {
+// issueListTextsOrderedBy writes the ten listing texts of one order: the walking and the stored
+// texts take the same order, so a listing answers in it whichever of the two it sends.
+func issueListTextsOrderedBy(order issueOrder) issueListTexts {
 	text := func(pinned, paged bool, source issueListingSource) string {
-		return issueSummaryQuery(pinned, paged, true, source, order, orderColumns)
+		return issueSummaryQuery(pinned, paged, true, source, order)
 	}
 	return issueListTexts{
 		listingTexts: listingTexts{
@@ -93,14 +92,11 @@ func (texts issueListTexts) text(atCut, pinned, paged, stored bool) string {
 }
 
 // issueListTextsBySort are the texts of each order a request may ask for (parseIssueSort):
-// the listing's own, and closed_at ascending or descending ahead of it, which read closed_at
-// beside the listing's own columns. The issues with no closed_at sort last in both, which a
-// descending order in Postgres does not do unless told, and issueListOrder then orders the ties,
-// so each order stays total and its offset pages exact.
+// the listing's own, and closed_at ascending or descending ahead of it (closedAtOrder).
 var issueListTextsBySort = map[issueSort]issueListTexts{
-	issueSortListing:            issueListTextsOrderedBy(issueListOrder, issueListOrderColumns),
-	issueSortClosedAt:           issueListTextsOrderedBy(`i.closed_at asc nulls last, `+issueListOrder, issueListOrderColumns+`, i.closed_at`),
-	issueSortClosedAtDescending: issueListTextsOrderedBy(`i.closed_at desc nulls last, `+issueListOrder, issueListOrderColumns+`, i.closed_at`),
+	issueSortListing:            issueListTextsOrderedBy(listingOrder),
+	issueSortClosedAt:           issueListTextsOrderedBy(closedAtOrder("asc")),
+	issueSortClosedAtDescending: issueListTextsOrderedBy(closedAtOrder("desc")),
 }
 
 // The walking texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as the walking
@@ -109,19 +105,19 @@ var issueListTextsBySort = map[issueSort]issueListTexts{
 // filters. /api/v2 answers no listing at a cut (v2AsOf), so it has no text for one, and takes no
 // sort, so it answers in the listing's own order (issueListOrder).
 var (
-	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingWalk, issueListOrder, issueListOrderColumns)
-	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingWalk, issueListOrder, issueListOrderColumns)
-	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingWalk, issueListOrder, issueListOrderColumns)
-	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingWalk, issueListOrder, issueListOrderColumns)
+	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingWalk, listingOrder)
+	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingWalk, listingOrder)
+	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingWalk, listingOrder)
+	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingWalk, listingOrder)
 )
 
 // The stored texts of /api/v2's listings, as the stored texts of issueListTextsBySort are
 // /api/v1's.
 var (
-	listIssuesV2StoredQuery           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingStored, issueListOrder, issueListOrderColumns)
-	listPinnedIssuesV2StoredQuery     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingStored, issueListOrder, issueListOrderColumns)
-	listIssuesV2PageStoredQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingStored, issueListOrder, issueListOrderColumns)
-	listPinnedIssuesV2PageStoredQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingStored, issueListOrder, issueListOrderColumns)
+	listIssuesV2StoredQuery           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, listingStored, listingOrder)
+	listPinnedIssuesV2StoredQuery     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, listingStored, listingOrder)
+	listIssuesV2PageStoredQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, listingStored, listingOrder)
+	listPinnedIssuesV2PageStoredQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, listingStored, listingOrder)
 )
 
 // listingTexts are the eight texts one version's listing of the present picks from
@@ -253,10 +249,10 @@ func (s *server) storedListing(ctx context.Context, namesAdvances bool) bool {
 // both for the same reason: it is read only under `?moved=true` ($14), and a request without it
 // reads no event.
 // source is where the text reads the `advances` filter's members and each row's `advances` from
-// (issueListingSource). order is the order the text answers in: issueListOrder, or a sort ahead
-// of it (issueListTextsBySort), and orderColumns the columns of an issue it reads.
-func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource, order, orderColumns string) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source, order, orderColumns)
+// (issueListingSource). order is the order the text answers in, with the columns of an issue it
+// reads (issueOrder): the listing's own, or a sort ahead of it (issueListTextsBySort).
+func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource, order issueOrder) string {
+	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source, order)
 }
 
 // issueListingSource is where a listing text reads the `advances` filter's members and each
@@ -284,7 +280,7 @@ const (
 // project arm (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
 // issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, orderColumns string) string {
+func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order issueOrder) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -310,12 +306,12 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	}
 	// rowColumns are the columns `filtered` takes of each matched issue: every one the select and
 	// the walk read for the unpaged text, which both read their rows from `filtered`, and the
-	// columns its order reads alone for the paged one (orderColumns), which reads the page's
+	// columns its order reads alone for the paged one (order.columns), which reads the page's
 	// issues by their keys.
 	rowColumns, rows, from, seed := issueListRowColumns, "filtered", "filtered i", "filtered i"
 	pageTerms, columns := "", issueSummaryColumns(advancesColumns)
 	if paged {
-		rowColumns, rows = orderColumns, "listed"
+		rowColumns, rows = order.columns, "listed"
 		from, seed = "listed join issues i on i.key = listed.key", "subjects s join issues i on i.key = s.key"
 		pageTerms = fmt.Sprintf(`, page as (
 		select i.key from filtered i
@@ -325,7 +321,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, order, parameter, parameter+1)
+	)`, order.by, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
 	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
@@ -338,7 +334,7 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	select ` + columns + `
 	from ` + from + `
 	` + issueSummaryJoins(readAdvances) + `
-	order by ` + order + `
+	order by ` + order.by + `
 `
 }
 
@@ -472,10 +468,31 @@ const (
 // (issueListTextsBySort).
 var issueListOrder = issueStatusCase + `, i.rank asc, i.created_at asc, i.key asc`
 
-// issueListOrderColumns are the columns of an issue that issueListOrder reads, which the paged
-// text's `filtered` takes of each matched issue (issueListingQuery). A sort ahead of the order
-// reads its own column beside them (issueListTextsBySort).
+// issueListOrderColumns are the columns of an issue that issueListOrder reads.
 const issueListOrderColumns = `i.key, i.status, i.rank, i.created_at`
+
+// issueOrder is an order a listing answers in: by, its order by clause over the issue aliased
+// `i`, and columns, the columns of an issue that clause reads, which the paged text's `filtered`
+// takes of each matched issue (issueListingQuery). The two travel as one value through every
+// text that is written for an order, so no order names a column its paged text leaves out.
+type issueOrder struct {
+	by, columns string
+}
+
+// listingOrder is the listing's own order (issueListOrder).
+var listingOrder = issueOrder{by: issueListOrder, columns: issueListOrderColumns}
+
+// closedAtOrder is the listing's own order with closed_at ahead of it, in direction (`asc` or
+// `desc`), the one place closed_at is written for a sort: it reads closed_at beside the listing's
+// own columns. The issues with no closed_at sort last either way, which a descending order in
+// Postgres does not do unless told, and the listing's own order then orders the ties, so the
+// order stays total and its offset pages exact.
+func closedAtOrder(direction string) issueOrder {
+	return issueOrder{
+		by:      `i.closed_at ` + direction + ` nulls last, ` + issueListOrder,
+		columns: issueListOrderColumns + `, i.closed_at`,
+	}
+}
 
 // issueClaimColumns is the claim half of an issue select, named once like
 // issueComponentsColumns so every read scans the two columns in one order.
