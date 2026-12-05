@@ -60,7 +60,7 @@
 #   - a line of none of verdict's four shapes is no pass either, and neither are `changes` lines
 #     that all say `replaced` with no REPLACED_CHANGES to give the replacement's selection;
 #   - and only when every line of the job says `replaced` is its result their conclusions, taken
-#     as ci-ok-report.sh's `ended` takes a caller's jobs (WK12), so a cancelled one fails as today.
+#     as ci-ok.jq's `ended` takes a caller's jobs (WK12), so a cancelled one fails as today.
 # A job no line names is judged as above. ci-ok.sh reads no artifact and no replacement run.
 #
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:
@@ -175,14 +175,10 @@ fi
 
 # Each job of NEEDS that lines of REPLACEMENTS name gets `replacement`: `result`, the result those
 # lines give it; `runs`, the replacement runs a `replaced` line names; and `errors`, each reason
-# its lines make it no pass (the header). `ended` is ci-ok-report.sh's reading of a caller's jobs.
+# its lines make it no pass (the header). `ended` (ci-ok.jq) is a caller's result from its jobs.
 # A job no line names gets no `replacement`, and keeps its result from NEEDS.
 read -r -d '' apply <<'JQ' || true
-def ended:
-  if any(. == "success" or . == "skipped" or . == "cancelled" | not) then "failure"
-  elif any(. == "cancelled") then "cancelled"
-  elif any(. == "success") then "success"
-  else "skipped" end;
+include "ci-ok";
 # A line of one of verdict's four shapes, with every field filled.
 def readable:
   all(.fields[]; . != "")
@@ -215,7 +211,7 @@ def unfinished:
           result: (if $errors != [] then "failure" else [$mine[].fields[0]] | ended end)}
     end)
 JQ
-NEEDS=$(jq -c --arg text "$replacements" --argjson outputs_read "$replaced_changes_read" "$apply" <<<"$NEEDS")
+NEEDS=$(jq -L "$script_dir" -c --arg text "$replacements" --argjson outputs_read "$replaced_changes_read" "$apply" <<<"$NEEDS")
 
 # runner_shutdown_kills reads the shared lost-runner forms (CL8) from this run's jobs,
 # annotations and logs. The program below reads each job it names as cancelled. A refused read

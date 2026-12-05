@@ -1,5 +1,5 @@
-# ci-ok's one reading of whether `changes` selected a job, so no reading of it disagrees with
-# another.
+# ci-ok's one reading of whether `changes` selected a job, and of a caller's result from its jobs,
+# so no reading of either disagrees with another.
 #
 # `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
 # and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
@@ -47,3 +47,13 @@ def selection($job; $map; $out; $pr; $event):
     else {selected: true,
           why: "needs.changes.outputs.\($output) is true\(if $pr_only then " on a \($event)" else "" end)"}
     end;
+
+# `ended` is a caller's result from the conclusions of its jobs, an array, as GitHub gives a
+# caller's `needs.<caller>.result`: a job that ended in any way but success, skipped or cancelled
+# fails the caller, else a cancelled job cancels it, else one success passes it, and only jobs that
+# were all skipped skip it. ci-ok.sh takes a job's result from its `replaced` lines with it.
+def ended:
+  if any(. == "success" or . == "skipped" or . == "cancelled" | not) then "failure"
+  elif any(. == "cancelled") then "cancelled"
+  elif any(. == "success") then "success"
+  else "skipped" end;
