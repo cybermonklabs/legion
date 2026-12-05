@@ -210,7 +210,8 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 // the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
 // admission.active, and the outbox holds the implementer's start, unsent. While it waits the owner
 // gives version 2, whose one change is the text "Text two", and A waits still. B's implementer
-// completes into retro, which keeps no slot, and A takes the slot: its implementer's delivered
+// completes its task's last step, which moves B into merging with its retro beside it, and
+// merging keeps no slot, so A takes the slot: its implementer's delivered
 // start holds "Text two" in its owner's part, which ends the task, and no "Text one".
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
@@ -239,7 +240,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 
 	r.on(holding)
 	r.github.open(claim.IssueBranch(holding), r.number)
-	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Retro)
+	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Merging)
 	r.on(waiting)
 	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }
