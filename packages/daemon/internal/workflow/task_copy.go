@@ -113,11 +113,17 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	return intake.Result{}, e.start(ctx, tx, s, role, joined.WaitedStart, taskPull{})
 }
 
-// nameStartBranch reads the task named by the start producer from stored, or
-// loads the plan when the producer has no scope. A start with no task ID
-// (including a news-only start) selects the step of its worker: the running step
-// of the agent its claim names (record.Issue.StepOfAgent), where that step is of
-// the start's role and phase. A claim that names no agent selects none.
+// nameStartBranch names start's branch (record.SuperviseRequest.Branch) where the task its step is
+// of works on a branch of its own, reading that task from stored, the plan of the start's run, or
+// from the plan it reads itself where the caller passed none; a run with no plan rows, and a plan
+// none of whose tasks holds a branch other than the issue's own, name none. The task is the plan
+// task the start names; for a start that names none (a news-only start among them), it is the task
+// of its worker's running step (record.Issue.StepOfAgent) where that step is of the start's role
+// and phase. The worker is the agent of the claim the start names, and for a start that names no
+// claim the agent of the claim the role's phases row names (record.ReadWorkerClaim). A claim that
+// names no agent (claim.Token.Cut), a worker that runs no such step, and an issue the record does
+// not hold select no task; the start is then refused, as is a start whose task the plan does not
+// hold: its branch is unknown.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
