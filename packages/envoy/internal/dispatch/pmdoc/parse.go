@@ -22,10 +22,14 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // parse. Front matter is read apart from it (parseFrontmatterBlock), so an unclosed opener is
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
-// (displayReader), which refuses nothing a reader must still be shown.
+// (displayReader), which refuses nothing a reader must still be shown. baseEmails marks the
+// reader of the base's email links (baseEmailReader): each email link a reader makes from a bare
+// address stays as GFM makes it, with Dispatch's rule for the whole address (wholeEmailLinks) not
+// applied, which is how an address was read before that rule.
 type markdownReader struct {
-	md      goldmark.Markdown
-	display bool
+	md         goldmark.Markdown
+	display    bool
+	baseEmails bool
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -45,6 +49,13 @@ var blockReader = markdownReader{md: goldmark.New(
 		parser.WithInlineParsers(util.Prioritized(elementInlineCounter{}, -1)),
 	),
 )}
+
+// baseEmailReader is blockReader with the base's email links (markdownReader.baseEmails). Only the
+// write path's fallback reads with it (fallbackTier): a write's markdown (writtenAsBase) and a
+// rendering (parseRenderingAsBase), and the renderer judges a run under the same links where no
+// spelling of it reads back under the rule (inlineReader's baseEmails); every reader of a
+// document keeps the rule's links.
+var baseEmailReader = markdownReader{md: blockReader.md, baseEmails: true}
 
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
@@ -99,6 +110,47 @@ func ParseRendering(markdown string) (*Node, error) {
 	return parseStamped(markdown, readBackBudget())
 }
 
+// parseRenderingAsBase is ParseRendering of markdown with the base's email links
+// (baseEmailReader), before EnsureBlockIDs, since the fallback reads its inline nodes alone
+// (fallbackTier).
+func parseRenderingAsBase(markdown string) (*Node, error) {
+	return parseMarkdown(baseEmailReader, markdown, fromStart, true, readBackBudget(), nil)
+}
+
+// parseWriteAsBase is markdown, a caller's write, read with the base's email links
+// (baseEmailReader) before EnsureBlockIDs: its line endings and front matter read as a write's
+// parse reads them (parseForWrite) and its elements spending a write's budget. The fallback's
+// second tier reads a write so (writtenAsBase).
+func parseWriteAsBase(markdown string) (*Node, error) {
+	return parseMarkdown(baseEmailReader, LineFeeds(markdown), fromStart, true, NewWriteBudget(), nil)
+}
+
+// ParseFragmentAsBase is ParseFragment of markdown read with the base's email links
+// (baseEmailReader), on a budget of its own: the base reader's reading of the markdown an edit
+// writes into a document, an insert's or a block replace's or an accepted suggestion's, which an
+// edit writes as it writes the rule's reading of the same markdown for the edit fallback's second
+// tier (FallBackMisreadWrite). It makes none of ParseFragment's refusals of a repeated or an
+// uncreatable block: the rule's reading of the same markdown made them already. Each block it
+// leaves without an id is minted one, as ParseFragment mints it.
+func ParseFragmentAsBase(markdown string, opensDocument bool) (*Node, error) {
+	doc, err := parseMarkdown(baseEmailReader, LineFeeds(markdown), fromStart, opensDocument, NewWriteBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
+}
+
+// ParseInlineAsBase is ParseInline of markdown read with the base's email links (baseEmailsKey),
+// on a budget of its own: the base reader's reading of the text an inline replace writes into a
+// textblock, for the edit fallback's second tier (FallBackMisreadWrite), as ParseFragmentAsBase is
+// of a fragment's.
+func ParseInlineAsBase(markdown string) ([]*Node, error) {
+	context := parser.NewContext()
+	context.Set(baseEmailsKey, true)
+	return readInline(markdown, inlineMarkdown.run, context, NewWriteBudget())
+}
+
 // ParseRenderingWithBlockIDs is ParseRendering with mint, rather than the package-level generator
 // (SetBlockIDGenerator), minting the id of every block the rendering leaves without one, so a
 // reader whose ids come from the rendering itself (docs.VersionRenderingBlocks) stamps a read-back
@@ -118,7 +170,7 @@ func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // blocks begin (itemblocks.Split).
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(markdown, fromStart, true, NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, true, NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
 	})
 	if err != nil {
@@ -174,7 +226,7 @@ type OutlineTypedBlock struct {
 // outline.
 func RenderingOutline(markdown string) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(markdown, fromStart, true, readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
+	_, err := parseMarkdown(blockReader, markdown, fromStart, true, readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
 		outline = outlineOf(root, source, rest, markdown)
 	})
 	if err != nil {
@@ -207,8 +259,9 @@ func parseStampedAt(markdown string, at origin, budget *WriteBudget, mint func()
 // block of live the markdown leaves unchanged keeps its id (carryBlockIDs), which the markdown
 // cannot name, so the write leaves it as it was. A block id of any length is written; one longer
 // than text.MaxBlockIDBytes is simply no graph node (refs.PlanBlocks). A document whose rendering,
-// the markdown it is stored as, reads back otherwise is refused (RefuseMisreadDocument);
-// ParseWritten is this parse with that read-back, for a write that goes on to read the same
+// the markdown it is stored as, reads back otherwise is refused (RefuseMisreadDocument), unless the
+// write path's fallback finds a tree the write stores (fallbackTier), which is the tree the write
+// takes; ParseWritten is this parse with that read-back, for a write that goes on to read the same
 // rendering.
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
 	doc, _, err := ParseWritten(markdown, live)
@@ -218,14 +271,25 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // ParseWritten is ParseForWrite with the read-back its refusal of a document that reads back
 // otherwise already made: the markdown the document is stored as and that markdown's tree
 // (WrittenReadBack). A write that stores that rendering and reads it again - for its task items,
-// for its blocks - shares this parse rather than making a second one of the same markdown. A
-// refused parse answers the zero read-back.
+// for its blocks - shares this parse rather than making a second one of the same markdown. Where
+// the parse's tree reads back otherwise, the first tier of the fallback (fallbackTier) that gives
+// a tree the write stores answers that tree and its rendering's read-back, and the write stores
+// them: the parse's tree with the base's links, else markdown read by the base reader with the
+// parse's block ids (writtenAsBase), else that reading as the base stores it, whose rendering
+// reads back under the rule as another tree. A refused parse answers the zero read-back.
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	doc, read, _, err := parseWritten(markdown, live)
+	return doc, read, err
+}
+
+// parseWritten is ParseWritten with the tier of the fallback that gave the tree answered,
+// noFallback where the parse's own tree is.
+func parseWritten(markdown string, live *Node) (*Node, WrittenReadBack, fallbackTier, error) {
 	doc, err := parseForWrite(markdown, live, true, NewWriteBudget())
 	if err != nil {
-		return nil, WrittenReadBack{}, err
+		return nil, WrittenReadBack{}, noFallback, err
 	}
-	return withWrittenReadBack(doc)
+	return fallBackWritten(markdown, doc)
 }
 
 // ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
@@ -237,27 +301,43 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // every replacement of a whole document makes too. Every other step is ParseWritten's, as a
 // replacement makes it: the write budget, the schema, the ids, where a block id named twice stays
 // on its first block and each later block naming it is minted another (EnsureBlockIDs), and the
-// read-back. The live document it stands for is no document in particular, so it carries no id
-// onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
-// one, as a new document's is.
+// read-back with the write path's fallback over markdown (fallBackWritten), so POST
+// /api/v1/markdown/round-trip and `dispatch artifact` read what an upload stores. The live
+// document it stands for is no document in particular, so it carries no id onto a block the
+// markdown leaves unchanged (carryBlockIDs), and a block naming none is minted one, as a new
+// document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
 	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(doc)
+	tree, read, _, err := fallBackWritten(markdown, doc)
+	return tree, read, err
 }
 
-// withWrittenReadBack is doc, the tree a write parsed, with the read-back of the markdown it is
-// stored as (WrittenReadBack), or the refusal of a document that reads back otherwise
-// (RefuseMisreadDocument), which ParseWritten and ParseWrittenAsReplacement share.
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
+// fallBackWritten is doc, the tree a write parsed of markdown, with the read-back of the markdown
+// it is stored as (WrittenReadBack), or, where doc reads back otherwise, the tree of the first tier
+// of the write path's fallback that gives one a write stores, its read-back and the tier, the
+// second tier reading markdown with the base reader (writtenAsBase); or the refusal of a document
+// that reads back otherwise (RefuseMisreadDocument) where no tier gives one. ParseWritten and
+// ParseWrittenAsReplacement share it.
+func fallBackWritten(markdown string, doc *Node) (*Node, WrittenReadBack, fallbackTier, error) {
 	read, misread, refused, err := documentMisread(doc)
-	if err := refuseMisread(misread, refused, err); err != nil {
-		return nil, WrittenReadBack{}, err
+	if misread != "" {
+		reading := func(*Node) (*Node, error) { return writtenAsBase(markdown, doc) }
+		fallen, tier, fallenRead, err := fallBack(doc, read, reading, nil, readsBackJudge, readsBackJudge)
+		if err != nil {
+			return nil, WrittenReadBack{}, noFallback, err
+		}
+		if tier != noFallback {
+			return fallen, fallenRead, tier, nil
+		}
 	}
-	return doc, read, nil
+	if err := refuseMisread(misread, refused, err); err != nil {
+		return nil, WrittenReadBack{}, noFallback, err
+	}
+	return doc, read, noFallback, nil
 }
 
 // ParseFragment parses markdown a caller writes into a document, rather than one that begins it,
@@ -361,10 +441,11 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 // as the blocks its lines make. at is where markdown stands in what the caller wrote, which a
 // refusal's line number counts from.
 func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	return parseMarkdown(markdown, at, readFrontmatter, budget, nil)
+	return parseMarkdown(blockReader, markdown, at, readFrontmatter, budget, nil)
 }
 
-// parseMarkdown is parseUnstamped that, given read, also hands it what the parse read once the
+// parseMarkdown is parseUnstamped read with reader (blockReader, or baseEmailReader for the
+// fallback's reading of a rendering) that, given read, also hands it what the parse read once the
 // tree is converted and valid: the tree, the goldmark tree root it was converted from, the source
 // root's offsets count, and rest, how many bytes of front matter the parse read ahead of that
 // source, 0 where it read none (a closed front-matter block is never empty). ParseWithSourceStarts
@@ -382,7 +463,7 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // U+0000 and so keeps its length, and the offsets read hands on are offsets into source until
 // startsInMarkdown maps each of them back to the byte of markdown it stands at.
 func parseMarkdown(
-	markdown string, at origin, readFrontmatter bool, budget *WriteBudget,
+	reader markdownReader, markdown string, at origin, readFrontmatter bool, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
@@ -396,7 +477,7 @@ func parseMarkdown(
 		at.server = max(0, at.server-rest)
 		source = source[rest:]
 	}
-	root, err := blockReader.parse(source, unclosedFrontmatter, budget, at)
+	root, err := reader.parse(source, unclosedFrontmatter, budget, at)
 	if nesting := (nestingError{}); errors.As(err, &nesting) {
 		nesting.line += at.line - 1
 		return nil, nesting
@@ -600,9 +681,12 @@ func inlineParserOptions(rules delimiterRules) []parser.Option {
 
 // inlineReader reads one textblock's inline markdown (inlineParserOptions): run alone, and with
 // footnote definitions after it so that the references in it read as references
-// (parseInlineWithDefinitions).
+// (parseInlineWithDefinitions). baseEmails reads it with the base's email links (baseEmailsKey),
+// as baseEmailReader reads a document: the renderer judges a run so where no spelling of it reads
+// back under the rule (inlineWithEscapes).
 type inlineReader struct {
 	run, withDefinitions parser.Parser
+	baseEmails           bool
 }
 
 func newInlineReader(rules delimiterRules) inlineReader {
@@ -624,28 +708,34 @@ var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRul
 // definition. diverged is whether the parse, under editorRules or storedRules, read a `*` or `_`
 // run that could open or close otherwise under flankingRules (flankingDivergenceKey); where it did
 // not, flankingMarkdown reads the same source as storedMarkdown does, to the same nodes and error.
-func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
+// moved is whether Dispatch's rule for the whole address moved or dropped a link a reader made
+// (emailRuleMovedKey); where it did not, the reader with the base's email links reads the same
+// source to the same nodes, divergence and error.
+func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged, moved bool, err error) {
 	context := parser.NewContext()
+	if reader.baseEmails {
+		context.Set(baseEmailsKey, true)
+	}
 	if len(labels) == 0 {
 		nodes, err = readInline(markdown, reader.run, context, nil)
-		return nodes, context.Get(flankingDivergenceKey) != nil, err
+		return nodes, context.Get(flankingDivergenceKey) != nil, context.Get(emailRuleMovedKey) != nil, err
 	}
 	source := []byte(WithStandInDefinitions(markdown, labels))
 	root, err := parseSource(reader.withDefinitions, source, context)
-	diverged = context.Get(flankingDivergenceKey) != nil
+	diverged, moved = context.Get(flankingDivergenceKey) != nil, context.Get(emailRuleMovedKey) != nil
 	if err != nil {
-		return nil, diverged, err
+		return nil, diverged, moved, err
 	}
 	first, ok := root.FirstChild().(*ast.Paragraph)
 	if !ok {
-		return nil, diverged, fmt.Errorf("%w: inline markdown does not read as a paragraph", ErrSchema)
+		return nil, diverged, moved, fmt.Errorf("%w: inline markdown does not read as a paragraph", ErrSchema)
 	}
 	paragraph, err := convert(first, source, 1, footnoteLabels(root))
 	if err != nil {
-		return nil, diverged, err
+		return nil, diverged, moved, err
 	}
 	sortNodeMarks(paragraph)
-	return paragraph.Children, diverged, nil
+	return paragraph.Children, diverged, moved, nil
 }
 
 func referencedLabels(nodes []*Node) []string {

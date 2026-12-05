@@ -6,7 +6,7 @@
 
 import { editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from "@milkdown/core";
 import { Clock, Container, Ctx } from "@milkdown/ctx";
-import { schema as commonmarkSchema, linkSchema } from "@milkdown/preset-commonmark";
+import { schema as commonmarkSchema } from "@milkdown/preset-commonmark";
 import { schema as gfmSchema } from "@milkdown/preset-gfm";
 import {
   type DOMOutputSpec,
@@ -20,6 +20,7 @@ import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-mar
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import { relaxAskContentCheck } from "./ask-content";
 import { type BlockSchema, blockSchemaPlugins, type HostBlockRenderer } from "./block-schema";
+import { dispatchLinkSchema, withDispatchLinkSchema } from "./dispatch-link-schema";
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkPlugins } from "./dispatch-marks";
 import { blockIdSchemas } from "./editor/schema/block-ids";
@@ -80,9 +81,11 @@ export async function createProofSchema(options: ProofSchemaOptions = {}): Promi
     // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
     // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
     // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
-    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
-    ...linkSchema,
-    ...commonmarkSchema,
+    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go). It is the preset's
+    // `linkSchema` with the HTML reading of a Dispatch link's target (./dispatch-link-schema.ts),
+    // and it stands in the preset's own place too.
+    ...dispatchLinkSchema,
+    ...withDispatchLinkSchema(commonmarkSchema),
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
     ...frontmatterSchema,
@@ -95,8 +98,8 @@ export async function createProofSchema(options: ProofSchemaOptions = {}): Promi
   ].flat();
 
   // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
-  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
-  // keeps rank 0.
+  // twice: `dispatchLinkSchema` in the preset's place registers nothing new, and `link` keeps
+  // rank 0.
   for (const plugin of new Set(plugins)) {
     const runner = plugin(ctx);
     if (typeof runner === "function") {

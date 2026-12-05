@@ -701,23 +701,23 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 	return s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
 }
 
-// reconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it
-// (TextWithBlocks), with no transaction or connection held, then records its mentions' excerpts at
-// the version the drift named in a transaction that first takes the document owner's lock
-// (lockArtifactOwner). Under that lock, a removed document or one whose latest version is now
-// above the version listed (rule 1 of the record rule) is skipped without writing - the next pass
-// lists it at the newer version - and still counts as moved so a full batch advances; otherwise
-// its excerpts are recorded by the record rule (refs.RecordExcerpts). A document whose stored
-// history does not load or whose tree is outside the schema has no block to show, so its mentions
-// are stored with none and keep the document's name until its next version. A document holding an
-// element this build does not know (ErrDocNewerContent) is one a newer build wrote while two
-// builds serve one database: its mentions stay owed, for a build that reads it, and it is deferred
-// so the batches after it are read. A document it cannot read or record for any other reason is
-// logged and deferred too (refs.DeferExcerptsAt, retryBase after its first failure), its mentions
-// left owed, so one document never holds back the rest of its batch nor the batches after it; a
-// recorded document's backoff row is deleted. documents counts the ones recorded, and full reports
-// a full batch at least one of whose documents left the drift a batch reads - recorded, skipped or
-// deferred - so the next batch reads documents this one did not.
+// reconcileReferenceExcerpts reads each document of one batch of drift as the caller sees it, as it
+// stands (TextWithBlocksAsItStands), with no transaction or connection held, then records its
+// mentions' excerpts at the version the drift named in a transaction that first takes the document
+// owner's lock (lockArtifactOwner). Under that lock, a removed document or one whose latest version
+// is now above the version listed (rule 1 of the record rule) is skipped without writing - the next
+// pass lists it at the newer version - and still counts as moved so a full batch advances;
+// otherwise its excerpts are recorded by the record rule (refs.RecordExcerpts). A document whose
+// stored history does not load or whose tree is outside the schema has no block to show, so its
+// mentions are stored with none and keep the document's name until its next version. A document
+// holding an element this build does not know (ErrDocNewerContent) is one a newer build wrote while
+// two builds serve one database: its mentions stay owed, for a build that reads it, and it is
+// deferred so the batches after it are read. A document it cannot read or record for any other
+// reason is logged and deferred too (refs.DeferExcerptsAt, retryBase after its first failure), its
+// mentions left owed, so one document never holds back the rest of its batch nor the batches after
+// it; a recorded document's backoff row is deleted. documents counts the ones recorded, and full
+// reports a full batch at least one of whose documents left the drift a batch reads - recorded,
+// skipped or deferred - so the next batch reads documents this one did not.
 //
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
@@ -741,7 +741,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	}
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
-		markdown, blocks, err := s.TextWithBlocks(ctx, document.FromID)
+		markdown, blocks, err := s.TextWithBlocksAsItStands(ctx, document.FromID)
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()

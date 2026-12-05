@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-action-bar.ts
 +++ b/src/dispatch-action-bar.ts
-@@ -25,16 +25,22 @@
+@@ -25,16 +25,23 @@
   * host is expected to collect the actual comment/suggestion body through its
   * own UI, correlated by `markId`. If the hook's promise rejects, the local
   * mark is removed.
@@ -28,10 +28,11 @@
  import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 +import { createAskMark, removeAskMark } from "./dispatch-marks";
 +import { placementOf } from "./record-mark-retype";
++import { holdsText } from "./typed-leaf-marks";
  
  const actionBarKey = new PluginKey("dispatch-action-bar");
  const MARGIN = 12;
-@@ -45,6 +51,9 @@ export interface ActionBarOptions {
+@@ -45,6 +52,9 @@ export interface ActionBarOptions {
    onMarkAction?: (action: MarkAction) => void | Promise<void>;
  }
  
@@ -41,7 +42,7 @@
  function getSelectionRange(view: EditorView): MarkRange | null {
    const { from, to } = view.state.selection;
    if (from === to) return null;
-@@ -107,6 +116,31 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -107,6 +117,33 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
    }
  }
  
@@ -61,9 +62,11 @@
 +
 +/** Whether the bar offers anything on `view` for the valid `range`: every action while the view
 + *  is editable, Comment where it takes comments alone and `range` holds text to quote, and
-+ *  nothing otherwise. */
++ *  nothing otherwise. A range holding no text takes no record mark, since a mark lands on text
++ *  alone (./typed-leaf-marks.ts), so it is offered nothing, as an empty one is. */
 +function offersActions(view: EditorView, range: MarkRange): boolean {
 +  const access = accessOf(view);
++  if (!holdsText(view.state.doc, range.from, range.to)) return false;
 +  if (access !== "comment") return access === "edit";
 +  // A comment named by its quote needs text to quote; a leaf node such as an image or a hard
 +  // break adds none.
@@ -73,7 +76,7 @@
  class ActionBarController {
    private view: EditorView;
    private readonly bar: HTMLDivElement;
-@@ -118,6 +152,8 @@ class ActionBarController {
+@@ -118,6 +155,8 @@ class ActionBarController {
    private destroyed = false;
    private selectionChangedAt: number | null = null;
    private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -82,7 +85,7 @@
  
    private readonly handleSelectionChange = () => {
      const range = getSelectionRange(this.view);
-@@ -186,6 +222,7 @@ class ActionBarController {
+@@ -186,6 +225,7 @@ class ActionBarController {
  
      const container = view.dom.parentElement ?? document.body;
      container.appendChild(this.bar);
@@ -90,7 +93,7 @@
      this.buildButtons();
  
      document.addEventListener("selectionchange", this.handleSelectionChange);
-@@ -202,6 +239,7 @@ class ActionBarController {
+@@ -202,6 +242,7 @@ class ActionBarController {
  
    destroy(): void {
      this.destroyed = true;
@@ -98,7 +101,7 @@
      document.removeEventListener("selectionchange", this.handleSelectionChange);
      document.removeEventListener("pointerup", this.handlePointerUp);
      document.removeEventListener("touchend", this.handlePointerUp);
-@@ -218,8 +256,11 @@ class ActionBarController {
+@@ -218,8 +259,11 @@ class ActionBarController {
  
    update(view: EditorView): void {
      this.view = view;
@@ -111,7 +114,7 @@
        this.lastRange = range;
        this.hideBar();
        return;
-@@ -249,9 +290,18 @@ class ActionBarController {
+@@ -249,9 +293,18 @@ class ActionBarController {
      }
    }
  
@@ -131,7 +134,7 @@
  
      const elapsed = this.selectionChangedAt === null ? 0 : Date.now() - this.selectionChangedAt;
      this.selectionSettleTimer = setTimeout(
-@@ -260,9 +310,10 @@ class ActionBarController {
+@@ -260,9 +313,10 @@ class ActionBarController {
          this.selectionSettleTimer = null;
          if (
            this.pointerDown ||
@@ -144,23 +147,23 @@
          ) {
            return;
          }
-@@ -286,6 +337,33 @@ class ActionBarController {
+@@ -286,6 +340,33 @@ class ActionBarController {
      this.bar.style.display = "none";
    }
  
 +  /** The one path from a selection to an action, for the bar's buttons and `commentOnSelection`.
-+   *  It acts on nothing and answers false for an empty or stale range, or for a kind the view does
-+   *  not offer: on a read-only view, anything but Comment, and Comment too unless the view takes
-+   *  comments there and the range holds text to quote, where it writes no mark and reports a
-+   *  `quote-comment` instead. */
++   *  It acts on nothing and answers false for an empty or stale range, a range holding no text, or
++   *  a kind the view does not offer: on a read-only view, anything but Comment, and Comment too
++   *  unless the view takes comments there and the range holds text to quote, where it writes no
++   *  mark and reports a `quote-comment` instead. */
 +  act(kind: SelectionBarActionKind, range: MarkRange | null): boolean {
-+    if (!isRangeValid(this.view, range)) return false;
++    if (!isRangeValid(this.view, range) || !offersActions(this.view, range)) return false;
 +    if (this.view.editable) {
 +      void this.runAction(kind, range);
 +      return true;
 +    }
 +    // A reachable button must not write a provisional mark into a closed or historical document.
-+    if (kind !== "comment" || !offersActions(this.view, range)) return false;
++    if (kind !== "comment") return false;
 +    void this.reportQuoteComment(range);
 +    return true;
 +  }
@@ -178,7 +181,7 @@
    private async runAction(kind: SelectionBarActionKind, range: MarkRange): Promise<void> {
      const quote = this.view.state.doc.textBetween(range.from, range.to, "\n", "\n");
      let markId: string;
-@@ -305,7 +383,17 @@ class ActionBarController {
+@@ -305,7 +386,17 @@ class ActionBarController {
      const onMarkAction = this.options.onMarkAction;
      if (!onMarkAction) return;
  
@@ -197,7 +200,7 @@
      try {
        await onMarkAction(action);
      } catch (error) {
-@@ -330,21 +418,37 @@ class ActionBarController {
+@@ -330,21 +421,38 @@ class ActionBarController {
          event.stopPropagation();
        });
        button.addEventListener("click", () => {
@@ -224,8 +227,9 @@
  
 +/** Starts a comment on `view`'s selection exactly as the bar's Comment button does - the same
 + *  mark, or on a view with `'comment'` access the same `quote-comment`, then the same
-+ *  `onMarkAction` - and answers whether it did: not for an empty selection, nor where the bar
-+ *  offers no Comment - a `'read'` view, or a `'comment'` one whose selection holds no text. */
++ *  `onMarkAction` - and answers whether it did: not for an empty selection or one holding no
++ *  text, nor where the bar offers no Comment - a `'read'` view, or a `'comment'` one whose
++ *  selection holds no text to quote. */
 +export function commentOnSelection(view: EditorView): boolean {
 +  return controllers.get(view)?.act("comment", getSelectionRange(view)) ?? false;
 +}

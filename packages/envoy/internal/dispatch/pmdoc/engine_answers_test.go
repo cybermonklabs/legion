@@ -5,6 +5,13 @@ package pmdoc
 // the fixture, and `bun run check` (envoy-go-build's "Check pmdoc fixtures are up to date" step)
 // fails when an answer is stale. No Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS
 // to record the questions for regeneration.
+//
+// The generated sets' engine passes - the tens of thousands of shapes TestLinkifyStoresEveryGeneratedAddress,
+// TestLinkifyStoresEveryClassicSeedShape and, with PMDOC_REVIEW_SHAPES_FULL=1,
+// TestWriteStoresEveryReviewShapeMainStores draw - read their answers from the file
+// PMDOC_GENERATED_ENGINE_ANSWERS names instead (generatedEngineReadings), which `bash
+// gen/engine-answers.sh --generated <file>` writes and nothing commits: the committed file holds
+// the written rows' answers alone.
 
 import (
 	"encoding/base64"
@@ -17,13 +24,27 @@ import (
 
 const engineAnswersPath = "testdata/engine-answers.json"
 
+// generatedEngineAnswersEnv names the variable holding the path of the generated sets' answers
+// (generatedEngineReadings): absolute, or relative to this package's directory.
+const generatedEngineAnswersEnv = "PMDOC_GENERATED_ENGINE_ANSWERS"
+
 type engineQuestion struct {
 	Kind  string `json:"kind"`
 	Input string `json:"input"`
 }
 
 var engineAnswers = sync.OnceValues(func() (map[engineQuestion]json.RawMessage, error) {
-	raw, err := os.ReadFile(engineAnswersPath)
+	return readEngineAnswers(engineAnswersPath)
+})
+
+var generatedEngineAnswers = sync.OnceValues(func() (map[engineQuestion]json.RawMessage, error) {
+	return readEngineAnswers(os.Getenv(generatedEngineAnswersEnv))
+})
+
+// readEngineAnswers is the answers file at path, gen.ts's array of questions beside their
+// answers, by question.
+func readEngineAnswers(path string) (map[engineQuestion]json.RawMessage, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +60,7 @@ var engineAnswers = sync.OnceValues(func() (map[engineQuestion]json.RawMessage, 
 		answers[row.engineQuestion] = row.Answer
 	}
 	return answers, nil
-})
+}
 
 var engineQuestionsMu sync.Mutex
 
@@ -63,7 +84,28 @@ func recordEngineQuestions(t *testing.T, path, kind string, inputs []string) {
 	}
 }
 
+// engineAnswerSource is a file of the engine's answers: where it is, how a test loads it once,
+// and the command that writes it, for the failure that finds a question it does not answer.
+type engineAnswerSource struct {
+	path       string
+	load       func() (map[engineQuestion]json.RawMessage, error)
+	regenerate string
+}
+
+var committedEngineAnswers = engineAnswerSource{
+	path:       engineAnswersPath,
+	load:       engineAnswers,
+	regenerate: "bash gen/engine-answers.sh",
+}
+
 func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.RawMessage {
+	t.Helper()
+	return answerEngineQuestionsFrom(t, committedEngineAnswers, kind, inputs...)
+}
+
+// answerEngineQuestionsFrom answers each input of kind from source, recording the whole batch
+// first where PMDOC_ENGINE_QUESTIONS names a file (gen/engine-answers.sh).
+func answerEngineQuestionsFrom(t *testing.T, source engineAnswerSource, kind string, inputs ...string) []json.RawMessage {
 	t.Helper()
 	if len(inputs) == 0 {
 		return nil
@@ -73,9 +115,9 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 		// Record the whole batch before a missing answer can skip the test.
 		recordEngineQuestions(t, path, kind, inputs)
 	}
-	answers, err := engineAnswers()
+	answers, err := source.load()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("loading %s: %v", engineAnswersPath, err)
+		t.Fatalf("loading %s: %v", source.path, err)
 	}
 	batch := make([]json.RawMessage, len(inputs))
 	for i, input := range inputs {
@@ -84,7 +126,7 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 			if path != "" {
 				t.Skipf("no engine %s answer for %.80q; question recorded", kind, input)
 			}
-			t.Fatalf("no engine %s answer for %.80q in %s; run `bash gen/engine-answers.sh` (needs go and Bun)", kind, input, engineAnswersPath)
+			t.Fatalf("no engine %s answer for %.80q in %s; run `%s` (needs go and Bun)", kind, input, source.path, source.regenerate)
 		}
 		batch[i] = answer
 	}
@@ -95,13 +137,37 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 // rows padded as Parse pads them.
 func engineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
-	const kind = "markdown"
-	answers := answerEngineQuestions(t, kind, markdowns...)
+	return markdownReadings(t, markdowns, answerEngineQuestions(t, "markdown", markdowns...))
+}
+
+// generatedEngineReadings is engineReadings for a generated set's engine pass, the set's subtest
+// "engine", whose answers are kept out of testdata/engine-answers.json: they are read from the
+// file PMDOC_GENERATED_ENGINE_ANSWERS names, which `bash gen/engine-answers.sh --generated <file>`
+// writes. With the variable unset it skips t, naming the variable and that command; the set's Go
+// half, which runs before it, needs no answer.
+func generatedEngineReadings(t *testing.T, markdowns []string) []*Node {
+	t.Helper()
+	path := os.Getenv(generatedEngineAnswersEnv)
+	if path == "" {
+		t.Skipf("%s is unset, and this generated set's engine pass reads its answers from the file it names: from pmdoc, run `bash gen/engine-answers.sh --generated \"${TMPDIR:-/tmp}/generated-engine-answers.json\"` (needs go and Bun), then set %s to that file",
+			generatedEngineAnswersEnv, generatedEngineAnswersEnv)
+	}
+	source := engineAnswerSource{
+		path:       path,
+		load:       generatedEngineAnswers,
+		regenerate: "bash gen/engine-answers.sh --generated " + path,
+	}
+	return markdownReadings(t, markdowns, answerEngineQuestionsFrom(t, source, "markdown", markdowns...))
+}
+
+// markdownReadings is each markdown's reading from its engine answer.
+func markdownReadings(t *testing.T, markdowns []string, answers []json.RawMessage) []*Node {
+	t.Helper()
 	readings := make([]*Node, len(markdowns))
 	for i, answer := range answers {
 		var reading diffReading
 		if err := json.Unmarshal(answer, &reading); err != nil {
-			t.Fatalf("engine %s answer for %.80q: %v", kind, markdowns[i], err)
+			t.Fatalf("engine markdown answer for %.80q: %v", markdowns[i], err)
 		}
 		readings[i] = diffTree(&reading)
 	}

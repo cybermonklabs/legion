@@ -214,67 +214,73 @@ function wordEnd(view: EditorView, word: string): number {
 }
 
 test("a retype and a removal over a selection with an inline image leave no record mark on the image", async () => {
-  // The bar's `addMark` marks an inline image inside the selection as well as the text.
+  // The bar's `addMark` marks the text of the selection alone, never the image inside it
+  // (INFRA-4848, R4; ./typed-leaf-marks.ts).
   await withMarksEditor("The quick ![pic](/p.png) brown fox", ({ view }) => {
     const start = comment(view, "quick \n brown", BY, "", { from: 5, to: wordEnd(view, "brown") });
-    expect(recordMarksOnInline(view)).toContain(`image:proofComment#${start.id}`);
+    expect(recordMarksOnInline(view)).toEqual([
+      `text:proofComment#${start.id}`,
+      `text:proofComment#${start.id}`,
+    ]);
     const ask = retypeMark(view, start.id, "ask", BY);
     if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
     expect(recordMarksOnInline(view).filter((mark) => mark.includes(start.id))).toEqual([]);
-    expect(recordMarksOnInline(view)).toContain(`image:dispatchAsk#${ask.markId}`);
+    expect(recordMarksOnInline(view)).toEqual([
+      `text:dispatchAsk#${ask.markId}`,
+      `text:dispatchAsk#${ask.markId}`,
+    ]);
     removeRecordMark(view, ask.markId);
     expect(recordMarksOnInline(view)).toEqual([]);
   });
 });
 
-test("a retype keeps a mark that starts on an inline image whole", async () => {
+test("a retype keeps a mark whose selection starts on an inline image whole, on its text alone", async () => {
   await withMarksEditor("The ![pic](/p.png) brown fox", ({ view }) => {
     const image = imagePosition(view);
     const brownEnd = wordEnd(view, "brown");
     const start = comment(view, "\n brown", BY, "", { from: image, to: brownEnd });
     expect(findRecordMark(view.state.doc, start.id)).toEqual({
-      range: { from: image, to: brownEnd },
+      range: { from: image + 1, to: brownEnd },
       type: "proofComment",
     });
     const ask = retypeMark(view, start.id, "ask", BY);
     if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
-    expect(recordMarksOnInline(view)).toEqual([
-      `image:dispatchAsk#${ask.markId}`,
-      `text:dispatchAsk#${ask.markId}`,
-    ]);
+    expect(recordMarksOnInline(view)).toEqual([`text:dispatchAsk#${ask.markId}`]);
   });
 });
 
-test("a retype over an inline image another record's mark of the new kind holds leaves that mark on the image", async () => {
+test("a comment over an inline image alone marks nothing, and a retype over the image writes no mark there", async () => {
   await withMarksEditor("The quick ![pic](/p.png) brown fox", ({ view }) => {
     const image = imagePosition(view);
     const bob = comment(view, "\n", "bob", "", { from: image, to: image + 1 });
+    expect(findRecordMark(view.state.doc, bob.id)).toBeNull();
     const alice = createAskMark(view, { from: 5, to: wordEnd(view, "brown") }, BY);
     if (alice === null) throw new Error("the ask mark was not written");
     const asComment = retypeMark(view, alice.id, "comment", BY);
     if ("refused" in asComment) {
       throw new Error(`the comment retype was refused: ${asComment.refused}`);
     }
-    expect(recordMarksOnInline(view)).toContain(`image:proofComment#${bob.id}`);
-    expect(recordMarksOnInline(view)).toContain(`image:proofComment#${asComment.markId}`);
+    expect(recordMarksOnInline(view)).toEqual([
+      `text:proofComment#${asComment.markId}`,
+      `text:proofComment#${asComment.markId}`,
+    ]);
   });
 });
 
-test("retypeMark refuses a mark the document holds only on an inline image", async () => {
+test("retypeMark refuses a mark whose text is all deleted, which the inline image it was set over does not keep", async () => {
   // The server anchors a record to text alone (`pmdoc.MarkSpans` skips every node that is not
-  // text), so a mark left only on an image is gone: a retype there would write a mark on the
-  // image that no send can verify.
+  // text), and the editor marks text alone (R4), so a mark whose text is deleted is gone, an image
+  // inside its selection keeping none of it.
   await withMarksEditor("The quick ![pic](/p.png) brown fox", ({ view }) => {
     const image = imagePosition(view);
     const start = comment(view, "quick \n brown", BY, "", { from: 5, to: wordEnd(view, "brown") });
     view.dispatch(view.state.tr.delete(image + 1, wordEnd(view, "brown")));
     view.dispatch(view.state.tr.delete(5, image));
-    expect(recordMarksOnInline(view)).toEqual([`image:proofComment#${start.id}`]);
+    expect(recordMarksOnInline(view)).toEqual([]);
     expect(findRecordMark(view.state.doc, start.id)).toBeNull();
     expect(retypeMark(view, start.id, "ask", BY)).toEqual({ refused: "missing" });
-    expect(recordMarksOnInline(view)).toEqual([`image:proofComment#${start.id}`]);
-    expect(removeRecordMark(view, start.id)).toBe(true);
     expect(recordMarksOnInline(view)).toEqual([]);
+    expect(removeRecordMark(view, start.id)).toBe(false);
   });
 });
 

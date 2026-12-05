@@ -96,6 +96,16 @@ type settlement struct {
 	reconciled     *pmdoc.Node
 	versioned      *pmdoc.Node
 	reconciliation settlementReconciliation
+	// baseEmailLinks is whether the tree the ask blocks are reconciled on, as the reconciliation
+	// left it, holds email links the renderer cannot write so that they read back, which take the
+	// base's reading instead (fallBackEmailLinks), or a link the room's last live repair wrote
+	// that a keystroke crossed (withoutCrossedLinks): commitRepairs writes that into the room.
+	// remembered is the links the room's last live repair wrote, read under the document's lock
+	// (readLiveRepairLinks), and repairLinks those this settlement's live repair writes, which
+	// its commit keeps in their place (clearSettlementPending).
+	baseEmailLinks bool
+	remembered     []liveRepairLink
+	repairLinks    []liveRepairLink
 	// readHead is the head of the document's stored history this settlement read under the
 	// document's lock, before it stored anything (readLocked). snapshotCursor is the head the
 	// version records (doc_update_version), through which every one of the room's updates it holds
@@ -184,9 +194,10 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // the step and outcome it ends on otherwise: it takes the room's live instance (take), reads the
 // document under the document's locks (readLocked), stamps the block ids the document lacks
 // (applyStamp) and commits that stamp alone when the document moved under its read (commitStamp),
-// reconciles the ask blocks (planRepairs), writes the repairs into the room and stores what it
-// wrote (commitRepairs), and commits, with the document's version when the document reads
-// differently from the latest one (commitVersion).
+// reconciles the ask blocks and finds whether the document's email links read back
+// (planRepairs), writes the repairs into the room and stores what it wrote (commitRepairs), and
+// commits, with the document's version when the document reads differently from the latest one
+// (commitVersion).
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	settle := &settlement{service: s, room: room, generation: generation}
 	// stoppedShort is the outcome of a settlement that stopped short with err having written
@@ -601,6 +612,17 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 // edit the version saves: a system actor's event notifies nobody (events.Broker.Notify), and a
 // closed issue's settlement wakes nobody. The person is still named in the event's payload
 // (DisturbedBy) and in the version's authors.
+//
+// It then finds whether the tree as the reconciliation left it holds email links that do not read
+// back (fallBackEmailLinks), which a browser's edit leaves where a person pastes an address the
+// renderer cannot write as the email rule reads it: no markdown stands behind a live document's
+// tree to fall back from, so the settlement gives those addresses the base's reading in the room
+// (commitRepairs). Before that it takes off each link the room's last live repair wrote
+// (doc_live_repair_links, read here under the document's lock) that a keystroke crossed: one typed
+// from a state before that repair's write reached the browser, and applied after it, which Yjs
+// puts inside the link or after it, so that the link covers part of an address or more than one
+// (withoutCrossedLinks). The fallback then reads that textblock again. A tree whose text holds no
+// `@` is not rendered for it.
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s := st.service
 	reconciliation, err := s.reconcileAskBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit, st.issueClosed)
@@ -620,15 +642,39 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 		}
 	}
 	st.reconciliation = reconciliation
+	// The settlement rendered its read already (readLocked): a tree the stamp and the
+	// reconciliation left as that read is checked against that rendering, as commitVersion reuses
+	// it, unless a crossed link comes off it.
+	if st.remembered, err = readLiveRepairLinks(ctx, st.tx, st.room); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	untangled := withoutCrossedLinks(st.reconciled, st.remembered)
+	rendered := ""
+	if untangled == st.reconciled && st.readUnchanged(st.reconciled) && st.renderErr == nil {
+		rendered = st.markdown
+	}
+	if _, st.baseEmailLinks, err = fallBackEmailLinks(untangled, rendered); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	st.baseEmailLinks = st.baseEmailLinks || untangled != st.reconciled
 	if s.afterSettleReconcile != nil {
 		s.afterSettleReconcile(st.room)
 	}
 	return settleOn, settleOutcome{}
 }
 
-// commitRepairs writes the reconciled repairs into the room and stores what the settlement holds,
-// in the room's commit order, and reads the document again when it wrote any: that read is what
-// its version is rendered from, and whom that version credits is taken over it.
+// readUnchanged reports whether tree is the settlement's read, unchanged: the read's own tree,
+// which nothing but planRepairs changes in place, where the reconciliation recorded no change
+// (changedTree).
+func (st *settlement) readUnchanged(tree *pmdoc.Node) bool {
+	return tree == st.read && !st.reconciliation.changedTree()
+}
+
+// commitRepairs writes the reconciled repairs into the room, then the live repair of the
+// document's email links, where the document's own do not read back or a crossed link comes off
+// (planRepairs, liveEmailLinksRepair), and stores what the settlement holds, in the room's commit
+// order, and reads the document again when it wrote any: that read is what its version is
+// rendered from, and whom that version credits is taken over it.
 func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
 	// What the settlement stores, it stores from here on, in the room's commit order: the room's
@@ -646,15 +692,16 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	if len(st.reconciliation.repairs) > 0 {
 		// The repairs are made on the document as it stands (writeLive): the tree they were
 		// reconciled on was read before settlement's database work.
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
-		st.keep(slot, update)
-		if err != nil {
-			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))
+		if err := st.writeRepair(ctx, st.reconciliation.writeLive, "reconciled typed blocks"); err != nil {
+			return settleDone, st.abandon(err)
 		}
-		if slot != nil {
-			if err := ledger.storeRepair(ctx, tx, room, st.cursor, update); err != nil {
-				return settleDone, st.abandon(fmt.Errorf("store reconciled typed blocks: %w", err))
-			}
+	}
+	if st.baseEmailLinks {
+		// The live repair is made on the document as it stands too (liveEmailLinksRepair), after
+		// the reconciliation's repairs, so the version rendered from the read below holds it and
+		// reads back as the room's tree. The links it writes are what the commit remembers.
+		if err := st.writeRepair(ctx, liveEmailLinksRepair(st.remembered, &st.repairLinks), "the base's email links"); err != nil {
+			return settleDone, st.abandon(err)
 		}
 	}
 
@@ -699,6 +746,24 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		s.afterSettleVersionRead(room)
 	}
 	return settleOn, settleOutcome{}
+}
+
+// writeRepair writes one repair into the room, mutate making it on the document as it stands
+// (applySuppressed), keeps the update it wrote (keep), and stores that update in the room's commit
+// order (storeRepair); what names the repair in either error. A repair that wrote nothing has
+// nothing to store.
+func (st *settlement) writeRepair(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error, what string) error {
+	slot, update, err := st.service.applySuppressed(ctx, st.room, st.doc, mutate)
+	st.keep(slot, update)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", what, err)
+	}
+	if slot != nil {
+		if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, update); err != nil {
+			return fmt.Errorf("store %s: %w", what, err)
+		}
+	}
+	return nil
 }
 
 // appendEvents queues events in this settlement's transaction, as one step of its write phase.
@@ -769,7 +834,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// versioned is another tree once a stamp replaced the read or a write read the document again.
 	// So the version takes the rendering of the read when it is that tree, unchanged.
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
-	reused := st.versioned == st.read && !st.reconciliation.changedTree()
+	reused := st.readUnchanged(st.versioned)
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
@@ -781,6 +846,21 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
+	}
+	// planRepairs judged the reconciled tree's email links. A tree the settlement read again after
+	// its writes, or the judged tree where the live write of the base's links wrote nothing (a
+	// browser's edit made after the settlement's read and applied before its observer armed a
+	// newer settlement), is versioned as that repair would leave it (versionedEmailLinks), so the
+	// version's markdown, token and index name one tree, as a version taken from the stored
+	// document's do. The room keeps its own tree until its next settlement; the mark sweep below
+	// reads that tree.
+	versionTree := st.versioned
+	if st.baseEmailLinks || st.versioned != st.reconciled {
+		versioned, err := versionedEmailLinks(renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets})
+		if err != nil {
+			return settleDone, st.abandon(err)
+		}
+		versionTree, markdown, offsets = versioned.tree, versioned.markdown, versioned.offsets
 	}
 
 	// The second read of a refused update's second order (roomRefusedUpdate), beside the reads of
@@ -855,17 +935,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// whatever arming ran it after the settlement that kept the editor. Each of these acts on the
 	// kept editor only with the row it deletes: a settlement that finds the row already gone, a
 	// second one of the same updates the resumption armed while the first was committing, leaves
-	// the kept editor as the first left it (clearSettlementPending). The delete and the keep are
-	// queued, as every write of this settlement is, for its write phase.
+	// the kept editor as the first left it (clearSettlementPending). The same statements keep the
+	// links this settlement's live repair wrote as the room's live repair links, or delete them
+	// where it wrote none, on the same gate, so the next settlement repairs a link of this one's
+	// that a keystroke crossed (planRepairs). The delete and the keep are queued, as every write of
+	// this settlement is, for its write phase.
 	var kept *model.Actor
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
 	}
 	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
-		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
+		if err := clearSettlementPendingRow(ctx, tx, room, st.repairLinks); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+	} else if err := clearSettlementPending(ctx, tx, room, kept, st.repairLinks); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
@@ -878,7 +961,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if st.credit.kept {
 			keptEditor = &st.credit.actor
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: versionTree, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,

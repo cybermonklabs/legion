@@ -9,7 +9,7 @@ import * as proseView from "@milkdown/kit/prose/view";
  *  defines `__parseFromClipboard` as its `parseFromClipboard` and names it in the module's export
  *  list. The cast names the signature `doPaste` calls it with,
  *  `parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from)`. */
-const parseFromClipboard = (
+export const parseFromClipboard = (
   proseView as unknown as {
     __parseFromClipboard: (
       view: EditorView,
@@ -42,8 +42,8 @@ function clipboardEvent({ html = "", text = "" }: Clipboard): ClipboardEvent {
  * What a browser paste reaches: `view.someProp("handlePaste", ...)` is what prosemirror-view's
  * `doPaste` calls, and happy-dom does not deliver a synthetic paste event to ProseMirror's own
  * listener, so this calls it directly, exercising the real clipboard plugin's `handlePaste`
- * unmodified (see clipboard-paste-recovery.test.ts). A paste whose DOM round trip reaches an
- * `instanceof HTMLElement` check needs `withHTMLElementGlobal` around it.
+ * unmodified (see clipboard-paste-recovery.test.ts). The plugin puts in the document its markdown
+ * reader reads of the text, with no round trip through the DOM, so no DOM rule runs.
  */
 export function pastePlainText(view: EditorView, text: string): void {
   view.someProp("handlePaste", (handlePaste) =>
@@ -77,14 +77,15 @@ export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
 
 /**
  * What a browser paste of `html` (with `text` as its plain-text flavour) does, as
- * prosemirror-view's `doPaste` does it: the view parses the HTML with the schema's DOM parser,
+ * prosemirror-view's `doPaste` does it: the view parses the HTML with the schema's DOM parser, or
+ * reads the clipboard as plain text where Shift is held (`preferPlain`) or it holds no HTML,
  * offers the slice to every `handlePaste` (the clipboard plugin's takes it), and inserts the slice
  * itself when none does. `pasteClipboard` stops at the offer; a schema that refuses a pasted node
  * is seen only once the view inserts what no handler took.
  */
-export function pasteHtml(view: EditorView, html: string, text = ""): void {
+export function pasteHtml(view: EditorView, html: string, text = "", preferPlain = false): void {
   const event = clipboardEvent({ html, text });
-  const slice = parseFromClipboard(view, text, html, false, view.state.selection.$from);
+  const slice = parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from);
   if (
     view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice ?? Slice.empty))
   ) {
@@ -94,13 +95,13 @@ export function pasteHtml(view: EditorView, html: string, text = ""): void {
 }
 
 /** `@milkdown/preset-gfm`'s `table_header_row.parseDOM` and `@milkdown/preset-commonmark`'s
- *  heading `parseDOM` check `dom instanceof HTMLElement` at runtime (a plain paste's DOM
- *  round-trip parses a table's or a heading's own serialized DOM back into a slice), and
- *  prosemirror-view's `readHTML` walks `document.styleSheets` for `CSSStyleRule`s when it reads a
- *  spreadsheet's clipboard HTML - while `withDomWindow` exposes only `document` and `window` from
- *  happy-dom's window onto `globalThis`. So such a paste throws `HTMLElement is not defined`, or
- *  `CSSStyleRule is not defined`, without the name it needs installed here. Scoped to the one call
- *  that needs it, restored after, the same save/restore shape `withDomWindow` itself uses. */
+ *  heading `parseDOM` check `dom instanceof HTMLElement` at runtime (a paste of HTML holding a
+ *  table or a heading parses that DOM into a slice), and prosemirror-view's `readHTML` walks
+ *  `document.styleSheets` for `CSSStyleRule`s when it reads a spreadsheet's clipboard HTML - while
+ *  `withDomWindow` exposes only `document` and `window` from happy-dom's window onto `globalThis`.
+ *  So such a paste throws `HTMLElement is not defined`, or `CSSStyleRule is not defined`, without
+ *  the name it needs installed here. Scoped to the one call that needs it, restored after, the
+ *  same save/restore shape `withDomWindow` itself uses. */
 export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
   const scope = globalThis as unknown as Record<string, unknown> & {
     window: Record<string, unknown>;
@@ -148,6 +149,14 @@ export function cellPositions(view: EditorView): Array<{ pos: number; text: stri
     return true;
   });
   return cells;
+}
+
+/** The position a `CellSelection` takes of the first table's cell reading `text`. */
+export function cellAt(view: EditorView, text: string): number {
+  const cell = cellPositions(view).find((candidate) => candidate.text === text);
+  if (cell === undefined)
+    throw new Error(`the table holds no cell reading ${JSON.stringify(text)}`);
+  return cell.pos;
 }
 
 /** Each cell of each table row of `doc`, in document order, as its type and text. */

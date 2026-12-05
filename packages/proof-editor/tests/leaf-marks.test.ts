@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withMarksEditor } from "./marks-editor";
-import { pastePlainText, withHTMLElementGlobal } from "./paste";
+import { pastePlainText } from "./paste";
 
 /**
  * Two readings this editor's engine shares with Go's reader of the same document, asserted at
@@ -164,14 +164,13 @@ async function readHeadless(markdown: string): Promise<InlineReading[]> {
 
 /**
  * Seam 2: the editor's shared `parserCtx`, reached the way a reader reaches it - a text/plain
- * paste into an empty document, through the real clipboard plugin's `handlePaste`. The paste's
- * DOM round trip hits `parseDOM` rules that test `dom instanceof HTMLElement` (a link's and a
- * footnote reference's among them), so every one of these pastes needs `withHTMLElementGlobal`.
+ * paste into an empty document, through the real clipboard plugin's `handlePaste`, which puts in
+ * the document the parser reads, with no round trip through the DOM.
  */
 async function readPastedPlainText(markdown: string): Promise<InlineReading[]> {
   let reading: InlineReading[] = [];
   await withMarksEditor("", ({ view }) => {
-    withHTMLElementGlobal(() => pastePlainText(view, markdown));
+    pastePlainText(view, markdown);
     reading = inlineReading(view.state.doc);
   });
   return reading;

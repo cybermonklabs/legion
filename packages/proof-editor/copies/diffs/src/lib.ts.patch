@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,160 @@
+@@ -21,83 +21,163 @@
   * any app-shell singleton.
   */
  
@@ -47,7 +47,6 @@
 -import { clipboard } from "@milkdown/plugin-clipboard";
 +import {
 +  commonmark,
-+  linkSchema,
 +  remarkAddOrderInListPlugin,
 +  remarkHtmlTransformer,
 +  remarkInlineLinkPlugin,
@@ -151,10 +150,11 @@
 +  type HostBlockRenderer,
 +} from "./block-schema";
 +import { caretAfterTypingPlugin } from "./caret-after-typing";
-+import { clipboardPastePlugin } from "./clipboard-paste";
++import { clipboardPastePlugin, pasteDefaultAttrsCtx } from "./clipboard-paste";
 +import { collabCursorPlugin } from "./collab-cursor-plugin";
 +import type { ProofEditorAccess } from "./dispatch-action-bar";
 +import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
++import { dispatchLinkSchema, withDispatchLinkSchema } from "./dispatch-link-schema";
  import { configureDispatchLinks } from "./dispatch-links";
 +import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 +import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
@@ -192,6 +192,7 @@
 +  removeRecordMark,
 +  retypeMark as retypeRecordMark,
 +} from "./record-mark-retype";
++import { redoKey } from "./redo-key";
 +import type { EditorReferences } from "./reference-decorations";
 +import {
 +  setReferences as applyReferences,
@@ -207,6 +208,8 @@
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 +import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 +import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
++import { LOAD, typedEmailLinksKey, typedEmailLinksPlugin } from "./typed-email-links";
++import { typedLeafMarksPlugin } from "./typed-leaf-marks";
 +import { keepTheEditableInItsBox } from "./view-container";
  
 -export type { MarkAction, SelectionBarActionKind, PopoverActionKind } from "./dispatch-marks";
@@ -223,7 +226,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +182,74 @@ export type {
+@@ -105,22 +185,74 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -302,7 +305,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +266,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +269,16 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -322,7 +325,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +291,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +294,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -415,7 +418,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +382,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +385,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -503,7 +506,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +474,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +477,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -517,7 +520,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +505,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +508,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -534,7 +537,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +519,260 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +522,311 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -598,6 +601,21 @@
 +    assertCreatable(blockSchema, doc.content);
 +    return doc;
 +  });
++}
++
++/**
++ * By typed block, the attributes `blockSchema` gives the document's server (`server`). A paste of
++ * text holds each at its default (`pasteDefaultAttrsCtx`, read by `parsePlainText` of
++ * ./clipboard-paste.ts), as an upload of the same text stores it: the server discards them for
++ * its own.
++ */
++function serverAttributes(blockSchema: BlockSchema): Record<string, string[]> {
++  return Object.fromEntries(
++    blockSchema.types.map((type) => [
++      type.name,
++      Object.keys(type.attributes).filter((name) => type.attributes[name]?.server === true),
++    ])
++  );
 +}
 +
 +/**
@@ -754,6 +772,7 @@
        ctx.set(defaultValueCtx, "");
        configureDispatchLinks(ctx);
 +      configureListTab(ctx);
++      if (opts.blockSchema) ctx.set(pasteDefaultAttrsCtx.key, serverAttributes(opts.blockSchema));
      })
      .config(nord)
 -    .use(commonmark)
@@ -765,12 +784,29 @@
 +    // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
 +    // a text's marks in the order the schema ranks them, so with `link` first a link whose words
 +    // hold emphasis, strong, code or strikethrough is drawn as one anchor holding them, rather than
-+    // an anchor for each run. Milkdown keeps a plugin used twice at its first place, so the preset's
-+    // own `linkSchema` registers nothing new and `link` keeps rank 0. Go's markdown writer ranks
-+    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
-+    // ProseMirror's own basic schema defines `link` first.
-+    .use(linkSchema)
-+    .use(commonmarkPreset)
++    // an anchor for each run. It is the preset's `linkSchema` with the HTML reading of a Dispatch
++    // link's target (./dispatch-link-schema.ts), and it stands in the preset's own place too.
++    // Milkdown keeps a plugin used twice at its first place, so the preset registers nothing new
++    // and `link` keeps rank 0. Go's markdown writer ranks `link` 0 too (`renderMarkRank` in
++    // packages/envoy/internal/dispatch/pmdoc/marks.go), and ProseMirror's own basic schema defines
++    // `link` first.
++    .use(dispatchLinkSchema)
++    .use(withDispatchLinkSchema(commonmarkPreset))
++    // A person's transaction marks the text of its range alone, never an inline node that is not
++    // text, such as a footnote reference (./typed-leaf-marks.ts): the room, Go's reader and an
++    // upload of the same text hold no such mark, so the editor shows none either. Before the
++    // email-link property below, so that it reads each transaction's words in the document with
++    // those marks taken off.
++    .use(typedLeafMarksPlugin)
++    // After the link schema (and `configureDispatchLinks` above): a person's typing reaches no
++    // markdown reading, so this keeps the links on email addresses in each person's transaction,
++    // over the textblocks its steps touched, by the rule the parse list below applies
++    // (`remarkWholeEmailLinks`, ./typed-email-links.ts); a load (`setMarkdown`,
++    // `setDocumentJSON`) and a peer's change are left as they are.
++    .use(typedEmailLinksPlugin)
++    // The attributes a paste of text holds at their defaults (`serverAttributes`), which the
++    // config above sets and the paste below reads.
++    .use(pasteDefaultAttrsCtx)
 +    // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
 +    .use(clipboardPastePlugin)
 +    .use(gfmPreset)
@@ -807,8 +843,12 @@
 +    )
      .use(blockIdPlugins)
      .use(history)
++    // The redo key redoes the last undo, whichever of the two undo histories took it: the undo
++    // manager's redo while it took the last undo, ahead of prosemirror-history's. With nothing
++    // left to redo, a press of the key changes nothing (./redo-key.ts).
++    .use(redoKey)
      .use(listener)
-@@ -285,16 +780,13 @@ export async function createProofEditor(
+     .use(collab)
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -828,7 +868,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +796,37 @@ export async function createProofEditor(
+@@ -304,24 +836,37 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -872,7 +912,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +841,26 @@ export async function createProofEditor(
+@@ -336,17 +881,26 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -904,7 +944,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +868,99 @@ export async function createProofEditor(
+@@ -354,53 +908,103 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1008,11 +1048,13 @@
        const { state } = view;
 -      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
 +      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-+      // (./table-editing.ts).
++      // (./table-editing.ts); and which the email-link property of a person's transaction leaves
++      // as it reads it (./typed-email-links.ts).
 +      view.dispatch(
 +        state.tr
 +          .replaceWith(0, state.doc.content.size, parsed.content)
 +          .setMeta(DOCUMENT_LOAD_META, true)
++          .setMeta(typedEmailLinksKey, LOAD)
 +      );
 +    },
 +    setDocumentJSON(tree: DocumentJSON): void {
@@ -1022,16 +1064,18 @@
 +      // (./editor/schema/leaf-marks.ts).
 +      const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
 +      const { state } = view;
-+      // A load too, which repairs no table (./table-editing.ts).
++      // A load too, which repairs no table (./table-editing.ts) and which the email-link property
++      // of a person's transaction leaves as it is.
 +      view.dispatch(
 +        state.tr
 +          .replaceWith(0, state.doc.content.size, document.content)
 +          .setMeta(DOCUMENT_LOAD_META, true)
++          .setMeta(typedEmailLinksKey, LOAD)
 +      );
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +971,86 @@ export async function createProofEditor(
+@@ -411,34 +1015,86 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1129,7 +1173,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1060,143 @@ export async function createProofEditor(
+@@ -448,16 +1104,143 @@ export async function createProofEditor(
        }
        return null;
      },

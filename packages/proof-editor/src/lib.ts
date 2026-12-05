@@ -48,7 +48,6 @@ import { history } from "@milkdown/plugin-history";
 import { listener } from "@milkdown/plugin-listener";
 import {
   commonmark,
-  linkSchema,
   remarkAddOrderInListPlugin,
   remarkHtmlTransformer,
   remarkInlineLinkPlugin,
@@ -107,10 +106,11 @@ import {
   type HostBlockRenderer,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
-import { clipboardPastePlugin } from "./clipboard-paste";
+import { clipboardPastePlugin, pasteDefaultAttrsCtx } from "./clipboard-paste";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
+import { dispatchLinkSchema, withDispatchLinkSchema } from "./dispatch-link-schema";
 import { configureDispatchLinks } from "./dispatch-links";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
@@ -148,6 +148,7 @@ import {
   removeRecordMark,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
+import { redoKey } from "./redo-key";
 import type { EditorReferences } from "./reference-decorations";
 import {
   setReferences as applyReferences,
@@ -163,6 +164,8 @@ import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
+import { LOAD, typedEmailLinksKey, typedEmailLinksPlugin } from "./typed-email-links";
+import { typedLeafMarksPlugin } from "./typed-leaf-marks";
 import { keepTheEditableInItsBox } from "./view-container";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
@@ -578,6 +581,21 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
 }
 
 /**
+ * By typed block, the attributes `blockSchema` gives the document's server (`server`). A paste of
+ * text holds each at its default (`pasteDefaultAttrsCtx`, read by `parsePlainText` of
+ * ./clipboard-paste.ts), as an upload of the same text stores it: the server discards them for
+ * its own.
+ */
+function serverAttributes(blockSchema: BlockSchema): Record<string, string[]> {
+  return Object.fromEntries(
+    blockSchema.types.map((type) => [
+      type.name,
+      Object.keys(type.attributes).filter((name) => type.attributes[name]?.server === true),
+    ])
+  );
+}
+
+/**
  * An editor that has been constructed and has no document in it yet: everything the editor is
  * made of that owes nothing to the document - Milkdown and its presets, the schema's typed
  * blocks, every plugin's view, the host's own node views - is built and standing, and the
@@ -730,17 +748,35 @@ async function theConstruction(
       ctx.set(defaultValueCtx, "");
       configureDispatchLinks(ctx);
       configureListTab(ctx);
+      if (opts.blockSchema) ctx.set(pasteDefaultAttrsCtx.key, serverAttributes(opts.blockSchema));
     })
     .config(nord)
     // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
     // a text's marks in the order the schema ranks them, so with `link` first a link whose words
     // hold emphasis, strong, code or strikethrough is drawn as one anchor holding them, rather than
-    // an anchor for each run. Milkdown keeps a plugin used twice at its first place, so the preset's
-    // own `linkSchema` registers nothing new and `link` keeps rank 0. Go's markdown writer ranks
-    // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
-    // ProseMirror's own basic schema defines `link` first.
-    .use(linkSchema)
-    .use(commonmarkPreset)
+    // an anchor for each run. It is the preset's `linkSchema` with the HTML reading of a Dispatch
+    // link's target (./dispatch-link-schema.ts), and it stands in the preset's own place too.
+    // Milkdown keeps a plugin used twice at its first place, so the preset registers nothing new
+    // and `link` keeps rank 0. Go's markdown writer ranks `link` 0 too (`renderMarkRank` in
+    // packages/envoy/internal/dispatch/pmdoc/marks.go), and ProseMirror's own basic schema defines
+    // `link` first.
+    .use(dispatchLinkSchema)
+    .use(withDispatchLinkSchema(commonmarkPreset))
+    // A person's transaction marks the text of its range alone, never an inline node that is not
+    // text, such as a footnote reference (./typed-leaf-marks.ts): the room, Go's reader and an
+    // upload of the same text hold no such mark, so the editor shows none either. Before the
+    // email-link property below, so that it reads each transaction's words in the document with
+    // those marks taken off.
+    .use(typedLeafMarksPlugin)
+    // After the link schema (and `configureDispatchLinks` above): a person's typing reaches no
+    // markdown reading, so this keeps the links on email addresses in each person's transaction,
+    // over the textblocks its steps touched, by the rule the parse list below applies
+    // (`remarkWholeEmailLinks`, ./typed-email-links.ts); a load (`setMarkdown`,
+    // `setDocumentJSON`) and a peer's change are left as they are.
+    .use(typedEmailLinksPlugin)
+    // The attributes a paste of text holds at their defaults (`serverAttributes`), which the
+    // config above sets and the paste below reads.
+    .use(pasteDefaultAttrsCtx)
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
     .use(gfmPreset)
@@ -775,6 +811,10 @@ async function theConstruction(
     )
     .use(blockIdPlugins)
     .use(history)
+    // The redo key redoes the last undo, whichever of the two undo histories took it: the undo
+    // manager's redo while it took the last undo, ahead of prosemirror-history's. With nothing
+    // left to redo, a press of the key changes nothing (./redo-key.ts).
+    .use(redoKey)
     .use(listener)
     .use(collab)
     .use(cursor)
@@ -941,11 +981,13 @@ async function theConstruction(
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
       // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-      // (./table-editing.ts).
+      // (./table-editing.ts); and which the email-link property of a person's transaction leaves
+      // as it reads it (./typed-email-links.ts).
       view.dispatch(
         state.tr
           .replaceWith(0, state.doc.content.size, parsed.content)
           .setMeta(DOCUMENT_LOAD_META, true)
+          .setMeta(typedEmailLinksKey, LOAD)
       );
     },
     setDocumentJSON(tree: DocumentJSON): void {
@@ -955,11 +997,13 @@ async function theConstruction(
       // (./editor/schema/leaf-marks.ts).
       const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
       const { state } = view;
-      // A load too, which repairs no table (./table-editing.ts).
+      // A load too, which repairs no table (./table-editing.ts) and which the email-link property
+      // of a person's transaction leaves as it is.
       view.dispatch(
         state.tr
           .replaceWith(0, state.doc.content.size, document.content)
           .setMeta(DOCUMENT_LOAD_META, true)
+          .setMeta(typedEmailLinksKey, LOAD)
       );
     },
     markOffsets(): Map<string, number> {

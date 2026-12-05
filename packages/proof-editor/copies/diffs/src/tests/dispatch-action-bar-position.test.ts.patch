@@ -36,7 +36,18 @@
    innerHTML = "";
    parentElement: FakeElement | null = null;
    readonly children: FakeElement[] = [];
-@@ -133,6 +120,7 @@ function createActionBarView(document: FakeDocument) {
+@@ -128,11 +115,17 @@ function createActionBarView(document: FakeDocument) {
+   const selection: Box = { top: 200, bottom: 220, left: 379, right: 600 };
+   const state = {
+     selection: { from: 1, to: 2 },
+-    doc: { content: { size: 3 } },
++    // The selection holds text, which the bar offers its actions for.
++    doc: {
++      content: { size: 3 },
++      nodesBetween: (_from: number, _to: number, visit: (node: { isText: boolean }) => unknown) =>
++        void visit({ isText: true }),
++    },
+   };
    const view = {
      dom,
      state,
@@ -44,7 +55,7 @@
      coordsAtPos: () => selection,
      hasFocus: () => true,
    } as unknown as EditorView;
-@@ -167,9 +155,9 @@ function installActionBarDom(coarse: boolean) {
+@@ -167,9 +160,9 @@ function installActionBarDom(coarse: boolean) {
    (globalThis as { document: unknown }).document = document;
    globalThis.setTimeout = ((callback: TimerHandler) => {
      if (typeof callback !== "function") throw new Error("Expected a function timer callback");
@@ -56,7 +67,7 @@
      return timer;
    }) as unknown as typeof setTimeout;
    globalThis.clearTimeout = ((timer: number) => {
-@@ -348,7 +336,7 @@ await test("coarse-pointer selections dock after the selection settles", async (
+@@ -348,7 +341,7 @@ await test("coarse-pointer selections dock after the selection settles", async (
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -65,7 +76,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
      assert(
        bar.style.display === "none",
-@@ -389,7 +377,7 @@ await test("fine-pointer selections still appear immediately above their selecti
+@@ -389,7 +382,7 @@ await test("fine-pointer selections still appear immediately above their selecti
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -74,7 +85,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
      assert(bar.style.display === "flex", "Expected fine-pointer selection bar to show immediately");
      assert(
-@@ -453,12 +441,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
+@@ -453,12 +446,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
      fixture.runTimers();
@@ -91,7 +102,7 @@
      assert(
        bar.style.display === "none",
        "Expected selection bar to hide when the editor loses focus"
-@@ -473,11 +463,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+@@ -473,11 +468,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -107,7 +118,7 @@
      assert(
        bar.style.display === "flex",
        "Expected fine-pointer focus loss to leave the action bar unchanged"
-@@ -487,13 +479,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+@@ -487,13 +484,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
      fixture.restore();
    }
  });
@@ -172,7 +183,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
  
      const editorDom = fixture.view.dom as unknown as FakeElement;
-@@ -521,7 +563,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+@@ -521,7 +568,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -181,7 +192,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
  
      controller.destroy();
-@@ -531,6 +573,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+@@ -531,6 +578,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
      fixture.restore();
    }
  });

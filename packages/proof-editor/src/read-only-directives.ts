@@ -81,15 +81,15 @@ export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, s
  * is drawn as its lines and a paragraph line that opens like a directive stays text, as in the
  * read-only parse.
  *
- * Unlike the read-only parse it keeps every `server` attribute. A paste carries a document the
- * server wrote, and that text can carry an answered ask block's `state`, `answered_by` and
- * `selected`, which the pasted block keeps as the live editor always did. Settlement owns them:
- * while two builds serve it writes each block's from its ask's row (`rollWindowAskAttributes`), so
- * a pasted `state="answered"` is put back to the row's state once the paste settles, and once the
- * fleet is one build it takes them off the live tree, since the answer is held on the ask's node
- * alone. (A past version is drawn from the tree its server read, through `setDocumentJSON`, and
- * parses here no longer.) It runs after the mark plugins, so a block-level mark span is a mark
- * node when the fit check reads it.
+ * Unlike the read-only parse it keeps every `server` attribute, as `setMarkdown` and an accepted
+ * suggestion read it. A paste of text puts each in at its default instead, as an upload of the
+ * same text stores it (`parsePlainText` of `./clipboard-paste.ts`, through the attributes
+ * `pasteDefaultAttrsCtx` names, which `./lib.ts` sets). Settlement owns them: while two builds
+ * serve it writes each block's from its ask's row (`rollWindowAskAttributes`), and once the fleet
+ * is one build it takes them off the live tree, since the answer is held on the ask's node alone.
+ * (A past version is drawn from the tree its server read, through `setDocumentJSON`, and parses
+ * here no longer.) It runs after the mark plugins, so a block-level mark span is a mark node when
+ * the fit check reads it.
  */
 export function remarkLiveTypedBlocks(blockSchema: BlockSchema, getSchema: () => Schema) {
   validateBlockSchema(blockSchema);

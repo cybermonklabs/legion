@@ -1430,7 +1430,7 @@ func TestAStoredVersionCutsEachDecisionAsTheViewShowsIt(t *testing.T) {
 				editIssueDocument(t, fixture.handler, fixture.issue.Key, fixture.decisions.Slug, ops)
 			}
 			view := readIssueDecisions(t, fixture.handler, fixture.issue.Key)
-			markdown, blocks, err := fixture.deps.Docs.TextWithBlocks(ctx, id)
+			markdown, blocks, err := fixture.deps.Docs.TextWithBlocksAsItStands(ctx, id)
 			if err != nil {
 				t.Fatalf("read the decisions document's blocks: %v", err)
 			}
@@ -1751,16 +1751,14 @@ func TestALinkWhoseVersionTheParserRefusesStaysAsItIs(t *testing.T) {
 		{"op": "replace", "find": "Replaced by the table above.", "with": "Replaced by the table above, in May."},
 	})
 
-	stored := versionText(t, database, id, 1)
-	refused := "[spec]: https://example.com/spec\n\n" + stored
+	another := pmdoc.RendererVersion - 1
+	refused := refuseVersion(t, database, id, 1, &another)
 	if !strings.Contains(refused, table.Text+"\n") {
-		t.Fatalf("version 1 = %q; the test needs it to hold the decision as %q", stored, table.Text)
+		t.Fatalf("version 1 = %q; the test needs it to hold the decision as %q", refused, table.Text)
 	}
 	if _, err := pmdoc.ParseRendering(refused); err == nil {
 		t.Fatalf("pmdoc reads %q; the test needs markdown it refuses", refused)
 	}
-	another := pmdoc.RendererVersion - 1
-	storeVersionAs(t, database, id, 1, refused, &another)
 
 	decision := decisionNamed(t, readIssueDecisions(t, handler, key), tableDecision)
 	if decision.Text != table.Text || len(decision.Links) != 2 {
@@ -1818,11 +1816,10 @@ func TestADecisionsViewParsesEachStoredVersionOnce(t *testing.T) {
 	ctx := context.Background()
 	another := pmdoc.RendererVersion - 1
 	respelled := respellVersion(t, database, id, version.Number, &another)
-	refused := "[spec]: https://example.com/spec\n\n" + versionText(t, database, id, 1)
+	refused := refuseVersion(t, database, id, 1, &another)
 	if _, read := decisionCuts(refused); read {
 		t.Fatalf("the parser reads %q; the test needs markdown it refuses", refused)
 	}
-	storeVersionAs(t, database, id, 1, refused, &another)
 	kept := respellList(steps.Text)
 	for blockID, sum := range map[string]string{steps.BlockID: decisionTextSum(kept), table.BlockID: decisionTextSum(table.Text + " Unread.")} {
 		if _, err := database.Pool.Exec(ctx, `
