@@ -688,6 +688,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
+		requireWorkerPoolSizes(t, p, size)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -707,19 +708,15 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the worker to publish, index and embed the SQL-seeded issues", func() (string, bool) {
 			requireBooting(t, p)
-			var shared, published, indexed, embedded int
+			var published, indexed, embedded int
 			if err := database.Pool.QueryRow(ctx, `
-				select (select count(*) from pg_stat_activity where datname = current_database() and application_name = $1),
-				       (select count(*) from events where id = any($2) and published_at is not null),
-				       (select count(*) from search_items where project_key = $3 and kind = 'issue'),
-				       (select count(*) from embeddings where project_key = $3 and kind = 'issue' and embedding is not null)
-			`, tag, eventIDs, textversionstest.Project).Scan(&shared, &published, &indexed, &embedded); err != nil {
-				t.Fatalf("read worker %s's connections and progress: %v", id, err)
+				select (select count(*) from events where id = any($1) and published_at is not null),
+				       (select count(*) from search_items where project_key = $2 and kind = 'issue'),
+				       (select count(*) from embeddings where project_key = $2 and kind = 'issue' and embedding is not null)
+			`, eventIDs, textversionstest.Project).Scan(&published, &indexed, &embedded); err != nil {
+				t.Fatalf("read worker %s's progress: %v", id, err)
 			}
-			if shared < 1 || shared > size {
-				t.Fatalf("worker %s holds %d shared connections, want 1 to %d", id, shared, size)
-			}
-			return fmt.Sprintf("shared=%d published=%d indexed=%d embedded=%d", shared, published, indexed, embedded),
+			return fmt.Sprintf("published=%d indexed=%d embedded=%d", published, indexed, embedded),
 				published == issues && indexed == issues && embedded == issues
 		})
 		stopFixBoot(t, p)
@@ -740,6 +737,59 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
+	t.Helper()
+	want := make(map[string]int)
+	for _, row := range store.PoolTable() {
+		if workerRole&row.Roles == 0 {
+			continue
+		}
+		label, size := row.Field, row.DefaultFor(workerRole)
+		switch row.Field {
+		case "pool":
+			label, size = "requests", shared
+		case "rooms", "roomAppends":
+			// These pools open when a document is loaded or edited; this worker only
+			// has issue events to process.
+			continue
+		case "textTrees":
+			label = "text-trees"
+		}
+		// The listener rows use the same one-connection dialer, not one pool each.
+		want[label] = size
+	}
+
+	const metric = "dispatch_db_pool_max_conns"
+	// Startup jobs open some pools on their first pass, which can follow /healthz.
+	testwait.Until(t, "the worker to expose its pool sizes", func() (string, bool) {
+		requireBooting(t, p)
+		got := make(map[string]int, len(want))
+		for line := range strings.SplitSeq(scrapeMetrics(t, p), "\n") {
+			if !strings.HasPrefix(line, metric+"{") && !strings.HasPrefix(line, metric+" ") {
+				continue
+			}
+			labels, ok := strings.CutPrefix(line, metric+`{pool="`)
+			label, value, hasValue := strings.Cut(labels, `"} `)
+			size, err := strconv.Atoi(value)
+			if !ok || !hasValue || err != nil {
+				t.Fatalf("invalid %s series: %q", metric, line)
+			}
+			expected, ok := want[label]
+			if !ok {
+				t.Fatalf("unexpected worker pool in %s: %q", metric, label)
+			}
+			if _, duplicate := got[label]; duplicate {
+				t.Fatalf("duplicate %s series for worker pool %q", metric, label)
+			}
+			if size != expected {
+				t.Fatalf("worker %s{pool=%q} = %d, want %d", metric, label, size, expected)
+			}
+			got[label] = size
+		}
+		return fmt.Sprintf("got %v, want %v", got, want), len(got) == len(want)
+	})
 }
 
 func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
