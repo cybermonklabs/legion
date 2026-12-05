@@ -11616,7 +11616,8 @@ a lingering tree is closed when its linger ends, a root that has left the workfl
 
 A release is three acts, in this order, and the daemon gives it an id (`issue_releases.id`) that its mark carries:
 
-- the release reads the workspace through a live role's shim (the `workspace-work` frame, the read a pod update round makes too), and declines unless the workspace holds nothing that no branch or tag on origin holds (below);
+- the release reads the workspace through a live role's shim (the `workspace-work` frame, the read a pod update round makes too), and declines unless the workspace holds nothing that no branch or tag on origin holds (below).
+  Where a stop of a project's pause covers the pod, the release reads it through the pod's launcher instead, with the read of every head of its disk, and its decline tells nobody (`idleReleaseRows`, `internal/daemon/idle.go`; [Pausing a project](#pausing-a-project));
 
 - each live claim of the pod is suspended with a source of its own, `released` (`supervise.SuspendedByReleased`).
   That source keeps the claim's phase, its place in that phase and the task it holds, which every other source but the two that hold (the operator's and the controller's) retires (`SuspendSource.RetiresPhaseTask`), and the boot's resume by rule passes it over (`booted`, `internal/workflow/resume.go`).
@@ -11892,6 +11893,7 @@ So the heads of branches the remote deleted after their merge, which Legion's cl
 The one work the read does not count is a commit that no working copy and no local bookmark reaches, such as a side head a role left with `jj new <base>` over its own change, so a release can take such a commit;
 counting every visible head would count the deleted branches above.
 The wake task of a release and the plugin's recreated-workspace notice say so in the same words (`internal/workflow/workspace-after-release.txt`).
+A pod in which a project's pause stopped a role is the exception: its release makes the launcher's read of every head of the disk, which counts such a side head and every commit that only Git reaches (`workspace.ReadAllWork`), and its decline tells no role ([Pausing a project](#pausing-a-project)).
 The read's answer names the working-copy commit and the commits it found, and the daemon takes an answer only where each is 40 lowercase hexadecimal digits:
 the ids come from the pod's jj, and the daemon writes them into the hold record and the role's message.
 A read that finds work declines the release:
@@ -11925,7 +11927,7 @@ A kept volume keeps the parts of that list that are on the volume: `$TMPDIR`, th
 Each role's home and a test Postgres are not on the volume, so they go with the pod there too.
 
 The release carries nothing out of a pod: a pod whose workspace holds work that origin does not hold stays, and [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) stays the operator's procedure for a pod that must go with such work in it.
-The release's read runs as a role's own process, with the configuration that role already has, where an operator's `kubectl exec` shell would read every role's credentials and obey configuration any role can write, which is why that procedure runs `tar` alone.
+The release's read runs as a role's own process, with the configuration that role already has, or as the pod's launcher, whose read of every head runs Git's plumbing under the guards [Pausing a project](#pausing-a-project) lists, where an operator's `kubectl exec` shell would read every role's credentials and obey configuration any role can write, which is why that procedure runs `tar` alone.
 The release pushes nothing and brings no credential in.
 
 One setting governs both periods:
@@ -12180,7 +12182,13 @@ Every other stopped role stays stopped until its next wake, as the role of an id
 The pause deletes no pod and saves no workspace.
 From the moment the pause stops one role of a pod, it holds that pod (`project_pause_pod_holds`), although another role of the pod may still run its turn.
 A held pod keeps its disk, with the work that its roles did not push.
-These rules pass over it:
+While a pause of the project is in force, a stop whose record the store did not take holds the pod too, whichever pause the stop was for.
+That stop's transaction failed, so the store has neither the stop's row nor the pod's hold, and the claim's machine owes the store that record until a later decision of the machine lands it (`owedClaimWrite.stops`, `internal/supervise/owed.go`).
+Every view of the claim that shows it stopped by that stop lists the stop among the stops its machine owes (`supervise.ClaimView.OwedStops`, `persistStop` in `internal/supervise/pause.go`).
+Every check of an update round that reads the pause's holds counts each such stop as a hold that stands while a pause of the project is in force (`owedStopHolds`, read through `podPauseHolds` in `internal/daemon/podupdate.go`), so no round reads or replaces the pod, as for a pod the store holds (below).
+Once the store takes the record, the stop's transaction writes the pod's hold by the rule every stop's does (`projectPause.stopTx`, `internal/daemon/pause.go`).
+The daemon logs each such stop once, at the first read that counts it: `supervise: a project's pause stopped a role of this issue and the store has not taken the stop's record, which the claim's machine owes it; the stop holds the issue's pod as the pause's hold does, so no update round reads or replaces the pod while a pause of the project is in force`, with the issue, the claim, the role, the pause, the pod the stop names (`pod`) and the stop's moment (`stoppedAt`).
+These rules pass over a held pod:
 
 - the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`), and the release of a pod no claim owns takes no held pod while that pod is still needed (`unowned_pause_held`).
   A held pod is still needed while a pause of the project is in force, a claim of the issue may run, a row a pause held still waits for delivery (a role message whose publish failed among them), or a pause still owes a role of the pod a launch (`unusedPausePod`, `internal/store/pause_pod_holds.go`, the one statement of that rule).
@@ -12199,7 +12207,7 @@ These rules pass over it:
   The read trusts the rest of the clone, which a role can also write: its objects, its refs under `refs/remotes/origin` and jj's own view of the commits (`ReadAllWork` says what each could hide).
   A read that finds work, or that cannot be made, keeps the pod and its hold and tells no role, and the daemon logs why.
   A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
-  Such a pod goes when one of its roles runs again: resume one role of it (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start one;
+  A role of such a pod that runs again ends its hold (`ready`, below), but the pause's stop still covers the pod, so every later removal of it still waits for that read, and on such an image the pod stays until a close, a park, a linger, the end of a production check's look or a tree's teardown takes it (below);
 
 - an update round neither replaces a held pod nor reaches its bound while the pod is still needed, except where only launches that wait for that round need it.
   The round waits and tells nobody, and no round opens over such a pod, the one the controller's `replace_pod` asks for included.
@@ -12210,7 +12218,7 @@ These rules pass over it:
   A queued merge-forward row or role message for a reviewer awaiting that pod's round at the contract floor counts toward the reviewer's claim, not the old pod (`pausePodNeededOnlyByClaims`, `internal/store/pause_pod_holds.go`).
   After the resume, a held pod that nothing needs, or only such launches, holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
   A launch that the pause owes such a role keeps the pod until the round's bound.
-  Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
+  Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round, and so does a round over any pod in which a pause stopped a role (below).
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
   Where a launch waits for that round, the daemon sends the controller an update-stalled notice that names the pod, the waiting roles and the read's result.
   The store suppresses a repeat only while it still records that it told the controller about the same pod and reason (`recordDecline`, `internal/store/idle.go`).
@@ -12241,7 +12249,71 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
   A wake of a role that a pause stopped reads a hold of its pod that ended `deleted` after its stop as the pod gone, and its task is a release's (`StoppingPauseTx`, `internal/store/pause_stops.go`); the replacement's finish tells each wake still coming back in those words.
 
 So a pod whose roles were all stopped stays after the resume, and holds its reservation, until one of its roles becomes ready, a round replaces it, or the release of a pod no claim owns takes it.
-Once its hold has ended, the idle release decides the pod as it decides any other.
+Once its hold has ended, the idle release decides the pod as it decides any other, except that the pause's stop still covers it (below).
+
+**A pod in which a pause stopped a role.**
+A pause's stop protects the pod it stopped its role in after the pause too, when no hold of the pause stands on that pod any more.
+Each stop records that pod (`project_pause_stops.pod_uid`, which `RecordPauseStoppedTx` in `internal/store/pause_stops.go` writes): the pod of the role's process, else the pod its launch waits on, else the issue's live pod as the runtime reads it at the stop (`pauseStopPod`, `internal/supervise/suspend.go`).
+A stop covers the pod it names until that pod goes, however many roles of the pod have run since, because a role that ran need not have pushed what it held when the pause stopped it (`pods.PauseStopPods.Covers`, `internal/pods/pods.go`).
+The stops that count are the rows that ended `stopped`, of any pause, ended or open (`Store.PauseStopPodsOf`, `internal/store/pause_stops.go`), and each stop that a claim's machine owes the store because its record did not land (`owedStopPods`, `internal/daemon/podupdate.go`).
+A stop that was cancelled, taken over or failed, or that is still open, has stopped no role and covers nothing.
+A row that names no pod (`NULL`), one written before this release or one whose stop knew no pod, is bound to the issue's live pod as the runtime reads it at the daemon's first reading of the stops in an update sweep or a launch (`pauseStopPods`, `internal/daemon/podupdate.go`, and `Store.BindPauseStopPods`).
+The daemon logs `supervise: stops of a project's pause that stopped a role of this issue name no pod; they now name the pod the issue runs, which they cover until that pod goes`, with the issue and the pod.
+From then on the row covers that pod and not the issue's next one, after a restart too, and a row bound while the issue had no pod covers none.
+Until a row is bound, it covers whatever pod the issue has, and so does a stop that a claim's machine owes whose pod the machine could not name.
+
+Where a stop covers the pod, each removal of the pod that the daemon makes on its own account first waits for the launcher's read of every head of its disk (the all-heads read above), whatever drift or reason asks for the removal, and keeps the pod where that read finds work that origin lacks or cannot be made.
+A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
+These are the removals:
+
+- an update round's three replacements, through a role's process, by issue, and the one that a launch into the round's pod makes, whatever drift opened the round, a drift that breaks the pod included (`roundClock.needsAllHeads` in `internal/daemon/podupdate.go`, `roundKeeps` in `internal/daemon/podkeep.go`).
+  Each reads the holds and the stops again after its read of the disk and under the pod's launch turn, and refuses the replacement over anything but a clean read of every head (`allHeadsRefusal`, read by `replacementDue`, `issueReplacementDue` and `launchReadAgain`);
+
+- a launch's own replacement of the issue's live pod, for a reason of the launch's own: launchers not bound to the pod, a stored template that cannot be read, a facet fixed for the pod's life that moved, or another disk shape (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
+  Under the pod's launch turn the launch asks the daemon whether a stop covers the pod (`pauseStopCoversAtLaunch`, `internal/daemon/podupdate.go`), and where one does, a launcher of the pod reads every head before the launch touches anything (`pauseStopRead`).
+  Where none did, the launch asks again after its own ordinary read of the disk, where it makes one, and before anything takes the pod, and a stop that covers the pod by then keeps it, since no read of every head was made (`pauseStopRecheck`);
+
+- a launch's suspension of a running Sandbox to relabel it for the issue's new tree, which sends no patch at all where the read keeps the pod (`ensureSandbox`, same file).
+  It asks the daemon once, since it makes no read of its own that a later stop could come during;
+
+- the idle release, whose workspace check is then the pod's launcher's read of every head in place of a role's read (`idleReleaseRows`, `internal/daemon/idle.go`);
+
+- the release of a pod no claim owns, which makes that read where a stop covers the pod as well as while a pause's hold stands (`unownedReleaseRows`, same file).
+  A Sandbox that keeps a volume the issue's next pod mounts keeps it, and that release reads no disk, as above.
+
+A launch asks about a pod that is not live too, unless the pod is already being deleted or its Sandbox is already suspended: no launcher of such a pod can read every head, so where a stop covers it the read cannot be made, and the launch keeps it (`pauseStopRead`).
+The two releases add the stops that the claims' machines owe to the stops of the store's rows before their rules read the pod (`withOwedStops`, `internal/daemon/idle.go`), and read the pod as covered only where the runtime names the issue's live pod (`pods.IdleView.PauseStopCovers`).
+An idle release whose workspace check ran before the pause began read the disk before any stop of that pause, and finishes as above.
+A close, a park or a linger of the issue's tree, the end of a production check's look and a tree's teardown are outside this rule, and take the pod as they take any other.
+
+A keep tells no role of the issue, and the daemon starts no stopped role to push its work.
+The round's keep ends the round with no replacement and logs `supervise: kept a pod in which a project's pause stopped a role; the read of every head of its disk found work that origin lacks, or could not be made, and the round ended with no replacement and started no stopped role`, with the `cause` `pause_stopped_round_keep` (`keepPodForRound`, `internal/daemon/podkeep.go`).
+Where a launch waits for that round, the controller gets the update-stalled notice, as for an unused held pod above.
+Over drift that breaks the pod, the sweep then opens no round over it while the issue's decline of that pod stands (`stoppedPodKeptBy`, `internal/daemon/podkeep.go`).
+At each such sweep it logs `supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a live claim of the issue starts a turn, a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes`, with the decline's reason, its last read and, for a read that could not be made, `retryAt`, an hour after that read (`logStoppedPodKept`, `internal/daemon/podupdate.go`).
+The controller's `replace_pod` still opens a round over such a pod where no hold keeps it, and that round's own read decides.
+A launch that keeps the pod rather than replace or relabel it touches nothing of the pod and answers `AwaitingPodRound` naming the pod, so its claim waits for the pod's update round.
+It logs `sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found work that origin lacks or could not be made; the launch keeps the pod and waits for its update round`.
+For a stop it finds only after its ordinary read, it logs `sandbox runtime: a project's pause stopped a role in this pod during the launch's read, after its first reading of the stops found none; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round`.
+After a clean read it logs `sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found nothing that origin lacks; the launch goes on with its act`, and goes on.
+Each of the three lines names the pod's `uid` and the `act` the launch would make.
+The idle release's keep is a decline that tells nobody and holds the pod under the idle release's names, `unpushed_work` or `workspace_unread`, since live roles run in the pod (`declineFor` and `declineHold`, `internal/daemon/workspace_check.go`).
+The release of a pod no claim owns keeps the pod the same way, under `unowned_unpushed_work` or `unowned_workspace_unread`.
+Either logs `outbox: the release of an issue's pod is declined, and the pod stays with its workspace`, with the hold and its reason.
+The idle release's decline holds the pod until a live claim of the issue starts a turn, a claim's process is started again, the runtime holds another pod, or, for a read that could not be made, an hour has passed (`pods.IdleDecline.Stands`), and its next read is again of every head.
+
+Such a kept pod stays on the image and the settings it was built with, under a drift that breaks it too, and holds its reservation.
+A launch that waits for its update round waits as long, a reviewer's launch below the contract floor among them, since a reviewer starts in no pod below the floor (`reviewerAwaitsFloor`, `internal/runtime/sandbox/relaunch.go`).
+The pod can go once a read of every head finds nothing on its disk that origin's branches and tags do not reach, as the pod's own clone records them: its remote bookmarks and tags of `origin` (`workspace.ReadAllWork`, `internal/workspace/work.go`); otherwise only an act outside this rule takes it.
+To keep work that the read finds, or the work on a disk the launcher cannot read, carry it out by hand ([Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod)).
+That procedure runs only `tar` in the pod and pushes from a clone of your own, so it moves no ref of the pod's clone, and the daemon, which pushes and saves nothing itself, keeps the pod until such an act takes it.
+Once the work is carried out, a person who deletes the pod (`kubectl -n legion delete pod <pod>`) takes it by an act outside this rule.
+
+The lines of these acts name the read before them in the words of an update round's lines: what it found (`workspaceRead`: `found no work`, `found work` or `failed`), its scope (`workspaceReadScope`: `allHeads` for the read of every head, `ordinary` for the read of the work under working copies and bookmarks) and the UID of the pod it read (`workspaceReadPod`).
+`workspaceRead.attrs` in `internal/daemon/podupdate.go` and `launchRead.attrs` in `internal/runtime/sandbox/relaunch.go` write them.
+A round's replacement keeps the scope in its record (`heldRead.AllHeads`, `internal/daemon/podreplace.go`), so its finish after a daemon restart names it too, and a record written before this release reads as the ordinary read.
+A release's teardown keeps the scope on its row (`record.IssueRelease.ReadScope`), and its line names the pod the read was made over, which a role's ordinary read leaves empty, since it binds no pod.
+Where no check read the disk, the line names `workspaceRead` `none`, and a teardown row that the release before wrote names the scope `ordinary` for an idle release and `unrecorded` for a release of a pod no claim owns that read the disk (`teardownRead`, `internal/daemon/outbox.go`).
 
 **Wakes and messages while the project is paused.**
 A wake for a stopped role is taken as it is for a released role.

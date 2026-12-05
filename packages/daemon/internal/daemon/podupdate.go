@@ -2880,14 +2880,30 @@ func allHeadsRefusal(issue, pod string, clock roundClock, read workspaceRead) er
 // (supervise.Deps.PauseStopped), and the claim's machine is deciding until that write has
 // answered and publishes the stopped claim only once it has (supervise's publishAnswered). So a
 // stop the claims show stopped, whose write landed, has its hold in holds read after them, where
-// holds read before them can miss the hold of a stop that landed between the two reads. Two stops
-// still have no hold there: a stop in flight at the read of the claims, whose machine is deciding
-// and whose transaction can commit after the holds are read; and a stop whose write failed and is
-// owed, whose stopped claim is published all the same and whose hold the store holds only once a
-// later decision of the machine repairs the write (supervise's owedClaimWrite.stops).
-// replacementDue and roundPodEndsAtLaunch say why they read the holds again under the pod's
-// launch turn too. It returns the error of the read as it is, and each caller says what a read
-// that fails does.
+// holds read before them can miss the hold of a stop that landed between the two reads.
+//
+// A stop whose write failed and is owed has no hold in the store until a later decision of the
+// machine repairs the write (supervise's owedClaimWrite.stops), and its stopped claim is
+// published all the same. The machine publishes such a stop among the stops it owes, so that no
+// view shows the claim stopped without it (supervise.ClaimView.OwedStops, persistStop), and
+// while any pause of the project is in force the holds read here count each such stop of a claim
+// of group as a hold that stands, whichever pause the stop was for (owedStopHolds, R6 of
+// dispatch://INFRA-6576); the stops read with them count it as covering the pod it names whether
+// or not a pause is in force (owedStopPods, roundClock.stopCovers).
+//
+// One stop still has no hold here: a stop in flight at the read of the claims, whose machine is
+// deciding, whose transaction can commit after the holds are read, and which its machine does not
+// owe yet. The deciding machine covers it. The replacement by issue gives itself up for any claim
+// whose machine is in a decision, before the pod's launch turn and under it (issuePodKept); the
+// replacement through a process gives itself up, while the project is paused, for a claim whose
+// machine was deciding at its read of the claims (replacePodForRound); and the launch hook keeps
+// the pod for a sibling whose published view records a process in it, as the view of a claim the
+// pause is stopping does until the stop's write has answered (launchSiblingKeeps). Each
+// replacement then reads the holds and the stops again after its read of the workspace, under the
+// pod's launch turn (replacementDue, issueReplacementDue, launchReadAgain): a stop that has landed,
+// or come to be owed, by then holds the pod while the pause is in force, and refuses a replacement
+// over any read but a clean read of every head (allHeadsRefusal). It returns the error of the read
+// as it is, and each caller says what a read that fails does.
 func (s *supervision) clockWithHoldsNow(ctx context.Context, issue string, group []supervise.Claim) (roundClock, error) {
 	now := s.plan.clock.Now()
 	holds, err := s.podPauseHolds(ctx, group, now)
