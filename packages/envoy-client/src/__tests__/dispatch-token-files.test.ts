@@ -52,7 +52,10 @@ const READ_ONLY_REFUSAL = {
     "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran",
 };
 
-/** One request a stand-in was sent: its method and URL, and the credential it carried. */
+/**
+ * One request, as a stand-in received it or as the command asked `forwardingFetch` for it before
+ * the forward: its method and URL, and the credential it carried.
+ */
 interface Presented {
   readonly method: string;
   readonly url: URL;
