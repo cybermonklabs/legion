@@ -47,7 +47,13 @@ func (w *ownership) listedOwners(kind pg.ObjectType, name relation) (base, head 
 // A single declaration can register a previously unlisted object or survive a removal from the
 // head. Two declarations must agree, not transfer ownership: the error names both.
 func (w *ownership) listedOwner(kind pg.ObjectType, name relation) (string, error) {
-	base, head := w.listedOwners(kind, name)
+	return w.listedOwnerOf(kind, name, name)
+}
+
+// listedOwnerOf is listedOwner for an object that the owner lists name listed and this migration
+// names local: a history that moves a view out of public keeps the public name the lists know.
+func (w *ownership) listedOwnerOf(kind pg.ObjectType, listed, local relation) (string, error) {
+	base, head := w.listedOwners(kind, listed)
 	switch {
 	case base != "" && head != "" && base != head:
 		return "", fmt.Errorf("base names %q, head names %q", base, head)
@@ -55,7 +61,7 @@ func (w *ownership) listedOwner(kind pg.ObjectType, name relation) (string, erro
 		return base, nil
 	case head != "":
 		return head, nil
-	case w.localObjects[tableObjectName{registryKind(kind), name}]:
+	case w.localObjects[tableObjectName{registryKind(kind), local}]:
 		return w.owner, nil
 	}
 	return "", nil
@@ -169,17 +175,14 @@ func (w *writeReader) finishListedMove(action string, kind pg.ObjectType, from, 
 }
 
 func (w *writeReader) createView(n *pg.ViewStmt) error {
-	name := relationOf(n.View)
-	if !n.Replace {
-		return w.changeListed("create", pg.ObjectType_OBJECT_VIEW, name, true)
-	}
-	if err := w.changeListed("create or replace", pg.ObjectType_OBJECT_VIEW, name, true); err != nil {
+	err := w.changeListed(createAction(n.Replace), pg.ObjectType_OBJECT_VIEW, relationOf(n.View), true)
+	if err != nil && n.Replace {
 		return fmt.Errorf("%w; the view's owner rewrites it in that migration", err)
 	}
-	return nil
+	return err
 }
 
-// The walk skips the IntoClause of a materialized view, whose name this rule checks.
+// The walk skips the statement's IntoClause, whose name this rule checks.
 func (w *writeReader) createTableAs(n *pg.CreateTableAsStmt) error {
 	name := relationOf(n.Into.GetRel())
 	if n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
@@ -188,7 +191,7 @@ func (w *writeReader) createTableAs(n *pg.CreateTableAsStmt) error {
 	return w.check(name, w.headSet.Records, true)
 }
 
-// createInto checks the table that SELECT INTO or CREATE TABLE AS creates.
+// createInto checks the table that SELECT INTO creates.
 func (w *writeReader) createInto(n *pg.IntoClause) error {
 	return w.check(relationOf(n.Rel), w.headSet.Records, true)
 }

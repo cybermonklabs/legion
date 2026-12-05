@@ -349,18 +349,21 @@ func (w *writeReader) createFunction(n *pg.CreateFunctionStmt) error {
 		w.createdFunctions[name] = true
 		owner = w.owner
 	}
-	action := "create"
-	if n.Replace {
-		action = "create or replace"
+	return w.checkOwner(createAction(n.Replace), "function", name, owner)
+}
+
+// createAction names the action of a CREATE statement, or of CREATE OR REPLACE when replace is set.
+func createAction(replace bool) string {
+	if replace {
+		return "create or replace"
 	}
-	return w.checkOwner(action, "function", name, owner)
+	return "create"
 }
 
 func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
 	table, trigger := relationOf(n.Relation), relation{name: n.Trigname}
-	action := "create"
+	action := createAction(n.Replace)
 	if n.Replace {
-		action = "create or replace"
 		if previous, records := w.priorTrigger(table, trigger); previous.name != "" {
 			if err := w.triggerChange(action, trigger, table, previous, records); err != nil {
 				return err
@@ -371,11 +374,7 @@ func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
 }
 
 func (w *writeReader) createRule(n *pg.RuleStmt) error {
-	action := "create"
-	if n.Replace {
-		action = "create or replace"
-	}
-	return w.tableChange(action, "rule", relation{name: n.Rulename}, relationOf(n.Relation))
+	return w.tableChange(createAction(n.Replace), "rule", relation{name: n.Rulename}, relationOf(n.Relation))
 }
 
 func (w *writeReader) createStatistics(n *pg.CreateStatsStmt) error {

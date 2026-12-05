@@ -212,7 +212,7 @@ func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object r
 
 func (w migrationJudge) historyOwner(table historyTable, first, second map[string]tables.Record) string {
 	if table.view != 0 {
-		owner, _ := w.listedOwner(table.view, table.name) // Lists that name two owners name no one owner.
+		owner, _ := w.listedOwnerOf(table.view, table.publicName, table.name) // Lists that name two owners name no one owner.
 		return owner
 	}
 	for _, name := range [2]relation{table.name, table.publicName} {
@@ -443,8 +443,8 @@ func (w *writeReader) walk(tree protoreflect.Message, mode sqlMode) error {
 		return err
 	}
 	var skip protoreflect.Name
-	if n, ok := node.(*pg.CreateTableAsStmt); ok && n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
-		skip = "into" // createTableAs checks the materialized view that the IntoClause names.
+	if _, ok := node.(*pg.CreateTableAsStmt); ok {
+		skip = "into" // createTableAs checks the relation that the IntoClause names.
 	}
 	return sqltree.WalkChildren(tree, skip, func(child protoreflect.Message) error { return w.walk(child, mode) })
 }

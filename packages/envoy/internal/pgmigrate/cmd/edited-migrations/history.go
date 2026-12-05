@@ -152,15 +152,14 @@ func applyStatement(raw *pg.RawStmt, sql string, histories ...*objectHistory) {
 	routine, definition := newRoutine(raw, sql)
 	for _, history := range histories {
 		if history != nil {
-			history.apply(raw.Stmt, routine, definition)
+			history.applyRoutine(raw.Stmt, routine, definition)
+			history.apply(raw.Stmt)
 		}
 	}
 }
 
-// apply records stmt's relation and routine changes. routine and definition are newRoutine's
-// reading of stmt.
-func (h *objectHistory) apply(stmt *pg.Node, routine string, definition *routineDefinition) {
-	h.applyRoutine(stmt, routine, definition)
+// apply records stmt's relation changes.
+func (h *objectHistory) apply(stmt *pg.Node) {
 	switch stmt := stmt.Node.(type) {
 	case *pg.Node_IndexStmt:
 		n := stmt.IndexStmt

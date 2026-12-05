@@ -319,6 +319,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	const replaced = "0001_fixture.up.sql"
 	const renamed = `create table obsolete (id bigserial); create index retained_index on obsolete (id); alter table obsolete rename to issues;`
 	const moved = renamed + `alter table issues set schema archive;`
+	const movedView = `create table issues (id int); create materialized view graph_edges as select id from issues; create index graph_edges_idx on graph_edges (id); alter materialized view graph_edges set schema archive;`
 	const partitions = `create table issues (id int) partition by range (id); create table events partition of issues for values from (1) to (10);`
 	const ownPartitions = `create table issues (id int) partition by range (id); create table issue_links partition of issues for values from (1) to (10);`
 	const inheritance = `create table issues (id int); create table events () inherits (issues);`
@@ -337,6 +338,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"drop index of foreign renamed table", renamed, renamed, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
 		{"comment on index of own moved table", moved, moved, "issues", `comment on index archive.retained_index is 'x';`, ""},
 		{"reset sequence of foreign moved table", moved, moved, "platform", `alter sequence archive.obsolete_id_seq restart;`, ownedOn(`alter sequence "archive.obsolete_id_seq"`, "issues", "archive.issues")},
+		{"comment on index of listed materialized view moved out of public", movedView, movedView, "graph", `comment on index archive.graph_edges_idx is 'x';`, ""},
 		{"dropped table name is reused without changing the old binding", renamed + `drop table issues; create table obsolete (id int);`, renamed + `drop table issues; create table obsolete (id int);`, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
 		{"index ownership differs between histories", baseIndex, foreignIndex, "issues", `drop index fixture_idx;`, `cannot attribute drop index "fixture_idx" to one owner: base and head bindings disagree (base table "issues", owner "issues"; head table "events", owner "platform")`},
 		{"index agrees across a replaced migration", baseIndex, baseIndex + `select 1;`, "issues", `drop index fixture_idx;`, ""},
