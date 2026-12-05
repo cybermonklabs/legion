@@ -17,7 +17,8 @@ import (
 // address by. The web app's issue links, cards and labels editor read such an address by the
 // parser `@legion/contracts` exports (packages/contracts/src/github-addresses.ts).
 // testdata/github-addresses.json is the JSON copy of that module's GITHUB_ADDRESSES, generated
-// from it as the module says, and each row is a whole address with what the parser reads it as:
+// from it as the module says, and each row is one whole value, which in one row has a tab and a
+// line feed at its ends that are no part of the address, with what the parser reads it as:
 // an issue, which citedIssues must credit as exactly that issue's canonical URL; a pull request,
 // which it must credit nothing for: this reader credits only github.com issue paths and bare #N
 // references, and the parser refuses a value that holds a bare #N reference, or a github.com in

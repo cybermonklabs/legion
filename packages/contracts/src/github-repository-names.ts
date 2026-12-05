@@ -2,7 +2,7 @@
  * How Dispatch reads a GitHub repository a person writes, `owner/name`: the rule of the server's
  * `refs.ParseGitHubRepo` (`packages/envoy/internal/dispatch/refs/external_ref.go`, with
  * `SplitGitHubRepo` and `gitHubName` in `repos.go`), written once here for every client that
- * checks a repository before it sends one, so a box refuses every name the server refuses, and
+ * checks a repository before it sends one, so the rule refuses every name the server refuses, and
  * takes every name the server takes but the few it reads more loosely (named below). The server
  * trims the space around a value (`strings.TrimSpace`) before it reads it. Of Dispatch's boxes,
  * RepoControl's and ProjectsSection's default-repository cell trim what is typed (`.trim()`)
@@ -21,7 +21,9 @@
  * The server reads two kinds of value more loosely than this rule: a half with a space at either
  * end that its pattern does not refuse, such as a vertical tab or U+00A0, which `ExternalRepo`
  * trims away, and a non-ASCII letter that Go lower-cases to an ASCII one, such as the Kelvin sign.
- * A box refuses both before they are sent.
+ * A box held by its `pattern` alone refuses both. A box that trims what is typed (RepoControl's
+ * list and box, ProjectsSection's default-repository cell) refuses both inside the value, and
+ * trims such a space at the value's ends before it sends it, as the server trims what it reads.
  *
  * `GITHUB_REPOSITORY_NAMES` holds the rule to the server's: its JSON copy,
  * `packages/envoy/internal/dispatch/refs/testdata/github-repository-names.json`, is generated from
@@ -125,6 +127,8 @@ export const GITHUB_REPOSITORY_NAMES: readonly GitHubRepositoryNameRow[] = [
   { value: "owner/.git.git", repository: null },
   { value: "owner/..git.git", repository: null },
   { value: "owner/...git.git", repository: null },
+  // Names beside them that are none of those, which the rule takes: `x.git.git`, stored as
+  // `x.git`, three dots, and a hyphen.
   { value: "owner/x.git.git", repository: { owner: "owner", name: "x.git" } },
   { value: "owner/...", repository: { owner: "owner", name: "..." } },
   { value: "owner/-", repository: { owner: "owner", name: "-" } },
@@ -137,5 +141,6 @@ export const GITHUB_REPOSITORY_NAMES: readonly GitHubRepositoryNameRow[] = [
   { value: "owner/na me", repository: null },
   { value: " owner/name", repository: null },
   { value: "owner/name#1", repository: null },
+  // The name's characters: a character other than an ASCII letter, a digit, `.`, `-` or `_`.
   { value: "owner/né", repository: null },
 ];
