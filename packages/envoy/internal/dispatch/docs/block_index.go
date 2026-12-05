@@ -1064,12 +1064,13 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 }
 
 // indexOwedDocument indexes one owed document at its latest version with the full version index
-// (indexRenderedVersion): references, excerpts, blocks, block texts and the indexed version. It
-// reads the document the server serves (TextWithBlocks) with no transaction held, then, under the
-// document owner's lock, which every version write holds first, re-checks that the latest version
-// is still the one listed and the document still owed, by either mark owedDocuments lists it by
-// and with the same rule for a mark of a higher marking rule (refs.OwedMarkListed); otherwise
-// another writer has indexed it or will, and it does nothing.
+// (indexRenderedVersion): references, excerpts recorded by the record rule (refs.RecordExcerpts),
+// blocks, block texts and the indexed version. It reads the document the server serves
+// (TextWithBlocks) with no transaction held, then, under the document owner's lock, which every
+// version write holds first, re-checks that the latest version is still the one listed and the
+// document still owed, by either mark owedDocuments lists it by and with the same rule for a mark
+// of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or will,
+// and it does nothing.
 //
 // The live text is indexed only where it is the latest version's text: when the document owes no
 // settlement, or owes one but its live markdown equals the version's stored markdown byte for

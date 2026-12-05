@@ -184,9 +184,9 @@ the acceptance is yours (`skill://legion-architect`, section 6): read
 `dispatch results --issue <issue>` at the head that step passed, the tester's handoff where a
 tester step comes before yours, and the reviewer's approval of the head by SHA where a reviewer
 step comes before yours
-(the daemon refuses a sign-off while an issue beneath it is still in the workflow,
-`SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes must name a base commit that carries every needed
-child's merge, `skill://legion-architect`, section 4). A task with no `acceptance:owner` step has no
+(the daemon refuses a sign-off while an issue beneath it is still in the workflow and not in
+`verifying`, `SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes must name a base commit that carries
+every needed child's merge, `skill://legion-architect`, section 4). A task with no `acceptance:owner` step has no
 `accepting`: its last step passing starts the retro, or holds a parent before its retro.
 A parent whose plan has no step `acceptance:owner` gets no reading of its finished whole from
 you: Legion holds it before its retro while what refuses its sign-off still holds
@@ -226,10 +226,12 @@ Retro (`skill://legion-retro`) is mandatory: the daemon starts the implementer o
 task's last step passes, your sign-off where your acceptance is that step (on a parent, once
 nothing holds it, `retro-held`), or at a close before that. Every started role keeps its session
 until its issue closes, or later for its retro, so an `envoy_publish` still reaches a role that
-finished its phase, and wakes it when the daemon released its pod. The merge closes
-the child: where the project opens a production check, it follows the close in the tester's own
-session and on the pull request, and asks nothing of you. A tester completion that rejects the
-implementer's results goes back to the implementer, or to the earlier step its completion names;
+finished its phase, and wakes it when the daemon released its pod. The merge puts the child in
+`verifying`. Its first fresh read opens the production check in the tester's own session and on
+the pull request, where the project opens one. That check asks nothing of you. The child waits in
+`verifying` and closes only after its Verification checks pass, and after that production check
+passes where there is one. A tester completion that rejects the implementer's results goes back to
+the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request
 from the default branch, under the issue, and in a child only when the surface needs another repository,
@@ -248,8 +250,9 @@ Where this child's task holds your step `acceptance:owner`, you accept it with `
 none of the steps after your acceptance in its task, its retro or its merge, and a later step that
 sends the work back to a step before your acceptance brings the child to your acceptance again. On
 a task without that step you sign off nothing,
-and the pass of its last step starts its retro, as the acceptance paragraph above says. The merge
-closes it, and its `done` reaches the architect above you as a `child-closed` notice. Like the
+and the pass of its last step starts its retro, as the acceptance paragraph above says. After its
+merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
+notice. Like the
 root architect, you run no file-backed phase: write no
 handoff and report no phase completion, since the daemon refuses an architect's completion
 (`ACCEPTANCE_IS_SIGN_OFF`).
