@@ -157,11 +157,10 @@ func TestAStartThatWaitsOnThePodOpensARoundAtOnce(t *testing.T) {
 		kind  runtime.DriftKind
 	}{
 		{name: "a start that waits", drift: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) },
-			want: "start of checker waits for pod " + podUpdatePod + ", built without checker", kind: runtime.DriftRoles},
+			want: waitingStartReason(claim.Agent(checkerRole), checkerRole, runtime.PodLack{Role: true}, podUpdatePod), kind: runtime.DriftRoles},
 		{name: "a re-role that waits for its slot's launcher", drift: func(r *podUpdateRig) {
 			r.startWaitsClaim(claim.RoleTester, r.tokens[claim.RoleImplementer], testerCredentialWaits, true)
-		}, want: "start of tester in the slot implementer waits for pod " + podUpdatePod + ", built before " + launchersWaitedForCredential,
-			kind: runtime.DriftCredentialWait},
+		}, want: credentialWaitReason(claim.RoleTester, claim.Agent(claim.RoleImplementer), podUpdatePod), kind: runtime.DriftCredentialWait},
 		{name: "a claim of a role the pod lacks", drift: func(r *podUpdateRig) {
 			r.driftsBy(runtime.DriftReason{Kind: runtime.DriftRoles, Text: "roles implementer, tester, without checker"})
 		}, want: "roles implementer, tester, without checker", kind: runtime.DriftRoles},

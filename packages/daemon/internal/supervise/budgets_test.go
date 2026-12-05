@@ -595,21 +595,15 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 // refusal as its last start failure, and is suspended by the daemon (podRefused). Resumed each time
 // another pod stands that refuses it too, it is refused again, past what the launch budget allows,
 // and never failed; the resume once a pod stands that runs it starts it. The control is another
-// refusal of the runtime's, which is charged and fails the claim at the budget, as every refusal of
-// the runtime's did before.
+// refusal of the runtime's, which is charged and fails the claim at the budget.
 func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
 	limit := testLimits().LaunchFailures
 
 	t.Run("a launch that waits for its pod's update", func(t *testing.T) {
 		h := newHarness(t)
 		issue := h.claim().Issue
-		// refusedBy is the nth pod's refusal of the launch, naming that pod as the Sandbox runtime
-		// names it (runtime.PodRefusal).
-		refusedBy := func(n int) runtime.PodRefusal {
-			pod := fmt.Sprintf("pod-%d", n)
-			return runtime.PodRefusal{Pod: pod, Locator: podProcess(pod, 1), Reason: fmt.Sprintf(
-				"launch %s: the pod %s of %s was built before its launchers waited for a start's credential", testToken, pod, issue)}
-		}
+		// refusedBy is the nth pod's refusal of the launch (refusedByPod).
+		refusedBy := func(n int) runtime.PodRefusal { return refusedByPod(issue, fmt.Sprintf("pod-%d", n)) }
 		refusals := make([]fake.SpawnResult, limit+2)
 		for i := range refusals {
 			refusals[i] = fake.SpawnResult{Err: refusedBy(i + 1)}

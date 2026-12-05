@@ -49,11 +49,10 @@ const (
 	// wait, which starts a child at once rather than once the slot's gh files hold the credential
 	// its start names (shimwire.LauncherHello.CredentialWait), or of an image before role-init by
 	// the start's role, which readies a child's workspace by its slot rather than by the role of
-	// its start (shimwire.LauncherHello.StartRoleInit). This is the one statement of those two
-	// causes: every other comment names this kind, or PodRefusal, for them. Every role in its own
-	// slot keeps working under such a launcher, so the kind drains. A start that gives the slot's
-	// claim another role cannot run in it, since the child would act as the App the slot's gh files
-	// held or be readied with the workspace of the slot's role: the start waits on its outbox row
+	// its start (shimwire.LauncherHello.StartRoleInit). Every role in its own slot keeps working
+	// under such a launcher, so the kind drains. A start that gives the slot's claim another role
+	// cannot run in it, since the child would act as the App the slot's gh files held or be readied
+	// with the workspace of the slot's role: the start waits on its outbox row
 	// (internal/daemon's reroleWaitsForCredential), and that waiting start is what opens the round
 	// (internal/daemon's waitingStartDrift). A launch the launcher would start as another App, or in
 	// another role's workspace, is refused (PodRefusal).

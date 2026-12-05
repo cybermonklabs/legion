@@ -31,9 +31,6 @@ func refusedByPod(issue, pod string) runtime.PodRefusal {
 // refused again with no launch and no write of the claim, so the pod comes to be quiet, and the
 // telling comes again only after an hour. Once another pod stands, the next resume launches the
 // claim.
-//
-// The control is the rule before this one: the refused claim is left launching, tried again at
-// every probe interval, written at each try, and nobody is told (the pull request records the run).
 func TestALaunchItsPodRefusesLeavesTheClaimSuspendedUntilAnotherPodStands(t *testing.T) {
 	h := newHarness(t)
 	var told []string
@@ -192,7 +189,7 @@ func TestEachUnrecordedRefusalFactKeepsItsOwnMarkUntilItsRefusalGoes(t *testing.
 // the workflow for its start again (internal/daemon's startRowEnded), and a start that ends the same
 // way asks again, at the database's speed. The pod's refusal answers runtime.ErrAwaitsPodUpdate,
 // which the start waits on. Nothing is launched and nothing of the claim is written. Once another
-// pod stands, the session is asked about, and the resume is refused for it as before.
+// pod stands, the session is asked about, and the resume is refused for it, answering nil.
 //
 // The wait on the refusing pod the claim kept (Claim.AwaitsPod, podRefused) goes with the refusal
 // once another pod stands, although that resume launches nothing: kept on the gone pod, it would

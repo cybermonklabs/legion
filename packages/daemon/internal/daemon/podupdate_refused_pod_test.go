@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -13,15 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-// refusedByThePod is the Sandbox runtime's refusal of token's launch into pod because the pod's
-// launcher of the claim's slot was built before the credential wait (runtime.PodRefusal), at the
-// launch's own generation: it names the pod by uid and by the locator a process of the claim in it
-// would have had (awaitedLocator), as the runtime's relaunch names it.
-func refusedByThePod(token claim.Token, pod string, generation uint64) error {
-	return fmt.Errorf("launch %s: %w", token, runtime.PodRefusal{Pod: pod, Locator: awaitedLocator(token, pod, generation),
-		Reason: fmt.Sprintf("launch %s: the pod %s of %s was built before its launchers waited for a start's credential", token, pod, podUpdateIssue)})
-}
 
 // A launch its pod refuses because the pod's launcher of the claim's slot was built before the
 // credential wait (runtime.PodRefusal) leaves the claim suspended by the daemon, running nothing
@@ -36,18 +25,12 @@ func refusedByThePod(token claim.Token, pod string, generation uint64) error {
 // standing, not held, and unused since the pause's end. The sweep opens the round over that pod,
 // passes the suspended claim over, reads every head of the disk through the pod's launcher, and
 // replaces the pod through the locator the refusal named, which ends the pause's hold as `deleted`.
-//
-// The control is a refusal that keeps no pod on the claim: the hold then reads held, and no round
-// opens over the pod.
 func TestARoundOpensOverAHeldPodWhoseOnlyOwedLaunchThePodRefused(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	token := rig.tokens[claim.RoleImplementer]
 	rig.drifts(podUpdateDrift)
-	rig.rt.OnResume = func(context.Context) error {
-		resumes := rig.rt.CallsOf("Resume")
-		return refusedByThePod(token, podUpdatePod, resumes[len(resumes)-1].Spec.Generation)
-	}
+	refuseResumesOn(rig.rt, token, podUpdateIssue, podUpdatePod)
 	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
 	ended := podUpdateStart.Add(-time.Minute)

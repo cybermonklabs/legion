@@ -113,11 +113,9 @@ func (r *podRefusalRig) refuseOnPod1() {
 // podRefusalOf is the Sandbox runtime's refusal of token's launch at generation into pod, issue's
 // pod, whose launcher of the claim's slot was built before the credential wait
 // (runtime.PodRefusal): it names the pod by uid and by the locator a process of the claim in it
-// would have had, as the runtime's relaunch names it.
+// would have had (awaitedLocator), as the runtime's relaunch names it.
 func podRefusalOf(token claim.Token, issue, pod string, generation uint64) runtime.PodRefusal {
-	loc := podUpdateLocator(token, issue, pod)
-	loc.Sandbox.Generation, loc.Incarnation = generation, runtime.SandboxIncarnation(pod, generation)
-	return runtime.PodRefusal{Pod: pod, Locator: *loc,
+	return runtime.PodRefusal{Pod: pod, Locator: awaitedLocator(token, issue, pod, generation),
 		Reason: "launch " + string(token) + ": the pod " + pod + " of " + issue + " was built before its launchers waited for a start's credential"}
 }
 

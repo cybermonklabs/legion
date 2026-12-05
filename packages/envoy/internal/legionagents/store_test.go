@@ -321,8 +321,8 @@ func TestAKeyedAgentsSessionIsStoredUnderItsClaimInEachRoleOfItsSteps(t *testing
 }
 
 // An entry the release before wrote, whose token is its role's own (the claim of the agent named
-// for its role), reads and writes as before: each read answers it, the daemon's write of it again
-// keeps its recorded_at, and a write moving it to another issue is refused as it was.
+// for its role), is read and written as any entry is: each read answers it, the daemon's write of
+// it again keeps its recorded_at, and a write moving it to another issue is refused.
 func TestAnEntryOfTheReleaseBeforeReadsAndWritesAsBefore(t *testing.T) {
 	r := openRegistry(t)
 	old := agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")

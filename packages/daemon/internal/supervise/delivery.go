@@ -2335,8 +2335,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 //
 // This is also where the claim's three records its agent is told of — the session the claim
 // abandoned (AbandonedSession), what the last let-go of its process ended (EndedWork) and the
-// other role the claim took (RoleChange) — become told, and it is the rule every other mention of
-// their telling points to.
+// other role the claim took (RoleChange) — become told.
 // A record is told at the confirmation of a prompt that carried its sentence to this process
 // (Delivery.message, Machine.carried), since the turn starting is the agent reading that prompt,
 // and it records the delivery whose confirmation told it (ToldBy). A confirmation later taken

@@ -226,13 +226,12 @@ func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.N
 
 // queueRelaunch gives a claim that holds no delivery at its ready a delivery of the daemon's own
 // that carries the sentence of its untold record alone (RelaunchSentence), so the next prompted
-// turn of the new process reads what the last one ended at once, whatever the role: a root
-// architect's goal-red-team reading that died while it held nothing is the measured case. An
-// untold role change gives it one as well, carrying that sentence (roleChangedTask) in front of the
-// record's, or alone where no record tells: a re-roled generation that holds no task would
-// otherwise run every turn another input starts in its new role before any prompt says the earlier
-// role's tokens are no longer its to use. A claim that holds a delivery needs none: its task
-// carries the sentences in front of it (Delivery.message).
+// turn of the new process reads what the last one ended at once, whatever the role. An untold role
+// change gives it one as well, carrying that sentence (roleChangedTask) in front of the record's, or
+// alone where no record tells: a re-roled generation that holds no task would otherwise run every
+// turn another input starts in its new role before any prompt says the earlier role's tokens are no
+// longer its to use. A claim that holds a delivery needs none: its task carries the sentences in
+// front of it (Delivery.message).
 //
 // The delivery has no phase, no run, no entry and no look, so nothing holds it back
 // (phaseHolds, asksRoot), no working copy is adopted for it (adopts), and its confirmation and

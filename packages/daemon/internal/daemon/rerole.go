@@ -47,10 +47,10 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 	// the claim that role. A start of no entry, no look and no retro — a wake, a resume, a role
 	// admission brings back — starts the claim with the role it holds.
 	//
-	// A start of the retro's agent is given the retro's role here, the one place every start of it
-	// passes, and not the role it names: a cancelled release's resume of it names the role the claim
-	// held at the cancel (releaseResume), and a look of the production check, or a step of another
-	// role, may have given the claim that role.
+	// A start of the retro's agent is given the retro's role here, and not the role it names: a
+	// cancelled release's resume of it names the role the claim held at the cancel (releaseResume),
+	// and a look of the production check, or a step of another role, may have given the claim that
+	// role.
 	var stands func(context.Context) (bool, error)
 	role := startRole(payload)
 	switch {

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -166,39 +167,69 @@ func TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowName
 // A refused launch queues no start the outbox would finish without acting, which is the start of
 // the role of a stopped task's step (StoppedStepRole) and any start of a member of a lingering
 // tree (the daemon outbox's start): such a start would bring the claim back no more than none, and
-// its end would leave the claim as it found it. The issue and the controller are still told. The
-// twins are queued their start as before: a task stopped at another role's step, whose start of no
-// phase reaches the tester, and the same child under a root that does not linger, whose tester is
-// sent its owed entry.
+// its end would leave the claim as it found it. Nor is a start queued for an issue out of the
+// workflow, such as one whose look or retro had its launch refused after its start row finished.
+// Each such skip is logged once, at INFO, naming the issue and the claim, each reason in a line of
+// its own. The issue and the controller are still told, and the report names what starts the claim
+// instead (refusedRestart.told): the restart of the stopped task whose step is the tester's, the
+// re-admission of the lingering tree the issue is a member of, or, out of the workflow, nothing
+// until a start of the claim is queued, with no start waiting to open the pod's update round, which
+// for a launcher before the credential wait only a waiting start opens. The twins are queued their
+// start, and their report says the claim starts once another pod stands: a task stopped at another
+// role's step, whose start of no phase reaches the tester, and the same child under a root that
+// does not linger, whose tester is sent its owed entry. The control is the same closed issue beside
+// a start of the claim that stands: no start is queued, no skip is logged, and the report says the
+// claim starts once another pod stands.
 func TestARefusedLaunchIsQueuedNoStartTheOutboxWouldFinishWithoutActing(t *testing.T) {
 	t.Parallel()
 	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
+	// skips is the message of the skip line each reason logged, from the cases run so far, so a
+	// reason that logs another reason's line fails.
+	skips := map[string]refusedRestart{}
 	for _, tc := range []struct {
-		name  string
-		stand func(t *testing.T, pool *pgxpool.Pool)
-		// want checks the starts the report queued; nil wants none.
+		name   string
+		stand  func(t *testing.T, pool *pgxpool.Pool)
+		queued *record.SuperviseRequest
+		// want checks the starts the outbox holds after the report; nil wants none.
 		want func(t *testing.T, starts []record.SuperviseRequest)
+		// told is what the report says starts the claim again; every answer but restartedByStart
+		// is a skip, which queues no start and is logged.
+		told refusedRestart
 	}{
-		{name: "the tester's own step stopped", stand: stoppedTaskAt(phase.Testing)},
-		{name: "a member of a lingering tree", stand: lingeringTreeMember(&until)},
-		{name: "twin: a task stopped at the implementer's step", stand: stoppedTaskAt(phase.Implementing), want: func(t *testing.T, starts []record.SuperviseRequest) {
-			if len(starts) != 1 || starts[0].Role != claim.RoleTester || startClaim(t, starts[0]) != refusedTester || starts[0].Phase != "" || starts[0].RefusedPod != "pod-1" {
-				t.Fatalf("the report queued %+v, want one start of the tester's claim, of no phase, marked with the refused pod pod-1", starts)
-			}
-		}},
-		{name: "twin: a member of a tree that does not linger", stand: lingeringTreeMember(nil), want: func(t *testing.T, starts []record.SuperviseRequest) {
-			if len(starts) != 1 {
-				t.Fatalf("the report queued %+v, want one start", starts)
-			}
-			wantOwedEntryStart(t, starts[0], "pod-1")
-		}},
+		{name: "the tester's own step stopped", stand: stoppedTaskAt(phase.Testing), told: restartedByTaskRestart},
+		{name: "a member of a lingering tree", stand: lingeringTreeMember(&until), told: restartedByReadmission},
+		{name: "an issue out of the workflow", stand: closedIssue, told: restartedByNothing},
+		{name: "twin: a task stopped at the implementer's step", stand: stoppedTaskAt(phase.Implementing), told: restartedByStart,
+			want: func(t *testing.T, starts []record.SuperviseRequest) {
+				if len(starts) != 1 || starts[0].Role != claim.RoleTester || startClaim(t, starts[0]) != refusedTester || starts[0].Phase != "" || starts[0].RefusedPod != "pod-1" {
+					t.Fatalf("the report queued %+v, want one start of the tester's claim, of no phase, marked with the refused pod pod-1", starts)
+				}
+			}},
+		{name: "twin: a member of a tree that does not linger", stand: lingeringTreeMember(nil), told: restartedByStart,
+			want: func(t *testing.T, starts []record.SuperviseRequest) {
+				if len(starts) != 1 {
+					t.Fatalf("the report queued %+v, want one start", starts)
+				}
+				wantOwedEntryStart(t, starts[0], "pod-1")
+			}},
+		{name: "control: an issue out of the workflow beside a start of the claim", stand: closedIssue, told: restartedByStart,
+			queued: &record.SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleTester, Claim: refusedTester, Generation: 1},
+			want: func(t *testing.T, starts []record.SuperviseRequest) {
+				if len(starts) != 1 || startClaim(t, starts[0]) != refusedTester || starts[0].RefusedPod != "" {
+					t.Fatalf("the report left the starts %+v, want only the start of the claim that stood", starts)
+				}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			tc.stand(t, pool)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: refusedTester, Entry: 3, EntryTask: refusedTesterTask,
 				EntryRaisedAt: time.Now().UTC().Add(-time.Hour)})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			if tc.queued != nil {
+				queueStart(t, pool, *tc.queued)
+			}
+			var logged bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logged, nil)))
 
 			reportRefusal(t, pool, engine, "pod-refused:legion-legion-legion-209-tester:1", refusedTester)
 			got := queuedStarts(t, pool)
@@ -209,9 +240,27 @@ func TestARefusedLaunchIsQueuedNoStartTheOutboxWouldFinishWithoutActing(t *testi
 			} else {
 				tc.want(t, got)
 			}
+			told := tc.told.told(claim.RoleTester)
+			if posted := messageBodies(t, pool); len(posted) != 1 || !strings.HasSuffix(posted[0], told) {
+				t.Fatalf("the issue was told %q, want one message ending %q", posted, told)
+			}
 			if kinds := controllerNoticesOn(t, pool, "LEGION-209"); len(kinds) != 1 || kinds[0] != string(record.PodWaitHeldNotice) {
 				t.Fatalf("the controller was told %v, want one %s notice", kinds, record.PodWaitHeldNotice)
 			}
+			lines := refusalSkipLines(t, &logged)
+			if tc.told == restartedByStart {
+				if len(lines) != 0 {
+					t.Fatalf("the log holds the skip lines %q, want none: the report queued a start or found one standing", lines)
+				}
+				return
+			}
+			if len(lines) != 1 {
+				t.Fatalf("the log holds the skip lines %q, want the one line of this skip, naming LEGION-209 and the tester's claim", lines)
+			}
+			if other, seen := skips[lines[0]]; seen && other != tc.told {
+				t.Fatalf("the skip whose report says %q logs %q, the line of the skip whose report says %q", told, lines[0], other.told(claim.RoleTester))
+			}
+			skips[lines[0]] = tc.told
 		})
 	}
 }
@@ -242,87 +291,29 @@ func lingeringTreeMember(linger *time.Time) func(t *testing.T, pool *pgxpool.Poo
 	}
 }
 
-// The report of a refused launch tells the issue and the controller what starts the claim again,
-// and says nothing starts it where nothing does. A start of the claim, queued for the refusal or
-// standing, starts it once another pod stands. A refused launch whose start the outbox would finish
-// without acting is queued none, and the report names what starts the claim instead: the restart of
-// the stopped task whose step is the tester's, or the re-admission of the lingering tree the issue
-// is a member of, each logged. An issue out of the workflow, such as one whose look or retro had its
-// launch refused after its start row finished, is queued no start either, and its report says that
-// nothing starts the claim until a start of it is queued and that no start waits to open the pod's
-// update round, which for a launcher before the credential wait only a waiting start opens; the
-// skip is logged as the other two are. The control is the same closed issue beside a start of the
-// claim that stands, whose report says the claim starts once another pod stands.
-func TestTheReportOfARefusedLaunchSaysWhatStartsTheClaimAgain(t *testing.T) {
-	t.Parallel()
-	until := time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
-	closed := func(t *testing.T, pool *pgxpool.Pool) {
-		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-209",
-			Project: "LEGION", Title: "LEGION-209", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", HandedOver: true})
-	}
-	const (
-		restarts   = "the daemon starts the tester again once another pod stands."
-		outOfFlow  = "the issue is out of the workflow and no start of the tester is queued, so nothing starts it again until one is, and no start waits to open that pod's update round for it."
-		closedSkip = "workflow: no start is queued for a refused launch of a claim whose issue is out of the workflow; nothing starts it until a start of it is queued"
-	)
-	for _, tc := range []struct {
-		name   string
-		stand  func(t *testing.T, pool *pgxpool.Pool)
-		queued *record.SuperviseRequest
-		told   string
-		// logged is the line that names the start the report queued none of; "" for none.
-		logged string
-	}{
-		{name: "a start queued for the refusal", stand: func(t *testing.T, pool *pgxpool.Pool) { seedTestingIssue(t, pool, "LEGION-209") }, told: restarts},
-		{name: "the tester's own step stopped", stand: stoppedTaskAt(phase.Testing),
-			told:   "the tester's step is of a stopped task, so the daemon starts the tester again only if that task is restarted.",
-			logged: "workflow: no start is queued for a refused launch of the role of a stopped task's step; the task's restart starts it"},
-		{name: "a member of a lingering tree", stand: lingeringTreeMember(&until),
-			told:   "the issue's tree lingers, so the daemon starts the tester again only if the tree is re-admitted.",
-			logged: "workflow: no start is queued for a refused launch of a member of a lingering tree; re-admission starts it"},
-		{name: "an issue out of the workflow", stand: closed, told: outOfFlow, logged: closedSkip},
-		{name: "control: an issue out of the workflow beside a start of the claim", stand: closed, told: restarts,
-			queued: &record.SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleTester, Claim: refusedTester, Generation: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			tc.stand(t, pool)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: refusedTester, Entry: 3, EntryTask: refusedTesterTask,
-				EntryRaisedAt: time.Now().UTC().Add(-time.Hour)})
-			if tc.queued != nil {
-				queueStart(t, pool, *tc.queued)
-			}
-			var logged bytes.Buffer
-			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+// closedIssue seeds LEGION-209 done, out of the workflow, as is an issue whose look or retro had its
+// launch refused after its start row finished.
+func closedIssue(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-209",
+		Project: "LEGION", Title: "LEGION-209", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", HandedOver: true})
+}
 
-			reportRefusal(t, pool, engine, "pod-refused:legion-legion-legion-209-tester:1", refusedTester)
-			posted := messageBodies(t, pool)
-			if len(posted) != 1 || !strings.HasSuffix(posted[0], "Nothing is charged; "+tc.told) {
-				t.Fatalf("the issue was told %q, want one message ending %q", posted, "Nothing is charged; "+tc.told)
-			}
-			if kinds := controllerNoticesOn(t, pool, "LEGION-209"); len(kinds) != 1 || kinds[0] != string(record.PodWaitHeldNotice) {
-				t.Fatalf("the controller was told %v, want one %s notice", kinds, record.PodWaitHeldNotice)
-			}
-			lines := logged.String()
-			for _, line := range []string{closedSkip, "for a refused launch of the role of a stopped task's step", "for a refused launch of a member of a lingering tree"} {
-				if strings.Contains(lines, line) != strings.Contains(tc.logged, line) {
-					t.Fatalf("the log holds %q, want the line %q only where the report queued no start for that reason (%q)", lines, line, tc.logged)
-				}
-			}
-			if tc.logged == "" {
-				return
-			}
-			skip := ""
-			for _, line := range strings.Split(lines, "\n") {
-				if strings.Contains(line, tc.logged) {
-					skip = line
-				}
-			}
-			if !strings.Contains(skip, "issue=LEGION-209") || !strings.Contains(skip, "claim="+string(refusedTester)) {
-				t.Fatalf("the skip's line is %q, want it to name LEGION-209 and the tester's claim", skip)
-			}
-		})
+// refusalSkipLines is the message of each line of the engine's JSON log at INFO that names
+// LEGION-209 and the tester's claim: the line of a refused launch's report that queued no start
+// (queueRefusedStart), and no other line the report writes at that level.
+func refusalSkipLines(t *testing.T, logged *bytes.Buffer) []string {
+	t.Helper()
+	var skips []string
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["level"] == slog.LevelInfo.String() &&
+			entry["issue"] == "LEGION-209" && entry["claim"] == string(refusedTester) {
+			msg, _ := entry["msg"].(string)
+			skips = append(skips, msg)
+		}
 	}
+	return skips
 }
 
 // The end of a start row of a claim whose last launch its pod refused (intake.RefusedStartEnded)
