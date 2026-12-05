@@ -20,6 +20,7 @@ import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { frameAt } from "../frame-width-fixture";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
 import { FAILED_READ_RETRY } from "./failed-read-line";
@@ -130,10 +131,12 @@ export function drawStage(
     preset?: Preset;
   } = {}
 ): RenderResult {
+  // In a frame as wide as happy-dom's 1024 px window, where the Contents pane stands.
   return render(
     <MemoryRouter initialEntries={[`${presetPath(KEY, preset)}${after}`]}>
       <ProvidedStage client={client} held={held} issue={issue} />
-    </MemoryRouter>
+    </MemoryRouter>,
+    frameAt(1024)
   );
 }
 

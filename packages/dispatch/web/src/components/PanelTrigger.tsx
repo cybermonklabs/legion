@@ -8,11 +8,26 @@ import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./c
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 
-/** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
- *  and never past the window's edges, that scrolls what it cannot hold. The row's `+N more` panel
- *  is drawn in it too (`ControlRow`). */
-export const PANEL_FRAME =
-  "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+/** The box of a panel a trigger opens, its width and height apart: a card over the page, never
+ *  past the window's edges, that scrolls what it cannot hold. */
+const PANEL_EDGES =
+  "flex max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+
+/** The box at most 20rem tall, as every panel is but one that lengthens (`lengthens`). */
+const PANEL_BOX = `${PANEL_EDGES} max-h-[min(20rem,calc(100dvh-16px))]`;
+
+/** The frame of a panel a trigger opens: the box, 16rem wide. The row's `+N more` panel is drawn
+ *  in it too (`ControlRow`). */
+export const PANEL_FRAME = `${PANEL_BOX} w-64`;
+
+/** The width of a panel that widens to its widest line (`widens`): at least 16rem, and as wide
+ *  as that line from there, up to the window less 16 px, where its lines wrap. */
+const WIDENING = "w-max min-w-64";
+
+/** The height of a panel that lengthens to hold all its lines (`lengthens`): no cap of its own
+ *  short of the window less 16 px, so `AnchoredPanel` cuts it only to the room between its
+ *  trigger and the window's foot, less 8 px, where the window holds less than its lines. */
+const LENGTHENING = "max-h-[calc(100dvh-16px)]";
 
 /**
  * How a trigger is drawn where it does not keep its own look, a bordered button on the muted
@@ -33,6 +48,10 @@ export interface PanelTriggerProps {
   /** How the trigger is drawn (`PanelTriggerAppearance`): its own look where none is given, as a
    *  trigger outside any bar is drawn. */
   readonly appearance?: PanelTriggerAppearance;
+  /** The trigger's accessible name where its label says no words, as an icon does, and nothing
+   *  else names it (`title`, or the bar's glyph drawn alone), drawn as no tooltip: unlike `title`,
+   *  it names the trigger alone, and the panel keeps its own name. */
+  readonly ariaLabel?: string;
   /** Holds the trigger while a write it leads to is out - an epic's actions while a table action
    *  is out (`heldPress`): it keeps the focus and its Tab stop, says it cannot be pressed
    *  (`aria-disabled`), and a press on it opens nothing. A press still closes a panel it has
@@ -92,6 +111,15 @@ export interface PanelTriggerProps {
   /** The trigger's tooltip where it is not its name: why a refused action of the bar that opens
    *  a panel is held (`PanelAction`). */
   readonly tooltip?: string;
+  /** Whether the panel widens to its widest line rather than wrap it in 16rem (`WIDENING`): a
+   *  menu whose lines are each one line of a list, the new issue page's Filter menu. */
+  readonly widens?: boolean;
+  /** Whether the panel takes the height its lines need rather than stop at 20rem
+   *  (`LENGTHENING`): it is cut only to the room between its trigger and the window's foot, less
+   *  8 px, and scrolls inside only where the window holds less (the new issue page's Filter menu,
+   *  which shows its words box, All and all ten of Verification's states at 390×844 by touch;
+   *  INFRA-6968's architect's ruling 7). Every other panel keeps its 20rem. */
+  readonly lengthens?: boolean;
 }
 
 /**
@@ -115,6 +143,7 @@ export interface PanelTriggerProps {
 export function PanelTrigger({
   align = "left",
   appearance,
+  ariaLabel,
   ariaDisabled = false,
   children,
   control = CONTROL.panelTrigger,
@@ -122,6 +151,7 @@ export function PanelTrigger({
   describedBy,
   focusOnOpen,
   label,
+  lengthens = false,
   onOpenChange,
   open,
   openOnArrow = false,
@@ -132,6 +162,7 @@ export function PanelTrigger({
   stacked = false,
   title,
   tooltip,
+  widens = false,
 }: PanelTriggerProps): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   // The panel's content, without a box of its own (`contents`), so the panel lays it out as it
@@ -198,7 +229,7 @@ export function PanelTrigger({
         aria-disabled={press["aria-disabled"]}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={name}
+        aria-label={name ?? ariaLabel}
         className={className}
         data-control={control}
         onClick={open ? pressWhileOpen : press.onClick}
@@ -226,7 +257,7 @@ export function PanelTrigger({
         <AnchoredPanel
           align={align}
           anchorRef={trigger}
-          className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          className={`${lengthens ? `${PANEL_EDGES} ${LENGTHENING}` : PANEL_BOX} ${widens ? WIDENING : "w-64"} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}

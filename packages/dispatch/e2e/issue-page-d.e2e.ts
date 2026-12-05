@@ -1,6 +1,11 @@
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  PRESET_NAMES,
+  PRESET_ORDER,
+  type Preset,
+} from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
   createIssue,
@@ -98,7 +103,7 @@ const WIDTHS = [320, 390, 768, 1024, 1280, 1440] as const;
 /** R10's widths with 390 px first, the width the view row's negative control names. */
 const PHONE_FIRST = [390, ...WIDTHS.filter((width) => width !== 390)] as const;
 
-/** The column that holds the stage and the foot, inside its insets. */
+/** The width inside the column that holds the stage and the foot. */
 async function stageWidth(page: Page): Promise<number> {
   return page.getByTestId("issue-column").evaluate((column) => {
     const style = getComputedStyle(column);
@@ -290,30 +295,28 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
-    // The pane: 260 px against the rail with no view on. A view gets the entire column.
+    // The pane stands against the rail. The view fills the column beside it.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
     expect(pane.x, "the pane is not against the rail").toBe(56);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    // Window less the rail, the Contents pane and 24 px per side.
     const viewport = await viewportClientWidth(page);
     expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
       issueColumnWidth(viewport, { pane: pane.width, rail: rail.width })
     );
-    // It is sticky under the identity's height and as tall as the window less that height.
+    // It remains sticky and ends at the viewport's foot even before the properties scroll away.
     const paneFit = await contentsPane(page).evaluate((element) => {
-      const style = getComputedStyle(element);
+      const box = element.getBoundingClientRect();
       return {
-        height: element.getBoundingClientRect().height,
-        position: style.position,
-        room: window.innerHeight - Number.parseFloat(style.top),
+        height: box.height,
+        position: getComputedStyle(element).position,
+        room: window.innerHeight - box.top,
       };
     });
     expect(paneFit.position, "the pane is not sticky").toBe("sticky");
-    expect(
-      Math.round(paneFit.height),
-      "the pane is not the window's height less the identity's"
-    ).toBe(Math.round(paneFit.room));
-    // At 1240 px and below it is 240 px wide.
+    expect(Math.round(paneFit.height), "the pane does not end at the window's foot").toBe(
+      Math.round(paneFit.room)
+    );
+    // The pane measures 240 px below a 1241 px frame.
     await page.setViewportSize(viewportAt(1240));
     await expect
       .poll(async () => (await boxOf(contentsPane(page), "the Contents pane")).width, {
@@ -322,11 +325,10 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
       .toBe(240);
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
-    await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    // Window less the rail and 24 px per side. No Contents pane under a view.
+    await expect(contentsPane(page), "the Spec view draws no pane beside it").toHaveCount(1);
     const viewViewport = await viewportClientWidth(page);
-    expect(await stageWidth(page), "the stage under a view does not fill the column").toBe(
-      issueColumnWidth(viewViewport, { rail: rail.width })
+    expect(await stageWidth(page), "the Spec view does not fill the column beside the pane").toBe(
+      issueColumnWidth(viewViewport, { pane: pane.width, rail: rail.width })
     );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
@@ -361,7 +363,8 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     ).toBe("0px");
 
     // At 390 px: no rail; Details a dialog the window's width that holds the focus, over the
-    // shade; the Outline control opens the Contents sheet 56 px from the top.
+    // shade; the Outline control opens the Contents sheet from the top of the screen (design
+    // part 3.2).
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
@@ -416,7 +419,7 @@ test("the frame draws an icon rail, Details and the Contents pane @phone", async
     const sheet = page.getByRole("dialog", { exact: true, name: "Contents" });
     await expect(sheet).toBeVisible();
     await expect(outlineSheet(page)).toHaveCount(1);
-    expect(Math.round((await boxOf(sheet, "the Outline sheet")).y)).toBe(56);
+    expect(Math.round((await boxOf(sheet, "the Outline sheet")).y)).toBe(0);
     await sheet.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(sheet).toBeHidden();
     await outlineControl(page).click();
@@ -689,12 +692,17 @@ test("the controls are toggles with an address each, one line at every width, an
 
     // At each of R10's widths, 390 px first, the row is one line, at most 35 px tall from
     // 1280 px and 51 px below, no control in it under 24 px, and each control's words inside
-    // its name.
+    // its name. By touch the row's controls are drawn 36 px tall (dispatch://INFRA-6968's design
+    // part 4): below 1280 px with 8 px above and below them, the prototype's `#viewbar`, so the
+    // one line is 52 px; from 1280 px the toggles' 2 px rule under them, the controls beside
+    // them 2 px up, and 4 px above them, so that the header's band the row sticks under on a
+    // scrolled page cuts none of their 44 px hit areas (part 4), so 42 px.
+    const touch = test.info().project.use.hasTouch === true;
     for (const width of PHONE_FIRST) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
       await assertPageFits(page);
-      const limit = width >= 1280 ? 35 : 51;
+      const limit = width >= 1280 ? (touch ? 42 : 35) : touch ? 52 : 51;
       await expect
         .poll(async () => (await rowControls(page)).height, {
           message: `the view row is over ${limit} px tall at ${width} px`,
@@ -743,26 +751,30 @@ test("the controls are toggles with an address each, one line at every width, an
       }
     }
 
-    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away.
-    for (const [width, stays] of [
-      [390, true],
-      [1440, false],
-    ] as const) {
+    // A scrolled page keeps the view row at the top at every width (dispatch://INFRA-6968's
+    // design part 3): at 390 px at the screen's top, and at 1440 px under the header's band,
+    // which stays there from 761 px.
+    for (const width of [390, 1440] as const) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const row = await boxOf(filterRow(page), "the view row");
-      if (stays) expect(Math.round(row.y), "the row left the top at 390 px").toBe(0);
-      else expect(row.y, "the row stayed at the top at 1440 px").toBeLessThan(0);
+      const band =
+        width > 760
+          ? await boxOf(page.locator("[data-identity-block]"), "the header's band")
+          : null;
+      const top = band === null ? 0 : band.y + band.height;
+      expect(
+        Math.abs(row.y - top),
+        `the row stands at ${row.y} px of a scrolled page at ${width} px, not at the top's ${top} px`
+      ).toBeLessThanOrEqual(1);
     }
   });
 });
 
 // "760 px and below" starts at 760 px itself, where `HEADER_SCROLLS_QUERY` (`(max-width:
 // 760px)`) matches, the header scrolls away and the view row is the band that stays (decision
-// 72 of the parts). Tailwind builds `@max-[761px]/frame:` as `@container frame (width < 761px)`.
-// An upper bound of 760 px instead leaves no sticky view row at exactly 760 px and stops
-// the one control from filling its row.
+// 72 of the parts). At a frame width of 760 px the view row is alone and does not hold Keys.
 test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
   browser,
 }) => {
@@ -787,11 +799,12 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
     expect(band, "the view row has no sticky box at 760 px").not.toBeNull();
     expect(band?.top, "the view row's sticky box is not at the top of the screen").toBe("0px");
     expect(band?.height ?? 0, "the band that stays is 0 px tall at 760 px").toBeGreaterThan(0);
-    // The one control fills the row beside Outline at 760 px, as it does below.
     expect(
       await presetRow(page).evaluate((control) => getComputedStyle(control).flexGrow),
-      "the one control does not fill the row at 760 px"
+      "the one control does not fill the available room at 760 px"
     ).toBe("1");
+    const keys = filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys });
+    await expect(keys, "the view row holds Keys at 760 px").toHaveCount(0);
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
@@ -801,6 +814,8 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
       .toBeGreaterThan(0);
     const row = await boxOf(filterRow(page), "the view row");
     expect(Math.round(row.y), "the row left the top at 760 px").toBe(0);
+    await page.setViewportSize(viewportAt(761));
+    await expect(keys, "the view row holds no Keys at 761 px").toHaveCount(1);
   });
 });
 
@@ -831,9 +846,10 @@ async function topPadding(page: Page): Promise<{ padding: string; stays: number 
 // What a scroll brings into view stands below everything that stays at the top of the screen
 // (decision 113 of the parts): the page scrolls the document, whose
 // `scroll-padding-top` is the height of the bands above the rows that are sticky at that width,
-// the view row at 390 px and the header's identity block, where a part draws it, at 1440 px. A
-// later part's focused row lands by `scrollIntoView`, which reads that padding. With no padding
-// set the row fails at 390 px on "scroll-padding-top is not the height of what stays at 390 px".
+// the view row at 390 px, and the header's identity block with the view row under it at 1440 px,
+// where the row stays too (dispatch://INFRA-6968's design part 3). A later part's focused row
+// lands by `scrollIntoView`, which reads that padding. With no padding set the row fails at
+// 390 px on "scroll-padding-top is not the height of what stays at 390 px".
 test("the page's scroll padding at the top is the height of what stays above the rows, at 390 and 1440 px", async ({
   browser,
 }) => {
@@ -1019,14 +1035,16 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(presetChooser(page), "Escape left the focus off the one control").toBeFocused();
     await stays("Escape in the view menu");
 
-    await page.keyboard.press("Tab");
-    await expect(outlineControl(page), "Tab did not move on to Outline").toBeFocused();
-    await stays("Tab into Outline");
+    // The Outline control is the row's first control (dispatch://INFRA-6968's design part 3.1),
+    // so Shift+Tab from the one control reaches it, and Tab comes back.
     await page.keyboard.press("Shift+Tab");
-    await expect(presetChooser(page), "Shift+Tab did not move back").toBeFocused();
-    await stays("Shift+Tab into the one control");
-
+    await expect(outlineControl(page), "Shift+Tab did not move back to Outline").toBeFocused();
+    await stays("Shift+Tab into Outline");
     await page.keyboard.press("Tab");
+    await expect(presetChooser(page), "Tab did not move on to the one control").toBeFocused();
+    await stays("Tab into the one control");
+
+    await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Enter");
     await expect(outlineSheet(page)).toHaveCount(1);
     await outlineSheet(page).getByRole("button", { exact: true, name: "Close" }).click();

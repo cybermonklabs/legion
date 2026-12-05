@@ -81,9 +81,10 @@ export function useFocusedNode(): FocusedNode | undefined {
 /** The id of the node the focus was last on, kept once the focus goes back to the issue itself,
  *  where `useFocusedNode` answers `undefined`, until it takes another node; `undefined` while no
  *  node has taken it. The provider is drawn anew for each issue (`slots/providers.tsx`), so it
- *  never names another issue's node. The Contents list reads it: the Outline sheet draws a new
- *  list each time it opens, after the focus left the outline for the Outline control, and that
- *  list saw no focus of its own (`IssueContents.tsx`). */
+ *  never names another issue's node. The Contents slot reads it (`slots/contents.tsx`'s
+ *  `LastFocusedRow`): a choice of an entry records the row the reader had on the entry of the
+ *  history it leaves, and the Outline sheet draws its slot anew each time it opens, after the
+ *  focus left the outline for the Outline control. */
 export function useLastFocusedNodeId(): string | undefined {
   return useContext(LastFocusedIdContext);
 }

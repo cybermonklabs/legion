@@ -170,6 +170,18 @@ function queriesOf<T extends readonly { readonly query: object }[]>(
   };
 }
 
+/** Whether each of `answers` has answered, with its data or with its failure: none is still
+ *  waiting for its first answer (`isPending`). */
+function allSettled(answers: readonly QueryObserverResult<unknown>[]): boolean {
+  return answers.every((answer) => !answer.isPending);
+}
+
+/** The blocks read of each document `ids` names, under the keys and with the freshness
+ *  `useIssueTree` reads each document's blocks under, so they cost no request of their own. */
+function documentReads(ids: readonly string[]) {
+  return ids.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH }));
+}
+
 /** The line of each of `answers`' reads that stands failed (`standsFailed`), in their order, and
  *  none for a read that does not: while its read runs again the line stays, busy (`retrying`).
  *  The read at `index` draws its line under the key and in the words `lineOf(index)` gives, which
@@ -267,11 +279,9 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
           message: blocksUnreadable(issue, id),
         };
       }),
-      settled: answers.every((answer) => !answer.isPending),
+      settled: allSettled(answers),
     }),
-    // The keys and the freshness `useIssueTree` reads each document's blocks under, so these
-    // cost no request of their own.
-    queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
+    queries: documentReads(documentIds),
   });
   const six = sixReads(key);
   const own = useQueries({
@@ -291,7 +301,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
           held: answers.every((answer) => answer.data !== undefined),
           messages: messages.data,
         },
-        settled: answers.every((answer) => !answer.isPending),
+        settled: allSettled(answers),
       };
     },
     queries: queriesOf(six),
@@ -314,4 +324,21 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     readsSettled: own.settled && documents.settled,
     root,
   };
+}
+
+/**
+ * Whether every read the tree's rows come from has answered, with its data or with its failure
+ * (`OutlineReads.readsSettled`), and nothing more: no tree is built. The page's first frame
+ * (`slots/first-frame.ts`) waits on that, and a gate that called `useOutlineReads` for it built
+ * one whole tree more (`buildIssueTree`) on each read's answer, to read one flag. The reads are
+ * the ones `useOutlineReads` makes, under the same keys and with the same freshness, so they
+ * cost no request of their own.
+ */
+export function useReadsSettled(issue: IssueDetails): boolean {
+  const documents = useQueries({
+    combine: allSettled,
+    queries: documentReads(treeDocumentIds(issue)),
+  });
+  const own = useQueries({ combine: allSettled, queries: queriesOf(sixReads(issue.key)) });
+  return documents && own;
 }

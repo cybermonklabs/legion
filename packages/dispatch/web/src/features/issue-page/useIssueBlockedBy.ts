@@ -95,7 +95,7 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
     onSettled: () => guard.release(),
     onSuccess: (next) => {
       // The one landing every write of an issue's fields takes, the identity block's included.
-      landIssueWrite(queryClient, issueKey, next);
+      void landIssueWrite(queryClient, issueKey, next);
       onSaved();
     },
   });

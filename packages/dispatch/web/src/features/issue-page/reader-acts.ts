@@ -19,3 +19,19 @@ export function abortOnReaderAct(then?: () => void): AbortController {
   }
   return acts;
 }
+
+/** The following (`slots/following.ts`'s `useFollowing`) each controller of `abortOnReaderAct` was
+ *  started for by the stage (`slots/body.tsx`'s `ReaderActsWatch`), which a view that mounts after
+ *  the following's own first commit reads (`spec-filter/address-landing.ts`'s `useAddressActed`):
+ *  the controller it finds is then the following's own, whatever the view has committed. */
+const STARTED_FOR = new WeakMap<AbortController, string>();
+
+/** Notes that `acts` is the controller of `following`. */
+export function startedFor(acts: AbortController, following: string): void {
+  STARTED_FOR.set(acts, following);
+}
+
+/** The following `acts` was started for, or undefined where it was started for none. */
+export function followingOf(acts: AbortController | undefined): string | undefined {
+  return acts === undefined ? undefined : STARTED_FOR.get(acts);
+}

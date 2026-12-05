@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { act, cleanup, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, cleanup } from "@testing-library/react";
 import type { NavigateFunction } from "react-router-dom";
 
 import { nextFrame } from "../../../__tests__/frames";
@@ -127,25 +126,28 @@ const ISSUE_ROW = "[data-verification-body] [data-verification-issue]";
 const STATEMENT_ROW = `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(SPEC_SLUG, STATEMENT))}`;
 
 // The Verification view lands on the row an address names once every read the tree's rows come
-// from has settled, as the Spec view does. With the messages read out, the view draws its rows
-// from its own reads, and the stage puts the focus on the issue's row, the view's tab stop; the
-// statement's row does not take it. Once the messages answer every read has settled, and the
-// statement's row takes the focus. Drawn again, the reader presses a control outside the stage
-// while the messages are out, and once they answer the control keeps the focus: the landing
-// yields to a reader who acted since they followed the address.
+// from has settled, as the Spec view does, and draws no row before: with the messages read out,
+// the view draws nothing, as the view row draws no control. Once the messages answer every read
+// has settled, and the statement's row takes the focus. Drawn again, the reader presses a control
+// outside the stage while the messages are out, and once they answer the control keeps the
+// focus: the landing yields to a reader who acted since they followed the address.
 test("an address naming a statement on the Verification view lands the focus on that statement's row once the reads have settled", async () => {
   answerVerificationReads();
   const address = `#b-${STATEMENT}`;
   const messagesOut = Promise.withResolvers<[]>();
   spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
   const view = drawStage(address, { issue: verifiedIssue(), preset: "verification" });
-  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
-  // The frame a landing would have asked for as the rows were drawn.
+  // With the messages out the view draws no row: its rows wait on every read of the tree
+  // (`useFirstFrame`), the messages' among them, and the focus stays where it was.
   await act(() => nextFrame());
   expect(
+    view.container.querySelector(ISSUE_ROW),
+    "the view drew the issue's row before the reads settled"
+  ).toBeNull();
+  expect(
     view.container.querySelector(STATEMENT_ROW),
-    "the statement's row took the focus before the reads settled"
-  ).not.toHaveFocus();
+    "the view drew the statement's row before the reads settled"
+  ).toBeNull();
   await act(async () => messagesOut.resolve([]));
   await rowTakesFocus(view, STATEMENT_ROW, "the statement's address once the reads settled");
   expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
@@ -156,11 +158,10 @@ test("an address naming a statement on the Verification view lands the focus on 
   const control = document.body.appendChild(document.createElement("button"));
   try {
     const acted = drawStage(address, { issue: verifiedIssue(), preset: "verification" });
-    await rowTakesFocus(
-      acted,
-      ISSUE_ROW,
-      "the Verification view drawn again with the messages out"
-    );
+    expect(
+      acted.container.querySelector(ISSUE_ROW),
+      "the Verification view drawn again drew a row with the messages out"
+    ).toBeNull();
     act(() => {
       control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       control.focus();
@@ -181,58 +182,22 @@ test("an address naming a statement on the Verification view lands the focus on 
   }
 });
 
-// The address's row takes the tree's one tab stop as the reads settle only where no key moved the
-// stop in that following, as the Spec view keeps the row the reader moved to first. With the
-// messages read out, the view draws its rows from its own reads and the stage puts the focus on
-// the issue's row; ArrowDown moves the focus, and the stop with it, to the first statement. Once
-// the messages answer, the landing yields to that key and leaves the focus there, and the stop
-// stays with it: Tab out of the tree and Shift+Tab back lands where the reader was, not on the
-// address's row.
-test("a row the reader moved to by key before the reads settled keeps the tab stop", async () => {
-  const user = userEvent.setup();
-  const second = "r2";
-  answerVerificationReads([STATEMENT, second]);
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
-  const view = drawStage(`#b-${second}`, { issue: verifiedIssue(), preset: "verification" });
-  await rowTakesFocus(view, ISSUE_ROW, "the Verification view with the messages out");
-  await user.keyboard("{ArrowDown}");
-  const first = view.container.querySelector<HTMLElement>(STATEMENT_ROW);
-  const addressed = view.container.querySelector<HTMLElement>(
-    `[data-verification-body] ${nodeRowSelectorOf(blockNodeId(SPEC_SLUG, second))}`
-  );
-  expect(first, "ArrowDown from the issue's row did not reach the first statement").toHaveFocus();
-  expect(addressed, "the view drew no row for the address's statement").toBeInTheDocument();
-  await act(async () => messagesOut.resolve([]));
-  // The frame a landing would have asked for as the reads settled.
-  await act(() => nextFrame());
-  expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
-  expect(first, `the reads settling moved the focus to ${focusedRow()}`).toHaveFocus();
-  expect(
-    [first?.tabIndex, addressed?.tabIndex],
-    "the address's row took the tab stop from the row the reader moved to"
-  ).toEqual([0, -1]);
-});
-
 // The address's row takes the tab stop only where the reader has not acted since they followed
 // the address, in whatever render the view first draws it. Every read the view's rows wait on -
 // the coverage, the results and every document's blocks, which the settling waits on as well - is
-// held, so the view draws its tree with no row in it and the stage finds no row to give the focus,
-// which stays on the page's body. The reader turns the wheel there. The reads then answer
-// together, and the rows are first drawn in the render the reads settle in: the landing yields to
-// the wheel, and the stage gives the focus it finds on nothing to the tab-stop row, which is the
-// issue's, at the view's top, and not the address's row, which a page taller than the screen
-// draws below it.
+// held, so the view draws nothing and the stage finds no row to give the focus, which stays on
+// the page's body. The reader turns the wheel there. The reads then answer together, and the
+// rows are first drawn in the render the reads settle in: the landing yields to the wheel, and
+// the stage gives the focus it finds on nothing to the tab-stop row, which is the issue's, at
+// the view's top, and not the address's row, which a page taller than the screen draws below it.
 test("an address whose rows are drawn only once the reads settle gives the stop to the issue's row where the reader acted first", async () => {
   const answered = Promise.withResolvers<void>();
   answerVerificationReads([STATEMENT], answered.promise);
   const view = drawStage(`#b-${STATEMENT}`, { issue: verifiedIssue(), preset: "verification" });
-  await waitFor(() =>
-    expect(
-      view.container.querySelector('[data-verification-body] [role="tree"]'),
-      `the stage drew ${drawnSlot(view)} and no Verification view`
-    ).toBeInTheDocument()
-  );
+  // The view draws no row, and no body, while a read of the tree is out: its rows wait on every
+  // read of the tree (`useFirstFrame`), the coverage, the results and every document's blocks
+  // among them.
+  await act(() => nextFrame());
   expect(
     view.container.querySelector(ISSUE_ROW),
     "the view drew its rows before the reads answered"

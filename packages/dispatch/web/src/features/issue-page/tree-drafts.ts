@@ -804,9 +804,9 @@ function requirementGaps(
  * result under the check it was recorded against (R4, "a result under its check"), each with
  * what that result recorded (`check-node-facts.ts`). How it stands is the page's one reading of it,
  * as the server reads the commit each of its results ran at (`checkStanding`), so the row, the
- * fold's frontier, the Verification filter's failing count and its body read one state, and the
- * row reads what its result's own fact reads. The check's `serves` is no part of this read
- * (`CheckBlock` carries none), so its placement is the block's own pointer, below.
+ * Verification filter's failing count and its body read one state, and the row reads what its
+ * result's own fact reads. The check's `serves` is no part of this read (`CheckBlock` carries
+ * none), so its placement is the block's own pointer, below.
  *
  * A result is drawn from the server's reading of its observed text (`observed_tree`) where the
  * read carries one, so the page parses no result's text; only from a server that sends none, a

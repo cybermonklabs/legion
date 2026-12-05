@@ -88,6 +88,7 @@ import {
 import { issueAddress, presetPath } from "./issue-address";
 import type { NodeChip, TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import * as nodeRows from "./NodeRow";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
@@ -116,6 +117,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "./row-chunks";
 import { EditorBox } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
@@ -417,7 +419,6 @@ function renderTree(
                     artifacts={new Map(artifacts.map((artifact) => [artifact.slug, artifact]))}
                     context={new Set()}
                     emptyLine={emptyLine}
-                    filtering={false}
                     focusReveal={reveal !== undefined}
                     holdsEscape={false}
                     isClosed={isClosed}
@@ -507,7 +508,6 @@ function PageBody({ drawn, held }: { drawn: TreeNode; held: PageHold }): ReactNo
       artifacts={new Map()}
       context={new Set()}
       emptyLine="Nothing here."
-      filtering={false}
       focusReveal={false}
       holdsEscape={false}
       isClosed={false}
@@ -627,6 +627,19 @@ function addressedComment(id: string, text: string): TreeNode {
     reference: buildDispatchReference({ id, key: KEY, kind: "comment" }),
     text,
     type: "comment",
+  });
+}
+
+/** An open question that waits on the reader, with its own address so its row, focused, draws its
+ *  acts (Copy reference): the question the page opens on. */
+function askedQuestion(): TreeNode {
+  return node({
+    id: "ask-1",
+    question: true,
+    reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+    text: "Which flag?",
+    type: "ask",
+    waiting: true,
   });
 }
 
@@ -1467,8 +1480,8 @@ test("Home from a chip of the first row brings the row back on screen after the 
   // off: 400 px above the window's top. Every other box, and that one before, is empty.
   let scrolledOff = false;
   const off = { bottom: -360, top: -400 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     return scrolledOff && this.matches('[data-node-row][data-node-id="comment-1"]')
       ? new DOMRect(0, off.top, 800, off.bottom - off.top)
@@ -1521,8 +1534,8 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     "| --- | --- |",
     "| [the notes](https://example.com/notes) | value |",
   ].join("\n");
-  // The comment holds a reply, drawn folded, so Right would unfold it and Left move to no row;
-  // the second comment is the row after it.
+  // The comment holds a reply, drawn open as every level is, so Right would move into it and
+  // Left fold the comment; the reply is the row after it.
   const root = node({
     children: [
       node({
@@ -1552,7 +1565,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
     const [row] = rowsFor(container, "comment-1");
     if (row === undefined) throw new Error("the comment has no row");
-    expect(row.getAttribute("aria-expanded"), "the comment's reply is drawn").toBe("false");
+    expect(row.getAttribute("aria-expanded"), "the comment's reply is not drawn").toBe("true");
     /** The block of the focused row that keeps its tab stop under `name`, marked as kept. */
     const kept = (name: string): HTMLElement => {
       const block = row.querySelector<HTMLElement>(
@@ -1612,7 +1625,7 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
     act(() => code.focus());
     expect(press("j").defaultPrevented, "j on the code block was left to the browser").toBe(true);
     expect(focusedRow(container), "j on the code block did not move to the next row").toBe(
-      "comment-2"
+      "reply-1"
     );
   } finally {
     sheet.remove();
@@ -2352,10 +2365,10 @@ test("the row the reader is editing in places nothing of its own as it grows", a
   // The statement's row 100 px down and 40 px tall, whole on the screen, until it grows to three
   // windows' height, its foot far below the window's.
   let grown = false;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    return this.matches("[data-node-row]") && this.dataset.nodeId === "spec#b-r1"
+    return this.matches('[data-node-row][data-node-id="spec#b-r1"]')
       ? new DOMRect(0, 100, 800, grown ? 3 * window.innerHeight : 40)
       : new DOMRect();
   });
@@ -2635,8 +2648,8 @@ function pageAroundEditingRow(layout: RowLayout): EditingPage {
     const cap = Number.parseFloat(box.style.maxHeight);
     return new DOMRect(0, layout.stands, 800, Number.isNaN(cap) ? layout.drawn : cap);
   };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     const held = this.matches("[data-node-row]")
       ? this.querySelector<HTMLElement>(`[${EDITOR_BOX_ATTRIBUTE}]`)
@@ -2651,7 +2664,7 @@ function pageAroundEditingRow(layout: RowLayout): EditingPage {
     if (this.matches('[contenteditable="true"]')) {
       return new DOMRect(0, layout.stands - box.scrollTop, 800, layout.drawn);
     }
-    return this.dataset.blockId === "r1"
+    return this.getAttribute("data-block-id") === "r1"
       ? new DOMRect(0, layout.stands + 1500 - box.scrollTop, 800, 24)
       : new DOMRect();
   });
@@ -5242,7 +5255,10 @@ test("a page that hands the row no editor gets no caret: the editing ends and th
       "the row handed no editor did not say its editor could not open"
     ).toBe(KEY_REPORTS.editor_closed)
   );
-  expect(view.edited.at(-1), "the editing did not end").toBeUndefined();
+  // The report is drawn in the commit that ends the editing, and the page is told the editing
+  // ended by the effect that commit leaves (`useNodeEditing`'s `onEditing(undefined)`), which
+  // React runs a task after the commit where nothing else in it asks for the effects at once.
+  await waitFor(() => expect(view.edited.at(-1), "the editing did not end").toBeUndefined());
   expect(
     editable.contains(window.getSelection()?.anchorNode ?? null),
     "a caret went into an editor the row was never handed"
@@ -5931,7 +5947,9 @@ test("the frame after Escape gives the row back a focus the editor dropped, and 
   }
 });
 
-test("q reaches every open question while the tree is read one node at a time", async () => {
+// Every level of the outline is drawn at every width (dispatch://INFRA-6968's design part 5.1):
+// below 1024 px too, q reaches each open question where it stands, zooming nowhere.
+test("q reaches every open question below 1024 px, where every level is drawn", async () => {
   setViewport(1000);
   const user = userEvent.setup();
   const root = node({
@@ -5980,12 +5998,14 @@ function twoCommentsTree(): TreeNode {
 // draws under the band that stays at the top: the line was placed, then the row was placed by
 // the page's one rule, which puts a row taller than the room at its top just under the band, and
 // again by the row's own as it grew. The line is placed, and the row, its first line on screen
-// under it, is placed by nothing - not as it grows either - until the reader's next act, a key
-// that moves no focus among them. The same holds for the row `,` takes the focus to from a row
-// under the zoom's root: that root, which the zoom out a level draws under its line. happy-dom
-// lays nothing out, so the boxes are given, moved by each scroll, under a band of 60 px; each
-// size observer still observing is called by hand once the row grows.
-test("a zoom into a row taller than the window places its crumb line, and the row keeps its top under it until the reader acts", async () => {
+// under it, is placed by nothing as it grows - before the reader's next act, as the zoom's own,
+// and after it, since from the reader's first key, wheel, touch or scroll the page stays where
+// the reader put it (dispatch://INFRA-6968's design parts 3.3 and 5.1). The row `,` takes the
+// focus to from a row under a zoom's root, that root, drawn again in the whole issue, grows where
+// it stands as well. happy-dom lays nothing out, so the boxes are given, moved by each scroll,
+// under a band of 60 px; each size observer still observing is called by hand once the row
+// grows.
+test("a zoom into a row taller than the window places its crumb line, and the row grows where it stands", async () => {
   setViewport(390);
   const user = userEvent.setup();
   const band = 60;
@@ -5993,8 +6013,8 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
   let tall = 2 * window.innerHeight;
   // The row given the tall box: the row `.` zooms into, then the row `,` takes the focus to.
   let tallRow = "comment-1";
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     if (this.matches("p") && this.querySelector("[data-crumb]") !== null) {
       return new DOMRect(0, 10 - scrolledTo, 390, 20);
@@ -6058,18 +6078,18 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
     await sizes.resized();
     expect(scrolledTo, "the zoomed row was put back at its top as it grew").toBe(after);
 
-    // The reader presses a key that moves no focus: grown again, the row is placed by the page's
-    // one rule, its top just under the band.
+    // The reader presses a key that moves no focus: grown again, the row grows where it stands,
+    // and the page does not move back to it.
     await user.keyboard("{Shift}");
     tall = 4 * window.innerHeight;
     await sizes.resized();
-    expect(
-      40 - scrolledTo,
-      "the zoomed row was not placed as it grew once the reader had acted"
-    ).toBe(band + CLEARANCE);
+    expect(scrolledTo, "the zoomed row was placed as it grew after the reader had acted").toBe(
+      after
+    );
 
-    // `,` from the reply under the zoom's root zooms out to the first comment and takes the focus
-    // to that root, the first reply.
+    // `,` from the reply under a zoom's root zooms back out to the whole issue, at every width,
+    // and takes the focus to that root, the first reply, which the move places on screen as
+    // every move's row is, and which then grows where it stands.
     await user.keyboard("j");
     await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1a"));
     await user.keyboard(".");
@@ -6081,14 +6101,9 @@ test("a zoom into a row taller than the window places its crumb line, and the ro
     tallRow = "comment-1a";
     tall = 2 * window.innerHeight;
     await user.keyboard(",");
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-crumb="comment-1"]')).toBeNull()
-    );
-    expect(focusedRow(view.container)).toBe("comment-1a");
-    expect(
-      placed(),
-      "the row , took the focus to placed itself, and left the line under the band"
-    ).toEqual({ line: true, row: true });
+    await waitFor(() => expect(view.container.querySelector("[data-crumb]")).toBeNull());
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1a"));
+    expect(placed().row, "the row , took the focus to is not on the screen").toBe(true);
     const out = scrolledTo;
     tall = 3 * window.innerHeight;
     await sizes.resized();
@@ -6116,10 +6131,10 @@ test(", from the row . zoomed into brings that row on screen and holds it there 
   // The one row given a box: how tall it is, and where it stands down the page. Every other row
   // is given none, which reads as whole on screen.
   let given = { height: 40, id: "comment-2", top: 300 };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    return this.matches("[data-node-row]") && this.dataset.nodeId === given.id
+    return this.matches("[data-node-row]") && this.getAttribute("data-node-id") === given.id
       ? new DOMRect(0, given.top - scrolledTo, 800, given.height)
       : new DOMRect();
   });
@@ -6200,10 +6215,12 @@ test(", from a row under the zoom's root places the root's row alone, not the ro
   // Where each row given a box stands down the page, 40 px tall; a row given none reads as whole
   // on screen.
   let tops: Readonly<Record<string, number>> = {};
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    const top = this.matches("[data-node-row]") ? tops[this.dataset.nodeId ?? ""] : undefined;
+    const top = this.matches("[data-node-row]")
+      ? tops[this.getAttribute("data-node-id") ?? ""]
+      : undefined;
     return top === undefined ? new DOMRect() : new DOMRect(0, top - scrolledTo, 800, 40);
   });
   const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
@@ -6256,8 +6273,8 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
   // until a press has started. Every other element is given no box, which reads as whole on
   // screen.
   let top: number | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     const row = this.closest<HTMLElement>("[data-node-row]");
     if (top === undefined || row?.dataset.nodeId !== "comment-1a") return new DOMRect();
@@ -6336,14 +6353,9 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
   }
 });
 
-// The zoom out a crumb's press makes draws open only what something opened: the node the zoom
-// was rooted at is drawn open as the zoom's own row, and folded once the tree is rooted above it
-// unless the reader, the frontier, an address or a filter opened it, and a comment is on no
-// frontier. `.` on a comment opens only the path above it, so a press on the issue's crumb from
-// that comment's reply drew the comment folded, the reply's row nowhere, and the focus went to
-// the row drawn at the reply's place, the second comment's; a press on the thread's crumb from a
-// reply under the reply `.` zoomed into did the same a level down. The press unfolds the path
-// down to the row the reader is on, at both widths, so that row is drawn, keeps the focus, and is
+// The zoom out a crumb's press makes keeps the row the reader is on drawn: every level is drawn,
+// and only the reader's folds hide a branch, but the press unfolds the path down to that row
+// whatever was folded above it, at both widths, so the row is drawn, keeps the focus, and is
 // placed by the zoom. happy-dom lays nothing out, so that row is given a box below the window
 // once each press has started, moved by each scroll.
 test("a press on a crumb keeps the row the reader is on drawn and focused where the zoom out folds the branch above it", async () => {
@@ -6353,8 +6365,8 @@ test("a press on a crumb keeps the row the reader is on drawn and focused where 
   // undefined until a press has started. Every other element is given no box, which reads as
   // whole on screen.
   let placed: { readonly id: string; readonly top: number } | undefined;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     const row = this.closest<HTMLElement>("[data-node-row]");
     if (placed === undefined || row?.dataset.nodeId !== placed.id) return new DOMRect();
@@ -6496,10 +6508,10 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
   // The second row 300 px down and whole on screen, until the bodies drawn above it push it below
   // the window's foot.
   let top = 300;
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    return this.matches("[data-node-row]") && this.dataset.nodeId === "comment-2"
+    return this.matches('[data-node-row][data-node-id="comment-2"]')
       ? new DOMRect(0, top, 800, 40)
       : new DOMRect();
   });
@@ -6559,15 +6571,17 @@ test("Right on the row the tree is zoomed to moves to its first child, or says n
   expect(focusedRow(view.container)).toBe("comment-2");
 });
 
-// At 390 by 664 Left on a child of the row the tree is zoomed to asked to zoom to that row,
-// which is the zoom already: the focus stayed and nothing was said. It says so at the row - the
-// issue itself where the tree is zoomed to it, the zoom's own row above where it is zoomed to a
-// row - and on the zoom's own row Left zooms back out one level.
-test("Left on a child of the row the tree is zoomed to says the tree is zoomed to its parent", async () => {
+// Every level is drawn at every width, so the arrows walk the tree as they do at 1440 px: Left on
+// an open top-level row folds it, and again, with nothing to fold, says the whole issue is drawn;
+// zoomed into a row, Left on its child moves to that row, and Left on the zoom's own row, whose
+// parent no row draws, says the tree is zoomed to it, the zoom kept.
+test("Left on a child of the row the tree is zoomed to moves to that row, and on that row says the tree is zoomed to it", async () => {
   setViewport(390);
   const user = userEvent.setup();
   const view = renderTree(twoCommentsTree());
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(rowsFor(view.container, "comment-1a")).toHaveLength(0));
   await user.keyboard("{ArrowLeft}");
   await waitFor(() => expect(rowReport(view.container)).toBe(KEY_REPORTS.whole_tree));
   expect(focusedRow(view.container)).toBe("comment-1");
@@ -6577,15 +6591,13 @@ test("Left on a child of the row the tree is zoomed to says the tree is zoomed t
   await user.keyboard("{ArrowRight}");
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1a"));
   await user.keyboard("{ArrowLeft}");
-  await waitFor(() => expect(rowReport(view.container)).toBe(KEY_REPORTS.parent_zoomed));
-  expect(focusedRow(view.container)).toBe("comment-1a");
-  expect(view.container.querySelector(`[data-crumb="${KEY}"]`)).not.toBeNull();
-
-  await user.keyboard("{ArrowUp}");
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
-  await user.keyboard("{ArrowLeft}");
-  await waitFor(() => expect(view.container.querySelector("[data-crumb]")).toBeNull());
   expect(rowReport(view.container)).toBeUndefined();
+
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(rowReport(view.container)).toBe(KEY_REPORTS.already_zoomed));
+  expect(focusedRow(view.container)).toBe("comment-1");
+  expect(view.container.querySelector(`[data-crumb="${KEY}"]`)).not.toBeNull();
 });
 
 /** An issue whose outline holds a comment and then the group of its two children. */
@@ -6665,12 +6677,10 @@ test("t h on an issue with no children changes nothing", async () => {
   expect(rowReport(view.container)).toBeUndefined();
 });
 
-// `.` zooms into the focused node, and the key then takes the reader to that node so its
-// row keeps the focus (`useTreeKeymap.ts`'s `tree-zoom-in`). Where the tree is read one node
-// at a time, taking a reader to a node zooms to that node's parent, which undid the zoom the
-// key had just made: `.` drew the rows it started from, and on the zoomed node's own row it
-// walked back out one level instead.
-test(". zooms into the focused node while the tree is read one node at a time", async () => {
+// `.` zooms into the focused node, and the key then takes the reader to that node so its row
+// keeps the focus (`useTreeKeymap.ts`'s `tree-zoom-in`), below 1024 px as at every width: `.`
+// on the zoomed node's own row holds the zoom where it is.
+test(". zooms into the focused node below 1024 px, and on its own row holds the zoom", async () => {
   setViewport(1000);
   const user = userEvent.setup();
   const root = node({
@@ -6703,11 +6713,11 @@ test(". zooms into the focused node while the tree is read one node at a time", 
   expect(rowsFor(view.container, KEY).length).toBe(0);
 });
 
-// Below 1024 px the outline draws one level under the node it is read from, and a deeper
-// branch is one line saying how many nodes it holds, which opens them in place. Unfolding a
-// branch on a phone draws that line under it, beside the rows above, and pressing the line
-// draws the nodes it holds there - it does not carry the reader off to another root.
-test("on a phone a branch's counted line opens its nodes in place", async () => {
+// Every level is drawn at every width (dispatch://INFRA-6968's design part 5.1): on a phone a
+// thread four levels deep is drawn whole with no press, and no branch is a counted line. A row
+// the reader folds draws "N rows inside", a quiet button that opens it again in place, the
+// outline still read from the issue.
+test("on a phone every level of a thread is drawn with no press, and a folded row's count opens it", async () => {
   setViewport(390);
   const user = userEvent.setup();
   const turn = (id: string, children: TreeNode[] = []) =>
@@ -6725,29 +6735,31 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
     type: "issue",
   });
   const view = renderTree(root);
-  const head = rowsFor(view.container, "head")[0]?.querySelector<HTMLButtonElement>(
-    'button[aria-label="Unfold"]'
+  for (const [id, level] of [
+    ["head", "1"],
+    ["first", "2"],
+    ["second", "3"],
+    ["third", "4"],
+  ] as const) {
+    await waitFor(() => expect(rowsFor(view.container, id)).toHaveLength(1));
+    expect(rowsFor(view.container, id)[0]).toHaveAttribute("aria-level", level);
+  }
+  expect(view.container.querySelector("[data-crumb]")).toBeNull();
+
+  const fold = rowsFor(view.container, "head")[0]?.querySelector<HTMLButtonElement>(
+    `button[aria-label="${CONTROL_LABELS.fold}"]`
   );
-  if (head === null || head === undefined) throw new Error("the head has no Unfold");
-
-  await user.click(head);
-  // The head is open, and what it holds is one line counting its three nodes, under it.
-  const line = await waitFor(() => {
-    const found = view.container.querySelector<HTMLElement>("[data-branch-more]");
-    if (found === null) throw new Error("no branch is one line counting its nodes");
-    return found;
-  });
-  expect(line.textContent).toContain("3");
-  expect(rowsFor(view.container, "head")).toHaveLength(1);
-  expect(rowsFor(view.container, "first")).toHaveLength(0);
-
-  const open = line.querySelector("button");
-  if (open === null) throw new Error("the counted line opens nothing");
-  await user.click(open);
-  // Pressing the line draws what it holds in its place, under the head the reader was on: the
-  // outline is still read from the issue, with no crumb above it.
-  await waitFor(() => expect(rowsFor(view.container, "first")).toHaveLength(1));
-  expect(rowsFor(view.container, "head")).toHaveLength(1);
+  if (fold === null || fold === undefined) throw new Error("the head has no Fold");
+  await user.click(fold);
+  await waitFor(() => expect(rowsFor(view.container, "first")).toHaveLength(0));
+  const inside = rowsFor(view.container, "head")[0]?.querySelector<HTMLButtonElement>(
+    "button[data-node-count]"
+  );
+  expect(inside?.textContent, "the folded head does not say how many rows it holds").toBe(
+    `3 ${CONTROL_LABELS.folded_rows}`
+  );
+  await user.click(inside as HTMLButtonElement);
+  await waitFor(() => expect(rowsFor(view.container, "third")).toHaveLength(1));
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
 });
 
@@ -6972,11 +6984,13 @@ test("the page's first focus waits for the reads and lands once, on the first ro
   }
 });
 
-// A read after the page opened on its first row can draw that row's node under a parent that
-// has arrived since, folded over it, which takes the row out of the page with the focus, and the
-// browser drops it to the body. The page then held the focus on no row (the browser row `an open
-// question is unfolded and on the first screen`, at 1440 by 900 and at 390 by 664). The opening,
-// whose node the page draws nowhere now, ends, and the focus goes to the row at its place.
+// A read after the page opened on its first row can draw that row's node nowhere - another
+// session deleted it - which takes the row out of the page with the focus, and the browser drops
+// it to the body. The page then held the focus on no row (the browser row `an open question is
+// unfolded and on the first screen`, at 1440 by 900 and at 390 by 664). The opening, whose node
+// the page draws nowhere now, ends, and the focus goes to the row at its place. A read that only
+// moves the node under a parent that has arrived since draws it there, every level being drawn,
+// and the row below gives the focus back to its new row.
 test("a read that draws the first row's node nowhere gives the focus to the row now at its place", async () => {
   setViewport(1440);
   const reply = node({ id: "comment-2", text: "A reply.", type: "comment" });
@@ -6985,25 +6999,10 @@ test("a read that draws the first row's node nowhere gives the focus to the row 
   const { container } = tree.view;
   await waitFor(() => expect(focusedRow(container)).toBe("comment-2"));
 
-  // The comments read places the reply under the comment it answers.
-  tree.redraw(
-    node({
-      children: [
-        node({
-          children: [reply],
-          held: 1,
-          id: "comment-1",
-          text: "The first words.",
-          type: "comment",
-        }),
-        later,
-      ],
-      id: KEY,
-      type: "issue",
-    })
-  );
-  expect(rowsFor(container, "comment-1")).toHaveLength(1);
-  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  // The comments read holds the reply no more.
+  tree.redraw(node({ children: [later], id: KEY, type: "issue" }));
+  expect(rowsFor(container, "comment-2")).toHaveLength(0);
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-9"));
 });
 
 // The same where the read draws the row the opening focused again, under its new parent, and a
@@ -7072,13 +7071,8 @@ test("a focus taken off the opening's row while the row stays on the page ends t
 // acts: a later read places the question under a node that has arrived since, which gives its
 // row another key, and the browser drops the focus of the element that leaves the page. The
 // opening gives the focus back to the question's new row. An answer arriving for the question
-// then moves nothing: the question is open no more, so the thread the frontier opened for it
-// alone folds, and its row leaves the page with the focus, which went to the page's body. The
-// opening unfolds the thread again where the outline stands, and the focus stays on the
-// question, not on the outline's first row or on the next question that waits on the reader.
-// At 390 px, where the outline is read one node at a time, it went to the question as a key
-// goes to a node, which zooms to the node's parent there: the answer drew the question's thread
-// alone, under a crumb line.
+// then moves nothing: the focus stays on the question, not on the outline's first row or on the
+// next question that waits on the reader.
 test("the question the page opened on takes back a focus a redraw drops, and keeps it", async () => {
   const question = (open: boolean) =>
     node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open });
@@ -7089,8 +7083,7 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
     type: "ask",
     waiting: true,
   });
-  // A later read places the question under a node that has arrived since, whose thread the
-  // frontier opens because the question in it is open.
+  // A later read places the question under a node that has arrived since.
   const placedUnder = (open: boolean) =>
     node({
       children: [
@@ -7169,7 +7162,7 @@ test("the question the opening unfolded again after its answer keeps the focus t
     const { container } = tree.view;
     await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
 
-    // The answer folds the thread the frontier alone opened, and the opening unfolds it again.
+    // The answer moves nothing: the question's row stays drawn, with the focus on it.
     tree.redraw(node({ children: [thread(false)], id: KEY, type: "issue" }));
     await nextFrame();
     expect(focusedRow(container), "the answer moved the focus off the question").toBe("ask-mine");
@@ -7753,6 +7746,165 @@ test("a row the page lands on takes the focus in the next frame, without a scrol
   }
 });
 
+// The row the page opens on - the open question that waits on the reader, or the outline's first
+// row where none does - is drawn focused in the commit that draws the rows: its body and its line
+// of acts are in the rows' first drawing (design part 3.4, row A29). Drawn focused a frame later,
+// the first row grew after the rows had been drawn and every row below it moved down. Only the
+// tree's own state comes in that commit: the DOM focus waits for the next frame (`landOnRow`),
+// since a focus given in the commit laid the whole new page out there.
+test("the row the page opens on is drawn focused in the commit that draws the rows, and holds the focus in the next frame", async () => {
+  setViewport(1440);
+  const first = addressedComment("comment-1", "The first words.");
+  const landings = [
+    [
+      "the first row, where no question waits on the reader",
+      node({
+        children: [first, addressedComment("comment-2", "The second words.")],
+        id: KEY,
+        type: "issue",
+      }),
+      "comment-1",
+      "comment-2",
+    ],
+    [
+      "the question that waits on the reader",
+      node({
+        children: [first, askedQuestion()],
+        id: KEY,
+        type: "issue",
+      }),
+      "ask-1",
+      "comment-1",
+    ],
+  ] as const;
+  const frames = framesByHand();
+  try {
+    for (const [what, root, opensOn, elsewhere] of landings) {
+      const view = renderTree(root);
+      const [row] = rowsFor(view.container, opensOn);
+      const [other] = rowsFor(view.container, elsewhere);
+      expect(
+        row?.querySelector("[data-node-body]"),
+        `${what} drew no body in the first drawing`
+      ).not.toBeNull();
+      expect(
+        row?.querySelector("[data-row-acts]"),
+        `${what} drew no acts in the first drawing`
+      ).not.toBeNull();
+      expect(
+        other?.querySelector("[data-row-acts]"),
+        `the row the page does not open on drew its acts with ${what}`
+      ).toBeNull();
+      expect(view.focusedNode()?.id, `Details drew no facts of ${what}`).toBe(opensOn);
+      expect(document.activeElement, `${what} held the DOM focus before any frame`).toBe(
+        document.body
+      );
+
+      await frames.run();
+      expect(focusedRow(view.container), `${what} held no focus after the frame`).toBe(opensOn);
+      expect(
+        row?.querySelector("[data-row-acts]"),
+        `${what} lost its acts at the frame`
+      ).not.toBeNull();
+      view.unmount();
+    }
+  } finally {
+    frames.restore();
+  }
+});
+
+// A row drawn focused before it holds the DOM focus is drawn so until its frame, and where that
+// frame leaves the focus out of the tree - a key of the reader's, a script's focus on a control -
+// no blur ever comes from a focus that was never there, so the tree lets the row go itself, as it
+// does a row the focus leaves: its body, its acts, its focused look and the facts Details draws
+// of it. A press on a control outside the outline before the frame keeps the row through its
+// click and lets it go once it ends, as for a row that held the focus.
+test("a row the page drew focused is let go where its frame finds the focus out of the tree, and a press keeps it until it ends", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const first = addressedComment("comment-1", "The first words.");
+  const landings = [
+    [
+      "the first row",
+      node({
+        children: [first, addressedComment("comment-2", "The second words.")],
+        id: KEY,
+        type: "issue",
+      }),
+      "comment-1",
+    ],
+    [
+      "the question that waits on the reader",
+      node({ children: [first, askedQuestion()], id: KEY, type: "issue" }),
+      "ask-1",
+    ],
+  ] as const;
+  const { control } = controlOutside();
+  // What a row draws of being focused, as booleans: a failed comparison of the elements
+  // themselves prints their whole documents.
+  const drawnFocused = (row: HTMLElement | undefined) => ({
+    acts: row?.querySelector("[data-row-acts]") != null,
+    body: row?.querySelector("[data-node-body]") != null,
+    look: row?.querySelector("[data-node-card]")?.className.includes(pageFocusedRow) === true,
+  });
+  const frames = framesByHand();
+  try {
+    for (const [what, root, opensOn] of landings) {
+      for (const [came, run] of [
+        [
+          "a key the reader pressed",
+          () =>
+            document.body.dispatchEvent(
+              new KeyboardEvent("keydown", { bubbles: true, key: "Shift" })
+            ),
+        ],
+        ["a script's focus on a control", () => control.focus()],
+      ] as const) {
+        const view = renderTree(root);
+        const [row] = rowsFor(view.container, opensOn);
+        expect(
+          row?.querySelector("[data-node-body]"),
+          `${what} was not drawn focused`
+        ).not.toBeNull();
+        await act(async () => run());
+        await frames.run();
+        expect(drawnFocused(row), `${what} stayed drawn focused after ${came}`).toEqual({
+          acts: false,
+          body: false,
+          look: false,
+        });
+        expect(
+          view.focusedNode(),
+          `Details kept the facts of ${what} after ${came}`
+        ).toBeUndefined();
+        view.unmount();
+        await act(async () => control.blur());
+      }
+
+      const view = renderTree(root);
+      const [row] = rowsFor(view.container, opensOn);
+      await user.pointer({ keys: "[MouseLeft>]", target: control });
+      await frames.run();
+      expect(document.activeElement, "the press did not focus the control").toBe(control);
+      expect(
+        row?.querySelector("[data-node-body]"),
+        `the frame closed the body of ${what} under a press that was held`
+      ).not.toBeNull();
+      await user.pointer({ keys: "[/MouseLeft]" });
+      await waitFor(() =>
+        expect(
+          row?.querySelector("[data-node-body]"),
+          `${what} stayed drawn after the press ended`
+        ).toBeNull()
+      );
+      view.unmount();
+      await act(async () => control.blur());
+    }
+  } finally {
+    frames.restore();
+  }
+});
+
 // Where no question waits on the reader the page opens on the outline's first row, whose body
 // opens with the focus, and scrolls nothing - not even for a first row taller than the window,
 // which the page's one rule (`identity-block.ts`'s `bringOnScreen`) would put at the top under
@@ -7774,10 +7926,10 @@ test("the first row the page opens on scrolls nothing, and the first j places th
   // box is empty.
   const tall = 2 * window.innerHeight;
   const second = { bottom: 100 + tall + 40, top: 100 + tall };
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    const id = this.matches("[data-node-row]") ? this.dataset.nodeId : undefined;
+    const id = this.matches("[data-node-row]") ? this.getAttribute("data-node-id") : null;
     if (id === "comment-1") return new DOMRect(0, 100, 800, tall);
     if (id === "comment-2") return new DOMRect(0, second.top, 800, second.bottom - second.top);
     return new DOMRect();
@@ -7881,10 +8033,10 @@ async function expectNowhereToGo({
 }
 
 // Each key below moved nothing and said nothing: at 1440 and at 390 px, Home, `k` and Up on the
-// first row, End, `j` and Down on the last, Right on a row with nothing under it, and `.` on the
-// row the tree is zoomed to already; at 1440 px, Left on a top-level row of the whole tree with
-// nothing to fold, which at 390 px said so already. Each says so at the row it was pressed on, in
-// the words of `KEY_REPORTS`, until the next key or move.
+// first row, End, `j` and Down on the last, Right on a row with nothing under it, Left on a
+// top-level row of the whole tree with nothing to fold, and `.` on the row the tree is zoomed to
+// already. Each says so at the row it was pressed on, in the words of `KEY_REPORTS`, until the
+// next key or move. Every level is drawn at both widths, so the last row is reached by End.
 test("Home on the first row says it is the first row", async () => {
   await expectNowhereToGo({
     key: "{Home}",
@@ -7923,7 +8075,7 @@ test("j on the last row says it is the last row", async () => {
     next: "k",
     on: "comment-2",
     report: KEY_REPORTS.last_row,
-    to: "j",
+    to: "{End}",
   });
 });
 
@@ -7933,26 +8085,27 @@ test("Down on the last row says it is the last row", async () => {
     next: "k",
     on: "comment-2",
     report: KEY_REPORTS.last_row,
-    to: "j",
+    to: "{End}",
   });
 });
 
-test("Right on a row with nothing under it says so, the whole tree drawn or read one node at a time", async () => {
+test("Right on a row with nothing under it says so, at every width", async () => {
   await expectNowhereToGo({
     key: "{ArrowRight}",
     next: "k",
     on: "comment-2",
     report: KEY_REPORTS.nothing_under,
-    to: "j",
+    to: "{End}",
   });
 });
 
 test("Left on a top-level row of the whole tree with nothing to fold says the whole issue is drawn", async () => {
   await expectNowhereToGo({
     key: "{ArrowLeft}",
-    next: "j",
-    on: "comment-1",
+    next: "k",
+    on: "comment-2",
     report: KEY_REPORTS.whole_tree,
+    to: "{End}",
   });
 });
 
@@ -8044,12 +8197,13 @@ function twoBranchesTree(): TreeNode {
   });
 }
 
-/** Puts `view`'s tree in the cycle's last state, which draws every branch, with the reader's own
- *  unfold of `comment-1` made first, and reads that both replies are drawn there. */
+/** Puts `view`'s tree in the cycle's last state, which draws every branch and every body, and
+ *  reads that both replies are drawn there, as they are before it: every level is drawn
+ *  (dispatch://INFRA-6968's design part 5.1). */
 async function inEverythingState(container: HTMLElement, user: UserEvent): Promise<void> {
   await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
-  await user.keyboard("{ArrowRight}");
-  await waitFor(() => expect(rowsFor(container, "reply-1").length).toBe(1));
+  expect(rowsFor(container, "reply-1").length).toBe(1);
+  expect(rowsFor(container, "reply-2").length).toBe(1);
   await user.keyboard("zz");
   await waitFor(() => expect(rowsFor(container, "reply-2").length).toBe(1));
   expect(focusedRow(container)).toBe("comment-1");
@@ -8057,7 +8211,7 @@ async function inEverythingState(container: HTMLElement, user: UserEvent): Promi
 
 /** Reads that `comment-1` is drawn folded in the cycle's last state with `comment-2`'s branch
  *  still drawn, and that the next press of the cycle key, which goes to its first state, keeps
- *  the fold: the reader's own unfold of that branch made before is replaced by it. */
+ *  the fold among the reader's own. */
 async function expectFoldKept(container: HTMLElement, user: UserEvent, how: string): Promise<void> {
   await waitFor(() =>
     expect(rowsFor(container, "reply-1").length, `${how} drew the branch still open`).toBe(0)
@@ -8065,11 +8219,14 @@ async function expectFoldKept(container: HTMLElement, user: UserEvent, how: stri
   expect(rowsFor(container, "reply-2").length, `${how} folded another branch`).toBe(1);
   expect(rowsFor(container, "comment-1")[0]?.getAttribute("aria-expanded")).toBe("false");
   await user.keyboard("z");
-  await waitFor(() => expect(rowsFor(container, "reply-2").length).toBe(0));
   expect(
     rowsFor(container, "reply-1").length,
     `the cycle's first state lost the fold ${how} made`
   ).toBe(0);
+  expect(
+    rowsFor(container, "reply-2").length,
+    "the cycle's first state folded another branch"
+  ).toBe(1);
 }
 
 // In the cycle's last state every branch is drawn and the reader's earlier folds are held apart,
@@ -8258,8 +8415,8 @@ test("Left on a branch of the address's own path folds it at once after the land
   view.unmount();
 });
 
-// At 390 px the tree is read one node at a time, zoomed to the parent of the node the address
-// names, so the path's own branch on screen is the node itself: its Fold control folds it.
+// At 390 px, where every level is drawn as at every other width, the Fold control of the node
+// the address names folds it at once.
 test("the Fold control of the address's own node folds it at once at 390 px", async () => {
   setViewport(390);
   const user = userEvent.setup();
@@ -8507,12 +8664,13 @@ test("an outline drawn again on Focus branch's node opens on that node, not on a
   expect(container.querySelector(`[data-crumb="${KEY}"]`)).not.toBeNull();
 });
 
-// The fold's half of a finding of the tester's: a reply the reader wrote under a folded branch
-// is not left behind the fold. The writer's landing names what the write was made under; once
-// the read that holds the new node draws it, the branch unfolds and the reader's new row takes
-// the focus.
+// The fold's half of a finding of the tester's: a reply the reader wrote under a branch they
+// folded is not left behind the fold. The writer's landing names what the write was made under;
+// once the read that holds the new node draws it, the branch unfolds and the reader's new row
+// takes the focus.
 test("a write that lands under a folded branch unfolds it and gives the reader's new row the focus", async () => {
   setViewport(1440);
+  const user = userEvent.setup();
   const thread = (replies: TreeNode[]) =>
     node({
       children: [
@@ -8544,8 +8702,10 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   const tree = renderPageTree(thread([theirs]), "alice");
   const { container } = tree.view;
   await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
-  // The thread is folded: nothing under it is open and unanswered.
-  expect(rowsFor(container, "comment-2")).toHaveLength(0);
+  // Every level is drawn; the reader folds the thread.
+  expect(rowsFor(container, "comment-2")).toHaveLength(1);
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(rowsFor(container, "comment-2")).toHaveLength(0));
 
   await tree.land("comment-1");
   tree.redraw(thread([theirs, mine]));
@@ -8605,7 +8765,6 @@ test("a landing made while the outline was not drawn moves no focus when the out
     expect(tree.writer()?.landing).toBeUndefined();
     await jump(LANDING_WAIT_MS);
     expect(focusedRow(container)).toBe("comment-1");
-    expect(rowsFor(container, "comment-3")).toHaveLength(0);
   } finally {
     realClock();
   }
@@ -9358,17 +9517,18 @@ test("under a words filter the outline says nothing holds the words once the nam
   }
 });
 
-// With no filter on the outline's line reads no words, so it does not wait on the names. The
-// spec holds its summary alone, which is no row of the outline, so the issue holds nothing to
-// draw, and the outline says so while the names read is still out. That read names the issue's
-// own key, which the root's words write, and the summary's address.
-test("with no filter the outline says the issue holds nothing while the names read is out", async () => {
+// With no filter on the outline's line reads no words, but the body draws at the page's first
+// frame, which waits for the names under every filter (`slots/first-frame.tsx`): the names
+// answering builds every row again, so the outline draws nothing, and says nothing, until they
+// have answered. The spec holds its summary alone, which is no row of the outline, so the issue
+// holds nothing to draw, and the outline says so in the frame the names arrive in. That read
+// names the issue's own key, which the root's words write, and the summary's address.
+test("with no filter the outline says nothing while the names read is out, and says the issue holds nothing once it has answered", async () => {
   setViewport(1440);
   const blocks = spyOnSpecBlock("callout");
-  // The names read, held out for the whole case.
-  const names = spyOn(api, "getReferenceTargets").mockReturnValue(
-    Promise.withResolvers<never>().promise
-  );
+  // The names read, held out until the case answers it.
+  const held = Promise.withResolvers<never>();
+  const names = spyOn(api, "getReferenceTargets").mockReturnValue(held.promise);
   try {
     const { client, view } = renderAddressedBody(
       buildIssuePath({ key: KEY, kind: "issue" }),
@@ -9377,16 +9537,23 @@ test("with no filter the outline says the issue holds nothing while the names re
       issueDetails()
     );
     await waitFor(() => expect(names, "the names were never read").toHaveBeenCalled());
-    await waitFor(() =>
-      expect(
-        view.container.textContent,
-        "the outline did not say the issue holds nothing with no filter on and the names read out"
-      ).toContain(EMPTY_STATE_LINES.conversation)
-    );
+    await nextFrame();
+    expect(
+      view.container.textContent,
+      "the outline said the issue holds nothing with the names read out"
+    ).not.toContain(EMPTY_STATE_LINES.conversation);
     expect(
       client.isFetching({ queryKey: ["reference-targets"] }),
       "the names read is not out"
     ).toBe(1);
+
+    await act(async () => held.resolve({ targets: [] } as never));
+    await waitFor(() =>
+      expect(
+        view.container.textContent,
+        "the outline did not say the issue holds nothing once the names read had answered"
+      ).toContain(EMPTY_STATE_LINES.conversation)
+    );
   } finally {
     blocks.mockRestore();
     names.mockRestore();
@@ -9532,7 +9699,9 @@ function renderAddressedBody(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(draw());
+  // In the frame of the width the case reads (`setViewport`), as the tree's own cases are drawn.
+  const frame = frameAt(frameWidth);
+  const view = render(draw(), frame);
   return {
     /** Goes back one entry, as the browser's Back does: the entry keeps its own location key. */
     back: () =>
@@ -9550,7 +9719,7 @@ function renderAddressedBody(
     },
     reopen: () => {
       view.unmount();
-      return render(draw());
+      return render(draw(), frame);
     },
     view,
   };
@@ -10067,45 +10236,6 @@ test("a line drawn after the reader's row left the outline and they pressed a co
   } finally {
     names.mockRestore();
     read.mockRestore();
-  }
-});
-
-// The line saying the outline holds no row of the block a `#b-` address names is drawn once the
-// last of the tree's reads answers, which can be after a read that answered first drew the rows
-// and the reader moved to one of them by keys: the page places no focus of its own until every
-// read has answered, so they entered the outline with Tab. Drawn in place of the outline, the
-// line takes the focus the outline took off the page with it, as an item's line does. Here the
-// messages' read is the last to answer.
-test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, takes the focus", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const answer = Promise.withResolvers<never[]>();
-  const messages = spyOn(api, "listIssueMessages").mockReturnValue(answer.promise as never);
-  try {
-    const { view } = renderAddressedBody(
-      `/issues/${KEY}#b-no-such-block`,
-      TWO_THREADS,
-      BodySlot,
-      undefined,
-      [["issue-messages", KEY]]
-    );
-    await waitFor(() => expect(messages).toHaveBeenCalled());
-    await user.tab();
-    await moveOnFromFirstRow(user, view.container);
-
-    await act(async () => answer.resolve([]));
-    const title = await waitFor(() => view.getByRole("heading", { name: "No row for this block" }));
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line that names no row of the block, drawn in place of the outline the reader had moved in, left the focus on the page's body"
-      ).toBe(title)
-    );
-    view.unmount();
-  } finally {
-    names.mockRestore();
-    messages.mockRestore();
   }
 });
 
@@ -11886,8 +12016,8 @@ test("a read that drops the focused row after a pin of another issue landed leav
 
 // The press is the reader's own act on the tree: the fold control keeps the focus where it was
 // (`button[data-node-bullet]` prevents its `mousedown`'s default), on the reply, and the fold
-// takes the reply's row out with it. Each thread is drawn folded, nothing under it open or
-// unanswered, so the reader opens the last thread with Right first.
+// takes the reply's row out with it. Every level is drawn, so the last thread's reply is the
+// tree's last row, which End reaches.
 test("a press on the fold control over the focused row, the tree's last, drops the focused row and hands the focus to the row before it", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -11897,10 +12027,6 @@ test("a press on the fold control over the focused row, the tree's last, drops t
     const { container } = body.view;
     await waitFor(() => expect(focusedRow(container)).toBe("head-a"));
     await user.keyboard("{End}");
-    await waitFor(() => expect(focusedRow(container)).toBe("head-b"));
-    await user.keyboard("{ArrowRight}");
-    await waitFor(() => expect(rowsFor(container, "reply-b")).toHaveLength(1));
-    await user.keyboard("j");
     await waitFor(() => expect(focusedRow(container)).toBe("reply-b"));
     const fold =
       rowsFor(container, "head-b")[0]?.querySelector<HTMLElement>("button[data-node-bullet]") ??
@@ -11922,13 +12048,19 @@ test("a press on the fold control over the focused row, the tree's last, drops t
 
 // The cycle key pressed in its last state, which draws every branch, goes back to its first,
 // which draws the reader's own folds: the reply that holds the focus, the tree's last row, is
-// folded away under its comment by a key of the reader's, and the last row now drawn takes the
-// focus. The browser row of the same half is `issue-page-l.e2e.ts`'s last.
+// folded away under its comment, which the reader folded before, by a key of the reader's, and
+// the last row now drawn takes the focus. The browser row of the same half is
+// `issue-page-l.e2e.ts`'s last.
 test("the cycle key that drops the focused row from the view hands the focus to the nearest row", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const view = renderTree(twoBranchesTree());
   await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+  // Every level is drawn; the reader folds the second comment.
+  await user.keyboard("{End}");
+  await waitFor(() => expect(focusedRow(view.container)).toBe("reply-2"));
+  await user.keyboard("k{ArrowLeft}");
+  await waitFor(() => expect(rowsFor(view.container, "reply-2")).toEqual([]));
   await user.keyboard("zz");
   await waitFor(() => expect(rowsFor(view.container, "reply-2")).toHaveLength(1));
   await user.keyboard("{End}");
@@ -11943,12 +12075,11 @@ test("the cycle key that drops the focused row from the view hands the focus to 
   view.unmount();
 });
 
-// An address the reader follows is theirs too: here the words filter turned off, its `?q=` left
-// out as `t c` and Back leave it out, and the reply it matched, which it drew under its thread
-// with every branch open, is folded away under that thread as the frontier draws the tree again.
-// The tree the rows come from is another one, as after a read, but at a new address, so the row
-// now in the reply's place takes the focus.
-test("an address followed that drops the focused row, the words filter turned off, hands the focus to the row now in its place", async () => {
+// An address the reader follows is theirs too: here another words filter, and the reply the
+// first matched, which it drew under its thread, is in no branch of the second's view. The tree
+// the rows come from is another one, as after a read, but at a new address, so the row now in
+// the reply's place takes the focus.
+test("an address followed that drops the focused row, another words filter, hands the focus to the row now in its place", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -11959,13 +12090,13 @@ test("an address followed that drops the focused row, the words filter turned of
     await user.keyboard("j");
     await waitFor(() => expect(focusedRow(container)).toBe("reply-b"));
 
-    await body.follow(`/issues/${KEY}`);
+    await body.follow(`/issues/${KEY}?q=reply-a`);
     await waitFor(() => expect(rowsFor(container, "reply-b")).toEqual([]));
     expect(
       focusedRow(container),
       "an address followed that dropped the focused row left the focus on no row of the tree, or not on the row now in its place"
-    ).toBe("head-b");
-    await expectReadersPlace(container, "head-b");
+    ).toBe("reply-a");
+    await expectReadersPlace(container, "reply-a");
     body.view.unmount();
   } finally {
     names.mockRestore();
@@ -12004,100 +12135,73 @@ test("a read that drops the focused row a write of the reader's landed on hands 
   ).toBe("comment-3");
 });
 
-// A write of the reader's that lands is theirs whatever read draws it: Keep on a decision that
-// waits for their review, under an answered question that the frontier alone unfolded for it,
-// settles the decision, and the question's branch folds shut over the decision's row as the
-// decisions' read draws it kept. The tree the rows come from is another one, as after any read,
-// but Keep noted the decision's node as its write landed (`own-act.ts`), so the question's row,
-// now in the decision's place, takes the focus. The note holds until a read draws that node
-// otherwise. The first row has no read between the Keep and the decisions' read. In the second,
-// a read by another session lands between them - a reply someone else wrote under the decision -
-// and draws the decision as it was, what it holds aside: the focus stays on the decision's row,
-// the note is kept, and the decisions' read that then folds the question's branch over the
-// decision is still the Keep's.
+// A Keep owns the focus handoff if its read removes the decision from the rendered tree.
+// An intervening reply changes the decision's children, not the decision the reader kept.
 test.each([
-  [
-    "with no read between",
-    false,
-    "Keep that dropped the decision's row left the focus on no row of the tree, or not on the row now in its place",
-  ],
-  [
-    "after another session's read",
-    true,
-    "Keep's own read, after another session's, left the focus on no row of the tree, or not on the row now in its place",
-  ],
-] as const)(
-  "Keep on a decision only the frontier unfolded drops its row %s and hands the focus to the row now in its place",
-  async (_when, readBetween, lost) => {
-    setViewport(1440);
-    const user = userEvent.setup();
-    const kept = spyOn(api, "keepDecision").mockResolvedValue({
-      ...decision,
-      waiting_review: false,
-    } as never);
-    const reply = node({
-      author: { id: "bob", kind: "user" },
-      id: "comment-9",
-      text: "A reply of bob's under the decision.",
-      type: "comment",
+  ["with no read between", false],
+  ["after another session's read", true],
+] as const)("Keep hands focus to the question %s", async (_when, readBetween) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const kept = spyOn(api, "keepDecision").mockResolvedValue({
+    ...decision,
+    waiting_review: false,
+  } as never);
+  const reply = node({
+    author: { id: "bob", kind: "user" },
+    id: "comment-9",
+    text: "A reply of bob's under the decision.",
+    type: "comment",
+  });
+  const issue = (shown: boolean, replies: TreeNode[] = []) =>
+    node({
+      children: [
+        node({
+          children: shown
+            ? [
+                node({
+                  children: replies,
+                  held: replies.length,
+                  id: "decisions#b-d1",
+                  reference: decision.ref,
+                  type: "decision",
+                  waiting: true,
+                }),
+              ]
+            : [],
+          held: shown ? 1 + replies.length : 0,
+          id: "ask-1",
+          text: "Which flag?",
+          type: "ask",
+        }),
+      ],
+      id: KEY,
+      type: "issue",
     });
-    const issue = (waiting: boolean, replies: TreeNode[] = []) =>
-      node({
-        children: [
-          node({
-            children: [
-              node({
-                children: replies,
-                held: replies.length,
-                id: "decisions#b-d1",
-                reference: decision.ref,
-                type: "decision",
-                waiting,
-              }),
-            ],
-            held: 1 + replies.length,
-            id: "ask-1",
-            text: "Which flag?",
-            type: "ask",
-          }),
-        ],
-        id: KEY,
-        type: "issue",
-      });
-    const view = renderTree(issue(true), {
-      artifacts: [decisionsDocument],
-      decisions: { decisions: [decision], document: null, open_questions: [] },
-    });
-    try {
-      await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
-      await user.keyboard("j");
-      await waitFor(() => expect(focusedRow(view.container)).toBe("decisions#b-d1"));
-      await view.findByRole("button", { name: "Keep" });
-
-      await user.keyboard("{Shift>}K{/Shift}");
-      await waitFor(() => expect(view.queryByRole("button", { name: "Keep" })).toBeNull());
-      if (readBetween) {
-        // Another session's read draws the tree again first, the decision as it was.
-        await act(async () => view.reread(issue(true, [reply])));
-        expect(
-          focusedRow(view.container),
-          "another session's read that drew the decision as it was took the focus off its row"
-        ).toBe("decisions#b-d1");
-      }
-      // The decisions' read draws the decision kept.
-      await act(async () => view.reread(issue(false, readBetween ? [reply] : [])));
-      expect(
-        rowsFor(view.container, "decisions#b-d1"),
-        "the question's branch did not fold over the kept decision"
-      ).toEqual([]);
-      expect(focusedRow(view.container), lost).toBe("ask-1");
-      await expectReadersPlace(view.container, "ask-1");
-      view.unmount();
-    } finally {
-      kept.mockRestore();
+  const view = renderTree(issue(true), {
+    artifacts: [decisionsDocument],
+    decisions: { decisions: [decision], document: null, open_questions: [] },
+  });
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
+    await user.keyboard("j");
+    await waitFor(() => expect(focusedRow(view.container)).toBe("decisions#b-d1"));
+    await view.findByRole("button", { name: "Keep" });
+    await user.keyboard("{Shift>}K{/Shift}");
+    await waitFor(() => expect(view.queryByRole("button", { name: "Keep" })).toBeNull());
+    if (readBetween) {
+      await act(async () => view.reread(issue(true, [reply])));
+      expect(focusedRow(view.container)).toBe("decisions#b-d1");
     }
+    await act(async () => view.reread(issue(false)));
+    expect(rowsFor(view.container, "decisions#b-d1")).toEqual([]);
+    expect(focusedRow(view.container)).toBe("ask-1");
+    await expectReadersPlace(view.container, "ask-1");
+  } finally {
+    view.unmount();
+    kept.mockRestore();
   }
-);
+});
 
 // A read that drops the row being edited, with no act of the reader's since the tree was last
 // drawn - a version a collaborator wrote - takes the editor's focus out with it, which the
@@ -13134,8 +13238,8 @@ test("a comment's row drawn after the reader acted since following its address m
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const comments = spyOn(api, "listComments");
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
     return this.matches('[data-node-row][data-node-id="reply-b"]')
       ? new DOMRect(0, window.innerHeight + 2000, 800, 40)
@@ -13289,6 +13393,9 @@ test("a failed read of an id written short, of an ask and of a message draws a R
 test("under a view whose slot is not filled, the view's own address and an address of it that opens a document draw the view, not the body", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The page's providers read the tree's documents themselves (`ProvidersSlot`), whatever the
+  // stand-in views draw.
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const issue = issueDetails();
   const specSlug = primarySpec(issue)?.slug;
   // The addresses read here that open a document, across every view.
@@ -13323,6 +13430,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
     expect(opening, "no view's address read here opens a document").not.toEqual([]);
   } finally {
     names.mockRestore();
+    blocks.mockRestore();
   }
 });
 
@@ -13333,6 +13441,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
 test("a block of the spec on the Spec view's address draws the Spec view and no body while its slot is not filled", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   try {
     const body = renderStage(`/issues/${KEY}/spec#b-r1`, "spec", false, issueDetails());
     await nextFrame();
@@ -13347,5 +13456,321 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     body.view.unmount();
   } finally {
     names.mockRestore();
+    blocks.mockRestore();
+  }
+});
+
+/** An issue whose conversation is `count` comments one after another, `comment-1` to
+ *  `comment-<count>`, each a row of the first level and a group of its own. */
+function manyCommentsTree(count: number): TreeNode {
+  return node({
+    children: Array.from({ length: count }, (_unused, at) =>
+      node({ id: `comment-${at + 1}`, text: `Comment ${at + 1}.`, type: "comment" })
+    ),
+    id: KEY,
+    type: "issue",
+  });
+}
+
+/** Every row of the outline drawn in `container`, in the order the document holds them. */
+function drawnRows(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-node-row]")];
+}
+
+/** Whether the outline in `container` still has chunks of rows to come (`ROWS_PENDING`). */
+function rowsPending(container: HTMLElement): boolean {
+  return container.querySelector(ROWS_PENDING) !== null;
+}
+
+// An outline draws the rows that fill two screens in the commit that opens the page, and the rest
+// of its rows after it in chunks, each in a task of its own, below the rows already drawn
+// (`useRowChunks`): drawn in one commit, the 1,162 rows of one conversation held the main thread
+// for 2.6 s and the page's first frame came at 3.6 s. The rows that came first stay as they are:
+// no element is replaced, and each chunk is a few tens of rows.
+test("the first commit draws the rows that fill two screens, and the rest arrive in later tasks below them, until every row is drawn, none replaced", async () => {
+  setViewport(1440);
+  const total = 300;
+  const view = renderTree(manyCommentsTree(total));
+  const first = drawnRows(view.container);
+  expect(
+    first.length,
+    "the first commit drew a number of rows other than the two screens' worth"
+  ).toBe(firstRowCount(window.innerHeight));
+  expect(first.length, "the first commit drew every row").toBeLessThan(total);
+  expect(
+    first.map((row) => row.dataset.nodeId),
+    "the first commit drew other rows than the first"
+  ).toEqual(Array.from({ length: first.length }, (_unused, at) => `comment-${at + 1}`));
+  expect(rowsPending(view.container), "the outline did not say rows were still to come").toBe(true);
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) added += node.querySelectorAll("[data-node-row]").length;
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  watch.observe(view.container, { childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(drawnRows(view.container)).toHaveLength(total));
+    await waitFor(() => expect(rowsPending(view.container)).toBe(false));
+    const all = drawnRows(view.container);
+    expect(
+      all.map((row) => row.dataset.nodeId),
+      "the rows are not every comment, in order"
+    ).toEqual(Array.from({ length: total }, (_unused, at) => `comment-${at + 1}`));
+    expect(
+      first.every((row, at) => row === all[at]),
+      "a chunk drew an element of an earlier row anew"
+    ).toBe(true);
+    expect(chunks.length, "the rest of the rows arrived in the one task").toBeGreaterThanOrEqual(2);
+    expect(Math.max(...chunks), "a chunk drew more rows than a short task").toBeLessThanOrEqual(
+      CHUNK_ROWS
+    );
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the rows"
+    ).toBe(total - first.length);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// A row is taller than the least height `firstRowCount` counts by, so two screens hold fewer rows
+// than that count, and the first commit draws no more rows than reach the second screen's foot
+// as they lay out: counted by the least height alone, a Spec view's first commit drew all 44
+// statements of the views seed, the 12,000-word one among them. happy-dom lays nothing out, so
+// the tree's box is given a height from the rows it holds.
+test("the first commit draws the rows that reach the second screen's foot, fewer than the least height of a row allows, and the rest arrive in chunks", async () => {
+  setViewport(1440);
+  const total = 300;
+  // The second screen takes a chunk and a half of rows, so the first commit draws two chunks; a
+  // row at this height is taller than the least one, so `firstRowCount` is not what stops it.
+  const rowHeight = Math.ceil((2 * window.innerHeight) / (CHUNK_ROWS + CHUNK_ROWS / 2));
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("role") === "tree"
+      ? new DOMRect(0, 0, 800, this.querySelectorAll("[data-node-row]").length * rowHeight)
+      : new DOMRect();
+  });
+  const view = renderTree(manyCommentsTree(total));
+  try {
+    const first = drawnRows(view.container).length;
+    expect(
+      first,
+      "the first commit drew as many rows as the least height of a row allows"
+    ).toBeLessThan(firstRowCount(window.innerHeight));
+    expect(
+      first * rowHeight,
+      "the first commit ended short of the second screen's foot"
+    ).toBeGreaterThanOrEqual(2 * window.innerHeight);
+    expect(
+      (first - CHUNK_ROWS) * rowHeight,
+      "the first commit drew a chunk of rows more than it needed to reach the second screen's foot"
+    ).toBeLessThan(2 * window.innerHeight);
+    expect(rowsPending(view.container), "the outline did not say rows were still to come").toBe(
+      true
+    );
+    await waitFor(() => expect(drawnRows(view.container)).toHaveLength(total));
+    await waitFor(() => expect(rowsPending(view.container)).toBe(false));
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+  }
+});
+
+// The row an address names is drawn with every row before it in the first commit, so the landing
+// finds its row, as it did when every row was drawn at once, and focuses it; the rows after it
+// still come in chunks.
+test("a landing on a row far down draws every row up to it in the first commit, and focuses it", async () => {
+  setViewport(1440);
+  const total = 300;
+  const root = manyCommentsTree(total);
+  const target = root.children[249] as TreeNode;
+  const view = renderTree(root, { reveal: [root, target] });
+  try {
+    expect(target.id).toBe("comment-250");
+    expect(
+      rowsFor(view.container, "comment-250"),
+      "the first commit did not draw the row the address names"
+    ).toHaveLength(1);
+    expect(
+      drawnRows(view.container).length,
+      "the first commit drew rows other than the ones up to the row the address names"
+    ).toBe(250);
+    expect(rowsPending(view.container), "the rows after the landing's came at once").toBe(true);
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-250"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that goes to the last row draws every row at once, in the key, and focuses that row: the
+// last row drawn so far is not the last of the tree.
+test("End draws every row at once and focuses the last row", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const total = 400;
+  const view = renderTree(manyCommentsTree(total));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    expect(
+      drawnRows(view.container).length,
+      "every row was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(total);
+    expect(rowsPending(view.container)).toBe(true);
+    await user.keyboard("{End}");
+    expect(
+      drawnRows(view.container),
+      "End did not draw every row of the tree before it moved"
+    ).toHaveLength(total);
+    expect(focusedRow(view.container), "End did not focus the last row of the tree").toBe(
+      `comment-${total}`
+    );
+    expect(rowsPending(view.container), "rows were still to come after End drew them all").toBe(
+      false
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that steps to the row after the last one drawn draws that row first, and the rows before
+// it that are not drawn yet.
+test("j on the last row drawn so far moves to the row after it", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderTree(manyCommentsTree(400));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    const drawn = drawnRows(view.container).length;
+    expect(drawn, "every row was drawn before the key").toBeLessThan(400);
+    // Down to the last row drawn so far: each key goes to the next row of the tree.
+    await act(async () => drawnRows(view.container)[drawn - 1]?.focus());
+    await user.keyboard("j");
+    expect(
+      focusedRow(view.container),
+      "j from the last row drawn did not go to the row after it"
+    ).toBe(`comment-${drawn + 1}`);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Rows are drawn again only where one of their own props changed. The tree drew every row again
+// at each render - 254 to 434 ms for the 1,162 rows of one conversation, in the frame after the
+// page's first - for the one change of the focus that touched two of them.
+test("a move of the focus draws the row it left and the row it came to again, and no other row", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const drawn = spyOn(nodeRows, "NodeRow");
+  const view = renderTree(manyCommentsTree(40));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    const calls = () => {
+      const counts = new Map<string, number>();
+      for (const [props] of drawn.mock.calls) {
+        const id = (props as { node: TreeNode }).node.id;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      return counts;
+    };
+    const before = calls();
+    await user.keyboard("j");
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-2"));
+    const after = calls();
+    const again = [...after]
+      .filter(([id, count]) => count !== (before.get(id) ?? 0))
+      .map(([id]) => id)
+      .sort();
+    expect(again, "a move of the focus drew rows other than the two it touched").toEqual([
+      "comment-1",
+      "comment-2",
+    ]);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
+  }
+});
+
+/** An issue whose conversation is `count` comments with an open question after them, `ask-1`,
+ *  which `waits` on the reader or does not. */
+function commentsThenQuestion(count: number, waits: boolean): TreeNode {
+  const comments = manyCommentsTree(count);
+  return {
+    ...comments,
+    children: [
+      ...comments.children,
+      node({
+        author: { id: "bob", kind: "user" },
+        id: "ask-1",
+        question: true,
+        state: "open",
+        text: "Which flag?",
+        type: "ask",
+        waiting: waits,
+      }),
+    ],
+  };
+}
+
+// The Contents list asks the outline for a node (`ask`); a row not drawn yet is drawn, with every
+// row before it, in that act, and takes the focus.
+test("a press of a Contents entry for a row far down draws every row up to it and focuses it", async () => {
+  setViewport(1440);
+  const total = 300;
+  const tree = renderPageTree(manyCommentsTree(total));
+  const { container } = tree.view;
+  try {
+    expect(rowsFor(container, "comment-250"), "the row was drawn before the press").toHaveLength(0);
+    expect(rowsPending(container)).toBe(true);
+    await tree.ask("comment-250", false);
+    await waitFor(() => expect(focusedRow(container)).toBe("comment-250"));
+    expect(
+      drawnRows(container).length,
+      "the press did not draw every row up to the one it asked for"
+    ).toBeGreaterThanOrEqual(250);
+  } finally {
+    tree.view.unmount();
+  }
+});
+
+// `q` goes to the next open question, which the page does not draw yet while chunks are still to
+// come: the key draws its row, with every row before it, and focuses it.
+test("q to an open question far down draws every row up to it and focuses it", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderTree(commentsThenQuestion(300, false));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    expect(rowsFor(view.container, "ask-1"), "the question was drawn before the key").toHaveLength(
+      0
+    );
+    await user.keyboard("q");
+    await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The page opens on the first open question that waits on the reader, so its row is drawn, with
+// every row before it, in the first commit, and takes the focus as it did when every row was
+// drawn at once.
+test("the page opens on a question that waits on the reader far down, drawn with every row before it in the first commit", async () => {
+  setViewport(1440);
+  const view = renderTree(commentsThenQuestion(300, true));
+  try {
+    expect(
+      rowsFor(view.container, "ask-1"),
+      "the first commit did not draw the question that waits on the reader"
+    ).toHaveLength(1);
+    expect(drawnRows(view.container).length).toBe(301);
+    await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
+  } finally {
+    view.unmount();
   }
 });

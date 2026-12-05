@@ -1,0 +1,5512 @@
+/** Every row reads, on the real server, a tree of the largest real issues' counts that the seed
+ *  writes through the API and waits on until the server's reads hold it; F1 to F6 have another
+ *  session change or delete a node through the API while the page is open, so the live update
+ *  and the refetch it starts must reach the page. */
+/*
+ * INFRA-6968's browser rows: A1 to A29 of the design's part 8 (A30 is in
+ * `issue-page-acts.multiprocess.e2e.ts`) - the new issue page's
+ * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
+ * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
+ * with a mouse as each row names - F1 to F6 of check `c-focus` (plan Task 11's state table,
+ * spec R4), where the focus goes when what holds it leaves, and B1 to B5 of check
+ * `c-contents-back` (plan v22, fault (d)), where the browser's Back goes after a press of a
+ * Contents entry (B1, B2) and of a line of a view's index (B3 to B5). Each row fails at this part's base on `main` on its own rule, but A10, A15,
+ * A20, A16, F2, F4 and F6, and A17's row of a cold load of Threads or Dashboard, which guard what
+ * the base already does; A17 is one row for each line of the design's part 3.3, and A28 is one
+ * row for each line of part 5's table of the view row's counts.
+ *
+ * What these rows read
+ * ====================
+ *
+ * Every role, name, `data-` attribute and address below is one the base does not draw, or draws
+ * under another rule, with the design part that draws it. The build draws exactly these.
+ *
+ * - `button` "Outline" (`CONTROL_LABELS.outline`): the first control of the view row
+ *   `[data-filter-row]` wherever the Contents pane does not stand, under every view, with its
+ *   16 px icon and its word, which it keeps above about 322 px (parts 3.1 and 5). The base draws
+ *   it below 1024 px on Conversation and the four filters, after the view control. Until the
+ *   frame in which the row draws its controls (part 5) the row holds no control, this one
+ *   included (A5 reads it in that frame).
+ * - The view row's view controls (A28): the children of `[data-testid="issue-presets"]` - one
+ *   toggle each of the seven views from 1280 px, the one control below it - each drawing its
+ *   name and its count, nothing more (root R2, version 194), so each box is its words and the
+ *   same padding, and the gaps between them are equal. The band the row stands in publishes its
+ *   height as `--issue-view-row-height` on the document element, which A28 reads at every frame
+ *   (`recordViewRow`, `e2e/issue-page-views.ts`) with each control's box and words. Threads'
+ *   view draws one header line at its top, "N with new replies to you" (root R37, version 194),
+ *   from the count its control draws.
+ * - `button` "Filter", "Filter · <state word>" while a state is on, "Filter: <state word>" in its
+ *   icon form: the view row's one Filter control, at its right end, at every width (part 5).
+ * - `dialog` "Filter": the Filter control's menu, holding `searchbox` "Filter" (today's words
+ *   box, b.1 #8) and one `radio` for each state, named by the state's word and then its count,
+ *   and `radio` "All". Spec's states: Met, Not met, Unknown, No check. Verification's: Failed,
+ *   No result, Out of date, Passed, Retracted, Cannot tell, Could not read, Met, Not met,
+ *   Unknown (part 5). `t f` opens it with the caret in its words box at every width (part 3.3).
+ * - `?state=<token>` on a view's address: the state the Filter menu has on, written by a press on
+ *   a state and read at a load, as `?q=` holds the words. The tokens are the page's own:
+ *   `NODE_STATE_WORDS.check`'s (`failed`, `unreadable`, ...) and a statement's (`met`,
+ *   `not_met`, `unknown`, `no_check`) (part 5).
+ * - The Contents pane `[data-testid="issue-contents"]` beside Conversation and the filters from
+ *   a 64 rem frame, 240 px below 1241 px and 260 px above. The Outline sheet
+ *   `[data-testid="issue-outline-sheet"]` starts at the screen's top, full-screen below a 600 px
+ *   frame and 400 px wide over a shade above. Each is one scroller with its Close or Hide control.
+ *   Under a view that draws none (Threads, Dashboard), the pane that has stood in the load stays
+ *   in the document, by its own test id, out of the column's flow, with `visibility: hidden`,
+ *   `content-visibility: hidden` and `inert`, its Contents landmark out of the accessibility tree
+ *   and no node of it at the centre of its box (`elementFromPoint`); a cold load of either draws
+ *   none at all (part 3.2). A press of a view that draws it shows it again with its scroll and its
+ *   folds, drawn at the address the press shows: Decisions' index lists the parts the view's
+ *   header counts there (`[data-index-part="count"]` beside `[data-decisions-header-part]`), and
+ *   the current mark is on the line of the reader's place. `contentsPane` (`e2e/issue-page.ts`)
+ *   is the pane that is shown.
+ * - `button` "Hide" in the pane's head; the pane stays hidden across loads until the Outline
+ *   control shows it again (parts 3, 3.3).
+ * - The sections' heading lines in the pane and the sheet: `button`s with `aria-expanded` named
+ *   "In short" (`CONTROL_LABELS.in_short`, in the pane from 1024 px), "Statements" (Spec's
+ *   index), "Checks" (Verification's), "Parts" (Decisions') and "Contents"
+ *   (`CONTROL_LABELS.contents`). Below 1024 px, and wherever the pane is hidden or gave way, In
+ *   short stands above the view's first row, `[data-testid="issue-three-things"]` as the base
+ *   marks it, under the same `button` "In short", which folds it for the load (parts 3.2, 5.2).
+ * - `[data-index-entry="<group id>"]` on each entry of a view's index, a `link` to its group. A
+ *   group id is a statement's node id (`<spec slug>#b-<block>`), `no-statement` for the checks
+ *   that serve none, or a Decisions part's token (`open_questions`, `review`, `yours`, `others`,
+ *   `agents`) (part 3.2).
+ * - The current mark, `aria-selected="true"`, on the Contents entry of the row at the top of the
+ *   content column, which the scroller keeps in view (part 3.2). The base marks the entry of the
+ *   focused node.
+ * - `[data-heading-line="<group id>"]`: the heading line under the view row, stuck to its bottom,
+ *   naming the group whose rows are at the column's top: Conversation's first-level node (its
+ *   node id), Spec's statement and Steps' step once its first line has scrolled above, and each
+ *   Verification group's and Decisions part's own heading, which sticks while its group is on the
+ *   screen. Inside it, `[data-heading-press]`, the `button` whose press opens the sheet or
+ *   scrolls the pane to the group's entry (parts 5, 5.1, 5.2, 5.3, 5.5, 5.6).
+ * - `[data-group="<group id>"]` around one Verification group (its heading, its checks, its pages'
+ *   control and its last line) and one Decisions part (parts 5.3, 5.6).
+ * - `button` "<n> more" in a group of more than 50 rows, which draws the next 50 (part 5, root
+ *   R40); the covered statement's group's last line "83 checks of child issues, not drawn here",
+ *   and its heading's counts "… 83 in child issues" (part 5.3).
+ * - `[data-view-header]` on each view's header, which counts what the view holds:
+ *   Verification's "150 checks of this issue · <n> of 44 statements covered"; Decisions' count of
+ *   each part, each a `link` (parts 5, 5.3, 5.6).
+ * - In a Spec statement's row, its state's word (Met, Not met, Unknown, No check) and its checks'
+ *   `link` "143 checks (83 in child issues) · …" (part 5.2).
+ * - `[data-decision-line="<decision's node id>"]` inside a statement's row, under its text, one
+ *   for each decision that
+ *   shaped it, focusable, holding who decided, the question, the answer's first sentence in
+ *   quotes or "chose" and the option, an agent's first line, "Unsure", the state's word, the day,
+ *   "Changed since", "Author unknown" and the link "whole answer" or "whole decision"; its focus
+ *   draws the whole answer or the agent's whole text under it (part 5.2).
+ * - In each row of Plan's chart, at every width, `[data-plan-label]` on its one-line label and
+ *   `[data-plan-track]` on its track cell, at most 16 characters ("No estimate", "after 12",
+ *   an issue's key); no dashed box (part 5.5).
+ * - `[data-other-parents]`: the one line of links of a row's other parents, "Also under …",
+ *   which wraps (part 5.1); a statement is named by its number alone, its first words in the
+ *   link's accessible name, and a parent with no number by its chip name. Each link stands on its
+ *   own, so by touch A1 reads it as a target of part 4's last row, as it reads the links of
+ *   `STANDALONE_LINKS` (`e2e/issue-page-views.ts`): the chips of a row's trail, Decisions' header
+ *   counts, a check's "Also serves", the statements an opened chart row serves and the statement
+ *   a step's line under Plan's Steps names. A link inside the words of a node, an answer or a
+ *   decision's line is left as it is (`IN_A_SENTENCE`). A22 reads the squares of the seven other
+ *   parents of one step (no two overlap, at most two lines at 390 px) and of the one other parent
+ *   of a decision that cites two questions, which has no number (`WEIGHED_DECISION`).
+ * - Conversation: every level drawn at every width, a child at least 17 px right of its parent
+ *   below a 761 px frame and 23 px above, and `button` "Fold" or "Unfold"
+ *   (`CONTROL_LABELS.fold`, `unfold`) on every row that holds rows (part 5.1).
+ * - The 44 px hit area of part 4: `elementFromPoint` at each corner of the 44 px square centred
+ *   on a control, 1 px inside, answers the control, by touch; a list line (a Contents or index
+ *   entry, a menu item, a Filter state, a chart row, a row of In short `[data-brief-row]`) is
+ *   32 px with a mouse and 44 px by touch. With a layer open over the page - the Outline sheet,
+ *   the view menu, the Filter menu - A1 and A2 read that layer's controls and lines alone.
+ * - The address a press of a Contents entry writes (B1 by touch from the Outline sheet at
+ *   390×844, B2 with a mouse from the pane at 1440×900; plan v22, check `c-contents-back`): one
+ *   history entry, pushed, whose address names the entry's node in a form the page reads
+ *   (`issue-address.ts`'s `issueAddress`; for a thread, the item its own id names, as
+ *   `?comment=<id>` does), so the browser's Back comes back to the issue's Conversation at the
+ *   address and the focused row of before the press, and Forward to the entry's. The base's
+ *   press focuses the node and writes no entry, so its Back leaves the issue. A press of a line
+ *   of a view's index writes one too (B3 to B5 by touch from the Outline sheet at 390×844): the
+ *   address of the line's group - a statement's `#b-` block on the Spec view's own address (B3),
+ *   a part of Decisions' fixed `#part-<part>` (B4), Verification's `#no-statement` (B5) - so Back
+ *   keeps the reader on the view at the place of before the press, and Forward brings the group
+ *   to the column's top by an address that names it, which a cold load of it lands on too (A17).
+ *
+ * What these rows read that the base draws, which the build keeps: `[data-issue-page]`,
+ * `[data-filter-row]`, `[data-node-row]` with `data-node-id`, `data-node-type`, `aria-level` and
+ * `data-node-state`, `[data-node-words]`, `[data-node-chip]`, the tree named "Issue tree",
+ * `[data-contents-entry]` and `[data-contents-line]`, the view bodies `[data-spec-body]`,
+ * `[data-verification-body]`, `[data-plan-body]` and `[data-decisions-body]`, a check's
+ * `[data-verification-check-words]` that opens its facts, the facts' `dl` of `dt` and `dd` and
+ * the command `[data-node-command]`, `[data-plan-chart]`, `[data-plan-link]` on each line of what
+ * a step needs, `button` "Steps", `[data-page-chrome]`, the view control `button[aria-haspopup=
+ * "menu"]` below 1280 px and the toggles above (`pickPreset`), Close in the sheet's head, a
+ * focused row's line of acts `[data-row-acts]` and each act `[data-row-act]` (A24), a cut's
+ * control `[data-node-more]`, which A25 reads the absence of, and the rail
+ * `[data-testid="icon-rail"]` (A26); for the focus rows, the header's Approve and its document's
+ * chip `[data-approval-artifact]` (`approval-chip-box.ts`), a Decisions part
+ * `[data-decisions-part]` (read beside the build's `[data-group]`) and its entries' Keep
+ * `button[data-row-action="keep"]`, and a failed read's line `[data-failed-read]` with its Retry
+ * inside Verification's `[data-verification-unreadable="<read>"]`; for B1 and B2, the Outline
+ * control below 1024 px, the Outline sheet and the pane by the test ids above, which the base
+ * draws on Conversation too, a press on `[data-contents-entry]`, the row whose focus
+ * `?comment=<id>` lands on, and `history.length`.
+ *
+ * The inventory (A16). The recorder row, which runs only under `RECORD_VIEWS_INVENTORY=1`, reads
+ * each state of `INVENTORY_STATES` at 390×844 and 1440×900 and prints one JSON document between
+ * `VIEWS-INVENTORY-BEGIN` and `VIEWS-INVENTORY-END`, with the commit it read (`git rev-parse
+ * HEAD`) in its header, and writes it under the row's output directory too: a Job keeps no file,
+ * and the fixture is written from the log. The check row reads the base's fixture,
+ * `fixtures/issue-page-views-inventory.json`, always, and part N's, `fixtures/issue-page-views-
+ * inventory-n.json`, where `VIEWS_INVENTORY_N=1`.
+ *
+ * The first screen (A29; root R43, design part 3.4, plan Task 12). It slows the processor four
+ * times (`withSlowedProcessor`) and reads the page's own recorder (`recordActs`,
+ * `e2e/issue-page-views.ts`): the frame whose DOM first held the view row's controls and the
+ * view's first rows in the viewport, the frame after it that had them on the screen, the `longtask`
+ * and `layout-shift` entries and the rows' tops. A30, which compares the acts' times with the
+ * base's (check `c-acts`), is in `e2e/issue-page-acts.multiprocess.e2e.ts`; it reads only marks
+ * that `main` draws as well, and takes its acts through `takeActs` of `e2e/issue-page-views.ts`.
+ */
+
+import { execFileSync } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import {
+  type ConsoleMessage,
+  expect,
+  type Locator,
+  type Page,
+  type WebSocket as PageSocket,
+  type Route,
+  test,
+} from "@playwright/test";
+import { issueAddress, presetPath } from "../web/src/features/issue-page/issue-address";
+import { shortDay } from "../web/src/features/issue-page/node-time";
+import {
+  CONTROL_LABELS,
+  NODE_STATE_WORDS,
+  PLAN_WORDS,
+  PRESET_NAMES,
+  SPEC_WORDS,
+  VERIFICATION_WORDS,
+} from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { parseIssuePath } from "../web/src/features/refs/page-routes";
+import {
+  createComment,
+  createIssue,
+  editArtifact,
+  editAsk,
+  getAsk,
+  listMyReplies,
+  patchIssue,
+  requestApproval,
+  reviewArtifact,
+} from "./api";
+import { blockId } from "./editor";
+import { expectTimeout } from "./expect-timeout";
+import { asPlanner } from "./issue-layout-seed-support";
+import { requirementBlockId } from "./issue-layout-seed-text";
+import {
+  closeDetails,
+  contentsPane,
+  expectRowsDrawn,
+  gotoIssue,
+  issuePage,
+  openDetails,
+  outlineSheet,
+  presetChooser,
+  presetMenu,
+} from "./issue-page";
+import { focusedNodeId, pickPreset } from "./issue-page-i";
+import { threadsView } from "./issue-page-threads";
+import {
+  ACTS_SIZES,
+  boxFailures,
+  coldLoad,
+  contentsEntry,
+  controlTargets,
+  DESKTOP,
+  decisionGaps,
+  drawnNeedLines,
+  drawnStatementsAndChecks,
+  EVERY_SIZE,
+  entryLines,
+  everyFilterControl,
+  factsReading,
+  filterControl,
+  filterMenu,
+  findLastWord,
+  firstDrawn,
+  framesAfterTypeface,
+  framesFromMark,
+  group,
+  headingLine,
+  headingReading,
+  headingsInView,
+  hideControl,
+  holdReads,
+  INVENTORY_STATES,
+  indentPairs,
+  indexEntry,
+  inShort,
+  LANDSCAPE_TABLET,
+  landingFailures,
+  lastRowFrame,
+  listLines,
+  loadFailures,
+  MOUSE_SIZES,
+  markViewRow,
+  mergeInventories,
+  moveFailures,
+  NO_STATEMENT_GROUP,
+  notCarried,
+  openView,
+  otherParentLinks,
+  otherParentsLines,
+  outlineControl,
+  PART_SIX_PRESSES,
+  type PageReading,
+  PHONE,
+  pressChord,
+  type RowFrame,
+  readInventory,
+  readViewControl,
+  recordActs,
+  recordViewRow,
+  rowEdges,
+  rowOf,
+  rowStood,
+  rowsWithoutFold,
+  SECTIONS,
+  SEED_ROWS_MS,
+  STATE_WORDS,
+  type StandaloneLink,
+  type StatedLineReading,
+  type StateInventory,
+  scrollDocumentTo,
+  scrollersOf,
+  scrollRoom,
+  scrollRowToTop,
+  sectionHeading,
+  settleAfter,
+  settledChart,
+  settledTop,
+  shownEntries,
+  sidewaysRoom,
+  sizeName,
+  stateChoice,
+  statedLineReadings,
+  stateKey,
+  stillFailures,
+  stuckBands,
+  TOUCH_SIZES,
+  tallStandings,
+  textBoxCount,
+  threadsHeaderCounts,
+  turnWheel,
+  VIEW_BODIES,
+  VIEWS,
+  type View,
+  type ViewSize,
+  type ViewsInventory,
+  viewControlsOf,
+  viewHeader,
+  viewRow,
+  viewRowReading,
+  viewRowRecord,
+  viewRowWidths,
+  withSlowedProcessor,
+  withViews,
+  wordChanges,
+  wordsBox,
+  wordsOf,
+} from "./issue-page-views";
+import {
+  checkWords,
+  DECISIONS,
+  expectSeedRead,
+  type FocusIssue,
+  HASH_OPENING,
+  LANDING_QUESTION,
+  LANDING_QUESTION_REWORDED,
+  LONG_COMMENT_LAST_WORD,
+  LONG_DECISION_LAST_WORD,
+  LONG_LAST_WORD,
+  OTHER_PERSON,
+  SECOND_READER,
+  VIEWS_PROJECT,
+  VIEWS_READER,
+  VIEWS_SIZES,
+  type ViewsSeed,
+  viewsSeedOnce,
+  WORD_ENDS_OPENING,
+  writeFocusIssue,
+} from "./issue-page-views-seed";
+import { settledState, settledValue } from "./settled";
+import { touchDrag } from "./touch";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
+
+// The rows share one seed of the design's part 2 sizes, which costs minutes to write
+// (`issue-page-views-seed.ts`'s head says why it is written in a `beforeAll`). The file sets no
+// mode: a `describe` that runs in `serial` or `default` mode is one unit of the sharded lane,
+// and these rows take about half an hour, more than a leg's guard holds
+// (.github/workflows/dispatch-browser.yaml). Under a `beforeAll`, Playwright 1.64.1 packs a
+// fully parallel file's rows into one group for each worker (`createTestGroups`,
+// playwright/lib/runner/index.js:2421-2423 and :2443-2450), and a worker runs its group's rows
+// in turn, so each group reads the seed, or writes it, once, and no row of another file empties
+// its database between two rows of the group.
+
+// The trace keeps the config's mode, its screenshots and its sources, and takes no snapshot.
+// The trace takes a snapshot of the whole DOM at each call of a row: a seed of 2,244 rows makes
+// each snapshot a walk of every row, and a wait that polls the page calls `page.evaluate` every
+// 100 to 500 ms. A profile of a cold load of the seed's Conversation in a builds Job (4 CPUs, at
+// 2cb39720) gave Playwright's `captureSnapshot` 16.6 s of the load's 33 s at 1440 px and 29.6 s
+// of 52.5 s at 390 px, more than the page's own work, so the rows timed the trace and the chunks
+// of rows waited behind it. A failure keeps its screenshots and Playwright's `error-context.md`.
+test.use({ trace: { mode: "retain-on-first-failure", snapshots: false } });
+
+let written: ViewsSeed | undefined;
+
+test.beforeAll(async () => {
+  // The whole seed of part 2 through the API, results and comments included, waited on until
+  // each check stands as seeded; a worker that finds it whole reads it in seconds.
+  test.setTimeout(1_200_000);
+  written = await viewsSeedOnce();
+});
+
+function seeded(): ViewsSeed {
+  return expectSeedRead(written);
+}
+
+/** What A1 and A2 read in each state: every control of part 4's first row, every list line, and
+ *  each menu the design draws that the page does not, which the row names among its failures. */
+interface ControlsRead {
+  readonly controls: {
+    readonly composer: boolean;
+    readonly control: string;
+    readonly height: number;
+    /** The group of links that stand on their own it belongs to, if it is one. */
+    readonly link: StandaloneLink | undefined;
+    readonly missed: readonly string[];
+    readonly state: string;
+  }[];
+  readonly lines: { readonly height: number; readonly line: string; readonly state: string }[];
+  readonly missing: string[];
+}
+
+/** The layers A1's states open over the page, each of which covers the page's controls under it:
+ *  the Outline sheet below 1024 px, and the view menu below 1280 px and the Filter menu, each the
+ *  shared display menu's dialog, the view menu's named as the row is (`presetMenu`). */
+const LAYERS = {
+  filter: '[role="dialog"]',
+  menu: `[role="dialog"][aria-label="${CONTROL_LABELS.presets}"]`,
+  sheet: '[data-testid="issue-outline-sheet"]',
+} as const;
+
+/** The state A1 and A2 read the box at the foot of Conversation in, with the caret in it, and the
+ *  words of its two controls of part 4's first row: Send, and the Question chip (a kind's chip,
+ *  with Comment beside it). Each is drawn 28 px tall with a mouse and 36 px by touch, with a 44 px
+ *  hit area by touch (part 4; the architect's answer, point 3). */
+const COMPOSER_STATE = "Conversation's box with the caret in it";
+const COMPOSER_CONTROLS = [CONTROL_LABELS.send, CONTROL_LABELS.composer_question] as const;
+
+/** Whether `one`, as `controlTargets` reads it, is one of the box's two: a control inside the box
+ *  (`[data-issue-composer]`) named by one of their words. The Question chip draws its mark, "?",
+ *  before its word, so its name is "?Question" and the word is looked for in the name, not at its
+ *  start. */
+function isComposerControl(one: { readonly composer: boolean; readonly control: string }): boolean {
+  return one.composer && COMPOSER_CONTROLS.some((word) => one.control.includes(word));
+}
+
+/** Reads every control and list line of A1's states at `size`: Conversation with the pane or the
+ *  Outline sheet open, Spec, Verification with a check's facts open, Plan's chart and Steps,
+ *  Decisions, and the view menu and the Filter menu each of them opens. In a state with a layer
+ *  open, only the layer's own controls and lines are read: the layer covers the page's controls
+ *  under it, so an `elementFromPoint` at their corners answers the layer, and each of them is read
+ *  in the state the layer opened from, which draws the same page without it. */
+async function readEveryControl(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize
+): Promise<ControlsRead> {
+  const read: ControlsRead = { controls: [], lines: [], missing: [] };
+  const take = async (state: string, layer?: string, withLines = true) => {
+    const controls = await controlTargets(page, layer === undefined ? undefined : [layer]);
+    // A chart row opened in place is one line of a list that is taller than the list's line: the
+    // state that opens one reads its controls alone, and the state before it its lines.
+    const lines = withLines ? await listLines(page, layer) : [];
+    // A menu holds lines of its list (part 4's fourth row) and no control of the first; the
+    // Filter menu holds its words box (part 4's third row) too, and Conversation's, which has no
+    // state to offer (part 5), holds that box alone, so a text box counts as what stands there.
+    const boxes = layer === undefined ? 0 : await textBoxCount(page, layer);
+    expect(
+      controls.length + lines.length + boxes,
+      `no control of part 4's first row, no text box and no list line stands in ${state} at ${sizeName(size)}`
+    ).toBeGreaterThan(0);
+    read.controls.push(...controls.map((control) => ({ ...control, state })));
+    read.lines.push(...lines.map((line) => ({ ...line, state })));
+  };
+  const menus = async (view: View) => {
+    if (size.width < 1280) {
+      const chooser = presetChooser(page);
+      await expect(chooser, `the view row draws no view control at ${sizeName(size)}`).toHaveCount(
+        1
+      );
+      await chooser.click();
+      await expect(presetMenu(page), `the view menu did not open on ${view}`).toBeVisible();
+      await take(`${view}'s view menu`, LAYERS.menu);
+      await page.keyboard.press("Escape");
+      await expect(presetMenu(page)).toHaveCount(0);
+    }
+    // The Filter control is part 5's; where the page draws none, the row names it and reads the
+    // heights of every other state rather than stopping at the first view.
+    const filter = await settledState(`${view}'s Filter control`, [
+      ["drawn", filterControl(page)],
+      ["none", viewRow(page)],
+    ]);
+    if (filter === "none") {
+      read.missing.push(`${sizeName(size)}, ${view}: the view row draws no Filter control to open`);
+      return;
+    }
+    await filterControl(page).click();
+    await expect(filterMenu(page), `the Filter menu did not open on ${view}`).toBeVisible();
+    await take(`${view}'s Filter menu`, LAYERS.filter);
+    await page.keyboard.press("Escape");
+    await expect(filterMenu(page)).toHaveCount(0);
+  };
+  /** Notes in `read.missing` each of `wanted` that no control read in `state` is, so that a read
+   *  which finds nothing of what part 4 names does not pass for one that found it fine. */
+  const requireRead = (
+    state: string,
+    what: string,
+    found: (one: ControlsRead["controls"][number]) => boolean
+  ) => {
+    if (!read.controls.some((one) => one.state === state && found(one))) {
+      read.missing.push(`${sizeName(size)}, ${state}: A1 and A2 read no ${what}`);
+    }
+  };
+  await openView(page, seed, "conversation");
+  if (size.width >= 1024)
+    await expect(contentsPane(page), `the pane does not stand at ${sizeName(size)}`).toBeVisible();
+  await take("Conversation");
+  // The box at the foot of Conversation: its Send and its Question chip are controls of part 4's
+  // first row. By touch below 761 px a kind's chip stands only once the box holds the caret
+  // (`pageComposer.chip`), so the caret is put in it for the read, and the page's control height
+  // and hit area are read on both.
+  await page.locator("[data-issue-composer] textarea").first().focus();
+  await take(COMPOSER_STATE);
+  for (const word of COMPOSER_CONTROLS) {
+    requireRead(
+      COMPOSER_STATE,
+      `control named "${word}", a control of the box at the foot of Conversation`,
+      (one) => one.composer && one.control.includes(word)
+    );
+  }
+  await page.locator("[data-issue-composer] textarea").first().blur();
+  // Each group of links that stands on its own, in a state that draws one (part 4's last row): a
+  // row's other parents and the chips of a row's trail in Conversation.
+  requireRead(
+    "Conversation",
+    "link of a chip in a row's trail, or of a row's other parents",
+    (one) => one.link === "chip"
+  );
+  if (size.width < 1024) {
+    await outlineControl(page).click();
+    await expect(
+      outlineSheet(page),
+      `the Outline sheet did not open at ${sizeName(size)}`
+    ).toBeVisible();
+    await take("the Outline sheet", LAYERS.sheet);
+    await page.keyboard.press("Escape");
+    await expect(outlineSheet(page)).toHaveCount(0);
+  }
+  await menus("conversation");
+  await openView(page, seed, "spec");
+  await take("Spec");
+  await menus("spec");
+  await openView(page, seed, "verification");
+  requireRead("Spec", "link", () => true);
+  const words = rowOf(page, seed.command).locator("[data-verification-check-words]").first();
+  await expect(words, "the long command's check draws no words to press").toHaveCount(1);
+  await settleAfter(page, () => words.click());
+  await take("Verification with a check's facts open");
+  requireRead(
+    "Verification with a check's facts open",
+    'link of a check\'s "Also serves"',
+    (one) => one.link === "also-serves"
+  );
+  await menus("verification");
+  await openView(page, seed, "plan");
+  await take("Plan's chart");
+  // A press on a chart row opens it in place, with the statements it serves as links.
+  const opened = page.locator(
+    `[data-issue-page] [data-plan-chart] [data-node-row][data-node-id="${seed.needing}"]`
+  );
+  await expect(opened, "Plan's chart draws no row of the step that needs another").toHaveCount(1);
+  await settleAfter(page, () => opened.click());
+  await take("Plan's chart with a step opened", undefined, false);
+  requireRead(
+    "Plan's chart with a step opened",
+    "link of a statement the opened chart row serves",
+    (one) => one.link === "serves"
+  );
+  await settleAfter(page, () =>
+    issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps }).click()
+  );
+  await take("Plan's Steps");
+  requireRead(
+    "Plan's Steps",
+    "link of the statement a step's line names",
+    (one) => one.link === "parent"
+  );
+  await menus("plan");
+  await openView(page, seed, "decisions");
+  await take("Decisions");
+  requireRead("Decisions", "count of Decisions' header", (one) => one.link === "count");
+  await menus("decisions");
+  return read;
+}
+
+/**
+ * The controls of a focused row's line of acts (`[data-row-act]`, `[data-row-copy]`: Reply, Copy
+ * reference) as A1 reads them with the line held above the box at the foot: how many there are,
+ * and each corner of the 44 px square centred on each, 1 px inside, at which `elementFromPoint`
+ * answers neither the control nor a node inside it (as `controlTargets` reads every other
+ * control). The line stands just above the box (A24), and the bottom 4 px of each square stood
+ * under the box when the line's foot was the control's own.
+ */
+function heldLineCorners(row: Locator): Promise<{ controls: number; missed: readonly string[] }> {
+  return settledValue("the corners of the held line's controls", () =>
+    row.evaluate((element) => {
+      const missed: string[] = [];
+      const controls = [
+        ...element.querySelectorAll<HTMLElement>(
+          "[data-row-acts] [data-row-act], [data-row-acts] [data-row-copy]"
+        ),
+      ];
+      for (const control of controls) {
+        const box = control.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        for (const [corner, cx, cy] of [
+          ["top left", x - 21, y - 21],
+          ["top right", x + 21, y - 21],
+          ["bottom left", x - 21, y + 21],
+          ["bottom right", x + 21, y + 21],
+        ] as const) {
+          const hit = document.elementFromPoint(cx, cy);
+          if (hit === null || !control.contains(hit)) {
+            missed.push(`"${(control.textContent ?? "").trim()}" ${corner}`);
+          }
+        }
+      }
+      return { controls: controls.length, missed };
+    })
+  );
+}
+
+// SLOW(>=2s): the views seed, then at four sizes eight loads of the page, each of its menus
+// opened, and every control brought on screen and measured.
+test("A1 by touch, every control of part 4's first row is at most 36 px tall and its 44 px square is its own @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of TOUCH_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      const read = await readEveryControl(page, seed, size);
+      failures.push(...read.missing);
+      for (const one of read.controls) {
+        if (one.height > 36)
+          failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
+        // The box's Send and Question chip are drawn at the page's control height, 36 px by
+        // touch, and not under it: the preview read them 24 px tall with a mouse at 1440.
+        if (one.state === COMPOSER_STATE && isComposerControl(one) && one.height < 35.5)
+          failures.push(
+            `${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall, not the page's 36 px by touch`
+          );
+        if (one.missed.length > 0) {
+          failures.push(
+            `${sizeName(size)}, ${one.state}: ${one.control} has no hit area at its ${one.missed.join(", ")}`
+          );
+        }
+      }
+      // The line of acts of a focused row taller than the screen is held above the box at the
+      // foot, and the whole 44 px square of each control stands clear of the box (part 4).
+      await openView(page, seed, "conversation");
+      const long = rowOf(page, seed.comments.mine).first();
+      await expect(
+        long,
+        `Conversation draws no row of the reader's long thread at ${sizeName(size)}`
+      ).toHaveCount(1);
+      await long.focus();
+      const held = await heldLineCorners(long);
+      if (held.controls === 0)
+        failures.push(
+          `${sizeName(size)}: the focused long row draws no control in its line of acts`
+        );
+      for (const corner of held.missed) {
+        failures.push(`${sizeName(size)}, the held line of acts: ${corner} has no hit area`);
+      }
+    });
+  }
+  // The architect's ruling 7: the Filter menu takes the height its lines need, to the room
+  // between its trigger and the screen's foot less 8 px. With the view row at the top of the
+  // screen at 390×844 by touch, it shows its words box, All and all ten of Verification's states,
+  // with nothing scrolled inside it.
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "verification");
+    await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+    await settleAfter(page, () => filterControl(page).click());
+    await expect(filterMenu(page), "the Filter menu did not open at 390×844").toBeVisible();
+    const menu = await settledValue("the Filter menu's box", () =>
+      filterMenu(page).evaluate((box) => ({
+        bottom: Math.round(box.getBoundingClientRect().bottom),
+        rowBottom: Math.round(
+          document.querySelector("[data-filter-row]")?.getBoundingClientRect().bottom ?? 0
+        ),
+        scrolls: box.scrollHeight > box.clientHeight + 1,
+        window: window.innerHeight,
+      }))
+    );
+    if (menu.rowBottom > menu.window / 4)
+      failures.push(
+        `390×844: the view row is not at the top of the screen: ${JSON.stringify(menu)}`
+      );
+    if (menu.scrolls || menu.bottom > menu.window - 8 + 1)
+      failures.push(
+        `390×844: the Filter menu scrolls inside or runs past the screen's foot less 8 px: ${JSON.stringify(menu)}`
+      );
+    for (const [name, line] of [
+      ["its words box", wordsBox(page)],
+      ...[VERIFICATION_WORDS.all, ...STATE_WORDS.verification].map(
+        (word) => [`"${word}"`, stateChoice(page, word)] as const
+      ),
+    ] as const) {
+      await expect(
+        line,
+        `390×844: the Filter menu does not show ${name} whole on the screen`
+      ).toBeInViewport({ ratio: 1 });
+    }
+  });
+  expect(
+    failures,
+    `controls over 36 px tall or without their 44 px hit area, or a Filter menu cut short:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at three sizes eight loads of the page, each of its menus
+// opened, and every control and list line brought on screen and measured.
+test("A2 with a mouse, every control is at most 28 px tall and a list line at most 32 px @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of MOUSE_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      const read = await readEveryControl(page, seed, size);
+      failures.push(...read.missing);
+      for (const one of read.controls) {
+        if (one.height > 28)
+          failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
+        // The box's Send and Question chip are drawn at the page's control height, 28 px with a
+        // mouse, and not under it: the preview read them 24 px tall at 1440.
+        if (one.state === COMPOSER_STATE && isComposerControl(one) && one.height < 27.5)
+          failures.push(
+            `${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall, not the page's 28 px with a mouse`
+          );
+      }
+      for (const line of read.lines) {
+        if (line.height > 32)
+          failures.push(
+            `${sizeName(size)}, ${line.state}: the list line ${line.line} is ${line.height} px tall`
+          );
+      }
+    });
+  }
+  expect(failures, `controls over 28 px or list lines over 32 px:\n${failures.join("\n")}`).toEqual(
+    []
+  );
+});
+
+/** The Contents pane where it stands, else the Outline sheet opened by the Outline control, with
+ *  the name of its head's control. */
+async function outlineScope(page: Page, size: ViewSize): Promise<{ head: string; scope: Locator }> {
+  if (size.width >= 1024) {
+    await expect(contentsPane(page), `the pane does not stand at ${sizeName(size)}`).toBeVisible();
+    return { head: "Hide", scope: contentsPane(page) };
+  }
+  await expect(
+    outlineControl(page),
+    `the view row draws no Outline control at ${sizeName(size)}`
+  ).toBeVisible();
+  await settleAfter(page, () => outlineControl(page).click());
+  await expect(
+    outlineSheet(page),
+    `the Outline sheet did not open at ${sizeName(size)}`
+  ).toBeVisible();
+  return { head: CONTROL_LABELS.close, scope: outlineSheet(page) };
+}
+
+/** A3's sizes, each with the entries its pane or sheet shows at least under one section heading
+ *  (A3's number for the size). */
+const A3_SIZES: readonly (readonly [ViewSize, number])[] = [
+  [PHONE, 15],
+  [{ height: 1024, touch: true, width: 768 }, 20],
+  [{ height: 768, touch: true, width: 1024 }, 11],
+  [DESKTOP, 20],
+];
+
+/**
+ * The entries the pane or the sheet shows at least where `headings` section heading lines stand
+ * in view: A3's number for the size less one for each heading past the first (part 3.2, the
+ * architect's answer, dispatch://INFRA-6968/comment/e623c34c-4397-45e9-b182-6f82cd129200, point
+ * 1). Under a view whose index is short, the index's heading and Contents' both stand in view,
+ * and the reader keeps the name of each section, so the pane holds one line fewer: 10 on
+ * Decisions at 1024×768 by touch, 19 on INFRA-481's Verification and Decisions at 1440×900.
+ * The bound is read for every view and every size from the headings the pane or the sheet draws
+ * in view, so a pane that holds one line fewer than it gives fails the row.
+ */
+function entriesBound(least: number, headings: number): number {
+  return least - Math.max(0, headings - 1);
+}
+
+// SLOW(>=2s): the views seed, then at four sizes three loads of the page, the sheet opened or
+// the pane read, and every entry and scroller of it read.
+test("A3 the pane or the sheet is one scroller and shows its entries whole, the current one among them @views", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const seed = seeded();
+  for (const [size, least] of A3_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      for (const [place, comment] of [
+        ["near the list's start", seed.comments.early],
+        ["near the list's end", seed.comments.late],
+      ] as const) {
+        await openView(page, seed, "conversation", { search: `?comment=${comment}` });
+        const { head, scope } = await outlineScope(page, size);
+        const scrollers = await scrollersOf(scope, head);
+        expect(
+          scrollers.filter((one) => !one.holdsHead),
+          `at ${where}, with the current entry ${place}, an element inside the pane or the sheet scrolls on its own: ${JSON.stringify(scrollers)}`
+        ).toEqual([]);
+        const shown = await shownEntries(scope);
+        const headings = await headingsInView(scope);
+        expect(
+          headings,
+          `at ${where}, opened from Conversation with the current entry ${place}, no section heading stands in view`
+        ).toBeGreaterThan(0);
+        expect(
+          shown.shown.length,
+          `at ${where}, opened from Conversation with the current entry ${place}, it shows ${shown.shown.length} entries whole under ${headings} section headings`
+        ).toBeGreaterThanOrEqual(entriesBound(least, headings));
+        expect(
+          shown.current,
+          `at ${where}, the current entry is not the thread the address names (${place})`
+        ).toBe(comment);
+        expect(
+          shown.shown,
+          `at ${where}, the current entry ${place} is not among those it shows`
+        ).toContain(comment);
+        // The architect's ruling 4: each entry is one line at every width, and where it draws
+        // its first line cut, its accessible name holds the whole of it.
+        for (const entry of await entryLines(scope)) {
+          expect(entry.lines, `at ${where}, the entry ${entry.id} takes ${entry.lines} lines`).toBe(
+            1
+          );
+          if (entry.named === null) continue;
+          expect(
+            entry.named.startsWith(entry.drawn.replace(/…$/u, "")) && entry.named !== entry.drawn,
+            `at ${where}, the entry ${entry.id} draws "${entry.drawn}" but names "${entry.named}"`
+          ).toBe(true);
+        }
+      }
+      if (size.width === 1024) await expectEntryCuts(page, seed);
+      // The architect's ruling 1: under a view with an index, the reader's place is the index
+      // line of the group at the column's top, and a cold load of a view puts its first group
+      // there, so the pane or the sheet opens at the index's first line, which carries the
+      // current mark, the sheet with the focus on it. The architect's answer, point 1: A3 reads
+      // every view that has an index, Spec, Verification and Decisions, and its bound is A3's
+      // number less one for each section heading past the first in view.
+      for (const view of ["spec", "verification", "decisions"] as const) {
+        await openView(page, seed, view);
+        const { scope: indexed } = await outlineScope(page, size);
+        const first = (await entryLines(indexed))[0]?.id ?? "";
+        expect(
+          first,
+          `at ${where}, opened from ${view}, the pane or the sheet draws no entry`
+        ).not.toBe("");
+        if (view === "spec") {
+          expect(first, `at ${where}, Spec's index does not open on its first statement`).toBe(
+            seed.statements[0] ?? ""
+          );
+        }
+        const shown = await shownEntries(indexed);
+        const headings = await headingsInView(indexed);
+        expect(
+          headings,
+          `at ${where}, opened from ${view}, no section heading stands in view`
+        ).toBeGreaterThan(0);
+        expect(
+          shown.shown.length,
+          `at ${where}, opened from ${view}, the index's and Contents' entries show ${shown.shown.length} whole under ${headings} section headings`
+        ).toBeGreaterThanOrEqual(entriesBound(least, headings));
+        expect(
+          shown.current,
+          `at ${where}, opened from a cold load of ${view}, the current mark is not on the index's first line alone`
+        ).toBe(first);
+        expect(shown.shown, `at ${where}, ${view}'s index's first line is not in view`).toContain(
+          first
+        );
+        if (size.width < 1024) {
+          await expect(
+            indexEntry(indexed, first),
+            `at ${where}, the sheet opened from ${view} does not hold the focus on the index's first line`
+          ).toBeFocused();
+        }
+      }
+    });
+  }
+});
+
+/** The words of `text` up to each of its word ends, as `Intl.Segmenter` gives them (UAX #29),
+ *  where a line drawn cut may stop. */
+function wordEnds(text: string): ReadonlySet<string> {
+  const ends = new Set<string>();
+  for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "word" }).segment(
+    text
+  )) {
+    if (segment.trim() !== "") ends.add(text.slice(0, index + segment.length));
+  }
+  return ends;
+}
+
+/**
+ * The two cuts of an entry's one line in the 240 px pane at 1024×768: the seed's thread whose
+ * 40-character commit hash, has no word end inside that room is cut at the room's end, inside
+ * the hash, with "…"; and its thread that opens `theorem-labs/agent-infra#4693` is cut at a word
+ * end of its words, "theorem-labs/agent-…" where the room ends inside the first word. Each names
+ * its whole first line.
+ */
+async function expectEntryCuts(page: Page, seed: ViewsSeed): Promise<void> {
+  const entries = await entryLines(contentsPane(page));
+  const read = (id: string) => entries.find((entry) => entry.id === id);
+  const hash = read(seed.comments.hash);
+  const hashWord = HASH_OPENING.split(" ")[0] ?? "";
+  expect(hash?.drawn, "the commit hash's entry is not cut at the room's end").toMatch(/…$/u);
+  expect(
+    hashWord.startsWith(hash?.drawn.replace(/…$/u, "") ?? "") &&
+      (hash?.drawn.length ?? 0) <= hashWord.length,
+    `the commit hash's entry draws "${hash?.drawn}", not a cut inside the hash`
+  ).toBe(true);
+  expect(hash?.named, "the commit hash's entry does not name its whole first line").toBe(
+    HASH_OPENING
+  );
+  const words = read(seed.comments.wordEnds);
+  const cut = words?.drawn.replace(/…$/u, "") ?? "";
+  expect(words?.drawn, "the theorem-labs entry is not cut").toMatch(/…$/u);
+  expect(
+    wordEnds(WORD_ENDS_OPENING).has(cut),
+    `the theorem-labs entry draws "${words?.drawn}", which ends at no word end of its words`
+  ).toBe(true);
+  expect(words?.named, "the theorem-labs entry does not name its whole first line").toBe(
+    WORD_ENDS_OPENING
+  );
+}
+
+// SLOW(>=2s): the views seed, then at four widths a load of the page and Details opened.
+test("A4 the Contents pane is 240 or 260 px wide, depending on the frame with or without Details @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const sizes: readonly ViewSize[] = [
+    LANDSCAPE_TABLET,
+    DESKTOP,
+    { height: 1080, touch: false, width: 1920 },
+    { height: 2160, touch: false, width: 3840 },
+  ];
+  for (const size of sizes) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "conversation");
+      await expect(contentsPane(page), `the pane does not stand at ${where}`).toBeVisible();
+      const width = size.width >= 1241 ? 260 : 240;
+      const drawn = (await contentsPane(page).boundingBox())?.width ?? 0;
+      expect(
+        Math.abs(drawn - width),
+        `the pane is ${drawn} px wide at ${where}, not ${width} px`
+      ).toBeLessThanOrEqual(1);
+      const rooms = await settledValue("the room each entry's words have", () =>
+        contentsPane(page).evaluate((root) =>
+          [...root.querySelectorAll<HTMLElement>('[data-contents-entry][aria-level="1"]')]
+            .filter((entry) => entry.checkVisibility())
+            .map((entry) => {
+              const line = entry.querySelector("[data-contents-line]");
+              return line === null
+                ? 0
+                : entry.getBoundingClientRect().right - line.getBoundingClientRect().left;
+            })
+        )
+      );
+      expect(rooms.length, `the pane draws no first-level entry at ${where}`).toBeGreaterThan(0);
+      expect(
+        Math.min(...rooms),
+        `an entry's words have less than the pane's width minus 80 px at ${where}`
+      ).toBeGreaterThanOrEqual(width - 80);
+      if (size.width >= 1440) {
+        await openDetails(page);
+        await expect(
+          contentsPane(page),
+          `the pane gave way with Details open at ${where}`
+        ).toBeVisible();
+        await expect
+          .poll(
+            async () => {
+              const frameWidth = await page
+                .locator("[data-page-frame]")
+                .evaluate((frame) => frame.clientWidth);
+              const actual = (await contentsPane(page).boundingBox())?.width ?? 0;
+              return Math.abs(actual - (frameWidth >= 1241 ? 260 : 240));
+            },
+            { message: `the pane has the wrong width with Details open at ${where}` }
+          )
+          .toBeLessThanOrEqual(1);
+        await closeDetails(page);
+      }
+      // The architect's rulings 2 and 3: the 200 px are a Contents entry's; an index line keeps
+      // at least a third of its room for its first line, beside its number and its parts.
+      for (const view of ["spec", "verification"] as const) {
+        await openView(page, seed, view);
+        const lines = await statedLineReadings(contentsPane(page), "[data-index-entry]");
+        expect(lines.length, `the ${view} index draws no line at ${where}`).toBeGreaterThan(0);
+        for (const line of lines) {
+          // A first line drawn whole needs no room past its own words; one drawn cut keeps its
+          // third, less the pixels each box is laid out to.
+          if (!line.cut) continue;
+          expect(
+            line.wordsRoom,
+            `the ${view} index line ${line.id} keeps ${line.wordsRoom} px of its ${line.room} for its words at ${where}`
+          ).toBeGreaterThanOrEqual(line.room / 3 - 2);
+        }
+      }
+    });
+  }
+});
+
+/** Fails unless the Outline control is the view row's first control, holds its word and stands
+ *  inside the screen. */
+async function expectOutlineFirst(page: Page, where: string): Promise<void> {
+  const row = await viewRowReading(page);
+  expect(
+    row.controls[0],
+    `the view row's first control is not the Outline control ${where}: ${JSON.stringify(row.controls)}`
+  ).toBe(CONTROL_LABELS.outline);
+  // Waited for as the assertion it stands for would, so a row that never draws the word fails
+  // with the widths the fit rule read (`IssuePresets.tsx`'s `nextGiven`) at that moment.
+  const holds = await outlineControl(page)
+    .filter({ hasText: CONTROL_LABELS.outline })
+    .waitFor({ timeout: expectTimeout })
+    .then(
+      () => true,
+      () => false
+    );
+  const widths = holds ? "" : `: ${JSON.stringify(await viewRowWidths(page))}`;
+  expect(holds, `the Outline control does not hold the word "Outline" ${where}${widths}`).toBe(
+    true
+  );
+  const box = await settledValue("the Outline control's box", () =>
+    outlineControl(page).evaluate((control) => {
+      const drawn = control.getBoundingClientRect();
+      return {
+        bottom: drawn.bottom,
+        height: window.innerHeight,
+        left: drawn.left,
+        right: drawn.right,
+        top: drawn.top,
+        width: window.innerWidth,
+      };
+    })
+  );
+  expect(
+    box.top >= 0 && box.left >= 0 && box.bottom <= box.height && box.right <= box.width,
+    `the Outline control stands outside the screen ${where}: ${JSON.stringify(box)}`
+  ).toBe(true);
+}
+
+/** Fails unless the first control of the view row, in the frame in which the row draws its
+ *  controls (design part 5), is the Outline control with its word and inside the screen: until
+ *  that frame the row holds no control, the Outline control included, so this is the first frame
+ *  that can show it. The frame is read from the recorder (`recordViewRow`), which the row turns on
+ *  before the load. */
+async function expectOutlineInFirstFrame(page: Page, where: string): Promise<void> {
+  const record = await viewRowRecord(page);
+  const drawn = firstDrawn(record.frames);
+  expect(drawn, `the view row drew no control ${where}`).toBeDefined();
+  const [first] = drawn?.controls ?? [];
+  const words = drawn?.controls.map((control) => control.words.join(" "));
+  expect(
+    first?.words.join(" "),
+    `in the frame in which the view row draws its controls, its first control is not the Outline control ${where}: ${JSON.stringify(words)}`
+  ).toBe(CONTROL_LABELS.outline);
+  const screen = drawn?.window ?? { height: 0, width: 0 };
+  const inside =
+    first !== undefined &&
+    first.top >= 0 &&
+    first.left >= 0 &&
+    first.top + first.height <= screen.height &&
+    first.left + first.width <= screen.width;
+  expect(
+    inside,
+    `in the frame in which the view row draws its controls, the Outline control stands outside the screen ${where}: ${JSON.stringify({ first, screen })}`
+  ).toBe(true);
+}
+
+// SLOW(>=2s): the views seed, then at four widths three loads of the page, each read on a cold
+// load and after a scroll of three screens, and at 1440 px the pane hidden and the page loaded
+// again.
+test("A5 the Outline control is the view row's first control, holds its word and stays on the screen @views", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const seed = seeded();
+  const sizes: readonly ViewSize[] = [
+    PHONE,
+    { height: 900, touch: true, width: 600 },
+    { height: 1024, touch: true, width: 768 },
+    { height: 1000, touch: true, width: 900 },
+  ];
+  for (const size of sizes) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const [view, search, state] of [
+        ["conversation", "", "with no state on"],
+        ["verification", "", "with no state on"],
+        ["verification", "?state=unreadable", 'with "Could not read" on'],
+      ] as const) {
+        const where = `on ${view} ${state} at ${sizeName(size)}`;
+        await openView(page, seed, view, { search });
+        await expectOutlineInFirstFrame(page, `${where}, on a cold load`);
+        await scrollDocumentTo(page, size.height * 3);
+        await expectOutlineFirst(page, `${where}, after a scroll of three screens`);
+      }
+    });
+  }
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await recordViewRow(page);
+    await openView(page, seed, "conversation");
+    await expect(hideControl(page), "the pane draws no Hide at 1440×900").toBeVisible();
+    await hideControl(page).click();
+    await openView(page, seed, "conversation");
+    await expectOutlineInFirstFrame(page, "with the pane hidden at 1440×900, on a cold load");
+    await scrollDocumentTo(page, DESKTOP.height * 3);
+    await expectOutlineFirst(
+      page,
+      "with the pane hidden at 1440×900, after a scroll of three screens"
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then at seven sizes a load of Plan's chart, scrolled and read row by
+// row.
+test("A6 Plan's chart draws one line a step at every size, with a track cell that says why a step has no bar @views", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of EVERY_SIZE) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "plan");
+      const first = seed.steps[0] ?? "";
+      await scrollRowToTop(page, first);
+      const chart = await settledChart(page);
+      expect(chart.rows.length, `Plan's chart draws no row at ${where}`).toBe(
+        VIEWS_SIZES.planSteps
+      );
+      const tallest = size.touch ? 44 : 32;
+      for (const row of chart.rows) {
+        if (row.height > tallest)
+          failures.push(`${where}: the chart row of ${row.id} is ${row.height} px tall`);
+        if (row.labelLines !== 1)
+          failures.push(`${where}: the label of ${row.id} takes ${row.labelLines} lines`);
+        const track = row.track ?? "";
+        if (!/^(?:No estimate|after .+|[A-Z]+-\d+)$/.test(track) || track.length > 16) {
+          failures.push(`${where}: the track cell of ${row.id} says ${JSON.stringify(row.track)}`);
+        }
+      }
+      if (chart.dashed > 0) failures.push(`${where}: the chart draws ${chart.dashed} dashed boxes`);
+      const band = await settledValue("the view row's bottom", () =>
+        viewRow(page).evaluate((row) => row.getBoundingClientRect().bottom)
+      );
+      const inScreen = chart.rows.filter(
+        (row) => row.top >= band - 1 && row.bottom <= size.height + 1
+      ).length;
+      const least = size.width === 1440 ? 22 : size.width === 390 ? 15 : 0;
+      if (inScreen < least)
+        failures.push(`${where}: ${inScreen} rows stand in the screen, not ${least}`);
+    });
+  }
+  expect(failures, `Plan's chart:\n${failures.join("\n")}`).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at two sizes a load of Decisions and every pair of its entries
+// read: the space between the two entries' boxes, and the line the next entry's `::before` draws
+// in it (`decisionGaps`).
+test("A7 Decisions sets each entry 24 px from the next with a 1 px line between, and its header counts each part @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "decisions");
+      const gaps = await decisionGaps(page);
+      expect(gaps.length, `Decisions draws no two entries in one part at ${where}`).toBeGreaterThan(
+        0
+      );
+      // Each half of the rule is read whether or not the other holds, so a failure names both.
+      expect
+        .soft(
+          gaps
+            .filter((gap) => gap.space < 24 || gap.lineFault !== null)
+            .map(
+              (gap) =>
+                `${gap.between}: ${gap.space} px${gap.lineFault === null ? "" : `, ${gap.lineFault}`}`
+            ),
+          `entries of Decisions stand closer than 24 px or with no 1 px line between them at ${where}`
+        )
+        .toEqual([]);
+      const parts = await settledValue("Decisions' parts", () =>
+        page.evaluate(() =>
+          [
+            ...document.querySelectorAll(
+              "[data-issue-page] [data-decisions-body] :is([data-group], [data-decisions-part])"
+            ),
+          ].map(
+            (part) => part.getAttribute("data-group") ?? part.getAttribute("data-decisions-part")
+          )
+        )
+      );
+      expect(parts.length, `Decisions draws no part at ${where}`).toBeGreaterThan(0);
+      await expect.soft(viewHeader(page), `Decisions draws no header at ${where}`).toHaveCount(1);
+      const counts = viewHeader(page).getByRole("link").filter({ hasText: /\d/ });
+      await expect
+        .soft(
+          counts,
+          `Decisions' header does not count each of its ${parts.length} parts at ${where}`
+        )
+        .toHaveCount(parts.length);
+      // Each link reads as its count, a space and its part's words, with a mouse and by touch:
+      // by touch the link is a flex box (`pageLinkTarget`), which draws no space that stands alone
+      // between two boxes, so a link of one box for the count and one for the words read
+      // "53yours", 0 px between them, and its text without its space ("53\nyours").
+      const links = await settledValue(`the words of Decisions' header links at ${where}`, () =>
+        viewHeader(page)
+          .locator("[data-decisions-header-part]")
+          .evaluateAll((elements) =>
+            elements.map((element) => {
+              const link = element as HTMLElement;
+              const pieces: Text[] = [];
+              const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                if ((node.textContent ?? "").trim() !== "") pieces.push(node as Text);
+              }
+              const boxOf = (piece: Text) => {
+                const range = document.createRange();
+                range.selectNodeContents(piece);
+                return range.getBoundingClientRect();
+              };
+              const [count, words] = pieces;
+              const before = count === undefined ? undefined : boxOf(count);
+              const after = words === undefined ? undefined : boxOf(words);
+              // Where the words stand on the count's line, the drawn space between the two; none
+              // is read where the words wrap to a line of their own, which is a break a reader
+              // hears as a space.
+              const gap =
+                before === undefined || after === undefined
+                  ? null
+                  : Math.abs(after.top - before.top) < before.height / 2
+                    ? Math.round((after.left - before.right) * 10) / 10
+                    : null;
+              return {
+                count: count?.textContent ?? "",
+                gap,
+                part: link.getAttribute("data-decisions-header-part") ?? "",
+                pieces: pieces.length,
+                text: link.innerText,
+                words: words?.textContent ?? "",
+              };
+            })
+          )
+      );
+      expect(links.length, `Decisions' header draws no link to a part at ${where}`).toBeGreaterThan(
+        0
+      );
+      expect
+        .soft(
+          links.filter((link) => link.pieces !== 2).map((link) => link.part),
+          `a header link of Decisions does not hold one count and one run of the part's words at ${where}`
+        )
+        .toEqual([]);
+      expect
+        .soft(
+          links
+            .filter((link) => link.text !== `${link.count} ${link.words}`)
+            .map((link) => `${link.part}: ${JSON.stringify(link.text)}`),
+          `a header link of Decisions does not read as its count, a space and the part's words at ${where}`
+        )
+        .toEqual([]);
+      expect
+        .soft(
+          links
+            .filter((link) => link.gap !== null && link.gap < 2)
+            .map((link) => `${link.part}: ${link.gap} px`),
+          `the words of a header link of Decisions stand less than 2 px from its count at ${where}`
+        )
+        .toEqual([]);
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at four widths four loads of the views, Plan switched to
+// Steps, and every row's box read.
+test("A8 each row of Spec, Verification, Steps and Decisions takes the column's whole width, none beside another @views", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  const sizes: readonly ViewSize[] = [
+    PHONE,
+    LANDSCAPE_TABLET,
+    DESKTOP,
+    { height: 2160, touch: false, width: 3840 },
+  ];
+  for (const size of sizes) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of ["spec", "verification", "plan", "decisions"] as const) {
+        const where = `${view === "plan" ? "Steps" : view} at ${size.width} px`;
+        await openView(page, seed, view);
+        if (view === "plan") {
+          await settleAfter(page, () =>
+            issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps }).click()
+          );
+        }
+        const rows = await rowEdges(page, VIEW_BODIES[view]);
+        expect(rows.length, `${where} draws no row`).toBeGreaterThan(0);
+        // A row of level L starts at the column's left edge plus at most L - 1 indents of 24 px,
+        // the largest indent any view draws (part 5.1): a row drawn in a second or third column
+        // beside another starts far past that. Ends short of the right edge are counted per view,
+        // so they do not bury the failure's first lines.
+        const lefts = new Map<number, number>();
+        const short: { readonly id: string; readonly px: number }[] = [];
+        for (const row of rows) {
+          const indent = (row.level - 1) * 24;
+          if (row.left - row.column.left > indent + 1) {
+            failures.push(
+              `${where}: ${row.id} (level ${row.level}) starts ${Math.round(row.left - row.column.left)} px right of the column's left edge, past its level's ${indent} px`
+            );
+          }
+          if (row.left < row.column.left - 1)
+            failures.push(`${where}: ${row.id} starts left of the column`);
+          if (Math.abs(row.right - row.column.right) > 1) {
+            short.push({ id: row.id, px: Math.round((row.column.right - row.right) * 10) / 10 });
+          }
+          const level = lefts.get(row.level);
+          if (level === undefined) lefts.set(row.level, row.left);
+          else if (Math.abs(level - row.left) > 1) {
+            failures.push(
+              `${where}: ${row.id} starts ${Math.round(row.left - level)} px off the other rows of level ${row.level}`
+            );
+          }
+        }
+        if (short.length > 0) {
+          failures.push(
+            `${where}: ${short.length} rows do not end at the column's right edge, the first ${short[0]?.id} by ${short[0]?.px} px`
+          );
+        }
+        // A statement's state and checks' link stand at the right end of its first line, one
+        // line tall, so its words wrap under them at the row's whole width from the second line
+        // on and no column stays empty beside them (part 5.2, survey S2).
+        if (view === "spec") {
+          for (const tall of await tallStandings(page)) {
+            failures.push(`${where}: the state and checks of ${tall} stand beside two lines`);
+          }
+        }
+        for (const [at, row] of rows.entries()) {
+          for (const other of rows.slice(at + 1)) {
+            if (other.inside.includes(row.id) || row.inside.includes(other.id)) continue;
+            if (Math.min(row.bottom, other.bottom) - Math.max(row.top, other.top) > 1) {
+              failures.push(`${where}: ${row.id} and ${other.id} stand side by side`);
+            }
+          }
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `rows that do not take the column's width alone:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** A9's places in each view: the page's middle, then rows of the seed by their node ids, each
+ *  with the group whose next page is drawn first where the row stands past the group's first 50
+ *  (part 5's pages, row A18). */
+function headingPlaces(
+  seed: ViewsSeed,
+  view: View
+): readonly (readonly [string, string | null, string?])[] {
+  const middle = ["the page's middle", null] as const;
+  switch (view) {
+    case "conversation":
+      return [
+        middle,
+        ["a question", seed.asks.open],
+        ["a reply three levels down", seed.comments.deep[2] ?? ""],
+        ["a statement", seed.statements[20] ?? ""],
+        ["a check", seed.checks[100]?.id ?? ""],
+        ["a plan step", seed.unserving],
+        ["a child issue", seed.children[1] ?? ""],
+      ];
+    case "spec":
+      return [
+        middle,
+        ["statement 10", seed.statements[9] ?? ""],
+        ["the long statement", seed.long],
+        ["statement 40", seed.statements[39] ?? ""],
+      ];
+    case "verification":
+      return [
+        middle,
+        ["the covered statement's checks", seed.checks[30]?.id ?? ""],
+        ["a check of no statement", seed.checks[100]?.id ?? ""],
+        // The 85th check of "Serve no statement", which stands behind its "35 more" (A18).
+        ["the last checks of no statement", seed.checks[144]?.id ?? "", NO_STATEMENT_GROUP],
+      ];
+    case "plan":
+      return [
+        middle,
+        ["step 20", seed.steps[19] ?? ""],
+        ["step 40", seed.steps[39] ?? ""],
+        ["step 60", seed.steps[59] ?? ""],
+      ];
+    case "decisions":
+      return [
+        middle,
+        ["an open question", seed.asks.open],
+        ["the reader's answer", seed.decisionAsks.answered],
+        ["bob's answer", seed.decisionAsks.chose],
+      ];
+  }
+}
+
+/**
+ * What a press that brings a Decisions part to the top leaves (part 5.6, row A9): the part's
+ * heading stands at the view row's foot, within 1 px, so that the heading line under the row names
+ * it and, where the pane stands, the current mark is on its index line. The part may stand lower
+ * only where the page ends before it can scroll that far. A part brought to the top and then
+ * placed whole under the heading line stood 30 px under the row by touch and 18 px with a mouse,
+ * and the line named the part before it. `pressed` says what was pressed, for the failure.
+ */
+async function expectPartAtTheTop(
+  page: Page,
+  size: ViewSize,
+  part: string,
+  where: string,
+  pressed: string
+): Promise<void> {
+  const stood = await settledValue(`where ${part} stands after ${pressed} was pressed`, () =>
+    page.evaluate((id) => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const top =
+        document
+          .querySelector(
+            `[data-issue-page] [data-group="${CSS.escape(id)}"] [data-decisions-heading]`
+          )
+          ?.getBoundingClientRect().top ?? null;
+      return {
+        atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+        edge,
+        top,
+      };
+    }, part)
+  );
+  expect(stood.top, `Decisions draws no heading for the part ${part} at ${where}`).not.toBeNull();
+  if (stood.atEnd && (stood.top ?? 0) > stood.edge + 1) return;
+  expect(
+    Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+    `the press on ${pressed} left the part's heading off the view row's foot at ${where}: ${JSON.stringify(stood)}`
+  ).toBeLessThanOrEqual(1);
+  const heading = await headingReading(page, "decisions");
+  expect(
+    heading.stuck.map((line) => line.id),
+    `the heading line does not name ${part} after the press on ${pressed} at ${where}`
+  ).toEqual([part]);
+  if (size.width >= 1024) {
+    const shown = await shownEntries(contentsPane(page));
+    expect(
+      shown.current,
+      `the current mark is not on ${part}'s index line after the press on ${pressed} at ${where}`
+    ).toBe(part);
+  }
+}
+
+/**
+ * A9's press on each part's link in Decisions' header (part 5.6): `expectPartAtTheTop`. Pressed
+ * from the page's top, as a reader reads the header, by the screen's point, with a tap by touch.
+ */
+async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string): Promise<void> {
+  const parts = await settledValue("Decisions' header links", () =>
+    page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          "[data-issue-page] [data-view-header] [data-decisions-header-part]"
+        ),
+      ].map((link) => link.getAttribute("data-decisions-header-part") ?? "")
+    )
+  );
+  expect(parts.length, `Decisions' header draws no link to a part at ${where}`).toBeGreaterThan(0);
+  for (const part of parts) {
+    await scrollDocumentTo(page, 0);
+    const link = viewHeader(page).locator(`[data-decisions-header-part="${part}"]`);
+    const at = await settledValue(`the header link of ${part} as the screen shows it`, () =>
+      link.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      })
+    );
+    await settleAfter(page, () =>
+      size.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y)
+    );
+    // The press writes the part's fixed address, `#part-<part>` (part 5.6).
+    expect(
+      new URL(page.url()).hash,
+      `the press on the link of ${part} wrote no #part-${part} at ${where}`
+    ).toBe(`#part-${part}`);
+    await expectPartAtTheTop(page, size, part, where, `the link of ${part}`);
+  }
+}
+
+/**
+ * A9's press on each line of Decisions' index in the pane or the sheet (part 3.3): the part is
+ * left as a press on its link in the header leaves it, `expectPartAtTheTop`. The part's first row
+ * takes the press's focus as a view's opening focus, which places no row of its own: a row placed
+ * whole under the heading line left the part under the view row and the line naming the part
+ * before it. Pressed by the line's own point, with a tap by touch, from the page's top, the sheet
+ * opened again for each.
+ */
+async function expectPartIndexLinesAtTheTop(
+  page: Page,
+  size: ViewSize,
+  where: string
+): Promise<void> {
+  // The page at its top, loaded: the pane stands, or the sheet is opened (by the Outline control,
+  // once for each press, since a press closes it).
+  let scope = (await outlineScope(page, size)).scope;
+  const parts = await settledValue("Decisions' index lines", () =>
+    scope.evaluate((root) =>
+      [...root.querySelectorAll("[data-index-entry]")].map(
+        (line) => line.getAttribute("data-index-entry") ?? ""
+      )
+    )
+  );
+  expect(parts.length, `Decisions' index draws no line for a part at ${where}`).toBeGreaterThan(0);
+  for (const [at, part] of parts.entries()) {
+    if (at > 0) {
+      await scrollDocumentTo(page, 0);
+      scope = (await outlineScope(page, size)).scope;
+    }
+    const line = indexEntry(scope, part);
+    await settleAfter(page, () => (size.touch ? line.tap() : line.click()));
+    await expectPartAtTheTop(page, size, part, where, `the index line of ${part}`);
+  }
+}
+
+// SLOW(>=2s): the views seed, then at two sizes five views each scrolled to four to seven places,
+// its heading line read and pressed there, and the pane or the sheet read after each press.
+test("A9 the heading line under the view row names the group at the column's top and its press reaches the group's entry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of VIEWS) {
+        for (const [place, row, paged] of headingPlaces(seed, view)) {
+          const where = `${view === "plan" ? "Steps" : view} at ${place}, ${sizeName(size)}`;
+          await openView(page, seed, view);
+          if (view === "plan") {
+            await settleAfter(page, () =>
+              issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps }).click()
+            );
+          }
+          if (row === null) await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+          else {
+            if (paged !== undefined) {
+              const more = group(page, paged).getByRole("button", { name: /^\d+ more$/ });
+              await expect(
+                more,
+                `the group of ${where} draws no control for its rest`
+              ).toBeVisible();
+              await settleAfter(page, () => more.click());
+            }
+            await scrollRowToTop(page, row);
+          }
+          const heading = await headingReading(page, view);
+          expect(heading.expected, `no row stands at the column's top in ${where}`).not.toBeNull();
+          expect(
+            heading.stuck.map((line) => line.id),
+            `the heading line under the view row does not name the group at the column's top in ${where}`
+          ).toEqual([heading.expected]);
+          // Plan has no index: its chart is one line a step already (part 3.2), so a step's
+          // heading line names it and has no entry to bring.
+          if (view === "plan") continue;
+          const named = heading.expected ?? "";
+          // Where the next group's first line has pushed the line up under the view row (part 5),
+          // the line is leaving the screen, and near the push's end its press stands wholly under
+          // the row with only the line's padding and rule below it: at Verification's middle at
+          // 390 px the line stood 44 px up, its press's foot at the hanger's top, the next group's
+          // line 3 px under the row's edge. The press is read where the line stands at rest, the
+          // page scrolled back by the push, as A1 reads it (`controlTargets`), and the line must
+          // still name the same group there.
+          const pushed = await settledValue("how far the heading line is pushed", () =>
+            // The line is the first element that carries its group's id: a block inside it, such
+            // as Verification's group's own line, carries it too.
+            headingLine(page, named)
+              .first()
+              .evaluate((line) => {
+                const shift = /translateY\((-?[\d.]+)px\)/.exec(
+                  (line as HTMLElement).style.transform
+                );
+                return shift === null ? 0 : Number(shift[1]);
+              })
+          );
+          if (pushed < 0) {
+            await scrollDocumentTo(
+              page,
+              (await settledValue("the page's scroll", () => page.evaluate(() => window.scrollY))) +
+                pushed
+            );
+            const atRest = await headingReading(page, view);
+            expect(
+              atRest.stuck.map((line) => line.id),
+              `the heading line no longer names ${named} once the page is scrolled back by its push in ${where}`
+            ).toEqual([named]);
+          }
+          // The press lands where the screen shows the line, as a reader's tap does, at a point of
+          // the screen: the next group's line pushes it up under the view row (part 5), where its
+          // button's middle is hidden, and a locator's click first scrolls its element into view,
+          // which for this line, hung from the sticky row inside the page's scroll padding, moved
+          // the page 396 px at the end of Spec's scroll with no call of the page's own.
+          const press = headingLine(page, named).locator("[data-heading-press]").first();
+          const at = await settledValue("the heading line's press as the screen shows it", () =>
+            press.evaluate((button) => {
+              const box = button.getBoundingClientRect();
+              const clip =
+                button.closest("[data-heading-line]")?.parentElement?.getBoundingClientRect().top ??
+                box.top;
+              const top = Math.max(box.top, clip);
+              return {
+                shown: box.bottom - top,
+                x: box.left + box.width / 2,
+                y: (top + box.bottom) / 2,
+              };
+            })
+          );
+          expect(
+            at.shown,
+            `the heading line's press is hidden under the view row in ${where}`
+          ).toBeGreaterThan(0);
+          // The press opens the sheet or shows the pane, and moves no page the reader sees (part
+          // 5.1): the row at the column's top before it (`headingReading`'s rule) stands where it
+          // stood on the screen after it. A change off the screen moves nothing the reader sees:
+          // a check whose facts opened with the focus shuts them as the focus goes into the sheet,
+          // and at the end of the page's scroll the browser takes that height off the scroll.
+          // The page's scroll and height are read beside it only to say what moved.
+          const pageScroll = (row?: string) =>
+            settledValue("the row at the column's top", () =>
+              page.evaluate((id) => {
+                const band =
+                  document
+                    .querySelector("[data-issue-page] [data-filter-row]")
+                    ?.getBoundingClientRect().bottom ?? 0;
+                const seen =
+                  id === undefined
+                    ? [
+                        ...document.querySelectorAll<HTMLElement>(
+                          "[data-issue-page] [data-node-row]"
+                        ),
+                      ]
+                        .filter(
+                          (one) =>
+                            one.closest('[data-testid="issue-contents"], [data-heading-line]') ===
+                            null
+                        )
+                        .find((one) => one.getBoundingClientRect().bottom > band + 1)
+                    : document.querySelector<HTMLElement>(
+                        `[data-issue-page] [data-node-row][data-node-id="${CSS.escape(id)}"]`
+                      );
+                return {
+                  height: document.documentElement.scrollHeight,
+                  row: seen?.getAttribute("data-node-id") ?? null,
+                  scroll: Math.round(window.scrollY),
+                  top:
+                    seen === null || seen === undefined
+                      ? null
+                      : Math.round(seen.getBoundingClientRect().top),
+                };
+              }, row)
+            );
+          const before = await pageScroll();
+          expect(before.row, `no row stands at the column's top in ${where}`).not.toBeNull();
+          await settleAfter(page, () =>
+            size.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y)
+          );
+          const scope = size.width >= 1024 ? contentsPane(page) : outlineSheet(page);
+          await expect(
+            scope,
+            `the heading line's press shows no pane or sheet in ${where}`
+          ).toBeVisible();
+          const after = await pageScroll(before.row ?? "");
+          expect(
+            after.top,
+            `the heading line's press moved the page in ${where}: ${JSON.stringify({ after, before })}`
+          ).toBe(before.top);
+          const entry =
+            view === "conversation"
+              ? await settledValue("the nearest Contents entry", () =>
+                  page.evaluate((node) => {
+                    const ids = new Set(
+                      [...document.querySelectorAll("[data-contents-entry]")].map((one) =>
+                        one.getAttribute("data-contents-entry")
+                      )
+                    );
+                    const rows = [
+                      ...document.querySelectorAll("[data-issue-page] [data-node-row]"),
+                    ].map((one) => one.getAttribute("data-node-id"));
+                    for (let at = rows.indexOf(node); at >= 0; at -= 1)
+                      if (ids.has(rows[at] ?? null)) return rows[at] ?? null;
+                    return null;
+                  }, named)
+                )
+              : named;
+          expect(
+            entry,
+            `no Contents entry stands at or before ${named} in ${where}`
+          ).not.toBeNull();
+          const shown = await shownEntries(scope);
+          expect(
+            shown.shown,
+            `the heading line's press does not bring the entry of ${named} into view in ${where}`
+          ).toContain(entry);
+          if (view === "conversation") continue;
+          // The architect's ruling 1: under a view with an index, the reader's place is the index
+          // line of the group at the column's top, the line the press brought into view, and no
+          // Contents entry carries the mark.
+          expect(
+            shown.current,
+            `the current mark is not on ${named}'s index line alone in ${where}`
+          ).toBe(named);
+          // The sheet opened by the Outline control, after a scroll to the page's middle, has
+          // that line in view and the focus on it.
+          if (size.width < 1024 && row === null) {
+            await page.keyboard.press("Escape");
+            await expect(outlineSheet(page), `the sheet did not close in ${where}`).toBeHidden();
+            // Part 3.3: the sheet closed by Escape leaves the focus on the Outline control,
+            // whatever opened it, so the page does not move under the reader.
+            await expect(
+              outlineControl(page),
+              `Escape left the focus off the Outline control in ${where}`
+            ).toBeFocused();
+            await settleAfter(page, () => outlineControl(page).click());
+            const opened = await shownEntries(outlineSheet(page));
+            expect(
+              opened.shown,
+              `the sheet the Outline control opened does not show ${named}'s line in ${where}`
+            ).toContain(named);
+            await expect(
+              indexEntry(outlineSheet(page), named),
+              `the sheet the Outline control opened does not hold the focus on ${named}'s line in ${where}`
+            ).toBeFocused();
+          }
+        }
+        // A press on a part's link in Decisions' header, and one on a line of its index, lands
+        // the part at the column's top.
+        if (view === "decisions") {
+          await openView(page, seed, view);
+          await expectPartLinksAtTheTop(page, size, `${view}, ${sizeName(size)}`);
+          await openView(page, seed, view);
+          await expectPartIndexLinesAtTheTop(page, size, `${view}, ${sizeName(size)}`);
+        }
+      }
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at two sizes two loads of the page and every statement and
+// check read.
+test("A10 Spec and Verification draw the same statements and checks in the same order at 390 and at 1440 px @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const drawn = new Map<string, string[]>();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of ["spec", "verification"] as const) {
+        await openView(page, seed, view);
+        const ids = await drawnStatementsAndChecks(page);
+        expect(
+          ids.length,
+          `${view} draws no statement or check at ${sizeName(size)}`
+        ).toBeGreaterThan(0);
+        drawn.set(`${view} ${size.width}`, ids);
+      }
+    });
+  }
+  const spec = drawn.get("spec 390") ?? [];
+  expect(
+    seed.statements.every((statement) => spec.includes(statement)),
+    "Spec at 390 px does not draw each of the seed's 44 statements"
+  ).toBe(true);
+  expect(
+    drawn.get("spec 1440"),
+    "Spec draws other statements, or another order, at 1440 px than at 390 px"
+  ).toEqual(spec);
+  expect(
+    drawn.get("verification 1440"),
+    "Verification draws other statements and checks, or another order, at 1440 px than at 390 px"
+  ).toEqual(drawn.get("verification 390"));
+});
+
+// SLOW(>=2s): the views seed, then the issue's address loaded at 390 px and the view menu
+// pressed to Conversation.
+test("A11 at 390 px a row three levels down is in the page after the view menu and Conversation @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await gotoIssue(page, `/issues/${seed.key}`, SEED_ROWS_MS);
+    await pickPreset(page, "Conversation");
+    const deep = rowOf(page, seed.comments.deep[2] ?? "");
+    await expect(
+      deep,
+      "the reply three levels down is not in the page after two presses"
+    ).toHaveCount(1);
+    await expect(deep).toHaveAttribute("aria-level", "3");
+  });
+});
+
+// SLOW(>=2s): the views seed, then Spec and Verification loaded at 1440 px and read whole.
+test("A12 a statement and a check each stand whole in one place: the statement in Spec, the check in Verification @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "spec");
+    const spec = await wordsOf(page.locator("[data-issue-page] [data-spec-body]"));
+    expect(spec, "Spec does not draw the long statement whole").toContain(LONG_LAST_WORD);
+    expect(spec, "Spec draws a check's words").not.toContain(checkWords(1));
+    await expect(
+      rowOf(page, seed.long),
+      "Spec's long statement does not say it has no check"
+    ).toContainText("No check");
+    await expect(
+      rowOf(page, seed.covered),
+      "Spec's covered statement draws no state's word"
+    ).toContainText(
+      new RegExp(
+        `\\b(?:${[VERIFICATION_WORDS.states.met, VERIFICATION_WORDS.states.not_met, VERIFICATION_WORDS.states.unknown].join("|")})\\b`
+      )
+    );
+    // Enter in a statement's row opens its editor at the text's whole width, under the state and
+    // the checks' link that float at the end of its first line (part 5.2): beside them it was a
+    // column 10 px wide at 390 px, and 252 to 558 px in a row of 604 to 925 px.
+    const covered = rowOf(page, seed.covered).first();
+    await covered.focus();
+    await covered.press("Enter");
+    await expect(
+      covered.locator('[contenteditable="true"]').first(),
+      "Enter opened no editor in Spec's covered statement"
+    ).toBeFocused();
+    const editor = await settledValue("the editor's box against the statement's words", () =>
+      covered.evaluate((row) => {
+        const words = row.querySelector("[data-node-words]")?.getBoundingClientRect();
+        const box = row.querySelector("[data-editor-box]")?.getBoundingClientRect();
+        const standing = row.querySelector("[data-spec-standing]")?.getBoundingClientRect();
+        return {
+          box: box === undefined ? null : { left: box.left, top: box.top, width: box.width },
+          standing: standing === undefined ? null : { bottom: standing.bottom },
+          words: words === undefined ? null : { left: words.left, width: words.width },
+        };
+      })
+    );
+    expect(
+      editor.box !== null && editor.words !== null && editor.standing !== null,
+      `Spec's covered statement draws no editor box, words or state: ${JSON.stringify(editor)}`
+    ).toBe(true);
+    expect
+      .soft(
+        Math.abs((editor.box?.width ?? 0) - (editor.words?.width ?? 0)) <= 1 &&
+          Math.abs((editor.box?.left ?? 0) - (editor.words?.left ?? 0)) <= 1,
+        `the editor is not at the statement's whole width: ${JSON.stringify(editor)}`
+      )
+      .toBe(true);
+    expect
+      .soft(
+        (editor.box?.top ?? 0) >= (editor.standing?.bottom ?? Number.POSITIVE_INFINITY) - 1,
+        `the editor stands beside the statement's state and checks' link, not under them: ${JSON.stringify(editor)}`
+      )
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await openView(page, seed, "verification");
+    const verification = await wordsOf(page.locator("[data-issue-page] [data-verification-body]"));
+    expect(verification, "Verification draws the long statement's whole text").not.toContain(
+      LONG_LAST_WORD
+    );
+    expect(verification, "Verification does not hold the long statement's first line").toContain(
+      "Statement 3 of the views"
+    );
+    expect(verification, "Verification does not draw a check's words").toContain(checkWords(1));
+    const commits = await wordsOf(
+      page.locator('[data-issue-page] [data-node-row][data-node-type="check"]')
+    );
+    expect(commits, "a check's row names a commit").not.toMatch(/\b(?:a{7,40}|b{7,40})\b/);
+  });
+});
+
+// SLOW(>=2s): the views seed, then at two sizes Verification and Spec loaded, read at their cold
+// load and at their middle, the Filter menu opened and a state pressed, and the index read.
+test("A13 one Filter control in the view row holds the words box and the states; the header and headings count both sets @views", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const seed = seeded();
+  for (const size of [DESKTOP, PHONE]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      for (const view of ["verification", "spec"] as const) {
+        await openView(page, seed, view);
+        for (const place of ["at a cold load", "at the page's middle"]) {
+          if (place !== "at a cold load")
+            await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+          await expect(
+            everyFilterControl(page).filter({ visible: true }),
+            `${view} ${place} at ${where} draws other than one Filter control`
+          ).toHaveCount(1);
+          await expect(
+            filterControl(page),
+            `${view}'s Filter control ${place} at ${where} is not in the view row`
+          ).toBeVisible();
+        }
+        await filterControl(page).click();
+        await expect(
+          filterMenu(page),
+          `${view}'s Filter control opens no menu at ${where}`
+        ).toBeVisible();
+        await expect(
+          wordsBox(page),
+          `${view}'s Filter menu holds no words box at ${where}`
+        ).toBeVisible();
+        for (const word of [VERIFICATION_WORDS.all, ...STATE_WORDS[view]]) {
+          await expect(
+            stateChoice(page, word),
+            `${view}'s Filter menu holds no state "${word}" at ${where}`
+          ).toBeVisible();
+        }
+        if (view === "verification") {
+          // The menu's "All" counts the checks the view draws with no state on, the number the
+          // header says, "150 checks of this issue": each check once, and those that serve none
+          // (the architect's ruling, design version 64). Counted as the statements it said "All
+          // 44" over a header of 150 checks. Both are read as the reader reads them, the menu's
+          // line and the header's words, and the header's is the seed's own number, so two
+          // counts that agree on nothing cannot pass.
+          const allWords = await settledValue(`the menu's "All" at ${where}`, () =>
+            stateChoice(page, VERIFICATION_WORDS.all).evaluate(
+              (choice) =>
+                (choice.closest("label") ?? choice).textContent?.replace(/\s+/gu, " ").trim() ?? ""
+            )
+          );
+          const ownWords = await settledValue(`the header's count of checks at ${where}`, () =>
+            viewHeader(page)
+              .locator("[data-verification-own]")
+              .evaluate((own) => (own.textContent ?? "").replace(/\s+/gu, " ").trim())
+          );
+          const numberIn = (words: string) =>
+            Number(/\d[\d,]*/u.exec(words)?.[0]?.replace(/,/gu, ""));
+          expect(
+            numberIn(ownWords),
+            `Verification's header counts "${ownWords}", not the seed's ${VIEWS_SIZES.ownChecks} checks at ${where}`
+          ).toBe(VIEWS_SIZES.ownChecks);
+          expect(
+            numberIn(allWords),
+            `Verification's Filter menu says "${allWords}" where its header says "${ownWords}": "All" counts the checks, not the ${VIEWS_SIZES.statements} statements, at ${where}`
+          ).toBe(numberIn(ownWords));
+          await settleAfter(page, () => stateChoice(page, NODE_STATE_WORDS.check.failed).click());
+          expect(
+            new URL(page.url()).searchParams.get("state"),
+            `"Failed" wrote no state into the address at ${where}`
+          ).toBe("failed");
+          const states = await settledValue("the checks drawn under Failed", () =>
+            page.evaluate(() =>
+              [
+                ...document.querySelectorAll(
+                  '[data-issue-page] [data-verification-body] [data-node-row][data-node-type="check"]'
+                ),
+              ]
+                .filter((row) => row.checkVisibility())
+                .map((row) => ({
+                  heading:
+                    row.closest("[data-group]")?.querySelector("[data-heading-line]") != null,
+                  state: row.getAttribute("data-node-state"),
+                }))
+            )
+          );
+          expect(states.length, `"Failed" leaves no check at ${where}`).toBeGreaterThan(0);
+          expect(
+            states.filter((one) => one.state !== "failed" || !one.heading),
+            `"Failed" leaves checks of other states, or out of their statements' groups, at ${where}`
+          ).toEqual([]);
+          // The architect's ruling 8: with "Cannot tell" on, the header alone says what is shown,
+          // the Filter control names the state, and each statement's group heading counts its
+          // own checks in that state, in its own words, and repeats none of the header's.
+          await settleAfter(page, () => stateChoice(page, NODE_STATE_WORDS.check.unmarked).click());
+          await page.keyboard.press("Escape");
+          await expect(
+            viewRow(page).getByRole("button", {
+              name: new RegExp(`^Filter(?: · |: )${NODE_STATE_WORDS.check.unmarked}$`),
+            }),
+            `the Filter control does not name "Cannot tell" at ${where}`
+          ).toBeVisible();
+          const under = await settledValue("the words of what is shown and the headings", () =>
+            page.evaluate((loose) => {
+              const text = (element: Element) =>
+                (element.textContent ?? "").replace(/\s+/g, " ").trim();
+              return {
+                headings: [
+                  ...document.querySelectorAll(
+                    "[data-issue-page] [data-verification-body] [data-heading-line]"
+                  ),
+                ]
+                  .filter((heading) => heading.getAttribute("data-heading-line") !== loose)
+                  .map((heading) => ({
+                    counts: text(heading.querySelector("[data-heading-counts]") ?? heading),
+                    whole: text(heading),
+                  })),
+                shown: [...document.querySelectorAll("[data-issue-page] [data-filter-shown]")].map(
+                  (line) => ({
+                    inHeader: line.closest("[data-view-header]") !== null,
+                    words: text(line),
+                  })
+                ),
+              };
+            }, NO_STATEMENT_GROUP)
+          );
+          const header = `${VERIFICATION_WORDS.of} ${VIEWS_SIZES.ownChecks} ${VERIFICATION_WORDS.check_many}: ${NODE_STATE_WORDS.check.unmarked}`;
+          expect(
+            under.shown,
+            `with "Cannot tell" on, the words of what is shown stand other than in the header alone at ${where}`
+          ).toEqual([
+            { inHeader: true, words: expect.stringMatching(new RegExp(`^\\d+ ${header}$`)) },
+          ]);
+          expect(
+            under.headings.length,
+            `"Cannot tell" leaves no group at ${where}`
+          ).toBeGreaterThan(0);
+          for (const heading of under.headings) {
+            expect(
+              heading.counts,
+              `a group heading does not count its own checks in "Cannot tell" alone at ${where}`
+            ).toMatch(new RegExp(`^\\d+ ${VERIFICATION_WORDS.counted.unmarked}$`));
+            expect(
+              heading.whole,
+              `a group heading repeats the header's words at ${where}`
+            ).not.toContain(header);
+          }
+          await openView(page, seed, "verification");
+          await expect(
+            viewHeader(page),
+            `Verification's header does not count its checks "of this issue" at ${where}`
+          ).toContainText(`${VIEWS_SIZES.ownChecks} checks of this issue`);
+          await expect(
+            viewHeader(page),
+            `Verification's header does not count the statements covered at ${where}`
+          ).toContainText(`of ${VIEWS_SIZES.statements} statements covered`);
+          await expect(
+            headingLine(page, seed.covered),
+            `the covered statement's group heading does not name its children's checks at ${where}`
+          ).toContainText(`${VIEWS_SIZES.childChecks} in child issues`);
+          const scope = size.width >= 1024 ? contentsPane(page) : outlineSheet(page);
+          if (size.width < 1024) await settleAfter(page, () => outlineControl(page).click());
+          await expect(
+            sectionHeading(scope, SECTIONS.index.verification),
+            `the Checks index has no heading at ${where}`
+          ).toBeVisible();
+          for (const statement of seed.statements) {
+            await expect(
+              indexEntry(scope, statement),
+              `the Checks index does not list ${statement} at ${where}`
+            ).toHaveCount(1);
+          }
+          // The covered statement's line draws its checks' counts by state after its number and
+          // before its words (the architect's rulings 2 and 3), each a number and the state's
+          // word as a count reads it ("2 failed"); where the line has no room for all of them
+          // they give way from the last into the line's accessible name, where the first is read.
+          const countWords = Object.values(VERIFICATION_WORDS.counted).join("|");
+          await expect(
+            indexEntry(scope, seed.covered).locator("[data-index-part]").first(),
+            `the Checks index gives the covered statement no count by state at ${where}`
+          ).toHaveText(new RegExp(`^\\d+ (?:${countWords})$`));
+          await expect(
+            indexEntry(scope, NO_STATEMENT_GROUP),
+            `the Checks index has no last line for the checks of no statement at ${where}`
+          ).toContainText(String(VIEWS_SIZES.looseChecks));
+        } else {
+          await page.keyboard.press("Escape");
+          await expect(
+            rowOf(page, seed.covered).getByRole("link", {
+              name: /^143 checks \(83 in child issues\)/,
+            }),
+            `Spec's check link on the covered statement does not name both sets at ${where}`
+          ).toBeVisible();
+        }
+      }
+    });
+  }
+});
+
+/** Waits until the landing issue's page has landed on its last question, at the page's end. */
+async function landed(page: Page, seed: ViewsSeed): Promise<number> {
+  await openView(page, seed, "conversation", { key: seed.landing.key });
+  await expect
+    .poll(() => focusedNodeId(page), { message: "the page did not land on its last question" })
+    .toBe(seed.landing.question);
+  const top = await settledValue("where the page landed", () =>
+    page.evaluate(() => window.scrollY)
+  );
+  expect(top, "the landing put the question at the page's top, not at its end").toBeGreaterThan(0);
+  return top;
+}
+
+/**
+ * The agent who asked the landing issue's last question puts it in other words through the API,
+ * as another session does while the reader reads, and waits until the page has redrawn its row
+ * and gone quiet. The words go between the short and the long form, so the row's height changes
+ * on every run over the same database. It is how the base moves the page back after the
+ * reader's own scroll (survey C1): `holdOnScreen` lets go at the reader's first act
+ * (`reader-acts.ts`), but the focused row places itself again whenever its own size changes
+ * (`NodeRow.tsx`'s `useRowOnScreen`, a `ResizeObserver` on the row), whatever the reader did
+ * since - design part 5.1: after the first scroll, wheel, touch or key, the page does not move
+ * back to it.
+ */
+async function rewordLandingQuestion(page: Page, seed: ViewsSeed): Promise<void> {
+  const asked = (await getAsk(seed.landing.question)).ask.question;
+  const words = asked === LANDING_QUESTION ? LANDING_QUESTION_REWORDED : LANDING_QUESTION;
+  await settleAfter(page, async () => {
+    await editAsk(seed.landing.question, { question: words }, asPlanner);
+    await expect(
+      rowOf(page, seed.landing.question).first(),
+      "the landing question's row did not take its new words"
+    ).toContainText(words);
+  });
+}
+
+// SLOW(>=2s): the views seed, then the landing issue loaded, scrolled to its top, its question
+// reworded by the agent through the API, and waited on until its reads went quiet.
+test("A14 on a page that lands at its end, a scroll to the top stays at the top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const top = await landed(page, seed);
+    await settleAfter(page, async () => {
+      await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
+      await page.mouse.wheel(0, -top - DESKTOP.height);
+    });
+    await rewordLandingQuestion(page, seed);
+    const after = await settledValue("where the page stands after the scroll", () =>
+      page.evaluate(() => window.scrollY)
+    );
+    expect(after, "the page moved back after the reader scrolled to its top").toBeLessThanOrEqual(
+      1
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then at eight sizes five loads of the views, and at 320 and 390 px
+// the view row read with no state on and with "Could not read" on.
+test("A15 no view scrolls sideways, and at 320 and 390 px the view row is one line that cuts no word @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [...EVERY_SIZE, { height: 640, touch: true, width: 320 }]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of VIEWS) {
+        const states =
+          size.width <= 390 && view === "verification" ? ["", "?state=unreadable"] : [""];
+        for (const search of states) {
+          const where = `${view}${search === "" ? "" : ' with "Could not read" on'} at ${sizeName(size)}`;
+          await openView(page, seed, view, { search });
+          const room = await sidewaysRoom(page);
+          if (room > 0) failures.push(`${where}: the page scrolls ${room} px sideways`);
+          if (size.width > 390) continue;
+          const row = await viewRowReading(page);
+          if (row.controls.length === 0) failures.push(`${where}: the view row draws no control`);
+          if (row.lines !== 1) failures.push(`${where}: the view row takes ${row.lines} lines`);
+          if (row.overflow > 1)
+            failures.push(`${where}: the view row runs ${row.overflow} px past its edge`);
+          if (row.cut.length > 0)
+            failures.push(`${where}: the view row cuts ${JSON.stringify(row.cut)}`);
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `views that scroll sideways or a view row that is not one whole line:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** The fixture of the base's inventory, and part N's beside it (the file's head). */
+const FIXTURES = {
+  base: fileURLToPath(new URL("./fixtures/issue-page-views-inventory.json", import.meta.url)),
+  n: fileURLToPath(new URL("./fixtures/issue-page-views-inventory-n.json", import.meta.url)),
+} as const;
+
+/** Reads a guard as an assertion, as N's recorder reads its own: a value it does not understand
+ *  fails the row rather than being taken for "no". */
+function guard(name: string, purpose: string): boolean {
+  const value = process.env[name] ?? "";
+  expect(
+    ["", "1"],
+    `${name} is "${value}": set it to 1 to ${purpose}, or leave it unset`
+  ).toContain(value);
+  return value === "1";
+}
+
+/** The sizes the inventory is read at. */
+const INVENTORY_SIZES: readonly ViewSize[] = [PHONE, DESKTOP];
+
+/** The states whose press at the base took the reader to another view, by the key the base
+ *  recorded that view's page under, and the view it went to: at 760 px and below the base drew
+ *  Plan's chart as a card for each step, and a press of a card opened Spec, so the base's
+ *  "plan with a chart row pressed at 390×844" is Spec's page. Design part 6's row "f.1 at 760 px
+ *  and below: a card for each step → the chart's row, and the row opened in place" moves the
+ *  card: the press opens the row in place, whose statements are links to Spec, so what the base
+ *  drew after its press is read against what the head's Spec draws, one press away. */
+const BASE_PRESS_WENT_TO: Readonly<Record<string, View>> = {
+  "plan with a chart row pressed at 390×844": "spec",
+};
+
+// SLOW(>=2s): the views seed, then at two sizes every state of every view loaded and read whole
+// once the page has stopped changing.
+test("A16 records each view's controls, links and words, at 390×844 and 1440×900, for the inventory @views", async ({
+  browser,
+}, testInfo) => {
+  // A recorder, not a check: it reads the page it runs on, so it runs only where a person asks it
+  // to record (the file's head).
+  test.skip(
+    !guard("RECORD_VIEWS_INVENTORY", "record the views' inventory"),
+    "set RECORD_VIEWS_INVENTORY=1 to record the inventory"
+  );
+  test.setTimeout(1_800_000);
+  const seed = seeded();
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: fileURLToPath(new URL(".", import.meta.url)),
+    encoding: "utf8",
+  }).trim();
+  expect(commit, "git rev-parse HEAD answered no commit").toMatch(/^[0-9a-f]{40}$/);
+  const states: Record<string, StateInventory> = {};
+  for (const size of INVENTORY_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const state of INVENTORY_STATES) {
+        await openView(page, seed, state.view);
+        if (!(await state.open(page, seed))) continue;
+        const { controls, links, words } = await readInventory(page);
+        expect(controls.length, `${stateKey(state, size)} offers no control`).toBeGreaterThan(0);
+        states[stateKey(state, size)] = { controls, links, words };
+      }
+    });
+  }
+  const fixture: ViewsInventory = { commit, recordedAt: new Date().toISOString(), states };
+  const printed = JSON.stringify(fixture, null, 1);
+  console.log("VIEWS-INVENTORY-BEGIN");
+  for (const line of printed.split("\n")) console.log(line);
+  console.log("VIEWS-INVENTORY-END");
+  await writeFile(testInfo.outputPath("issue-page-views-inventory.json"), `${printed}\n`);
+});
+
+// A count is data, not a control: each recorded name and line of words is matched with its
+// numbers read as any number ("Waiting on you (82)" by "Waiting on you (81)", "Inbox 81" by
+// "Inbox 80"), since the seed's state, and the focus rows' issues, move those counts between a
+// recording and a reading. A link is matched by its address, whatever its name says. A control
+// the page no longer draws still fails by name: "7 earlier results" is lost where no
+// "N earlier results" stands at all (`notCarried`).
+// SLOW(>=2s): the views seed, then at two sizes every recorded state loaded once as it is and
+// once for each press of part 5 and part 6, and read whole after each place of each press.
+test("A16 each control, link and word the views held at the base is in the page or one press away @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_800_000);
+  const seed = seeded();
+  const inventories: [string, ViewsInventory][] = [];
+  const read = async (name: string, path: string) => {
+    const text = await readFile(path, "utf8").catch(() => null);
+    expect(
+      text,
+      `the ${name} inventory ${path} is missing: record it (RECORD_VIEWS_INVENTORY=1)`
+    ).not.toBeNull();
+    inventories.push([name, JSON.parse(text ?? "{}") as ViewsInventory]);
+  };
+  await read("base", FIXTURES.base);
+  if (guard("VIEWS_INVENTORY_N", "read part N's inventory as well")) await read("N", FIXTURES.n);
+  const lost: string[] = [];
+  /** What the page offers in `view`'s state `open`, as it is and after each place of each press
+   *  (`PART_SIX_PRESSES`); none where the state draws nothing. The state is loaded again before
+   *  each press but the first, which presses the page the state's own reading was read on, and
+   *  for no press whose place the state does not draw (`target`), which presses nothing there. */
+  const readState = async (
+    page: Page,
+    view: View,
+    open: (page: Page, seed: ViewsSeed) => Promise<boolean>
+  ): Promise<PageReading[]> => {
+    const readings: PageReading[] = [];
+    await openView(page, seed, view);
+    if (!(await open(page, seed))) return readings;
+    readings.push(await readInventory(page));
+    const pressing: (typeof PART_SIX_PRESSES)[number][] = [];
+    for (const press of PART_SIX_PRESSES) {
+      const target = press.target?.(page);
+      const drawn =
+        target === undefined
+          ? "drawn"
+          : await settledState(`the place of ${press.name}`, [
+              ["drawn", target],
+              ["none", viewRow(page)],
+            ]);
+      if (drawn === "drawn") pressing.push(press);
+    }
+    for (const [index, press] of pressing.entries()) {
+      if (index > 0) {
+        await openView(page, seed, view);
+        if (!(await open(page, seed))) continue;
+      }
+      for (let at = 0; await press.press(page, at); at += 1) {
+        readings.push(await readInventory(page));
+      }
+    }
+    return readings;
+  };
+  /** Each view's loaded state, read once at each size: the state's own row and a press of
+   *  another state that went to the view (`BASE_PRESS_WENT_TO`) read the same page. */
+  let loaded = new Map<View, PageReading[]>();
+  const readLoaded = async (page: Page, view: View): Promise<PageReading[]> => {
+    const held = loaded.get(view);
+    if (held !== undefined) return held;
+    const read = await readState(page, view, async () => true);
+    loaded.set(view, read);
+    return read;
+  };
+  for (const size of INVENTORY_SIZES) {
+    loaded = new Map();
+    await withViews(browser, seed, size, async (page) => {
+      for (const state of INVENTORY_STATES) {
+        const key = stateKey(state, size);
+        const recorded = inventories.flatMap(([name, inventory]) => {
+          const held = inventory.states[key];
+          return held === undefined ? [] : [[name, held] as const];
+        });
+        if (recorded.length === 0) continue;
+        await keepNewReply(seed);
+        const readings =
+          state.name === "loaded"
+            ? await readLoaded(page, state.view)
+            : await readState(page, state.view, state.open);
+        // Where the base's own press of this state took the reader to another view, the base
+        // recorded that view's page under this state's name: what the head draws there, one
+        // press away from the state (`BASE_PRESS_WENT_TO`), is read for the base's recording.
+        const went = BASE_PRESS_WENT_TO[key];
+        const elsewhere = went === undefined ? [] : await readLoaded(page, went);
+        for (const [name, held] of recorded) {
+          const against = name === "base" ? [...readings, ...elsewhere] : readings;
+          if (against.length === 0) {
+            lost.push(`${name} inventory, ${key}: the page draws nothing of this state`);
+            continue;
+          }
+          const merged = mergeInventories(against);
+          const reading: PageReading = { ...merged, header: against.some((one) => one.header) };
+          lost.push(...notCarried(held, reading, `${name} inventory, ${key}`));
+        }
+      }
+    });
+  }
+  for (const [name, inventory] of inventories) {
+    const known = new Set(
+      INVENTORY_SIZES.flatMap((size) => INVENTORY_STATES.map((state) => stateKey(state, size)))
+    );
+    const unread = Object.keys(inventory.states).filter((key) => !known.has(key));
+    expect(unread, `the ${name} inventory records states this row cannot open`).toEqual([]);
+  }
+  expect(
+    lost,
+    `what the views held at the base and no longer offer within one press:\n${lost.join("\n")}`
+  ).toEqual([]);
+});
+
+/**
+ * Leaves the seed's reader a thread with a reply they have not read, as the recordings had: the
+ * Threads control in the view row draws "N with new replies to you" while one waits, and nothing
+ * after its name where none does (dispatch://INFRA-5704/spec#b-r-control). Every row before A16
+ * reads the seed as its reader, and the outline marks a thread read once the row of its newest
+ * reply has been on the screen for a second (`outline-thread-read.tsx`): drawn at every level at
+ * every width (design part 5.1), the rows' pages read each of the reader's threads, so by A16
+ * none waited and the words were in no page (builds Job e2e-rows-c762g: 78 marks before A16, none
+ * of the reader's replies unread in it). Where none waits, a planner's reply to the reader's last
+ * plain thread, which no state of A16 brings on the screen, makes one wait again.
+ */
+async function keepNewReply(seed: ViewsSeed): Promise<void> {
+  const waiting = await listMyReplies({ issue: seed.key });
+  if ((waiting.rows ?? []).length > 0) return;
+  await createComment(
+    seed.key,
+    { body: "A new reply to the reader's last thread.", reply_to: seed.comments.late },
+    asPlanner
+  );
+}
+
+// The lines of the design's part 3.3, one row each.
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px and scrolled to a thread near
+// the outline's end. The thread is thirty before the reader's last, which a scroll brings to the
+// column's top: the last never comes up so far, and the row at the column's top is then another
+// (design part 3.2: the mark stands on the entry of the row at the column's top, at the page's
+// end too, as the heading line names that row's node, part 5.1).
+test("A17 a scroll moves the current mark to the entry of the row at the column's top, in the pane's view @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "conversation");
+    await expect(contentsPane(page), "the pane does not stand at 1440×900").toBeVisible();
+    await scrollRowToTop(page, seed.comments.nearEnd);
+    await expect
+      .poll(
+        async () => {
+          const shown = await shownEntries(contentsPane(page));
+          return { current: shown.current, shown: shown.shown.includes(seed.comments.nearEnd) };
+        },
+        {
+          message:
+            "after a scroll the current mark is not on the entry of the row at the column's top, in the pane's view",
+        }
+      )
+      .toEqual({ current: seed.comments.nearEnd, shown: true });
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 390 px and the Outline sheet opened.
+test("A17 a press on the Outline control opens the sheet from the top of the screen, the focus on the current entry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "conversation", { search: `?comment=${seed.comments.late}` });
+    await settleAfter(page, () => outlineControl(page).click());
+    await expect(outlineSheet(page), "the Outline control opened no sheet").toBeVisible();
+    const sheetTop = (await outlineSheet(page).boundingBox())?.y ?? Number.NaN;
+    expect(
+      Math.abs(sheetTop),
+      "the sheet does not stand from the top of the screen"
+    ).toBeLessThanOrEqual(1);
+    await expect(
+      inShort(page).and(outlineSheet(page).locator("*")),
+      "below 1024 px the sheet holds In short"
+    ).toHaveCount(0);
+    await expect(
+      contentsEntry(outlineSheet(page), seed.comments.late),
+      "the focus is not on the current entry"
+    ).toBeFocused();
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 390 px, the sheet opened and an entry
+// pressed.
+test("A17 a press on an entry closes the sheet and puts the outline at the entry's row, the focus on that row @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "conversation");
+    await settleAfter(page, () => outlineControl(page).click());
+    // The reader's thread under an open question stands a level down in the outline, its entry
+    // under the question's: below 1024 px the base's `goToNode` zooms the outline to the entry's
+    // parent (`IssueTree.tsx`, the one-node-at-a-time reading), so the outline is not at the
+    // entry's row but at its question alone. An entry of the first level zooms to the issue,
+    // which hides nothing, and would hold whatever the outline does.
+    await settleAfter(page, () => contentsEntry(outlineSheet(page), seed.comments.nested).click());
+    await expect(outlineSheet(page), "the sheet stayed open after a press on an entry").toHaveCount(
+      0
+    );
+    await expect
+      .poll(() => focusedNodeId(page), { message: "the focus is not on the entry's row" })
+      .toBe(seed.comments.nested);
+    // The whole outline, every level drawn, is at the entry's row: a thread of another branch is
+    // still in the page.
+    await expect(
+      rowOf(page, seed.comments.late),
+      "the outline is zoomed into the entry's branch, not at its row"
+    ).toHaveCount(1);
+    const top = await settledTop(rowOf(page, seed.comments.nested));
+    expect(
+      top !== null && top >= 0 && top < PHONE.height,
+      "the entry's row is not on the screen"
+    ).toBe(true);
+  });
+});
+
+// SLOW(>=2s): the views seed, then at three sizes each of two views loaded cold at the fixed address
+// of one of its groups, and the group's place read once its first row took the focus.
+test("A17 a cold load of /verification#no-statement and of /decisions#part-yours lands on the group, its heading at the view row's foot @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [PHONE, LANDSCAPE_TABLET, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const [view, group, fragment] of [
+        ["verification", NO_STATEMENT_GROUP, "#no-statement"],
+        ["decisions", "yours", "#part-yours"],
+      ] as const) {
+        await openView(page, seed, view, { search: fragment });
+        expect(
+          new URL(page.url()).hash,
+          `a load of ${view} at ${sizeName(size)} lost the fragment of ${group}`
+        ).toBe(fragment);
+        await expectGroupAtTheTop(
+          page,
+          view,
+          group,
+          `after a cold load of ${fragment} at ${sizeName(size)}`
+        );
+      }
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at two sizes Verification loaded, the pane read or the sheet
+// opened, and its "Serve no statement" index line pressed.
+test("A17 a press on Verification's \"Serve no statement\" index line lands the group at the view row's foot and writes #no-statement @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      await openView(page, seed, "verification");
+      const { scope } = await outlineScope(page, size);
+      const line = indexEntry(scope, NO_STATEMENT_GROUP);
+      await settleAfter(page, () => (size.touch ? line.tap() : line.click()));
+      await expect(
+        page,
+        `the press of "Serve no statement" wrote no #no-statement at ${sizeName(size)}`
+      ).toHaveURL((url) =>
+        namesGroup(url, seed, "verification", NO_STATEMENT_GROUP, "#no-statement")
+      );
+      await expectGroupAtTheTop(
+        page,
+        "verification",
+        NO_STATEMENT_GROUP,
+        `after the press of "Serve no statement" at ${sizeName(size)}`
+      );
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then the sheet opened and closed three ways, at 390 px and at
+// 1024 px with Details open.
+test("A17 Escape, Close or a press on the shade closes the sheet and leaves the focus on the Outline control @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "conversation");
+    for (const close of ["Escape", "Close"] as const) {
+      await outlineControl(page).click();
+      await expect(outlineSheet(page)).toBeVisible();
+      if (close === "Escape") await page.keyboard.press("Escape");
+      else
+        await outlineSheet(page)
+          .getByRole("button", { exact: true, name: CONTROL_LABELS.close })
+          .click();
+      await expect(outlineSheet(page), `${close} left the sheet open`).toHaveCount(0);
+      await expect(
+        outlineControl(page),
+        `${close} left the focus off the Outline control`
+      ).toBeFocused();
+    }
+  });
+  await withViews(browser, seed, LANDSCAPE_TABLET, async (page) => {
+    await openView(page, seed, "conversation");
+    await openDetails(page);
+    await expect(
+      outlineControl(page),
+      "with Details open at 1024 px the pane gave way to no Outline control"
+    ).toBeVisible();
+    await outlineControl(page).click();
+    const drawn = await outlineSheet(page).boundingBox();
+    expect(drawn, "the Outline control opened no side sheet at 1024 px").not.toBeNull();
+    await page.mouse.click((drawn?.x ?? 0) + (drawn?.width ?? 0) + 40, LANDSCAPE_TABLET.height / 2);
+    await expect(outlineSheet(page), "a press on the shade left the sheet open").toHaveCount(0);
+    await expect(
+      outlineControl(page),
+      "a press on the shade left the focus off the Outline control"
+    ).toBeFocused();
+  });
+});
+
+/** Fails unless the pane is gone, the Outline control stands first in the view row and In short
+ *  stands above the view's first row, outside the pane. */
+async function expectPaneGaveWay(page: Page, where: string): Promise<void> {
+  await expect(contentsPane(page), `the pane still stands ${where}`).toBeHidden();
+  await expectOutlineFirst(page, where);
+  await expect(inShort(page), `In short is not drawn ${where}`).toBeVisible();
+  const order = await settledValue("In short against the view's first row", () =>
+    page.evaluate(() => {
+      const brief = document.querySelector('[data-testid="issue-three-things"]');
+      const first = [...document.querySelectorAll("[data-issue-page] [data-node-row]")].find(
+        (row) => row.closest('[data-testid="issue-three-things"]') === null && row.checkVisibility()
+      );
+      return {
+        above:
+          brief !== null &&
+          first !== undefined &&
+          brief.getBoundingClientRect().bottom <= first.getBoundingClientRect().top + 1,
+      };
+    })
+  );
+  expect(order.above, `In short does not stand above the view's first row ${where}`).toBe(true);
+}
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1024 px and Details opened.
+test("A17 Details opening where it leaves a frame under 64 rem makes the pane give way to the Outline control @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, LANDSCAPE_TABLET, async (page) => {
+    await openView(page, seed, "conversation");
+    await expect(
+      contentsPane(page),
+      "the pane does not stand at 1024×768 with Details closed"
+    ).toBeVisible();
+    await openDetails(page);
+    await expectPaneGaveWay(page, "with Details open at 1024×768");
+  });
+});
+
+/** The pane's line of the reader's place, the one line that carries the current mark (the
+ *  architect's ruling 1). */
+function paneLine(page: Page): Locator {
+  return contentsPane(page).locator(
+    '[data-contents-entry][aria-selected="true"], [data-index-entry][aria-current="location"]'
+  );
+}
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1024 px and Details opened and closed.
+test("A17 Details closing brings the pane back with In short in it @views", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, LANDSCAPE_TABLET, async (page) => {
+    // At a thread's address, so a Contents entry is the reader's place.
+    await openView(page, seed, "conversation", { search: `?comment=${seed.comments.early}` });
+    await openDetails(page);
+    await expect(
+      contentsPane(page),
+      "the pane did not give way to Details at 1024×768"
+    ).toBeHidden();
+    await closeDetails(page);
+    await expect(
+      contentsPane(page),
+      "the pane did not stand again once Details closed"
+    ).toBeVisible();
+    await expect(
+      contentsPane(page).getByTestId("issue-three-things"),
+      "In short is not in the pane again"
+    ).toBeVisible();
+    // The reader's close opened the pane: the focus is on its line of the reader's place.
+    await expect(
+      paneLine(page),
+      "Details closing left the pane's line without the focus"
+    ).toBeFocused();
+  });
+});
+
+// SLOW(>=2s): the views seed, then at 1024 and 1440 px Conversation and Spec loaded.
+test("A17 at a load the pane's line of the reader's place is in view and the focus is where the view puts it, not in the pane @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [LANDSCAPE_TABLET, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const [view, search, line] of [
+        ["conversation", `?comment=${seed.comments.early}`, seed.comments.early],
+        ["spec", "", seed.statements[0] ?? ""],
+      ] as const) {
+        const where = `${view} at ${sizeName(size)}`;
+        await openView(page, seed, view, { search });
+        const shown = await shownEntries(contentsPane(page));
+        expect(shown.current, `the pane's mark is not on the reader's place in ${where}`).toBe(
+          line
+        );
+        expect(
+          shown.shown,
+          `the pane's line of the reader's place is not in view in ${where}`
+        ).toContain(line);
+        const inPane = await settledValue("where the focus is", () =>
+          page.evaluate(
+            () => document.activeElement?.closest('[data-testid="issue-contents"]') != null
+          )
+        );
+        expect(inPane, `a load put the focus in the pane in ${where}`).toBe(false);
+      }
+    });
+  }
+});
+
+/** Loads Conversation at 1440 px and hides the pane by its Hide. */
+async function hidePane(page: Page, seed: ViewsSeed): Promise<void> {
+  await openView(page, seed, "conversation");
+  await expect(hideControl(page), "the pane draws no Hide at 1440×900").toBeVisible();
+  await hideControl(page).click();
+}
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px and the pane hidden.
+test("A17 Hide takes the pane away, puts the Outline control first and In short above the view's first row @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await hidePane(page, seed);
+    await expectPaneGaveWay(page, "once Hide was pressed at 1440×900");
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px, the pane hidden and the page
+// loaded again.
+test("A17 a pane the reader hid stays hidden across a reload @views", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await hidePane(page, seed);
+    await openView(page, seed, "conversation");
+    await expect(
+      outlineControl(page),
+      "the reload drew no Outline control in the hidden pane's place"
+    ).toBeVisible();
+    await expect(
+      contentsPane(page),
+      "the pane the reader hid stands again after a reload"
+    ).toBeHidden();
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px, the pane hidden, shown by the
+// Outline control and the page loaded again.
+test("A17 the Outline control shows the hidden pane again, and the choice is kept as shown @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await hidePane(page, seed);
+    // At a thread's address, so a Contents entry is the reader's place.
+    await openView(page, seed, "conversation", { search: `?comment=${seed.comments.early}` });
+    await outlineControl(page).click();
+    await expect(
+      contentsPane(page),
+      "the Outline control did not show the pane again"
+    ).toBeVisible();
+    // The reader opened the pane: the focus is on its line of the reader's place.
+    await expect(
+      paneLine(page),
+      "the pane the Outline control showed holds no focus on its line of the reader's place"
+    ).toBeFocused();
+    await openView(page, seed, "conversation");
+    await expect(
+      contentsPane(page),
+      "the choice to show the pane was not kept across a reload"
+    ).toBeVisible();
+  });
+});
+
+/** The pane's own scroll, its scroller's `scrollTop`, once two reads a poll apart agree. */
+function paneScroll(page: Page, what: string): Promise<number> {
+  return settledValue(what, () =>
+    contentsPane(page).evaluate((pane) => Math.round(pane.scrollTop))
+  );
+}
+
+/** The content column's left edge and width (`[data-testid="issue-column"]`), once two reads a
+ *  poll apart agree. */
+function columnEdges(
+  page: Page,
+  what: string
+): Promise<{ readonly left: number; readonly width: number }> {
+  return settledValue(what, () =>
+    page.getByTestId("issue-column").evaluate((column) => {
+      const { left, width } = column.getBoundingClientRect();
+      return { left, width };
+    })
+  );
+}
+
+/** One of Decisions' parts as a line of the page counts it: its token and its count. */
+interface PartCount {
+  readonly count: string;
+  readonly part: string;
+}
+
+/** Decisions' parts as the view's header counts them, each of its links
+ *  (`[data-decisions-header-part]`) by its part and the count it draws, and as `pane`'s index
+ *  lists them, each of its lines (`[data-index-entry]`) by its part and its count
+ *  (`[data-index-part="count"]`), in the order each draws them, once two reads a poll apart
+ *  agree. */
+function decisionsParts(
+  pane: Locator
+): Promise<{ readonly counted: readonly PartCount[]; readonly indexed: readonly PartCount[] }> {
+  return settledValue("Decisions' parts in the view's header and in the pane's index", () =>
+    pane.evaluate((root) => ({
+      counted: [
+        ...document.querySelectorAll(
+          "[data-issue-page] [data-view-header] [data-decisions-header-part]"
+        ),
+      ].map((link) => ({
+        count: (link.querySelector("[data-author-text]")?.textContent ?? "").replace(/\D/g, ""),
+        part: link.getAttribute("data-decisions-header-part") ?? "",
+      })),
+      indexed: [...root.querySelectorAll("[data-index-entry]")].map((line) => ({
+        count: (line.querySelector('[data-index-part="count"]')?.textContent ?? "").replace(
+          /\D/g,
+          ""
+        ),
+        part: line.getAttribute("data-index-entry") ?? "",
+      })),
+    }))
+  );
+}
+
+// SLOW(>=2s): the views seed, then Threads loaded cold at 1440 px and its column read, Decisions
+// loaded with its agents part on, an entry of the pane folded and the pane turned by the wheel to
+// In short, then Threads pressed and Decisions pressed.
+test("A17 a press of Threads under Decisions leaves the pane in the document, hidden and out of the column's flow, and a press of Decisions shows it again with its scroll and its folds, drawn at the address the press shows @views", async ({
+  browser,
+}) => {
+  // The pane hidden under Threads draws nothing again and reads the address it stood at
+  // (`contents-frame.tsx`'s `HeldWhileHidden`, `useStoodAt`); shown again, it draws once, at the
+  // address then shown, with its scroll and its folds kept (the architect's ruling,
+  // dispatch://INFRA-6968/comment/fd26e606-661d-4bc4-bf6f-3d099d4d8dd9). Decisions is loaded with
+  // its agents part on (`?state=agents`), which a press of a view does not carry: the press keeps
+  // the words (`?q=`) alone (`IssuePresets.tsx`'s `press`). So the press of Decisions after
+  // Threads shows `/decisions`, whose index lists every part, where the pane hid with that one
+  // part: drawn at the address it hid at, it lists and marks the agents part alone.
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    // Threads' column at a cold load, where no pane has stood: the room it takes with no pane
+    // beside it.
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, presetPath(seed.key, "threads"));
+    await expectLoadSettled(traffic);
+    await expect(threadsView(page), "a cold load of Threads drew no Threads view").toBeVisible();
+    const cold = await columnEdges(page, "Threads' column at a cold load");
+    await openView(page, seed, "decisions", { search: "?state=agents" });
+    const pane = contentsPane(page);
+    await expect(pane, "the pane does not stand under Decisions at 1440×900").toBeVisible();
+    const opened = await paneScroll(page, "the pane's scroll as it opened");
+    const narrowed = await decisionsParts(pane);
+    expect(
+      narrowed.counted.map(({ part }) => part),
+      "Decisions' header at ?state=agents does not count the agents part alone"
+    ).toEqual(["agents"]);
+    expect(
+      narrowed.indexed,
+      "the pane's index under Decisions at ?state=agents does not list the part the view's header counts"
+    ).toEqual(narrowed.counted);
+    // The pane's landmark, as the accessibility tree names it: here once, and under Threads none.
+    const landmark = page.getByRole("complementary", {
+      exact: true,
+      name: CONTROL_LABELS.contents,
+    });
+    await expect(
+      landmark,
+      "the pane under Decisions is not the one Contents landmark of the accessibility tree"
+    ).toHaveCount(1);
+    // The pane's first Contents entry that holds entries, folded by its fold control: the list's
+    // folds are its own state (`IssueContents.tsx`'s `ContentsList`), which a pane taken out of
+    // the document and drawn again has lost.
+    const holder = pane.locator("[data-contents-entry][aria-expanded]").first();
+    await expect(
+      holder,
+      "the pane's first Contents entry that holds entries is not open under Decisions"
+    ).toHaveAttribute("aria-expanded", "true");
+    await holder.getByRole("button", { exact: true, name: CONTROL_LABELS.fold }).click();
+    await expect(holder, "its fold control did not fold the entry").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    // The reader's wheel over the pane turns the pane's own scroller, away from where it opened,
+    // to the middle of In short, its first section. The index under it, which the press of
+    // Decisions draws anew for the address it shows, then stands below all the reader sees, so
+    // nothing the reader sees moves as the pane shows again, and no keeping of what is in view,
+    // the page's (`IssueContents.tsx`'s `useScrollerPlace`) or the browser's, turns the scroller.
+    const toInShort = await settledValue("where In short's middle stands in the pane", () =>
+      pane.evaluate((scroller) => {
+        const section = scroller.querySelector('[data-testid="issue-three-things"]');
+        if (section === null) return null;
+        const box = section.getBoundingClientRect();
+        const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+        return Math.round(box.top + box.height / 2 - top);
+      })
+    );
+    expect(toInShort, "the pane under Decisions holds no In short").not.toBeNull();
+    await pane.hover();
+    await page.mouse.wheel(0, toInShort ?? 0);
+    const scrolled = await paneScroll(page, "the pane's scroll after the wheel");
+    expect(scrolled, "the wheel over the pane did not turn it from where it opened").not.toBe(
+      opened
+    );
+    await settleAfter(page, () => pickPreset(page, PRESET_NAMES.threads));
+    await expect(threadsView(page), "the press of Threads drew no Threads view").toBeVisible();
+    // The pane's own mark, shown or hidden: `contentsPane` is the one shown.
+    const kept = page.getByTestId("issue-contents");
+    await expect(kept, "the press of Threads took the pane out of the document").toHaveCount(1);
+    await expect(kept, "the pane under Threads is still shown").toBeHidden();
+    await expect(
+      kept,
+      "the pane under Threads has no `content-visibility: hidden`, so the browser renders what it holds"
+    ).toHaveCSS("content-visibility", "hidden");
+    await expect(
+      kept,
+      "the pane under Threads is not inert: it stays in the tab order and the accessibility tree, and takes presses"
+    ).toHaveJSProperty("inert", true);
+    await expect(
+      landmark,
+      "the hidden pane's Contents landmark is still in the accessibility tree under Threads"
+    ).toHaveCount(0);
+    expect(
+      await kept.evaluate((hidden) => {
+        const box = hidden.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit !== null && hidden.contains(hit);
+      }),
+      "document.elementFromPoint at the centre of the hidden pane's box answers a node of the pane, so it takes presses under Threads"
+    ).toBe(false);
+    expect(
+      await columnEdges(page, "Threads' column after the press of Threads"),
+      "Threads' column beside the hidden pane does not take the room it takes at a cold load of Threads: the pane still stands in the column's flow"
+    ).toEqual(cold);
+    await settleAfter(page, () => pickPreset(page, PRESET_NAMES.decisions));
+    await expect(pane, "the press of Decisions did not show the pane again").toBeVisible();
+    await expect(
+      holder,
+      "the pane shown again under Decisions opened the entry the reader folded"
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      await paneScroll(page, "the pane's scroll once it is shown again"),
+      `the pane shown again under Decisions does not stand where the reader scrolled it, ${scrolled} px down`
+    ).toBe(scrolled);
+    // Shown again, the pane draws at the address the press shows, with no part on: its index
+    // lists every part the view's header counts there, with its count, and its current mark is
+    // on the line of the reader's place, the group the heading line names, else, at the view's
+    // top, the index's first line.
+    const shown = await decisionsParts(pane);
+    expect(
+      shown.counted.length,
+      "the press of Decisions shows an address whose header counts no part but the agents part, so the pane has no other index to draw"
+    ).toBeGreaterThan(1);
+    expect(
+      shown.indexed,
+      "the pane shown again under Decisions does not list the parts the view's header counts at the address the press shows: it draws the address it was hidden at"
+    ).toEqual(shown.counted);
+    const heading = await headingReading(page, "decisions");
+    expect(
+      (await shownEntries(pane)).current,
+      "the pane shown again under Decisions does not mark the line of the reader's place at the address the press shows"
+    ).toBe(heading.stuck[0]?.id ?? shown.counted[0]?.part);
+  });
+});
+
+// SLOW(>=2s): the views seed, then Threads and Dashboard each loaded cold at 1440 px.
+test("A17 a cold load of Threads or of Dashboard, no view that draws the pane opened yet, ends with no pane in the document, hidden or not @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    // The pane's own mark, shown or hidden, which the row above sees match the pane hidden under
+    // Threads.
+    const anyPane = page.getByTestId("issue-contents");
+    for (const [preset, view] of [
+      ["threads", threadsView(page)],
+      ["dashboard", issuePage(page).locator("[data-dashboard]")],
+    ] as const) {
+      const where = `a cold load of ${PRESET_NAMES[preset]} at 1440×900`;
+      const traffic = watchApiRequests(page);
+      await gotoIssue(page, presetPath(seed.key, preset));
+      await expectLoadSettled(traffic);
+      await expect(view, `${where} drew no ${PRESET_NAMES[preset]} view`).toBeVisible();
+      await expect(
+        anyPane,
+        `${where}, with no view that draws the pane opened yet, put the pane in the document`
+      ).toHaveCount(0);
+    }
+  });
+});
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 1440 px, Details opened and a row focused,
+// then Threads pressed by the pointer.
+test("A17 a press of Threads from a focused Decisions row leaves Details on the issue's own facts, not the row's @views", async ({
+  browser,
+}) => {
+  // The press takes the focus off the view it leaves before it navigates (`tree-focus.ts`'s
+  // `leaveTheView`), so the view's own blur clears the node Details draws, as `focused-node.tsx`'s
+  // rule says for a focus that leaves the tree for anywhere but Details, and Threads sets none:
+  // "The row you are on" (root R14) then names no row that is off the screen (this issue's
+  // architect, dispatch://INFRA-6968/comment/c0a8b785-5d4e-4e81-9b2c-0570db13a647).
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions");
+    await openDetails(page);
+    const row = issuePage(page).locator("[data-decisions-body] [data-node-row]").first();
+    await expect(row, "Decisions draws no row at 1440×900").toHaveCount(1);
+    await row.focus();
+    const node = await focusedNodeId(page);
+    expect(node, "the focus is on no Decisions row").not.toBeNull();
+    const facts = page.getByTestId("desktop-margin-shell").getByTestId("focused-node-facts");
+    await expect(facts, "Details draws no facts of the focused Decisions row").toHaveAttribute(
+      "data-focused-node",
+      node ?? ""
+    );
+    await settleAfter(page, () => pickPreset(page, PRESET_NAMES.threads));
+    await expect(threadsView(page), "the press of Threads drew no Threads view").toBeVisible();
+    await expect(
+      facts,
+      "Details still draws the facts of the Decisions row the press left, not the issue's own"
+    ).toHaveAttribute("data-focused-node", seed.key);
+  });
+});
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 1440 px, Details opened and a row focused,
+// then Threads opened by its chord.
+test("A17 t t from a focused Decisions row leaves Details on the issue's own facts, as a press of Threads does @views", async ({
+  browser,
+}) => {
+  // The chord takes the focus off the view it leaves before it navigates, as the pointer's press
+  // does (`useIssueKeymap.ts`, `tree-focus.ts`'s `leaveTheView`): one move, one end state, by any
+  // device (this issue's architect,
+  // dispatch://INFRA-6968/comment/332a2c70-472a-45ac-a1b9-b8eb663cf730). Without it the commit
+  // took the focused row out, React ran no blur of the view, and Details kept the row's facts.
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions");
+    await openDetails(page);
+    const row = issuePage(page).locator("[data-decisions-body] [data-node-row]").first();
+    await expect(row, "Decisions draws no row at 1440×900").toHaveCount(1);
+    await row.focus();
+    const node = await focusedNodeId(page);
+    expect(node, "the focus is on no Decisions row").not.toBeNull();
+    const facts = page.getByTestId("desktop-margin-shell").getByTestId("focused-node-facts");
+    await expect(facts, "Details draws no facts of the focused Decisions row").toHaveAttribute(
+      "data-focused-node",
+      node ?? ""
+    );
+    await settleAfter(page, () => pressChord(page, ["t", "t"]));
+    await expect(threadsView(page), "t t drew no Threads view").toBeVisible();
+    await expect(
+      facts,
+      "Details still draws the facts of the Decisions row t t left, not the issue's own"
+    ).toHaveAttribute("data-focused-node", seed.key);
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px, In short folded and the view
+// switched to Spec and back.
+test("A17 In short folded stays folded across a move to another view and back, in the load @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "conversation");
+    const heading = sectionHeading(contentsPane(page), SECTIONS.in_short);
+    await expect(heading, "the pane's In short has no heading line to fold").toBeVisible();
+    await heading.click();
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await pickPreset(page, "Spec");
+    await pickPreset(page, "Conversation");
+    await expect(
+      sectionHeading(contentsPane(page), SECTIONS.in_short),
+      "In short opened again after a move to Spec and back"
+    ).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+// SLOW(>=2s): the views seed, then at three sizes two views loaded and `t f` pressed.
+test("A17 t f opens the Filter menu with the caret in its words box, at every width @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  for (const size of [LANDSCAPE_TABLET, DESKTOP, PHONE]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of ["conversation", "verification"] as const) {
+        await openView(page, seed, view);
+        await expect(filterMenu(page)).toHaveCount(0);
+        await pressChord(page, ["t", "f"]);
+        await expect(
+          filterMenu(page),
+          `t f opened no Filter menu on ${view} at ${sizeName(size)}`
+        ).toBeVisible();
+        await expect(
+          wordsBox(page),
+          `t f left the caret out of the words box on ${view} at ${sizeName(size)}`
+        ).toBeFocused();
+      }
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at three sizes the landing issue loaded and scrolled by wheel,
+// key and touch, its question reworded by the agent, each waited on until the reads went quiet.
+test("A17 once the landing put its row on the screen, the page stays where the reader scrolled @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const gestures: readonly (readonly [ViewSize, string, (page: Page) => Promise<void>])[] = [
+    [DESKTOP, "a wheel", (page) => page.mouse.wheel(0, -600)],
+    [LANDSCAPE_TABLET, "a key", (page) => page.keyboard.press("PageUp")],
+    [PHONE, "a finger", (page) => touchDrag(page, { x: 195, y: 300 }, { x: 195, y: 700 }, 0)],
+  ];
+  for (const [size, gesture, scroll] of gestures) {
+    await withViews(browser, seed, size, async (page) => {
+      const landedAt = await landed(page, seed);
+      await page.mouse.move(size.width / 2, size.height / 2);
+      await settleAfter(page, () => scroll(page));
+      const scrolled = await settledValue("where the reader scrolled", () =>
+        page.evaluate(() => window.scrollY)
+      );
+      expect(scrolled, `${gesture} at ${sizeName(size)} did not scroll the page up`).toBeLessThan(
+        landedAt - 100
+      );
+      await rewordLandingQuestion(page, seed);
+      const later = await settledValue("where the page stands later", () =>
+        page.evaluate(() => window.scrollY)
+      );
+      expect(
+        Math.abs(later - scrolled),
+        `the page moved back toward its landing after ${gesture} at ${sizeName(size)}`
+      ).toBeLessThanOrEqual(1);
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then Verification loaded at 1440 px, its groups read, scrolled and
+// their pages drawn.
+test("A18 a group of more than 50 checks draws 50 under its sticking heading and a control draws the rest @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "verification");
+    const checksOf = (id: string) =>
+      group(page, id).locator('[data-node-row][data-node-type="check"]');
+    await expect(
+      checksOf(seed.covered),
+      "the covered statement's group does not draw 50 of its 60 checks"
+    ).toHaveCount(50);
+    await expect(
+      group(page, seed.covered),
+      "the covered group's last line does not count its children's checks"
+    ).toContainText(`${VIEWS_SIZES.childChecks} checks of child issues, not drawn here`);
+    await scrollRowToTop(page, seed.checks[25]?.id ?? "");
+    const heading = await headingReading(page, "verification");
+    expect(
+      heading.stuck.map((line) => line.id),
+      "the covered group's heading does not stay under the view row"
+    ).toEqual([seed.covered]);
+    const rest = group(page, seed.covered).getByRole("button", { exact: true, name: "10 more" });
+    await expect(rest, 'the covered group draws no "10 more"').toBeVisible();
+    await settleAfter(page, () => rest.click());
+    await expect(
+      checksOf(seed.covered),
+      '"10 more" did not draw the rest of the group'
+    ).toHaveCount(60);
+    await expect(
+      checksOf(NO_STATEMENT_GROUP),
+      '"Serve no statement" does not draw 50 of its 85 checks'
+    ).toHaveCount(50);
+    await expect(
+      group(page, NO_STATEMENT_GROUP).getByRole("button", { exact: true, name: "35 more" }),
+      '"Serve no statement" draws no "35 more"'
+    ).toBeVisible();
+  });
+});
+
+/** How many levels an indent grows through: "the indent ... stops growing after six levels"
+ *  (design part 5.1, root R16; part 3.2 for an entry), so a row of the seventh level, as the
+ *  seed's thread under an open question reaches (the question, then its six levels of comments),
+ *  stands at the sixth's indent, and A19's pairs are the ones within the six. */
+const INDENT_LEVELS = 6;
+
+// SLOW(>=2s): the views seed, then at two sizes Conversation loaded at a deep thread, its rows and
+// the pane's or the sheet's entries read.
+test("A19 a child stands to the right of its parent and each row that holds rows draws its fold control @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "conversation", {
+        search: `?comment=${seed.comments.deep.at(-1)}`,
+      });
+      const tree = issuePage(page).getByRole("tree", { exact: true, name: CONTROL_LABELS.tree });
+      const rows = await indentPairs(tree, "[data-node-row]", "[data-node-words]");
+      expect(rows.length, `the outline draws no row under another at ${where}`).toBeGreaterThan(0);
+      expect(
+        rows
+          .filter(
+            (pair) =>
+              pair.childLevel <= INDENT_LEVELS &&
+              pair.childLeft - pair.parentLeft < (size.width >= 761 ? 23 : 17)
+          )
+          .map(
+            (pair) =>
+              `${pair.child} starts ${Math.round(pair.childLeft - pair.parentLeft)} px right of ${pair.parent}`
+          ),
+        `a row of the outline stands too little right of its parent at ${where}`
+      ).toEqual([]);
+      expect(
+        await rowsWithoutFold(tree, "[data-node-row]"),
+        `rows of the outline that hold rows draw no fold control at ${where}`
+      ).toEqual([]);
+      const { scope } = await outlineScope(page, size);
+      const entries = await indentPairs(scope, "[data-contents-entry]", "[data-contents-line]");
+      expect(entries.length, `Contents draws no entry under another at ${where}`).toBeGreaterThan(
+        0
+      );
+      expect(
+        entries
+          .filter(
+            (pair) => pair.childLevel <= INDENT_LEVELS && pair.childLeft - pair.parentLeft < 16
+          )
+          .map(
+            (pair) =>
+              `${pair.child} starts ${Math.round(pair.childLeft - pair.parentLeft)} px right of ${pair.parent}`
+          ),
+        `a Contents entry stands too little right of its parent at ${where}`
+      ).toEqual([]);
+      expect(
+        await rowsWithoutFold(scope, "[data-contents-entry]"),
+        `Contents entries that hold entries draw no fold control at ${where}`
+      ).toEqual([]);
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at seven sizes five loads of the views, each scrolled to its
+// middle and read.
+test("A20 what stays at the top of the screen, with the box at its foot, takes at most 35 % of its height @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of EVERY_SIZE) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of VIEWS) {
+        await openView(page, seed, view);
+        await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+        const bands = await stuckBands(page);
+        if (bands.top + bands.foot > bands.height * 0.35) {
+          failures.push(
+            `${view} at ${sizeName(size)}: ${bands.top} px at the top and ${bands.foot} px at the foot of ${bands.height} px`
+          );
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `views whose stuck bands take more than 35 % of the screen:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** One tied decision's line in Spec: the statement it stands under and what it holds. */
+interface DecisionLine {
+  readonly decision: string;
+  readonly holds: readonly string[];
+  readonly statement: string;
+}
+
+/** What each tied decision's line in Spec holds, by the statement it stands under: the seed's
+ *  own words, read from no page (a name of its own, since `issue-page-j.ts`'s `decisionLines`
+ *  reads the page). */
+function seededDecisionLines(seed: ViewsSeed): readonly DecisionLine[] {
+  const statement = (index: number) => seed.statements[index - 1] ?? "";
+  const day = shortDay(seed.writtenAt);
+  const d = DECISIONS;
+  const agent = [
+    SPEC_WORDS.said_agent,
+    CONTROL_LABELS.unknown_author,
+    SPEC_WORDS.whole_decision,
+    day,
+  ];
+  return [
+    ...d.answered.statements.map((index) => ({
+      decision: seed.decisions.answered,
+      holds: [
+        SPEC_WORDS.said_you,
+        d.answered.question,
+        `“${d.answered.answer.split(". ")[0]}.”`,
+        SPEC_WORDS.whole_answer,
+        day,
+      ],
+      statement: statement(index),
+    })),
+    {
+      decision: seed.decisions.chose,
+      holds: [
+        SPEC_WORDS.said_person,
+        d.chose.question,
+        SPEC_WORDS.chose,
+        d.chose.option,
+        SPEC_WORDS.whole_answer,
+        day,
+      ],
+      statement: statement(d.chose.statements[0]),
+    },
+    ...d.waiting.statements.map((index) => ({
+      decision: seed.decisions.waiting,
+      holds: [
+        ...agent,
+        d.waiting.heading,
+        // The agent's text's first sentence, which is its reason's: the decisions read holds no
+        // reason of an agent's apart from its words (design part 5.2, row A21).
+        d.waiting.firstSentence,
+        NODE_STATE_WORDS.decision.waiting_review,
+        ...(statement(index) === seed.changedSince ? [SPEC_WORDS.changed_since] : []),
+      ],
+      statement: statement(index),
+    })),
+    {
+      decision: seed.decisions.kept,
+      holds: [...agent, d.kept.heading, NODE_STATE_WORDS.decision.kept, "alice"],
+      statement: statement(d.kept.statements[0]),
+    },
+    {
+      decision: seed.decisions.changed,
+      holds: [...agent, d.changed.heading, NODE_STATE_WORDS.decision.change_requested],
+      statement: statement(d.changed.statements[0]),
+    },
+    {
+      decision: seed.decisions.unsure,
+      holds: [...agent, d.unsure.heading, CONTROL_LABELS.unsure],
+      statement: statement(d.unsure.statements[0]),
+    },
+  ];
+}
+
+// SLOW(>=2s): the views seed, then Spec loaded at 1440 px, its decision lines read and two of them
+// focused, and Decisions loaded and read whole.
+test("A21 each decision has one place: its line in Spec holds its parts, its whole words stand in Decisions and under a focused line @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "spec");
+    for (const line of seededDecisionLines(seed)) {
+      const drawn = rowOf(page, line.statement).locator(`[data-decision-line="${line.decision}"]`);
+      await expect(drawn, `${line.statement} draws no line for ${line.decision}`).toHaveCount(1);
+      for (const part of line.holds) {
+        await expect(
+          drawn,
+          `the line of ${line.decision} under ${line.statement} does not hold "${part}"`
+        ).toContainText(part);
+      }
+      if (line.statement !== seed.changedSince && line.decision === seed.decisions.waiting) {
+        await expect(
+          drawn,
+          `the line under ${line.statement} says "Changed since" of a statement that did not change`
+        ).not.toContainText(SPEC_WORDS.changed_since);
+      }
+    }
+    const statement = (index: number) => seed.statements[index - 1] ?? "";
+    await expect(
+      rowOf(page, statement(18)).locator("[data-decision-line]"),
+      "statement 18 does not draw both decisions that shaped it"
+    ).toHaveCount(2);
+    await expect(
+      rowOf(page, statement(DECISIONS.replaced.statements[0])).locator("[data-decision-line]"),
+      "the replaced decision draws a line"
+    ).toHaveCount(0);
+    const body = page.locator("[data-issue-page] [data-spec-body]");
+    const wholeAnswer = DECISIONS.answered.answer.split(". ")[1] ?? "";
+    for (const [kind, whole] of [
+      ["answered", wholeAnswer],
+      ["waiting", DECISIONS.waiting.rest],
+    ] as const) {
+      expect(
+        await wordsOf(body),
+        `Spec draws the ${kind} decision's whole words with no line focused`
+      ).not.toContain(whole);
+      const line = rowOf(page, statement(DECISIONS[kind].statements[0])).locator(
+        `[data-decision-line="${seed.decisions[kind]}"]`
+      );
+      await line.focus();
+      await expect(
+        line.locator(".."),
+        `the focused line of the ${kind} decision draws no whole words under it`
+      ).toContainText(whole);
+    }
+    await openView(page, seed, "decisions");
+    const decisions = await wordsOf(page.locator("[data-issue-page] [data-decisions-body]"));
+    for (const whole of [
+      DECISIONS.answered.answer,
+      DECISIONS.waiting.rest,
+      DECISIONS.kept.rest,
+      DECISIONS.changed.words,
+    ]) {
+      expect(decisions, `Decisions does not draw "${whole}" whole`).toContain(whole);
+    }
+    // The architect's ruling 5: "whole decision ›" and "whole answer ›" open Decisions with the
+    // focus on that decision's entry, in view, by one entry of the reader's history, and Back
+    // returns to Spec with the statement in view. Decisions draws every entry of a part on this
+    // build, with no pages, so an entry past the 50th is drawn as every other is.
+    for (const [kind, index] of [
+      ["waiting", DECISIONS.waiting.statements[0]],
+      ["answered", DECISIONS.answered.statements[0]],
+    ] as const) {
+      await openView(page, seed, "spec");
+      const under = statement(index);
+      const link = rowOf(page, under)
+        .locator(`[data-decision-line="${seed.decisions[kind]}"]`)
+        .locator("[data-spec-whole]");
+      await link.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(() => history.length);
+      await settleAfter(page, () => link.click());
+      expect(
+        new URL(page.url()).pathname.endsWith("/decisions"),
+        `the ${kind} decision's link did not open Decisions: ${page.url()}`
+      ).toBe(true);
+      // A person's decision is their answered question's entry.
+      const entry = rowOf(
+        page,
+        kind === "answered" ? seed.decisionAsks.answered : seed.decisions[kind]
+      );
+      await expect(entry, `the ${kind} decision's entry does not hold the focus`).toBeFocused();
+      await expect(entry, `the ${kind} decision's entry is not in view`).toBeInViewport();
+      // Whole under all that stays at the top: the view row, and the heading line under it, which
+      // hid the landed entry's first 27 px on the preview at 76aa3845.
+      const clear = await settledValue(`where the ${kind} decision's entry landed`, () =>
+        entry.evaluate((row) => {
+          const stays = [
+            document.querySelector("[data-issue-page] [data-filter-row]"),
+            ...document.querySelectorAll("[data-issue-page] [data-heading-line]"),
+          ].reduce(
+            (bottom, band) =>
+              band === null || !band.checkVisibility()
+                ? bottom
+                : Math.max(bottom, band.getBoundingClientRect().bottom),
+            0
+          );
+          return Math.round(row.getBoundingClientRect().top - stays);
+        })
+      );
+      expect(
+        clear,
+        `the ${kind} decision's entry landed under what stays at the top`
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        await page.evaluate(() => history.length),
+        `the ${kind} decision's link did not write one history entry`
+      ).toBe(before + 1);
+      await settleAfter(page, async () => {
+        await page.goBack();
+      });
+      expect(
+        new URL(page.url()).pathname.endsWith("/spec"),
+        `Back from the ${kind} decision did not return to Spec: ${page.url()}`
+      ).toBe(true);
+      await expect(
+        rowOf(page, under),
+        `Back from the ${kind} decision did not bring its statement into view`
+      ).toBeInViewport();
+    }
+  });
+});
+
+/** Fails unless each of `lines`, the lines that say a state of one place at one size, follows
+ *  the architect's rulings 2 and 3: one for each of the seed's statements; the number and the
+ *  state word or the counts whole before the first line, which keeps at least a third of the
+ *  line, its padding counted, where it is cut; the counts that give way gone from the end, a "…"
+ *  after the last drawn; and the line's text, which its accessible name is read from, holding
+ *  every count. */
+function expectStatedLines(lines: readonly StatedLineReading[], where: string): void {
+  expect(lines.length, `${where} draws no line that says a state for each statement`).toBe(
+    VIEWS_SIZES.statements
+  );
+  for (const line of lines) {
+    const at = `${line.id} in ${where}`;
+    expect(
+      line.inOrder,
+      `the number and the parts do not stand before the first line of ${at}`
+    ).toBe(true);
+    if (line.cut) {
+      expect(
+        line.wordsRoom,
+        `the first line of ${at} keeps ${line.wordsRoom} px of its ${line.width}`
+      ).toBeGreaterThanOrEqual(line.width / 3 - 1);
+    }
+    expect(line.drawn, `the parts of ${at} do not give way from the end`).toEqual(
+      line.all.slice(0, line.drawn.length)
+    );
+    expect(line.more, `the "…" after the parts of ${at} does not say that some gave way`).toBe(
+      line.drawn.length < line.all.length
+    );
+    for (const part of line.all) {
+      expect(line.text, `the text of ${at} does not hold "${part}"`).toContain(part);
+    }
+  }
+}
+
+// SLOW(>=2s): the views seed, then at three sizes Verification and Spec loaded, each with its
+// pane or its sheet read, and every group heading and index line read.
+test("A27 a line that says a state keeps its number and its state words whole before a first line of at least a third @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  for (const size of [PHONE, LANDSCAPE_TABLET, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      for (const view of ["verification", "spec"] as const) {
+        await openView(page, seed, view);
+        if (view === "verification") {
+          expectStatedLines(
+            await statedLineReadings(
+              issuePage(page),
+              "[data-verification-body] [data-heading-line]"
+            ),
+            `Verification's group headings at ${where}`
+          );
+        }
+        const { scope } = await outlineScope(page, size);
+        const index = await statedLineReadings(scope, "[data-index-entry]");
+        expectStatedLines(index, `the ${view} index at ${where}`);
+        if (view === "spec") {
+          const lefts = index.map((line) => line.wordsLeft);
+          expect(
+            Math.max(...lefts) - Math.min(...lefts),
+            `the first lines of Spec's index do not start at one x at ${where}`
+          ).toBeLessThanOrEqual(1);
+        }
+      }
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at 390 px Conversation, Plan, Verification and Spec loaded,
+// a chart row pressed, a check's facts opened and In short folded.
+test("A22 at 390 px other parents stand in two lines, a focused step draws its own needs, facts break no word, In short folds @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await openView(page, seed, "conversation");
+    // The step stands a level down, under statement 20. Where the page draws that level it is
+    // read as drawn; where it draws one level alone (the base's `NARROW_LEVELS` below 1024 px),
+    // the reader reaches it as the base lets them, by zooming into the statement with `.`, so
+    // the row's other parents are read on either page.
+    const step = rowOf(page, seed.sevenParents).first();
+    const statement = rowOf(page, seed.statements[19] ?? "").first();
+    const reached = await settledState("the seven-parents step under statement 20", [
+      ["drawn", step],
+      ["under its statement", statement],
+    ]);
+    if (reached === "under its statement") {
+      await statement.focus();
+      await settleAfter(page, () => page.keyboard.press("."));
+      await expect(step, "the zoom into statement 20 draws no row of the step").toHaveCount(1);
+    }
+    const parents = await otherParentsLines(step);
+    expect
+      .soft(parents, "the row of the step with seven other parents draws no line of them (C6)")
+      .not.toBeNull();
+    expect
+      .soft(parents?.links, "the line of other parents does not link each of the seven (C6)")
+      .toBe(seed.otherParents.length);
+    expect
+      .soft(parents?.lines ?? 99, "the seven other parents take more than two lines (C6)")
+      .toBeLessThanOrEqual(2);
+    // Part 4's last row, the architect's correction: each of the seven is a link that stands on
+    // its own, so by touch its 44 px square is its own, and no two of them overlap; a statement
+    // is named by its number alone, with its first words in the link's accessible name.
+    const squares = await otherParentLinks(step);
+    expect
+      .soft(
+        squares?.overlaps ?? ["the row draws no line of other parents"],
+        "the 44 px squares of two of the seven other parents overlap (C6, part 4)"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        squares?.links.map((link) => link.words),
+        "each of the seven other parents is not named by its statement's number alone (part 5.1)"
+      )
+      .toEqual(seed.otherParents.map((id) => String(seed.statements.indexOf(id) + 1)));
+    expect
+      .soft(
+        squares?.links.filter(
+          (link) =>
+            !(link.name.startsWith(`${link.words} `) && link.name.length > link.words.length + 1)
+        ),
+        "an other parent's link names its number and no first words (part 5.1)"
+      )
+      .toEqual([]);
+    // A node whose one other parent has no number: a decision that cites two questions. The
+    // question is named by its chip name, a link of its own with a square that nothing overlaps.
+    const weighed = rowOf(page, seed.weighed).first();
+    await expect(
+      weighed,
+      "Conversation draws no row of the decision that cites two questions"
+    ).toHaveCount(1);
+    const question = await otherParentLinks(weighed);
+    expect
+      .soft(
+        question?.links.length,
+        "the decision that cites two questions has not one other parent (part 5.1)"
+      )
+      .toBe(1);
+    expect
+      .soft(
+        question?.links.filter(
+          (link) => link.words === "" || /^\d+$/u.test(link.words) || link.name !== link.words
+        ),
+        "an other parent with no number is not named by its chip name alone (part 5.1)"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        question?.overlaps ?? ["the row draws no line of other parents"],
+        "the square of the only other parent overlaps another's"
+      )
+      .toEqual([]);
+
+    await openView(page, seed, "plan");
+    const needing = page.locator(
+      `[data-issue-page] [data-plan-chart] [data-node-row][data-node-id="${seed.needing}"]`
+    );
+    await expect(needing, "Plan's chart draws no row of the step that needs another").toHaveCount(
+      1
+    );
+    await settleAfter(page, () => needing.click());
+    const lines = await drawnNeedLines(page);
+    expect
+      .soft(lines.length, "a focused chart row draws no line of what it needs (P4)")
+      .toBeGreaterThan(0);
+    expect
+      .soft(
+        lines.filter((line) => !line.split(" ").includes(seed.needing)),
+        "the chart draws lines of rows that are not focused (P4)"
+      )
+      .toEqual([]);
+
+    await openView(page, seed, "verification");
+    const check = rowOf(page, seed.command);
+    await settleAfter(page, () => check.locator("[data-verification-check-words]").first().click());
+    const facts = await factsReading(check);
+    expect.soft(facts.factWidths.length, "the check's facts are not drawn (V5)").toBeGreaterThan(0);
+    expect
+      .soft(
+        facts.factsBeside,
+        "a fact stands beside its name rather than on a line of its own (V5)"
+      )
+      .toBe(0);
+    expect
+      .soft(Math.min(...facts.factWidths), "a fact's line is less than 300 px wide (V5)")
+      .toBeGreaterThanOrEqual(300);
+    expect.soft(facts.breaksInWords, "the command's code breaks a word (V5)").toEqual([]);
+
+    await openView(page, seed, "spec");
+    const brief = sectionHeading(issuePage(page), SECTIONS.in_short);
+    await expect(
+      brief,
+      "In short has no heading line to fold above Spec's first row (S6)"
+    ).toBeVisible();
+    await brief.click();
+    await expect(brief).toHaveAttribute("aria-expanded", "false");
+    const first = await settledTop(rowOf(page, seed.statements[0] ?? ""));
+    expect
+      .soft(
+        first !== null && first < PHONE.height,
+        "with In short folded, Spec's first statement is not in the first screen (S6)"
+      )
+      .toBe(true);
+    await pickPreset(page, "Verification");
+    const heading = await settledTop(
+      page.locator("[data-issue-page] [data-group] [data-heading-line]")
+    );
+    expect
+      .soft(
+        heading !== null && heading < PHONE.height,
+        "with In short folded, Verification's first group heading is not in the first screen (V2)"
+      )
+      .toBe(true);
+  });
+});
+
+// SLOW(>=2s): the views seed, then at two sizes each view loaded cold and opened again from the
+// view row with Conversation scrolled to its middle, and the landing issue loaded.
+test("A23 a view opens at the top from the view row and at a cold load, and Conversation lands on the question that waits on the reader @views", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    // The second reader, on whom no question of the seed waits, so every view opens at its top.
+    await withViews(
+      browser,
+      seed,
+      size,
+      async (page) => {
+        for (const view of VIEWS) {
+          await openView(page, seed, view);
+          const cold = await settledValue("the window's scroll after a cold load", () =>
+            page.evaluate(() => window.scrollY)
+          );
+          if (cold !== 0)
+            failures.push(`${view} at ${sizeName(size)}: a cold load opens ${cold} px down`);
+          // The focus the view gives itself as it opens draws no ring before a key is pressed: the
+          // reader asked for none, and Verification drew a 2 px ring around its header at every
+          // load. Read two frames after the load settled, once the stage has placed the focus.
+          const ring = await settledValue("the focus ring after a cold load", () =>
+            page.evaluate(async () => {
+              for (let frame = 0; frame < 2; frame += 1) {
+                const drawn = Promise.withResolvers<void>();
+                requestAnimationFrame(() => drawn.resolve());
+                await drawn.promise;
+              }
+              const active = document.activeElement;
+              if (!(active instanceof HTMLElement) || active === document.body) return null;
+              if (!active.matches(":focus-visible")) return null;
+              const style = getComputedStyle(active);
+              return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0
+                ? `${active.tagName.toLowerCase()}${active.getAttribute("role") === null ? "" : `[role=${active.getAttribute("role")}]`} (${style.outlineWidth} ${style.outlineStyle})`
+                : null;
+            })
+          );
+          if (ring !== null)
+            failures.push(
+              `${view} at ${sizeName(size)}: a cold load draws a focus ring on ${ring} before a key was pressed`
+            );
+          if (view === "conversation") continue;
+          await openView(page, seed, "conversation");
+          await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+          await settleAfter(page, () => pickPreset(page, PRESET_NAMES[view]));
+          const pressed = await settledValue("the window's scroll after the view row's press", () =>
+            page.evaluate(() => window.scrollY)
+          );
+          if (pressed !== 0)
+            failures.push(
+              `${view} at ${sizeName(size)}: the view row's press opens it ${pressed} px down`
+            );
+        }
+      },
+      SECOND_READER
+    );
+    // The seed's own reader, on whom the landing issue's last question waits (root R7, A14).
+    await withViews(browser, seed, size, async (page) => {
+      await landed(page, seed);
+      const top = await settledTop(rowOf(page, seed.landing.question));
+      if (top === null || top < 0 || top >= size.height) {
+        failures.push(
+          `the landing issue at ${sizeName(size)}: the question that waits on the reader is not on the screen`
+        );
+      }
+    });
+  }
+  expect(
+    failures,
+    `views that do not open at the top or open with a focus ring, or a landing off its question:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** Where a focused row's line of acts stands against the box at the screen's foot (A24): the
+ *  line's box, each act no press reaches where it is drawn, the foot box's top, and each other
+ *  control of the row that stands under the line or the box. */
+interface ActsReading {
+  readonly acts: { readonly bottom: number; readonly top: number } | null;
+  readonly covered: readonly string[];
+  readonly footTop: number | null;
+  readonly row: { readonly bottom: number; readonly wordsBottom: number };
+  readonly unpressed: readonly string[];
+}
+
+function actsReading(row: Locator): Promise<ActsReading> {
+  return settledValue("the held line of acts", () =>
+    row.evaluate((element) => {
+      const foot = [...document.querySelectorAll<HTMLElement>("body *")].find((one) => {
+        const style = getComputedStyle(one);
+        return (
+          (style.position === "sticky" || style.position === "fixed") &&
+          one.getBoundingClientRect().top >= window.innerHeight / 2 &&
+          one.querySelector('textarea, input, [contenteditable="true"]') !== null &&
+          !element.contains(one)
+        );
+      });
+      const footBox = foot?.getBoundingClientRect() ?? null;
+      const line = element.querySelector<HTMLElement>("[data-row-acts]");
+      const lineBox =
+        line === null || !line.checkVisibility() ? null : line.getBoundingClientRect();
+      const unpressed = [...element.querySelectorAll<HTMLElement>("[data-row-act]")]
+        .filter((act) => {
+          const box = act.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return hit === null || !act.contains(hit);
+        })
+        .map((act) => act.getAttribute("data-row-act") ?? "");
+      const overlaps = (box: DOMRect, over: DOMRect | null) =>
+        over !== null && box.bottom > over.top + 1 && box.top < over.bottom - 1;
+      const covered = [
+        ...element.querySelectorAll<HTMLElement>("button, a, input, textarea, select"),
+      ]
+        .filter(
+          (control) =>
+            control.closest("[data-row-acts]") === null &&
+            control.checkVisibility() &&
+            (overlaps(control.getBoundingClientRect(), lineBox) ||
+              overlaps(control.getBoundingClientRect(), footBox))
+        )
+        // What stands over each control at its centre is named, so a failure says its cause: the
+        // tag and the first `data-` attribute (or the `role`) of the element the browser's own hit
+        // test finds there.
+        .map((control) => {
+          const name = (control.getAttribute("aria-label") ?? control.textContent ?? "")
+            .trim()
+            .slice(0, 40);
+          const box = control.getBoundingClientRect();
+          const over = document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2
+          );
+          if (over === null) return `"${name}" under nothing: its centre is off the screen`;
+          if (control.contains(over)) return `"${name}" with its centre on top`;
+          const mark = over.getAttributeNames().find((attribute) => attribute.startsWith("data-"));
+          const role = over.getAttribute("role");
+          const how = mark ?? (role === null ? null : `role="${role}"`);
+          return `"${name}" under ${over.tagName.toLowerCase()}${how === null ? "" : `[${how}]`}`;
+        });
+      const words = element.querySelector("[data-node-words]")?.getBoundingClientRect();
+      return {
+        acts: lineBox === null ? null : { bottom: lineBox.bottom, top: lineBox.top },
+        covered,
+        footTop: footBox === null ? null : footBox.top,
+        row: { bottom: element.getBoundingClientRect().bottom, wordsBottom: words?.bottom ?? 0 },
+        unpressed,
+      };
+    })
+  );
+}
+
+// SLOW(>=2s): the views seed, then at two sizes Conversation loaded, a row longer than the screen
+// focused, edited and walked by `f`, and a short row focused at the box's edge.
+test("A24 a focused row's line of acts stays just above the box at the foot, presses where it is drawn and covers no control @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const where = sizeName(size);
+      await openView(page, seed, "conversation");
+      // The reader's own long thread: drawn whole at the base, which cuts no person's words, so
+      // its focused row is taller than the screen on either page.
+      const long = rowOf(page, seed.comments.mine).first();
+      await expect(
+        long,
+        `Conversation draws no row of the reader's long thread at ${where}`
+      ).toHaveCount(1);
+      await long.focus();
+      const held = await actsReading(long);
+      expect(held.footTop, `Conversation draws no box at the foot at ${where}`).not.toBeNull();
+      expect(held.acts, `the focused long row draws no line of acts at ${where}`).not.toBeNull();
+      const footTop = held.footTop ?? 0;
+      const actsBottom = held.acts?.bottom ?? Number.POSITIVE_INFINITY;
+      expect
+        .soft(actsBottom, `the line of acts runs under the box at the foot at ${where}`)
+        .toBeLessThanOrEqual(footTop + 1);
+      expect
+        .soft(
+          actsBottom,
+          `the line of acts does not stand just above the box at the foot at ${where}`
+        )
+        .toBeGreaterThanOrEqual(footTop - 16);
+      expect
+        .soft(held.unpressed, `acts of the held line that a press does not reach at ${where}`)
+        .toEqual([]);
+
+      await long.press("f");
+      const stop = await settledValue("where `f` left the focus", () =>
+        page.evaluate(() => {
+          const active = document.activeElement;
+          const box = active?.getBoundingClientRect();
+          return active === null || box === undefined ? null : { bottom: box.bottom, top: box.top };
+        })
+      );
+      const band = await stuckBands(page);
+      const clearOf = Math.min(held.acts?.top ?? footTop, footTop);
+      expect
+        .soft(
+          stop !== null && stop.top >= band.top - 1 && stop.bottom <= clearOf + 1,
+          `the control \`f\` focused is not clear of the line of acts and the box at the foot at ${where}: ${JSON.stringify(stop)}`
+        )
+        .toBe(true);
+
+      // Enter puts the caret in a row's own text where it lives, its block of a document
+      // (`useTreeKeymap.ts`'s `tree-edit`); the reader's own comment is edited in the box at the
+      // foot (`outline-writer.tsx`'s `edit`), so on her thread's row Enter opens no editor, at
+      // the base as here. The row whose editor is read is the statement of 12,000 words, a
+      // block of the spec and taller than the screen as her thread is.
+      const statement = rowOf(page, seed.long).first();
+      await expect(
+        statement,
+        `Conversation draws no row of the long statement at ${where}`
+      ).toHaveCount(1);
+      await statement.focus();
+      // What the document's room said, and what the page logged, from the key on: in two of four
+      // runs of part 3 (at 29d2a97e and fc64ca7d) Enter drew no editor within 15 s while the
+      // room's socket stood open, and nothing on the server told a lost key from a room that
+      // never answered. A failure names what the page saw.
+      const room = { received: 0, sent: 0 };
+      const logged: string[] = [];
+      const onSocket = (socket: PageSocket) => {
+        if (!socket.url().includes("/ws/doc/")) return;
+        socket.on("framesent", () => {
+          room.sent += 1;
+        });
+        socket.on("framereceived", () => {
+          room.received += 1;
+        });
+      };
+      const onConsole = (message: ConsoleMessage) => {
+        if (message.type() === "error" || message.type() === "warning") {
+          logged.push(`${message.type()}: ${message.text().slice(0, 160)}`);
+        }
+      };
+      page.on("websocket", onSocket);
+      page.on("console", onConsole);
+      // The main thread's long tasks from the key on: in the run at 9f20b04d the read after the
+      // bound found the editor in the row and focused, the room and the server silent on any
+      // fault, so a task that held the thread across the bound would have starved its polls. A
+      // failure names those tasks, when the read after the bound ran, and when the editor came.
+      const pressedAt = await page.evaluate(() => {
+        const seen: { duration: number; start: number }[] = [];
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            seen.push({ duration: entry.duration, start: entry.startTime });
+          }
+        });
+        observer.observe({ type: "longtask" });
+        Object.assign(window, { __a24Tasks: { observer, seen } });
+        return performance.now();
+      });
+      await statement.press("Enter");
+      try {
+        // Opening the 12,000-word statement's editor on the views seed can pass the 15 s default
+        // expect timeout on gVisor (Job e2e-rows-lqzc8 at 03493d19: 2/3 passed under 15 s; on the
+        // other repeat the editor was already focused at 18.0 s); A30 holds Enter's speed against
+        // the base.
+        await expect(statement.locator('[contenteditable="true"]').first()).toBeFocused({
+          timeout: SEED_ROWS_MS,
+        });
+      } catch (error) {
+        // This read fills the words of the error that follows and no later step branches on it,
+        // so the instant it is read at is safe: it is the page as the bound found it.
+        const held = await statement.evaluate((row) => {
+          const active = document.activeElement;
+          const own = active?.closest<HTMLElement>("[data-node-row]");
+          return {
+            active: `${active?.tagName.toLowerCase() ?? "none"}${active?.getAttribute("role") ? `[role=${active.getAttribute("role")}]` : ""} in ${own?.dataset.nodeId ?? "no row"}`,
+            at: performance.now(),
+            box: row.querySelectorAll("[data-editor-box]").length,
+            editable: row.querySelectorAll('[contenteditable="true"]').length,
+            proseMirror: row.querySelectorAll(".ProseMirror").length,
+            readOnly: row.querySelectorAll('.ProseMirror[contenteditable="false"]').length,
+          };
+        });
+        const came = await statement
+          .locator('[contenteditable="true"]')
+          .first()
+          .waitFor({ state: "attached", timeout: 45_000 })
+          .then(() => page.evaluate(() => performance.now()))
+          .catch(() => undefined);
+        const tasks = await page.evaluate(
+          () =>
+            (window as unknown as { __a24Tasks?: { seen: { duration: number; start: number }[] } })
+              .__a24Tasks?.seen ?? []
+        );
+        const longest = [...tasks]
+          .sort((one, other) => other.duration - one.duration)
+          .slice(0, 4)
+          .map((task) => `${Math.round(task.duration)} ms at ${Math.round(task.start - pressedAt)}`)
+          .join(", ");
+        const total = Math.round(tasks.reduce((sum, task) => sum + task.duration, 0));
+        throw new Error(
+          `Enter opened no editor in the long statement's row at ${where}: the focus is on ${held.active}; the row holds ${held.box} editor box, ${held.proseMirror} editor, ${held.readOnly} of them read-only, ${held.editable} editable element; the document's room socket sent ${room.sent} frames and received ${room.received}; the page logged ${logged.length === 0 ? "no error" : logged.slice(0, 6).join(" | ")}; the read after the bound ran ${Math.round(held.at - pressedAt)} ms after the key; the editor ${came === undefined ? "had not come 45 s after that read" : `came ${Math.round(came - pressedAt)} ms after the key`}; the main thread held ${tasks.length} long tasks from the key, ${total} ms in all, the longest ${longest === "" ? "none" : longest}`,
+          { cause: error }
+        );
+      } finally {
+        page.off("websocket", onSocket);
+        page.off("console", onConsole);
+        await page.evaluate(() => {
+          (
+            window as unknown as { __a24Tasks?: { observer: PerformanceObserver } }
+          ).__a24Tasks?.observer.disconnect();
+        });
+      }
+      const editing = await actsReading(statement);
+      expect
+        .soft(
+          editing.covered,
+          `controls of the edited row stand under the line of acts or the box at the foot at ${where}`
+        )
+        .toEqual([]);
+      await page.keyboard.press("Escape");
+
+      const short = rowOf(page, seed.comments.short).first();
+      await short.focus();
+      await page.evaluate(
+        async ({ id, foot }) => {
+          const row = document.querySelector(`[data-node-row][data-node-id="${CSS.escape(id)}"]`);
+          if (row === null) return;
+          window.scrollBy(0, row.getBoundingClientRect().bottom - (foot - 2));
+          const drawn = Promise.withResolvers<void>();
+          requestAnimationFrame(() => requestAnimationFrame(() => drawn.resolve()));
+          await drawn.promise;
+        },
+        { foot: footTop, id: seed.comments.short }
+      );
+      const own = await actsReading(short);
+      expect
+        .soft(
+          own.acts !== null &&
+            own.acts.top >= own.row.wordsBottom - 1 &&
+            own.acts.bottom <= own.row.bottom + 1,
+          `a row that ends at the box does not keep its line of acts in its own place at ${where}: ${JSON.stringify(own)}`
+        )
+        .toBe(true);
+    });
+  }
+});
+
+/** Whether a row draws its text whole (A25): its cut's controls, every box of its text that clips
+ *  what it holds, and whether its text holds `last`. */
+function wholeReading(
+  row: Locator,
+  last: string
+): Promise<{ clipped: number; ends: boolean; more: number }> {
+  return settledValue("a row's whole text", () =>
+    row.evaluate((element, last) => {
+      const text = [...element.querySelectorAll<HTMLElement>("[data-node-words]")];
+      const clipped = text
+        .flatMap((words) => [words, ...words.querySelectorAll<HTMLElement>("*")])
+        .filter(
+          (box) =>
+            getComputedStyle(box).overflowY !== "visible" && box.scrollHeight > box.clientHeight + 1
+        ).length;
+      return {
+        clipped,
+        ends: ((element as HTMLElement).innerText ?? "").includes(last),
+        more: element.querySelectorAll("[data-node-more]").length,
+      };
+    }, last)
+  );
+}
+
+// SLOW(>=2s): the views seed, then at two sizes Conversation, Spec and Decisions loaded and their
+// longest texts read whole.
+test("A25 each node's whole text is drawn: no cut, no clamp, its last word on the page @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      const texts: readonly (readonly [View, string, string, string])[] = [
+        ["conversation", seed.long, LONG_LAST_WORD, "the agent's statement of 12,000 words"],
+        ["conversation", seed.comments.long, LONG_COMMENT_LAST_WORD, "the longest agent's comment"],
+        ["spec", seed.long, LONG_LAST_WORD, "the agent's statement of 12,000 words"],
+        ["decisions", seed.decisions.kept, LONG_DECISION_LAST_WORD, "the longest agent's decision"],
+      ];
+      // Each view is loaded once: the two texts of Conversation are read on one load.
+      let opened: View | undefined;
+      for (const [view, id, last, what] of texts) {
+        if (view !== opened) await openView(page, seed, view);
+        opened = view;
+        const row = rowOf(page, id).first();
+        await expect(row, `${view} draws no row of ${what} at ${sizeName(size)}`).toHaveCount(1);
+        const whole = await wholeReading(row, last);
+        const where = `${what} in ${view} at ${sizeName(size)}`;
+        if (whole.more > 0) failures.push(`${where}: a "more · N words" control cuts it`);
+        if (whole.clipped > 0)
+          failures.push(`${where}: ${whole.clipped} boxes of its text clip it`);
+        if (!whole.ends) failures.push(`${where}: its last word "${last}" is not on the page`);
+      }
+    });
+  }
+  expect(failures, `texts the views do not draw whole:\n${failures.join("\n")}`).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at two sizes each view loaded and its column measured.
+test("A26 each view's column is the window less the rail, the insets and the pane, with no width of its own @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  const sizes: readonly ViewSize[] = [
+    { height: 1080, touch: false, width: 1920 },
+    { height: 2160, touch: false, width: 3840 },
+  ];
+  for (const size of sizes) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const view of VIEWS) {
+        await openView(page, seed, view);
+        const column =
+          view === "conversation" ? '[role="tree"][aria-label="Issue tree"]' : VIEW_BODIES[view];
+        const measured = await settledValue(`${view}'s column`, () =>
+          page.evaluate((column) => {
+            const width = (selector: string) => {
+              const element = document.querySelector<HTMLElement>(selector);
+              return element === null || !element.checkVisibility({ visibilityProperty: true })
+                ? 0
+                : element.getBoundingClientRect().width;
+            };
+            return {
+              column: width(`[data-issue-page] ${column}`),
+              pane: width('[data-testid="issue-contents"]'),
+              rail: width('[data-testid="icon-rail"]'),
+              window: document.documentElement.clientWidth,
+            };
+          }, column)
+        );
+        const expected = measured.window - measured.rail - 48 - measured.pane;
+        if (Math.abs(measured.column - expected) > 1) {
+          failures.push(
+            `${view} at ${sizeName(size)}: its column is ${Math.round(measured.column)} px wide, not ${Math.round(expected)} px`
+          );
+        }
+      }
+    });
+  }
+  expect(failures, `views whose column keeps a width of its own:\n${failures.join("\n")}`).toEqual(
+    []
+  );
+});
+
+// Rows F1 to F6, check `c-focus` (plan Task 11's state table, spec R4): where the focus goes when
+// what holds it leaves the page. A control the reader's own act takes away hands the focus on, as
+// each place of the base does (the header's keeper, decision 216; Decisions' list, decision 110;
+// a failed read's line, decisions 207 and 214). A control another session's change takes away
+// leaves the focus on the page's body and the page where it stands: the reader did nothing, so
+// nothing of the page moves under them. Each row writes a small issue of its own
+// (`writeFocusIssue`), since each changes what it reads.
+
+/** Where the focus rests once the page has settled, and where the page stands: `body` where the
+ *  page's body holds it, else the element that does, by its tag and the words it is named by. */
+function focusNow(page: Page): Promise<{ readonly at: string; readonly scroll: number }> {
+  return settledValue("where the focus rests", () =>
+    page.evaluate(() => {
+      const active = document.activeElement;
+      const at =
+        active === null || active === document.body
+          ? "body"
+          : `${active.tagName.toLowerCase()} "${(active.getAttribute("aria-label") ?? active.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60)}"`;
+      return { at, scroll: Math.round(window.scrollY) };
+    })
+  );
+}
+
+/** The header's Approve of the focus issue's spec, whose approval request waits on the reader. */
+async function headerApprove(page: Page, seed: ViewsSeed, issue: FocusIssue): Promise<Locator> {
+  await requestApproval(issue.specArtifactId, { summary: "Read it." });
+  await openView(page, seed, "conversation", { key: issue.key });
+  const approve = page
+    .locator("[data-issue-page] header[data-issue-header]")
+    .getByRole("button", { exact: true, name: "Approve" });
+  await expect(approve, "the header draws no Approve while the spec's request waits").toBeVisible();
+  await approve.focus();
+  await expect(approve, "the header's Approve took no focus").toBeFocused();
+  return approve;
+}
+
+// SLOW(>=2s): a focus issue written, an approval asked, one load of its page, and another
+// reader's approval written and waited on until the header redraws.
+test("F1 a header control another session's change takes away leaves the focus on the body, the page where it stands @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F1: another session answers the request");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const approve = await headerApprove(page, seed, issue);
+    const before = await focusNow(page);
+    await settleAfter(page, async () => {
+      await reviewArtifact(issue.specArtifactId, { state: "approved" }, { login: OTHER_PERSON });
+      await expect(approve, "the header still draws Approve once bob answered").toHaveCount(0);
+    });
+    const after = await focusNow(page);
+    expect(after.at, "another session's change moved the focus off the page's body").toBe("body");
+    expect(after.scroll, "another session's change moved the page").toBe(before.scroll);
+  });
+});
+
+// SLOW(>=2s): a focus issue written, an approval asked, one load of its page, and the reader's
+// Approve pressed and waited on until the header redraws.
+test("F2 a header control the reader's own act takes away hands the focus to the keeper's fallback in the header @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F2: the reader answers the request");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const approve = await headerApprove(page, seed, issue);
+    await settleAfter(page, async () => {
+      await approve.click();
+      await expect(approve, "the header still draws Approve once the reader approved").toHaveCount(
+        0
+      );
+    });
+    // The keeper's first fallback for an action of a chip's box is that chip (decision 216).
+    await expect(
+      page.locator(`[data-issue-page] header [data-approval-artifact="${issue.specArtifactId}"]`),
+      `the reader's Approve left the focus on ${(await focusNow(page)).at}, not on the spec's chip`
+    ).toBeFocused();
+  });
+});
+
+/** The ids of the review list's entries, in the order Decisions draws them: its part named
+ *  `review`, as the build groups it or as the base parts it. */
+function reviewList(page: Page): Promise<string[]> {
+  return settledValue("the review list", () =>
+    page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          '[data-issue-page] [data-decisions-body] :is([data-group="review"], [data-decisions-part="review"]) [data-node-row]'
+        ),
+      ].map((row) => row.getAttribute("data-node-id") ?? "")
+    )
+  );
+}
+
+// SLOW(>=2s): a focus issue written, one load of its Decisions, and another session's delete of
+// a decision written and waited on until the list redraws.
+test("F3 a decision another session deletes leaves the focus on the body, the page where it stands @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F3: another session deletes a decision");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions", { key: issue.key });
+    const listed = await reviewList(page);
+    expect(listed.length, "the review list does not hold the issue's three decisions").toBe(3);
+    const focused = listed[0] ?? "";
+    const row = rowOf(page, focused).first();
+    await row.focus();
+    await expect(row, "the decision took no focus").toBeFocused();
+    const before = await focusNow(page);
+    const at = issue.decisions.indexOf(focused);
+    const paragraph = await blockId(issue.decisionsArtifactId, issue.paragraphs[at] ?? "");
+    await settleAfter(page, async () => {
+      await editArtifact(
+        issue.decisionsArtifactId,
+        {
+          ops: [
+            { block: issue.headings[at] ?? "", op: "delete" },
+            { block: paragraph, op: "delete" },
+          ],
+        },
+        asPlanner
+      );
+      await expect(row, "the deleted decision is still drawn").toHaveCount(0);
+    });
+    const after = await focusNow(page);
+    expect(after.at, "another session's delete moved the focus off the page's body").toBe("body");
+    expect(after.scroll, "another session's delete moved the page").toBe(before.scroll);
+  });
+});
+
+// SLOW(>=2s): a focus issue written, one load of its Decisions, and the reader's Keep pressed and
+// waited on until the list redraws.
+test("F4 a decision the reader keeps out of the review list hands the focus to the decision after it @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F4: the reader keeps a decision");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    await openView(page, seed, "decisions", { key: issue.key });
+    const listed = await reviewList(page);
+    expect(listed.length, "the review list does not hold the issue's three decisions").toBe(3);
+    const [kept = "", after = ""] = listed;
+    const row = rowOf(page, kept).first();
+    await row.focus();
+    await settleAfter(page, async () => {
+      await row.locator('button[data-row-action="keep"]').click();
+      await expect
+        .poll(() => reviewList(page), { message: "Keep did not take the decision out of the list" })
+        .not.toContain(kept);
+    });
+    await expect
+      .poll(() => focusedNodeId(page), {
+        message: "Keep did not hand the focus to the decision that stood after it",
+      })
+      .toBe(after);
+  });
+});
+
+/** A failed read's Retry in Verification's line for `read` (`coverage`, `results`). */
+function retryOf(page: Page, read: string): Locator {
+  return page.locator(
+    `[data-issue-page] [data-verification-unreadable="${read}"] [data-failed-read] button`
+  );
+}
+
+/** Refuses `read` of the focus issue with a server error until the answer `refuses` returns is
+ *  called, which lets the read answer again. */
+async function refuseRead(page: Page, key: string, read: string): Promise<() => Promise<void>> {
+  const address = `**/api/v1/issues/${key}/${read}`;
+  const refuse = (route: Route) =>
+    route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
+  await page.route(address, refuse);
+  return () => page.unroute(address, refuse);
+}
+
+// SLOW(>=2s): a focus issue written, one load of its Verification with a read refused until its
+// line stands, and another session's edit written and waited on until the line leaves.
+test("F5 a failed read's line that a refetch nobody asked for takes away leaves the focus on the body @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F5: a refetch answers a failed read");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const lift = await refuseRead(page, issue.key, "coverage");
+    await openView(page, seed, "verification", { key: issue.key });
+    const retry = retryOf(page, "coverage");
+    await expect(retry, "Verification draws no line for its refused coverage read").toBeVisible();
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    const before = await focusNow(page);
+    await lift();
+    // A version of one of the issue's documents refreshes its coverage read (`event-refresh.ts`),
+    // which now answers, and the line leaves with nobody's press.
+    await settleAfter(page, async () => {
+      await editArtifact(
+        issue.specArtifactId,
+        {
+          ops: [
+            {
+              find: "Statement 3 of the focus rows holds.",
+              op: "replace",
+              with: "Statement 3 of the focus rows holds, as written again.",
+            },
+          ],
+        },
+        asPlanner
+      );
+      await expect(retry, "the coverage read's line stayed once the read answered").toHaveCount(0);
+    });
+    const after = await focusNow(page);
+    expect(after.at, "the line the refetch took away handed the focus on").toBe("body");
+    expect(after.scroll, "the line the refetch took away moved the page").toBe(before.scroll);
+  });
+});
+
+// SLOW(>=2s): a focus issue written, one load of its Verification with two reads refused until
+// their lines stand, and the first Retry pressed and waited on until its line leaves.
+test("F6 a failed read's line the reader's Retry takes away hands the focus to the next failed read's Retry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const seed = seeded();
+  const issue = await writeFocusIssue("F6: the reader retries a failed read");
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    const liftCoverage = await refuseRead(page, issue.key, "coverage");
+    await refuseRead(page, issue.key, "results");
+    await openView(page, seed, "verification", { key: issue.key });
+    const coverage = retryOf(page, "coverage");
+    const results = retryOf(page, "results");
+    await expect(
+      coverage,
+      "Verification draws no line for its refused coverage read"
+    ).toBeVisible();
+    await expect(results, "Verification draws no line for its refused results read").toBeVisible();
+    await coverage.focus();
+    await liftCoverage();
+    await settleAfter(page, async () => {
+      await coverage.click();
+      await expect(coverage, "the coverage read's line stayed once its Retry answered").toHaveCount(
+        0
+      );
+    });
+    await expect(
+      results,
+      `the Retry that answered left the focus on ${(await focusNow(page)).at}, not on the next failed read's Retry`
+    ).toBeFocused();
+  });
+});
+
+// Rows B1 and B2, check `c-contents-back` (plan v22, fault (d)): a press of a Contents entry
+// writes one history entry, whose address names the entry's node in a form the page reads, so the
+// browser's Back keeps the reader on the issue's Conversation, at the address and the row of
+// before the press, and Forward brings the entry's node back. "The row of before" is the row the
+// reader had: the address's row, the page's very top where they left it at 0 px, and the row at
+// the column's top where they scrolled away from the row the page focused
+// (`expectBackToReadersPlace`). The base's press focuses the node and writes no entry, so its
+// Back leaves the issue. Each row reaches the press at the base too, through the base's own
+// Outline control, sheet, pane and entries, and fails there on the history's length.
+
+/** Whether `url` opens the seed's issue on Conversation at thread `id`, read as the page reads an
+ *  address (`issue-address.ts`'s `issueAddress`). A thread's node id is its first comment's own
+ *  id, so the one target that names it is that item: `?comment=<id>`, or the comment's own
+ *  route. */
+function namesThread(url: URL, seed: ViewsSeed, id: string): boolean {
+  const route = parseIssuePath(url.pathname, url.search);
+  if (route === undefined || route.key !== seed.key) return false;
+  const { preset, target } = issueAddress(route, url.search, url.hash, seed.slugs.spec);
+  return preset === "conversation" && target?.kind === "item" && target.id === id;
+}
+
+/** Fails unless the focus is on the row of node `id` and the row stands on the screen. */
+async function expectRowHeld(page: Page, size: ViewSize, id: string, when: string): Promise<void> {
+  await expect
+    .poll(() => focusedNodeId(page), { message: `${when}, the focus is not on the row of ${id}` })
+    .toBe(id);
+  const top = await settledTop(rowOf(page, id));
+  expect(
+    top !== null && top >= 0 && top < size.height,
+    `${when}, the row of ${id} is not on the screen (its top: ${top})`
+  ).toBe(true);
+}
+
+/**
+ * Check `c-contents-back` around one press of the Contents entry of thread `entry`. Conversation
+ * is loaded on the reader's thread near the outline's start, whose row the address puts the focus
+ * on; `open` brings up the sheet or the pane the entry stands in and answers it, and `press`
+ * presses the entry as the size's pointer does. The press writes one history entry, whose address
+ * names the entry's node; Back comes back to the issue's Conversation, at the address and the row
+ * of before the press; Forward brings the entry's node back, its row the one the focus is on.
+ */
+async function expectBackAroundEntry(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  entry: string,
+  open: () => Promise<Locator>,
+  press: (target: Locator) => Promise<void>
+): Promise<void> {
+  const where = sizeName(size);
+  const from = seed.comments.early;
+  await openView(page, seed, "conversation", { search: `?comment=${from}` });
+  await expect
+    .poll(() => focusedNodeId(page), {
+      message: `at ${where}, the address of the reader's thread left the focus off its row`,
+    })
+    .toBe(from);
+  const scope = await open();
+  const historyLength = () => page.evaluate(() => window.history.length);
+  const before = { address: page.url(), history: await historyLength() };
+  await settleAfter(page, () => press(contentsEntry(scope, entry)));
+  await expect
+    .poll(historyLength, {
+      message: `at ${where}, the press of a Contents entry wrote no history entry, or more than one`,
+    })
+    .toBe(before.history + 1);
+  await expect(
+    page,
+    `at ${where}, the address the press wrote does not name the entry's node`
+  ).toHaveURL((url) => namesThread(url, seed, entry));
+  await settleAfter(page, async () => {
+    await page.goBack();
+  });
+  await expect(
+    page,
+    `at ${where}, Back did not keep the reader on the issue's Conversation at the address of before the press`
+  ).toHaveURL(before.address);
+  await expectRowHeld(page, size, from, `at ${where}, after Back`);
+  await settleAfter(page, async () => {
+    await page.goForward();
+  });
+  await expect(
+    page,
+    `at ${where}, Forward did not come back to the address of the entry's node`
+  ).toHaveURL((url) => namesThread(url, seed, entry));
+  await expectRowHeld(page, size, entry, `at ${where}, after Forward`);
+}
+
+/** The node id of the row at the column's top: the first row of the content column that reaches
+ *  below the view row's lower edge, as the page's watch of the reader's place reads it
+ *  (`current-point.ts`'s `placeOnScreen`, at an address that names no node). */
+function rowAtColumnTop(page: Page): Promise<string | null> {
+  return settledValue("the row at the column's top", () =>
+    page.evaluate(() => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const row = [...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-node-row]")]
+        .filter(
+          (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
+        )
+        .find((one) => one.getBoundingClientRect().bottom > edge + 1);
+      return row?.getAttribute("data-node-id") ?? null;
+    })
+  );
+}
+
+/**
+ * Check `c-contents-back` from where the reader had the page, at Conversation's own address,
+ * which names no node, so the page opened with the focus on its first row: at the page's very
+ * top, where Back gives the top back, and scrolled to the page's middle with that focus left far
+ * above, where Back comes back to the row at the column's top, the row the reader had, and not to
+ * the focused one. On the preview at 76aa3845 Back from the top gave 595 px at 390 px, 196 px at
+ * 768 and 36 px at 1024, and Back from 2,048 to 5,400 px down gave the first row at every width.
+ */
+async function expectBackToReadersPlace(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  entry: string,
+  open: () => Promise<Locator>,
+  press: (target: Locator) => Promise<void>
+): Promise<void> {
+  const where = sizeName(size);
+  for (const middle of [false, true]) {
+    const place = middle ? "the page's middle" : "the page's top";
+    await openView(page, seed, "conversation");
+    // A turn of the wheel first, the reader's own act, which ends whatever the page's opening
+    // holds on the screen - the question it lands on where one waits on the reader - as the
+    // reader's own scroll does; then the page put where the case reads it.
+    await turnWheel(page);
+    await scrollDocumentTo(page, middle ? (await scrollRoom(page)) / 2 : 0);
+    const had = middle ? await rowAtColumnTop(page) : null;
+    if (middle) {
+      expect(had, `at ${where}, no row stands at the column's top at ${place}`).not.toBeNull();
+    }
+    const scope = await open();
+    await settleAfter(page, () => press(contentsEntry(scope, entry)));
+    await expect(
+      page,
+      `at ${where}, the press of a Contents entry at ${place} wrote no address of its node`
+    ).toHaveURL((url) => namesThread(url, seed, entry));
+    await settleAfter(page, async () => {
+      await page.goBack();
+    });
+    if (had === null) {
+      const top = await settledValue("where Back left the page", () =>
+        page.evaluate(() => window.scrollY)
+      );
+      expect(top, `at ${where}, Back from ${place} did not give the top back`).toBe(0);
+    } else {
+      await expectRowHeld(page, size, had, `at ${where}, after Back from ${place}`);
+    }
+  }
+}
+
+/** Opens the Outline sheet by a tap on the Outline control at 390×844, and answers it. */
+function openSheet(page: Page): () => Promise<Locator> {
+  return async () => {
+    await expect(
+      outlineControl(page),
+      "the view row draws no Outline control at 390×844"
+    ).toBeVisible();
+    await settleAfter(page, () => outlineControl(page).tap());
+    await expect(
+      outlineSheet(page),
+      "the Outline control opened no sheet at 390×844"
+    ).toBeVisible();
+    return outlineSheet(page);
+  };
+}
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 390 px on a thread and twice at its own
+// address, at its top and at its middle, the Outline sheet tapped open and an entry tapped, and
+// the browser's Back and Forward, each waited on until the page's reads went quiet.
+test("B1 by touch, an entry tapped in the Outline sheet writes one history entry: Back returns to the row before it, Forward to the entry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    // The reader's thread under an open question, a level down in the outline, as A17 presses.
+    for (const check of [expectBackAroundEntry, expectBackToReadersPlace]) {
+      await check(page, seed, PHONE, seed.comments.nested, openSheet(page), (target) =>
+        target.tap()
+      );
+    }
+  });
+});
+
+// SLOW(>=2s): the views seed, then Conversation loaded at 1440 px on a thread and twice at its
+// own address, at its top and at its middle, an entry of the pane clicked, and the browser's Back
+// and Forward, each waited on until the page's reads went quiet.
+test("B2 with a mouse, an entry clicked in the pane writes one history entry: Back returns to the row before it, Forward to the entry @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, DESKTOP, async (page) => {
+    // The reader's thread under an open question, a level down in the outline, as B1 and A17
+    // press: the base's pane draws its entry, where it draws none of the last thread's
+    // (`comments.late`, builds Job e2e-rows-bh5ff at main's a7b18b02).
+    for (const check of [expectBackAroundEntry, expectBackToReadersPlace]) {
+      await check(
+        page,
+        seed,
+        DESKTOP,
+        seed.comments.nested,
+        async () => (await outlineScope(page, DESKTOP)).scope,
+        (target) => target.click()
+      );
+    }
+  });
+});
+
+// Rows B3 to B5, check `c-contents-back` as Verification versions 9, 12 and 13 widen it (the
+// architect's answers on the preview's finding 1, dispatch://INFRA-6968/comment/e623c34c-4397-
+// 45e9-b182-6f82cd129200 and dispatch://INFRA-6968/comment/664ce442-770e-4658-9639-570d7e51d40c):
+// a press of a line of a view's index writes one history entry too, whose address names the line's
+// group, so from an Outline sheet at 390 px Back keeps the reader on the view, at the address and
+// the place of before the press, and Forward brings the group back to the column's top by an
+// address that names it: a statement's `#b-` block (B3, Spec), a part of Decisions' `#part-<part>`
+// (B4) and Verification's "Serve no statement" `#no-statement` (B5). The base's press scrolls the
+// group and writes no entry, so its Back leaves the issue; the rows reach the press at the base
+// too, through the base's own Outline control, sheet and index lines, and fail there on the
+// history's length. Their negative controls are the head with the press's history entry taken out
+// (`runs/neg-index-push.patch`), and with each fixed fragment taken out of the address the press
+// writes (`runs/neg-part-yours.patch` for B4, `runs/neg-no-statement.patch` for B5): then the
+// length stands and the address does not name the group.
+
+/** Whether `url` opens the seed's issue on Spec at the block of statement `id`, read as the page
+ *  reads an address (`issue-address.ts`'s `issueAddress`): the `#b-` fragment of the Spec view's
+ *  own address (`blockPath`). */
+function namesStatement(url: URL, seed: ViewsSeed, id: string): boolean {
+  const route = parseIssuePath(url.pathname, url.search);
+  if (route === undefined || route.key !== seed.key) return false;
+  const { preset, target } = issueAddress(route, url.search, url.hash, seed.slugs.spec);
+  return (
+    preset === "spec" && target?.kind === "block" && blockNodeId(seed.slugs.spec, target.id) === id
+  );
+}
+
+/** Whether `url` opens the seed's issue on `view` at `group` by `fragment`, its fixed one
+ *  (`partPath`, `noStatementPath`), read as the page reads an address. */
+function namesGroup(
+  url: URL,
+  seed: ViewsSeed,
+  view: "decisions" | "verification",
+  group: string,
+  fragment: string
+): boolean {
+  const route = parseIssuePath(url.pathname, url.search);
+  if (route === undefined || route.key !== seed.key) return false;
+  const address = issueAddress(route, url.search, url.hash, seed.slugs.spec);
+  return address.preset === view && address.group === group && url.hash === fragment;
+}
+
+/** Fails unless the row of node `id` stands at the column's top: its top at the view row's foot,
+ *  within 2 px, where the page is long enough to scroll it so far (`placeInView`'s block start
+ *  under `scroll-padding-top`). */
+async function expectRowAtTheTop(page: Page, id: string, when: string): Promise<void> {
+  const stood = await settledValue(`where the row of ${id} stands ${when}`, () =>
+    page.evaluate((node) => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const row = document.querySelector(
+        `[data-issue-page] [data-node-row][data-node-id="${CSS.escape(node)}"]`
+      );
+      return {
+        atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+        edge,
+        top: row?.getBoundingClientRect().top ?? null,
+      };
+    }, id)
+  );
+  expect(stood.top, `${when}, the view draws no row of ${id}`).not.toBeNull();
+  if (stood.atEnd && (stood.top ?? 0) > stood.edge + 2) return;
+  expect(
+    Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+    `${when}, the row of ${id} is not at the column's top: ${JSON.stringify(stood)}`
+  ).toBeLessThanOrEqual(2);
+}
+
+/** Fails unless the group `id` of `view` stands at the column's top: its top at the view row's
+ *  foot, within 2 px, where the page is long enough to scroll it so far, the heading line under
+ *  the row names it (`headingAt`: the group whose first line stands at or above the foot), and the
+ *  group's first row, the one the landing focused, stands clear of that line: the row starts at or
+ *  below the line's foot, within a pixel, and the middle of its first line answers an element of
+ *  the row and not the line's press (WCAG 2.2's 2.4.11, a focused row not hidden). A part's
+ *  heading 18 px tall, with the first entry 26 px under the part's top, left the entry's first
+ *  line under the line by touch, where the line is 49 px tall. */
+async function expectGroupAtTheTop(
+  page: Page,
+  view: "decisions" | "verification",
+  id: string,
+  when: string
+): Promise<void> {
+  // The landing's focus is on the group's first row once it has placed the group.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            document.activeElement
+              ?.closest("[data-issue-page] [data-group]")
+              ?.getAttribute("data-group") ?? null
+        ),
+      { message: `${when}, the focus is not on a row of the group ${id}` }
+    )
+    .toBe(id);
+  const stood = await settledValue(`where the group ${id} stands ${when}`, () =>
+    page.evaluate((group) => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const box = document.querySelector(`[data-issue-page] [data-group="${CSS.escape(group)}"]`);
+      return {
+        atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+        edge,
+        top: box?.getBoundingClientRect().top ?? null,
+      };
+    }, id)
+  );
+  expect(stood.top, `${when}, ${view} draws no group ${id}`).not.toBeNull();
+  if (stood.atEnd && (stood.top ?? 0) > stood.edge + 2) return;
+  expect(
+    Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+    `${when}, the group ${id} is not at the column's top: ${JSON.stringify(stood)}`
+  ).toBeLessThanOrEqual(2);
+  const heading = await headingReading(page, view);
+  expect(
+    heading.stuck.map((line) => line.id),
+    `${when}, the heading line does not name the group ${id}`
+  ).toEqual([id]);
+  const clear = await settledValue(
+    `where the first row of the group ${id} stands against the heading line ${when}`,
+    () =>
+      page.evaluate((bodies) => {
+        const row = document.activeElement?.closest<HTMLElement>("[data-node-row]") ?? null;
+        // The line hung under the view row: the one outside the views' bodies, where each
+        // group's own heading carries the same mark.
+        const line =
+          [...document.querySelectorAll<HTMLElement>("[data-issue-page] [data-heading-line]")].find(
+            (one) => one.closest(bodies) === null && one.checkVisibility()
+          ) ?? null;
+        /** The first line of the row's first words: the box of its first drawn text. */
+        const firstLine = (within: HTMLElement) => {
+          const walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            if ((node.textContent ?? "").trim() === "") continue;
+            if (node.parentElement?.checkVisibility() !== true) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const [text] = range.getClientRects();
+            if (text !== undefined && text.width > 0 && text.height >= 8) return text;
+          }
+          return null;
+        };
+        const text = row === null ? null : firstLine(row);
+        const point =
+          text === null ? null : { x: text.left + text.width / 2, y: text.top + text.height / 2 };
+        const hit = point === null ? null : document.elementFromPoint(point.x, point.y);
+        return {
+          answer:
+            hit === null
+              ? null
+              : `${hit.tagName.toLowerCase()}${[...hit.attributes]
+                  .filter((attribute) => attribute.name.startsWith("data-"))
+                  .map((attribute) => `[${attribute.name}]`)
+                  .join("")}`,
+          inside: row?.contains(hit) === true,
+          lineBottom: line?.getBoundingClientRect().bottom ?? null,
+          point,
+          row: row?.getAttribute("data-node-id") ?? null,
+          rowTop: row?.getBoundingClientRect().top ?? null,
+        };
+      }, Object.values(VIEW_BODIES).join(", "))
+  );
+  expect(clear.row, `${when}, the focus is on no row of the group ${id}`).not.toBeNull();
+  expect(clear.lineBottom, `${when}, no heading line stands under the view row`).not.toBeNull();
+  expect(clear.point, `${when}, the first row of the group ${id} draws no text`).not.toBeNull();
+  expect
+    .soft(
+      clear.inside,
+      `${when}, the middle of the first line of the row ${clear.row} of the group ${id} is under ${clear.answer}: ${JSON.stringify(clear)}`
+    )
+    .toBe(true);
+  expect
+    .soft(
+      (clear.lineBottom ?? Number.POSITIVE_INFINITY) - (clear.rowTop ?? Number.NEGATIVE_INFINITY),
+      `${when}, the first row ${clear.row} of the group ${id} starts above the heading line's foot: ${JSON.stringify(clear)}`
+    )
+    .toBeLessThanOrEqual(1);
+}
+
+/**
+ * Check `c-contents-back` around one press of the index line `line` of `view`, at 390×844 by touch
+ * from the Outline sheet: the view loaded and scrolled to its middle, where the reader has a place
+ * of their own and not the page's top. The press writes one history entry whose address `names`;
+ * the group stands at the column's top (`atTheTop`); Back comes back to the address and the row at
+ * the column's top of before the press, on the view; and Forward comes back to the address that
+ * names the group, with the group at the column's top again.
+ */
+async function expectIndexPressWritesOneEntry(
+  page: Page,
+  seed: ViewsSeed,
+  view: "decisions" | "spec" | "verification",
+  line: string,
+  names: (url: URL) => boolean,
+  atTheTop: (when: string) => Promise<void>
+): Promise<void> {
+  await openView(page, seed, view);
+  // A turn of the wheel first, the reader's own act, which ends whatever the page's opening holds
+  // on the screen; then the page put at its middle.
+  await turnWheel(page);
+  await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+  const had = await rowAtColumnTop(page);
+  expect(had, `no row stands at the column's top at ${view}'s middle`).not.toBeNull();
+  const sheet = await openSheet(page)();
+  const historyLength = () => page.evaluate(() => window.history.length);
+  const before = { address: page.url(), history: await historyLength() };
+  await settleAfter(page, () => indexEntry(sheet, line).tap());
+  await expect
+    .poll(historyLength, {
+      message: "the press of an index line wrote no history entry, or more than one",
+    })
+    .toBe(before.history + 1);
+  await expect(page, "the address the press wrote does not name the line's group").toHaveURL(names);
+  await atTheTop("after the press");
+  await settleAfter(page, async () => {
+    await page.goBack();
+  });
+  await expect(
+    page,
+    `Back did not keep the reader on ${view} at the address of before the press`
+  ).toHaveURL(before.address);
+  await expect(
+    page.locator(`[data-issue-page] [data-${view}-body]`),
+    `Back left ${view}`
+  ).toBeVisible();
+  expect(
+    await rowAtColumnTop(page),
+    "Back did not give the reader the place they had before the press"
+  ).toBe(had);
+  await settleAfter(page, async () => {
+    await page.goForward();
+  });
+  await expect(
+    page,
+    "Forward did not come back to the address that names the line's group"
+  ).toHaveURL(names);
+  await atTheTop("after Forward");
+}
+
+// SLOW(>=2s): the views seed, then Spec loaded at 390 px, scrolled to its middle, the Outline sheet
+// tapped open and an index line tapped, and the browser's Back and Forward, each waited on until the
+// page's reads went quiet.
+test("B3 by touch, an index line tapped in Spec's Outline sheet writes one history entry: Back keeps the reader on Spec before it, Forward brings the statement's group to the column's top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    // A line that is not the first.
+    const pressed = seed.statements[5] ?? "";
+    await expectIndexPressWritesOneEntry(
+      page,
+      seed,
+      "spec",
+      pressed,
+      (url) => namesStatement(url, seed, pressed),
+      (when) => expectRowAtTheTop(page, pressed, when)
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 390 px, scrolled to its middle, the Outline
+// sheet tapped open and the "yours" index line tapped, and the browser's Back and Forward.
+test("B4 by touch, the \"yours\" index line tapped in Decisions' Outline sheet writes one history entry at #part-yours: Back keeps the reader on Decisions before it, Forward brings the part back to the column's top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await expectIndexPressWritesOneEntry(
+      page,
+      seed,
+      "decisions",
+      "yours",
+      (url) => namesGroup(url, seed, "decisions", "yours", "#part-yours"),
+      (when) => expectGroupAtTheTop(page, "decisions", "yours", when)
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then Verification loaded at 390 px, scrolled to its middle, the
+// Outline sheet tapped open and the "Serve no statement" index line tapped, and the browser's Back
+// and Forward.
+test("B5 by touch, the \"Serve no statement\" index line tapped in Verification's Outline sheet writes one history entry at #no-statement: Back keeps the reader on Verification before it, Forward brings the group back to the column's top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await expectIndexPressWritesOneEntry(
+      page,
+      seed,
+      "verification",
+      NO_STATEMENT_GROUP,
+      (url) => namesGroup(url, seed, "verification", NO_STATEMENT_GROUP, "#no-statement"),
+      (when) => expectGroupAtTheTop(page, "verification", NO_STATEMENT_GROUP, when)
+    );
+  });
+});
+
+// Row A28 (design part 5's table "The view row's counts, state by state", root R2 version 194):
+// each view control draws its name and its count and nothing more, so each is as wide as its
+// name and count and the gaps between them are equal; the row draws as the table says, one
+// `test` a line, each read in every frame from the frame after the row's typeface has arrived.
+// The recorder (`recordViewRow`, `e2e/issue-page-views.ts`) notes each control's box and words,
+// the band's height and the view's rows at every animation frame from the load, and the rows
+// assert on that record. A row that holds the page's reads out holds them with a route (`holdReads`)
+// rather than racing them, and one that needs a read to fail refuses its route as F5 and F6 do.
+// They fail at the base, where `SIGNAL_ROOM` keeps each filter control wider than its words, the
+// controls draw their added words and the row draws its controls from the first paint.
+
+/** A28's sizes: 768×1024 and 1024×768 by touch, 1440×900 and 3840×2160 with a mouse. */
+const A28_SIZES: readonly ViewSize[] = [
+  { height: 1024, touch: true, width: 768 },
+  { height: 768, touch: true, width: 1024 },
+  { height: 900, touch: false, width: 1440 },
+  { height: 2160, touch: false, width: 3840 },
+];
+
+/** The filters, whose controls draw a count once the tree's reads have answered. */
+const COUNTED_VIEWS: readonly string[] = [
+  PRESET_NAMES.spec,
+  PRESET_NAMES.verification,
+  PRESET_NAMES.plan,
+  PRESET_NAMES.decisions,
+];
+
+/** The reads the tree's rows come from, one of which held keeps the rest of the page waiting,
+ *  and the read behind Threads' count. */
+function treeReads(key: string): string {
+  return `**/api/v1/issues/${key}/comments*`;
+}
+const WAITING_READ = "**/api/v1/me/replies*";
+
+/** The words of the view controls in a frame, for a failure. */
+function controlWords(frame: RowFrame | undefined): string {
+  return JSON.stringify(frame?.controls.map((control) => control.words.join(" ")) ?? []);
+}
+
+/** The count the control named `name` draws in the newest frame, undefined where it draws none
+ *  or the row draws no such control. */
+async function countOf(page: Page, name: string): Promise<string | undefined> {
+  const frame = await lastRowFrame(page);
+  const control =
+    frame === undefined ? undefined : viewControlsOf(frame).find((one) => one.words[0] === name);
+  return control === undefined ? undefined : readViewControl(control).count;
+}
+
+// SLOW(>=2s): the views seed, then at four sizes five loads of a view with the comments read held,
+// the row read frame by frame while the read is out, and the read let go.
+test("A28 a cold load of Conversation or a filter, its reads still out, draws the row's line at its height with no control @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const view of VIEWS) {
+        const where = `${view} at ${sizeName(size)}`;
+        const release = await holdReads(page, [treeReads(seed.key)]);
+        const traffic = watchApiRequests(page);
+        try {
+          await gotoIssue(page, presetPath(seed.key, view), SEED_ROWS_MS);
+          await expect
+            .poll(() => rowStood(page), {
+              message: `${where}: the row's line never stood, with the typeface arrived, while the comments read was held`,
+            })
+            .toBe(true);
+          await markViewRow(page, "released");
+        } finally {
+          release();
+        }
+        await expectLoadSettled(traffic);
+        // The record is read once the page has drawn its rows, as `openView` waits for them: the
+        // outline draws them in chunks after the reads (`useRowChunks.ts`), each chunk a frame the
+        // recorder keeps, so a record read while they still came never stood still for two reads
+        // a poll apart (Jobs e2e-rows-c4qh6 at `b5bb2770` and e2e-rows-jvhgd at `beb4d3f7`).
+        await expect(
+          viewRow(page).locator("a, button").first(),
+          `${where}: the view row drew no control once the reads answered`
+        ).toBeVisible({ timeout: SEED_ROWS_MS });
+        await expectRowsDrawn(page, SEED_ROWS_MS);
+        const record = await viewRowRecord(page);
+        const frames = framesAfterTypeface(record);
+        const released = record.marks.find((mark) => mark.label === "released")?.at ?? 0;
+        const held = frames.filter((frame) => frame.at <= released);
+        const final = frames.at(-1);
+        if (held.every((frame) => frame.height === null)) {
+          failures.push(`${where}: the row's line stood in no frame while the reads were out`);
+        }
+        const holding = held.find((frame) => frame.controls.length > 0);
+        if (holding !== undefined) {
+          failures.push(
+            `${where}: the row held ${controlWords(holding)} in frame ${holding.at} while the reads were out`
+          );
+        }
+        if (final === undefined || final.controls.length === 0) {
+          failures.push(`${where}: the row drew no control once the reads answered`);
+        }
+        const wrong = held.find(
+          (frame) => frame.height !== null && Math.abs(frame.height - (final?.height ?? 0)) > 1
+        );
+        if (wrong !== undefined) {
+          failures.push(
+            `${where}: the row's line was ${wrong.height} px tall with no control and ${final?.height} px with its controls`
+          );
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `a view row that holds a control while its reads are out, or changes its height when they answer:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes five cold loads of a view, the row read frame by
+// frame from the typeface on.
+test("A28 once the reads of Conversation or a filter answer, every control draws in one frame with its count, in the frame of the view's first rows, and no left edge moves after @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const view of VIEWS) {
+        const where = `${view} at ${sizeName(size)}`;
+        await openView(page, seed, view);
+        const record = await viewRowRecord(page);
+        const frames = framesAfterTypeface(record);
+        failures.push(...boxFailures(frames, where));
+        const first = firstDrawn(record.frames);
+        const rows = record.frames.find((frame) => frame.rows > 0);
+        const typeface = record.frames.find((frame) => frame.fonts);
+        if (first === undefined || rows === undefined || typeface === undefined) {
+          failures.push(
+            `${where}: the row drew no control, or the view drew no rows, or the typeface never arrived (${controlWords(first)}, rows ${rows?.at}, typeface ${typeface?.at})`
+          );
+          continue;
+        }
+        if (first.at < rows.at) {
+          failures.push(
+            `${where}: the row drew ${controlWords(first)} in frame ${first.at}, before the view's first rows in frame ${rows.at}`
+          );
+        } else if (first.at < typeface.at) {
+          failures.push(
+            `${where}: the row drew its controls in frame ${first.at}, before the typeface arrived in frame ${typeface.at}`
+          );
+        } else if (typeface.at < rows.at && first.at !== rows.at) {
+          failures.push(
+            `${where}: the row drew its controls in frame ${first.at}, the view's first rows in frame ${rows.at}, the typeface having arrived in frame ${typeface.at}`
+          );
+        }
+        const drawn = firstDrawn(frames);
+        if (drawn === undefined) continue;
+        const unnamed = viewControlsOf(drawn).filter(
+          (control) =>
+            COUNTED_VIEWS.includes(control.words[0] ?? "") &&
+            readViewControl(control).count === undefined
+        );
+        if (unnamed.length > 0) {
+          failures.push(
+            `${where}: in frame ${drawn.at}, the controls ${JSON.stringify(unnamed.map((control) => control.words[0]))} draw no count: ${controlWords(drawn)}`
+          );
+        }
+        // Threads' count, whose read the view's rows do not wait for, may come after that frame:
+        // it is the last view control, so it moves no other control's left edge.
+        failures.push(...stillFailures(frames, drawn, where, [PRESET_NAMES.threads]));
+      }
+    });
+  }
+  expect(
+    failures,
+    `a view row that draws its controls other than in one frame with their counts, in the frame of the view's first rows, or moves after:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes two cold loads of a view with the tree's reads and
+// the waiting read held, the row read frame by frame while they are out, and the reads let go.
+test("A28 a cold load of Dashboard or Threads draws the controls with their names alone at the first paint @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const preset of ["dashboard", "threads"] as const) {
+        const where = `${preset} at ${sizeName(size)}`;
+        const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
+        const traffic = watchApiRequests(page);
+        try {
+          await gotoIssue(page, presetPath(seed.key, preset), SEED_ROWS_MS);
+          await expect
+            .poll(() => rowStood(page), {
+              message: `${where}: the row's line never stood, with the typeface arrived, while the reads were held`,
+            })
+            .toBe(true);
+          await markViewRow(page, "released");
+        } finally {
+          release();
+        }
+        await expectLoadSettled(traffic);
+        const record = await viewRowRecord(page);
+        const paint = record.frames.find((frame) => frame.height !== null);
+        if (paint === undefined || viewControlsOf(paint).length === 0) {
+          failures.push(
+            `${where}: the row drew no control in the frame of its first paint (frame ${paint?.at}: ${controlWords(paint)})`
+          );
+        }
+        const released = record.marks.find((mark) => mark.label === "released")?.at ?? 0;
+        const held = framesAfterTypeface(record).filter((frame) => frame.at <= released);
+        for (const frame of [...(paint === undefined ? [] : [paint]), ...held]) {
+          const counted = viewControlsOf(frame).filter((control) => control.words.length !== 1);
+          if (counted.length > 0) {
+            failures.push(
+              `${where}: in frame ${frame.at} the controls ${JSON.stringify(counted.map((control) => control.words.join(" ")))} draw more than their names while the reads are out`
+            );
+            break;
+          }
+        }
+        failures.push(...boxFailures(held, where));
+      }
+    });
+  }
+  expect(
+    failures,
+    `controls of Dashboard or Threads that draw other than their names alone at the first paint, each as wide as its name:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes two cold loads of a view with the reads held until
+// the names alone have stood, then let go, the row read frame by frame; Threads' header is read.
+// The rows share one seed and one reader, and every row that draws the outline with the reader's
+// newest reply on the screen reads that thread (`outline-thread-read.tsx`), so which rows ran
+// before this one, in which worker, decides whether a reply waits for the reader. The row leaves
+// the reader one before each load (`keepNewReply`, as A16 does), so Threads' count is the same
+// in any order the rows run in.
+test("A28 the names alone under Dashboard or Threads get every count in one frame, each control after the first that gains one moves once and none moves after @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const preset of ["dashboard", "threads"] as const) {
+        const where = `${preset} at ${sizeName(size)}`;
+        await keepNewReply(seed);
+        const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
+        const traffic = watchApiRequests(page);
+        try {
+          await gotoIssue(page, presetPath(seed.key, preset), SEED_ROWS_MS);
+          await expect
+            .poll(() => rowStood(page), {
+              message: `${where}: the row's line never stood, with the typeface arrived, while the reads were held`,
+            })
+            .toBe(true);
+          await markViewRow(page, "released");
+        } finally {
+          release();
+        }
+        await expectLoadSettled(traffic);
+        const record = await viewRowRecord(page);
+        failures.push(...boxFailures(framesAfterTypeface(record), where));
+        const frames = framesFromMark(record, "released");
+        const [before] = frames;
+        const last = frames.at(-1);
+        if (before === undefined || last === undefined) {
+          failures.push(`${where}: no frame was recorded after the reads were let go`);
+          continue;
+        }
+        const named = viewControlsOf(before).filter((control) => control.words.length !== 1);
+        if (named.length > 0) {
+          failures.push(
+            `${where}: the controls ${JSON.stringify(named.map((control) => control.words.join(" ")))} draw more than their names before the reads answer`
+          );
+        }
+        // Dashboard draws no count of its own, so below 1280 px, where its one control is its
+        // name, no count comes.
+        const counts = viewControlsOf(last).filter(
+          (control) => readViewControl(control).count !== undefined
+        );
+        if (counts.length > 0) {
+          const changes = wordChanges(frames);
+          if (changes.length !== 1) {
+            failures.push(
+              `${where}: the counts came in ${changes.length} frames (${changes.map((frame) => frame.at).join(", ")}), not one: ${controlWords(last)}`
+            );
+          }
+          const [coming] = changes;
+          if (coming !== undefined && controlWords(coming) !== controlWords(last)) {
+            failures.push(
+              `${where}: the counts came in frame ${coming.at} as ${controlWords(coming)}, and stand as ${controlWords(last)}`
+            );
+          }
+          failures.push(...moveFailures(frames, where));
+          failures.push(...stillFailures(frames, coming ?? before, where));
+        }
+        if (preset === "threads") {
+          const control = viewControlsOf(last).find((one) => one.words[0] === PRESET_NAMES.threads);
+          const count = control === undefined ? undefined : readViewControl(control).count;
+          const headers = await threadsHeaderCounts(page);
+          if (count === undefined) {
+            failures.push(
+              `${where}: the Threads control draws no count, where its header counts ${JSON.stringify(headers)} with new replies to you`
+            );
+          } else if (headers.length !== 1) {
+            failures.push(
+              `${where}: Threads' view draws ${headers.length} header lines "N with new replies to you", not one, beside a control that counts ${count}`
+            );
+          } else if (headers[0] !== Number(count.replace(/,/g, ""))) {
+            failures.push(
+              `${where}: Threads' header counts ${headers[0]} with new replies to you, and its control counts ${count}`
+            );
+          }
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `a view row whose counts do not come in one frame under Dashboard or Threads, or move a control more than once, or a Threads header that differs from its control:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes a load of Verification with its coverage read
+// refused, the row read frame by frame, and the failed read's line looked for.
+test("A28 with one read failing and the others answering, every control draws in the same frame, the failed read's controls with their names alone, and its line stands @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `verification, its coverage read refused, at ${sizeName(size)}`;
+      await refuseRead(page, seed.key, "coverage");
+      await openView(page, seed, "verification");
+      await expect(
+        retryOf(page, "coverage"),
+        `${where}: Verification draws no line for its refused coverage read`
+      ).toBeVisible();
+      const record = await viewRowRecord(page);
+      const frames = framesAfterTypeface(record);
+      failures.push(...boxFailures(frames, where));
+      const drawn = firstDrawn(frames);
+      const last = frames.at(-1);
+      if (drawn === undefined || last === undefined) {
+        failures.push(`${where}: the row drew no control`);
+        return;
+      }
+      const verification = viewControlsOf(last).find(
+        (control) => control.words[0] === PRESET_NAMES.verification
+      );
+      if (verification === undefined || readViewControl(verification).count !== undefined) {
+        failures.push(
+          `${where}: the Verification control draws ${JSON.stringify(verification?.words.join(" "))}, not its name alone, beside the failed read's line`
+        );
+      }
+      // Every control draws in one frame: the controls of the frame the row drew in are the
+      // controls it keeps, each where it stood, and none gains a count after it but Threads'.
+      failures.push(...stillFailures(frames, drawn, where, [PRESET_NAMES.threads]));
+    });
+  }
+  expect(
+    failures,
+    `a view row that draws its controls in more than one frame with a failed read, or draws a count the failed read gives:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** A small issue of the reader's own with nine statements, for the row that writes a tenth while
+ *  the page is open: its Spec count goes from one digit to two. */
+async function writeCountedIssue(title: string): Promise<{ key: string; specArtifactId: string }> {
+  const statement = (index: number) =>
+    `:::requirement{#${requirementBlockId(index)}}\nStatement ${index} of the counted issue holds.\n:::`;
+  const issue = await createIssue({
+    force: true,
+    project: VIEWS_PROJECT,
+    spec: `${Array.from({ length: 9 }, (_unused, at) => statement(at + 1)).join("\n\n")}\n`,
+    title,
+  });
+  await patchIssue(issue.key, { assignee: VIEWS_READER });
+  return { key: issue.key, specArtifactId: issue.primary_artifact_id ?? "" };
+}
+
+// SLOW(>=2s): at four sizes an issue of nine statements written and loaded on Spec, and another
+// session's write of a tenth waited on until the Spec control counts it.
+test("A28 another session's write through the API that changes one count gives that control its name and new count and moves only the controls after it, once @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    const issue = await writeCountedIssue(
+      `A28: another session writes a statement at ${size.width}`
+    );
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `spec at ${sizeName(size)}, a tenth statement written`;
+      await openView(page, seed, "spec", { key: issue.key });
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the nine statements`,
+        })
+        .toBe("9");
+      await markViewRow(page, "before");
+      await settleAfter(page, async () => {
+        await editArtifact(
+          issue.specArtifactId,
+          {
+            ops: [
+              {
+                after: "end",
+                markdown: `:::requirement{#${requirementBlockId(10)}}\nStatement 10 of the counted issue holds.\n:::`,
+                op: "insert",
+              },
+            ],
+          },
+          asPlanner
+        );
+      });
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the tenth statement`,
+        })
+        .toBe("10");
+      const record = await viewRowRecord(page);
+      const frames = framesFromMark(record, "before");
+      failures.push(...boxFailures(frames, where));
+      failures.push(...moveFailures(frames, where));
+    });
+  }
+  expect(
+    failures,
+    `a view row whose control does not take its new count as its box, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes a load of Spec and a words box filled with the
+// words of one statement, waited on until the Spec control counts it alone.
+test("A28 the words box narrowing a count gives that control its name and new count and moves only the controls after it, once @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `spec at ${sizeName(size)}, the words box narrowed`;
+      await openView(page, seed, "spec");
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the seed's 44 statements`,
+        })
+        .toBe(String(seeded().statements.length));
+      await filterControl(page).click();
+      await expect(wordsBox(page), `${where}: the Filter menu holds no words box`).toBeVisible();
+      await markViewRow(page, "typed");
+      await settleAfter(page, () => wordsBox(page).fill("Statement 12 of"));
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the one statement that holds the words`,
+        })
+        .toBe("1");
+      const record = await viewRowRecord(page);
+      const frames = framesFromMark(record, "typed");
+      failures.push(...boxFailures(frames, where));
+      failures.push(...moveFailures(frames, where));
+    });
+  }
+  expect(
+    failures,
+    `a view row whose control does not take its narrowed count as its box, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes a load of Verification with its coverage read
+// refused, the refusal lifted and the Retry pressed, the row read frame by frame.
+test("A28 the reader's Retry of a failed read brings its counts in one frame and moves each of their controls and the controls after them once @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `verification, its coverage read retried, at ${sizeName(size)}`;
+      const lift = await refuseRead(page, seed.key, "coverage");
+      await openView(page, seed, "verification");
+      const retry = retryOf(page, "coverage");
+      await expect(
+        retry,
+        `${where}: Verification draws no line for its refused read`
+      ).toBeVisible();
+      const bare = await viewRowRecord(page);
+      const standing = framesAfterTypeface(bare).at(-1);
+      if (
+        standing === undefined ||
+        !viewControlsOf(standing).some(
+          (control) =>
+            COUNTED_VIEWS.includes(control.words[0] ?? "") &&
+            readViewControl(control).count === undefined
+        )
+      ) {
+        failures.push(
+          `${where}: no filter control draws its name alone beside the failed read's line: ${controlWords(standing)}`
+        );
+      }
+      await lift();
+      await markViewRow(page, "retry");
+      await settleAfter(page, async () => {
+        await retry.click();
+        await expect(retry, `${where}: the line stayed once its Retry answered`).toHaveCount(0);
+      });
+      const record = await viewRowRecord(page);
+      const frames = framesFromMark(record, "retry");
+      const last = frames.at(-1);
+      const changes = wordChanges(frames);
+      if (changes.length !== 1) {
+        failures.push(
+          `${where}: the counts came in ${changes.length} frames (${changes.map((frame) => frame.at).join(", ")}), not one: ${controlWords(last)}`
+        );
+      }
+      const [coming] = changes;
+      if (coming !== undefined && controlWords(coming) !== controlWords(last)) {
+        failures.push(
+          `${where}: the counts came in frame ${coming.at} as ${controlWords(coming)}, and stand as ${controlWords(last)}`
+        );
+      }
+      failures.push(...boxFailures(frames, where));
+      failures.push(...moveFailures(frames, where));
+    });
+  }
+  expect(
+    failures,
+    `a view row whose counts do not come in one frame after the Retry, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// A29 slows the processor four times (CDP's `Emulation.setCPUThrottlingRate`, set on a session of
+// the page before each navigation it times) and reads each load from the page's own recorder
+// (`recordActs`, `e2e/issue-page-views.ts`): the animation frame that first held the thing timed,
+// and the frame after it, which had it on the screen. It runs on the seed at 1440×900 with a mouse
+// and 390×844 by touch (`ACTS_SIZES`). It holds what the part is designed to meet whatever `main`
+// does, with no time of the first screen and no bound on a task (this issue's architect,
+// dispatch://INFRA-6968, plan version 60). A30, which holds the times against the base's, is in
+// `e2e/issue-page-acts.multiprocess.e2e.ts`.
+
+// SLOW(>=2s): the views seed, then at two sizes a cold load of each of five views and of the
+// landing issue's Conversation with the processor slowed four times, each read to the load's end.
+test("A29 at a cold load with the processor slowed four times, the layout shift is at most 0.1, no row moves, the landing row is in view, every row is drawn within the load's bound and find-in-page finds the last row @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of ACTS_SIZES) {
+    // The seed's own reader, as every row reads: the parent opens at its top for her (no question
+    // of the parent waits on her), and the landing issue lands on its last question (root R7).
+    await withViews(browser, seed, size, async (page) => {
+      await recordActs(page);
+      await withSlowedProcessor(page, async () => {
+        // Plan opens on its chart (`/plan`), which is the view's first rows.
+        for (const view of VIEWS) {
+          const where = `${view} at ${sizeName(size)}`;
+          const record = await coldLoad(page, presetPath(seed.key, view));
+          failures.push(...loadFailures(record, await findLastWord(page), where));
+        }
+        const landing = await coldLoad(page, presetPath(seed.landing.key, "conversation"));
+        failures.push(
+          ...landingFailures(
+            landing,
+            seed.landing.question,
+            `conversation of the landing issue at ${sizeName(size)}`
+          )
+        );
+      });
+    });
+  }
+  expect(
+    failures,
+    `views whose layout shifts or whose rows move, whose landing row is out of view, whose rows are not all drawn within the load's bound, or whose last row find-in-page does not find, at a cold load with the processor slowed four times:\n${failures.join("\n")}`
+  ).toEqual([]);
+});

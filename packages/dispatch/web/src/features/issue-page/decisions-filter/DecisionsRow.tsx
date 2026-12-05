@@ -1,9 +1,10 @@
-import { type ReactNode, useRef, useState } from "react";
+import { memo, type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
+  pageInlineLink,
   pageKindBullet,
   pageKindTag,
   pageOwnWordsRule,
@@ -20,14 +21,12 @@ import {
   AskAnswer,
   BodyAuthor,
   KeepOpen,
-  MoreWords,
   NODE_ROW_LAYOUT,
   NodeOptions,
   RowActs,
   RowMargin,
   type Tone,
-  useClamp,
-  useRowOnScreen,
+  useViewRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
@@ -65,15 +64,14 @@ interface RowPerson {
  * on one line, at the right end of the first line from 761 px up and under the words on a
  * phone, with how it stands under them.
  *
- * An ask draws what its row in the conversation draws, by the same parts: its question, cut at
- * six lines once it is answered, its options, which are the choices of its answer while it is
- * open, and the person's answer as the store holds it, drawn by the row's own reader
- * (`RowText`), a paragraph to each block of its words, with no sentence of the page's beside
- * it. A declined ask says who declined it, and draws their note where they wrote one: a
- * question the person declined, never an answer.
+ * An ask draws what its row in the conversation draws, by the same parts: its question, whole,
+ * its options, which are the choices of its answer while it is open, and the person's answer as
+ * the store holds it, drawn by the row's own reader (`RowText`), a paragraph to each block of
+ * its words, with no sentence of the page's beside it. A declined ask says who declined it, and
+ * draws their note where they wrote one: a question the person declined, never an answer.
  *
- * A decision draws its words - whole where it waits for the reader's review, cut as an agent's
- * words are anywhere else (ruling 6) - how it stands in the states the page declares
+ * A decision draws its words whole, as every entry does, with no cut and no control that opens
+ * the rest (R2, decision 424), how it stands in the states the page declares
  * (`NODE_STATE_WORDS.decision`), and the statements its `shaped` ties name, each by the name
  * the body gives it (`DecisionsFilterBody.tsx`) and each a link to that statement. A decision
  * of the review list draws Keep and Change with no focus, as the picture does; no other row
@@ -103,8 +101,12 @@ interface RowPerson {
  * one exception is the focused row's, as on the outline's rows: a block of its words whose
  * content runs past its box, a wide code block or table, keeps a tab stop of its own, so that a
  * reader on the keyboard can scroll it sideways (`RowText.tsx`).
+ *
+ * It is drawn again only where one of its props changes (`memo`): a chunk of rows drawn after the
+ * first (`useRowChunks`) would draw every row before it again as well. Its callbacks are the
+ * list's own, the same from render to render, and each is called with this row's own entry or id.
  */
-export function DecisionsRow({
+export const DecisionsRow = memo(function DecisionsRow({
   body,
   document,
   entry,
@@ -133,13 +135,15 @@ export function DecisionsRow({
   isClosed: boolean;
   /** How deep the row sits: 1, or 2 under the foot's own row (`aria-level`). */
   level: number;
-  onFocus: () => void;
-  onPin: () => void;
+  /** Takes a focus anywhere in the row, once a press that gave it is over. */
+  onFocus: (entry: DecisionsEntry | NamedEntry) => void;
+  /** Keeps the body of the row with this node's id open, or lets it close. */
+  onPin: (id: string) => void;
   /** Says the reader pressed Keep on this decision's row, or sent its Change form. The press
    *  alone is no review: the list reads the decision the server writes back to tell whether
    *  the reader kept it or asked to change it, and only that review takes it off the review
    *  list and moves the focus on to the next decision there. */
-  onReviewed: () => void;
+  onReviewed: (entry: DecisionsEntry | NamedEntry) => void;
   pinned: boolean;
   /** Who is reading, whose own name is drawn in the ink and whose own words carry the ink rule
    *  (R34). */
@@ -170,24 +174,10 @@ export function DecisionsRow({
   const standing = entryStanding(entry, agentText.author);
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
   const row = useRef<HTMLDivElement | null>(null);
-  const words = useRef<HTMLDivElement | null>(null);
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
-  const press = useRowOnScreen(row, focused);
-  // An answered question and an agent's decision are cut at six lines, as an agent's words are
-  // on every row; a question that waits on the reader and a decision that waits for their
-  // review are drawn whole, since they are what the reader is asked to read (rulings 1 and 6).
-  // So is the node an address names, which the reader was sent to read: R5 (d) cuts no other
-  // words.
-  const cuttable =
-    entry.kind === "ask"
-      ? standing?.token === "answered" && !node.waiting
-      : entry.kind === "decision"
-        ? !review
-        : false;
-  const clamp = useClamp(words, cuttable);
-  const [opened, setOpened] = useState(false);
-  const clamped = clamp !== undefined && !opened && !body;
+  // Not placed while it holds the view's opening focus, so the view opens at the page's top.
+  const press = useViewRowOnScreen(row, focused);
   const tone = toneOf(entry);
   // Each statement the entry shaped by its name, and none whose node holds no words: no
   // address, slug or id is drawn in a statement's place (R22).
@@ -198,13 +188,13 @@ export function DecisionsRow({
   return (
     <div
       aria-level={level}
-      className="relative my-0.5 min-w-0 outline-none"
+      className="relative min-w-0 outline-none"
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
       data-node-state={standing?.token}
       data-node-type={node.type}
-      onFocus={onFocus}
+      onFocus={() => onFocus(entry)}
       onPointerDown={press}
       ref={row}
       role="treeitem"
@@ -223,10 +213,8 @@ export function DecisionsRow({
           <div
             className={`relative text-[15px] leading-6 ${
               standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
-            } ${clamped ? "overflow-clip" : ""}`}
+            }`}
             data-node-words=""
-            ref={words}
-            style={clamped ? { maxHeight: clamp.height } : undefined}
           >
             {deleted === null ? (
               <RowText
@@ -240,24 +228,7 @@ export function DecisionsRow({
                 <DeletedLine deleted={deleted} />
               </p>
             )}
-            {clamped && !clamp.pictures ? (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-              />
-            ) : null}
           </div>
-          {/* G's control under cut words, the one every view that cuts a node's words draws,
-              so it opens and closes the rest as the outline's rows do. The body draws the words
-              whole, so it offers nothing to open there. */}
-          {clamp === undefined || body ? null : (
-            <MoreWords
-              hidden={clamp.hidden}
-              onToggle={() => setOpened((held) => !held)}
-              opened={opened}
-              tabStops={false}
-            />
-          )}
           {node.options === undefined ? null : (
             <NodeOptions body={body} node={node} writer={writer} />
           )}
@@ -321,9 +292,9 @@ export function DecisionsRow({
             data-entry-actions=""
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest(KEEP) !== null)
-                onReviewed();
+                onReviewed(entry);
             }}
-            onSubmitCapture={onReviewed}
+            onSubmitCapture={() => onReviewed(entry)}
           >
             {review ? (
               <DecisionActions
@@ -349,8 +320,7 @@ export function DecisionsRow({
               not say it whole - "Author unknown", with its own shape, where the model holds no
               author, and an agent's whole session title where the margin names it by its role's
               word alone (ruling 5) - and the control that keeps the body open (R6). The open
-              body also draws the rest of a cut text and what each option says beside its name,
-              in their own places above. */}
+              body also draws what each option says beside its name, in its own place above. */}
           {body ? (
             <div
               className="mt-1 flex min-w-0 flex-col gap-1 text-sm"
@@ -358,7 +328,7 @@ export function DecisionsRow({
               data-pinned={pinned ? "" : undefined}
             >
               <BodyAuthor author={author} />
-              <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
+              <KeepOpen onPin={() => onPin(node.id)} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
           {focused && writer !== undefined ? (
@@ -400,7 +370,7 @@ export function DecisionsRow({
       </div>
     </div>
   );
-}
+});
 
 /** Keep, by the mark `DecisionActions.tsx` writes and reads through its own
  *  `rowActionSelector`, so this file does not spell it. */
@@ -542,7 +512,7 @@ function Changed({
         className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
       >
         <Link
-          className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
+          className={pageInlineLink}
           data-change-link=""
           tabIndex={-1}
           to={change.path}

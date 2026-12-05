@@ -16,6 +16,7 @@ import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { SpecFilterBody } from "../spec-filter/SpecFilterBody";
 import { nodesInOrder } from "../tree-keys";
+import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -57,10 +58,6 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // (`useAddressTarget`, as the outline reads it).
   const { named, reveal } = useAddressTarget(root, address);
   const revealed = reveal?.at(-1)?.id;
-  const view = useMemo(
-    () => presetView(root, "spec", address.filter, named),
-    [address.filter, named, root]
-  );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`), from the outline's reads above. The body
   // draws a line of its own for the coverage, the spec's blocks, the results, the Verification
@@ -80,38 +77,58 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
     ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
   ];
   const tells = useTellsAddressDrawn(failed, readsSettled, own, onAddressDrawn);
+  // The body is drawn at the page's first frame (`useFirstFrame`), and the view of the tree it
+  // draws from is made then, and sooner only where the stage is to be told whether the view
+  // draws the node the address names (`tells`, `revealed`): with no node named the answer is no,
+  // from no view.
+  const firstFrame = useFirstFrame();
+  const view = useMemo(
+    () =>
+      firstFrame || (tells && revealed !== undefined)
+        ? presetView(root, "spec", address.filter, named)
+        : undefined,
+    [address.filter, firstFrame, named, revealed, root, tells]
+  );
   useLayoutEffect(() => {
     if (!tells) return;
-    const rows = nodesInOrder(view.root).slice(1);
-    onAddressDrawn(rows.some(({ id }) => id === revealed));
-  }, [onAddressDrawn, revealed, tells, view.root]);
+    const drawn =
+      view !== undefined &&
+      nodesInOrder(view.root)
+        .slice(1)
+        .some(({ id }) => id === revealed);
+    onAddressDrawn(drawn);
+  }, [onAddressDrawn, revealed, tells, view]);
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
   return (
     <NoTooltips>
-      {/* On a narrow frame the view uses the same margins as the outline. */}
+      {/* On a narrow frame the view uses the same margins as the outline. The body is drawn at
+          the page's first frame (`useFirstFrame`), the frame the view row draws its controls in,
+          though it draws from fewer reads than the row waits on. */}
       <div className="flex w-full min-w-0 flex-col @max-[761px]/frame:-mr-1 @max-[761px]/frame:-ml-2.5 @max-[761px]/frame:w-auto">
-        <SpecFilterBody
-          // The reader's acts since the address was followed, which the stage watches and the
-          // body's landing reads: a reader who acted keeps the page as they left it.
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          context={view.context}
-          counts={counts}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match}
-          // The words filter's Escape comes before the view is left; turning the view off with
-          // Escape is a later step of the page's key table.
-          holdsEscape={address.filter !== ""}
-          issue={issue}
-          namesLine={names}
-          onEditing={onEditing}
-          published={published}
-          reader={viewer}
-          readsSettled={readsSettled}
-          {...(request === undefined ? {} : { request })}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          root={root}
-          view={view.root}
-        />
+        {firstFrame && view !== undefined ? (
+          <SpecFilterBody
+            // The reader's acts since the address was followed, which the stage watches and the
+            // body's landing reads: a reader who acted keeps the page as they left it.
+            {...(acts === undefined ? {} : { addressActs: acts })}
+            context={view.context}
+            counts={counts}
+            emptyLine={address.filter === "" ? EMPTY_STATE_LINES.spec : EMPTY_STATE_LINES.no_match}
+            // The words filter's Escape comes before the view is left; turning the view off with
+            // Escape is a later step of the page's key table.
+            holdsEscape={address.filter !== ""}
+            issue={issue}
+            namesLine={names}
+            onEditing={onEditing}
+            published={published}
+            reader={viewer}
+            readsSettled={readsSettled}
+            {...(request === undefined ? {} : { request })}
+            {...(revealed === undefined ? {} : { reveal: revealed })}
+            root={root}
+            view={view.root}
+          />
+        ) : null}
       </div>
       {panels}
     </NoTooltips>
