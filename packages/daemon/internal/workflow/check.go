@@ -129,10 +129,11 @@ func (e *Engine) closeOpenChecksBefore(ctx context.Context, tx pgx.Tx, issue str
 }
 
 // closeEarlierChecks closes as not run each open check of checks that belongs to a run before
-// generation (ofRunBefore), naming replacedBy, the merge commit that replaced it, "" for none. It is
-// the one close of an earlier run's checks: an opening's (openCheck), a next change's and a new
-// run's entry into verifying (closeOpenChecksBefore). A check of this generation stays open, so
-// the checks of two merges of one run stand side by side.
+// generation (ofRunBefore), naming replacedBy, the merge commit that replaced it, "" for none. Its
+// callers are an opening (openCheck), and a next change's and a new run's entry into verifying
+// (closeOpenChecksBefore); a run that left the workflow closes its earlier run's checks in its own
+// loop (closeCheckOfARunThatLeft, through earlierRunsOpenChecks). A check of this generation stays
+// open, so the checks of two merges of one run stand side by side.
 func (e *Engine) closeEarlierChecks(ctx context.Context, tx pgx.Tx, checks []record.ProductionCheck, generation uint64, replacedBy string) error {
 	for _, check := range checks {
 		if check.Open() && ofRunBefore(check, generation) {
@@ -221,8 +222,8 @@ func checkGeneration(check record.ProductionCheck) uint64 {
 
 // ofRunBefore says whether check belongs to a run before generation: its checkGeneration is below
 // it. A check with none (checkGeneration 0) is one an older binary opened that the boot has not
-// given a generation (RepairOpenChecks gives each open check one before any fact reads it); it
-// reads as of no earlier run, so no close of an earlier run's checks takes it.
+// given a generation (RepairOpenChecks' OpenedGeneration); it reads as of no earlier run, so no
+// close of an earlier run's checks takes it.
 func ofRunBefore(check record.ProductionCheck, generation uint64) bool {
 	opened := checkGeneration(check)
 	return opened != 0 && opened < generation
@@ -458,12 +459,13 @@ func boundText(bound time.Duration) string {
 // (CHECK_VERDICT_REQUIRED). The route reads the check, holds the report's look id to the current
 // look and sends that look and the check's OpenedAt (api's checkReport), so these refusals answer a
 // report whose check closed, or whose look a new look overtook, between the route's read and this
-// transaction: such a report is never recorded on another check or on the look after it. Each says
-// that a report gives check_opened_at and look_id from the task of its look, in the route's own
-// words for that rule (intake.LookIDRule), the refusal of a closed check with the current look of
-// another open check where one is open (intake.AnotherCheckOpen), and neither holds a look id. The
-// route always sets the fact's OpenedAt: an older daemon applied its own reports, which carried
-// none, in the transaction of their request, so no fact that names no opening waits to be applied
+// transaction: such a report is never recorded on another check or on the look after it.
+// CHECK_LOOK_NOT_OPEN says that a report gives check_opened_at and look_id from the task of its
+// look, in the route's own words for that rule (intake.LookIDRule); CHECK_NOT_OPEN names that rule
+// with the current look of another open check only where one is open (intake.AnotherCheckOpen);
+// CHECK_VERDICT_REQUIRED names the verdicts alone. None of them holds a look id. The route always
+// sets the fact's OpenedAt: an older daemon applied its own reports, which carried none, in the
+// transaction of their request, so no fact that names no opening waits to be applied
 // here.
 //
 // The look ends: pass closes the check as recorded and fail as a defect (markCheckClosed, then the
