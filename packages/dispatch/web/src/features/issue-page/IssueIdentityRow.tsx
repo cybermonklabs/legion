@@ -203,7 +203,12 @@ export function IssueIdentityRow({
              row is the control itself and names what it copies. The copy control beside the
              key copies the key on a plain press, which is a different act. */
           <CopyRefButton
-            className={`${ISSUE_ACTION_ROW} ${pageRowHoverBg} ${pageInkText}`}
+            // The row's own height wins over the copy control's shared floors, 44 px and 32 px
+            // from `md`, which drew this one action 32 px tall at 1024 px where every other is
+            // 44 (`ISSUE_ACTION_ROW`; the design's Part 5, 21.2 rules 1 and 3): `!` on both ends
+            // of the row's rule, so the menu's shape holds below 1280 px and gives way to the
+            // desktop control height above it.
+            className={`${ISSUE_ACTION_ROW} min-h-11! min-[1280px]:min-h-0! ${pageRowHoverBg} ${pageInkText}`}
             route={{ key: issueKey, kind: "issue" }}
           />
         }

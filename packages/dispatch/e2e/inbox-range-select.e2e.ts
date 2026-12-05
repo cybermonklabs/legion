@@ -21,7 +21,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -43,11 +43,12 @@ const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 /** The route one ask's snooze is written to. */
 const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 
-/** The Inbox, 900 pixels tall, by default at a width that draws the reading column. */
+/** The Inbox, 900 pixels tall, by default at a width that draws the reading column: this part's
+ *  split width, from which the list and the column stand side by side (`reading-pane.ts`). */
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -532,7 +533,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     const page = await alice.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(`${error.name}: ${error.message}`));
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/");
     await expect(rows(page)).toHaveCount(14);
     const drawn = await drawnIds(inboxList(page));
@@ -945,7 +946,9 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
   try {
     // Drag a drawer card's title to select text. The Inbox page uses links for row titles,
     // so dragging there would drag the link instead.
-    const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
+    // At the split width, where the page draws its reading column and the drawer opens over
+    // the Agents page; `main` read it 256 px under its own 1280 px column width.
+    const page = await inboxPage(alice, "/agents", SPLIT_WIDTH);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
@@ -1799,7 +1802,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();

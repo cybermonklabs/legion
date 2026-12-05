@@ -7964,18 +7964,31 @@ const MIDDLE_HEAD_FLOOR = 128;
  *  nothing of theirs is read. */
 const HEAD_CONTROLS = "[data-inbox-bar] :is(button, a, input)";
 
-/** Each control of the head as it is drawn: its box, and a name for the reading that says which
- *  control it is. */
+/** Each control of the head as it is drawn: its own box, the box of the press square it offers
+ *  a finger, and a name for the reading that says which control it is.
+ *
+ *  A control of the design language draws at its own height - 28 px with a mouse, 36 px with a
+ *  finger - and hangs a 44 px square off itself that takes no room in the line (`::after`,
+ *  `styles.css`; the design's Part 3 and Part 5, 21.2 rule 3). The bar's controls draw theirs
+ *  that way too (`--bar-control-target`), and its search box paints its field in a wrapper and
+ *  lays the input itself over the target's height. So the target is read as the larger of the
+ *  control's own box and its `::after`, each in the one place the finger lands. */
 async function headControlsOf(page: Page) {
   return page.evaluate((selector) => {
     return [...document.querySelectorAll<HTMLElement>(selector)]
       .filter((element) => element.getClientRects().length > 0)
       .map((element) => {
         const box = element.getBoundingClientRect();
+        const square = window.getComputedStyle(element, "::after");
+        const sized = (value: string, own: number) =>
+          square.content === "none" ? own : Math.max(own, Number.parseFloat(value) || 0);
         return {
           bottom: Math.round(box.bottom),
+          centre: Math.round(box.top + box.height / 2),
           height: Math.round(box.height),
           name: `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 24)}"`,
+          targetHeight: Math.round(sized(square.height, box.height)),
+          targetWidth: Math.round(sized(square.width, box.width)),
           top: Math.round(box.top),
           width: Math.round(box.width),
         };
@@ -8045,7 +8058,9 @@ test("row 27: from the split width to 1279 px the Inbox's head is one row", asyn
       ).toHaveCount(0);
 
       // The search box, the Inbox's controls and the Blocked control, all on one row.
-      const drawn = controls.map((control) => `${control.name} at ${control.top}`).join(", ");
+      const drawn = controls
+        .map((control) => `${control.name} at ${control.top}, centred on ${control.centre}`)
+        .join(", ");
       expect(
         controls.some((control) => control.name.includes("Search asks")),
         `${named}: the search box stands in the head's one row, which holds ${drawn}`
@@ -8054,17 +8069,26 @@ test("row 27: from the split width to 1279 px the Inbox's head is one row", asyn
         controls.some((control) => control.name.includes("Blocked on you")),
         `${named}: the Blocked line is a control of that row, which holds ${drawn}`
       ).toBe(true);
+      // One row, read on the line the controls are centred on rather than on their top edges:
+      // the bar centres controls of its own heights on one line - its buttons at 28 px or
+      // 36 px, its search box's field over the 44 px its finger target takes, the link at
+      // 44 px - so one row is one centre line, and two rows would be two (`ControlRow`).
       expect(
-        [...new Set(controls.map((control) => control.top))].length,
+        [...new Set(controls.map((control) => control.centre))].length,
         `${named}: the head's controls stand on one row: ${drawn}`
       ).toBe(1);
 
-      // Every one of them keeps the 44 px floor under a finger.
+      // Every one of them keeps the 44 px floor under a finger: the control draws at the design
+      // language's own height and the square it hangs off itself takes the press (Part 3; Part
+      // 5, 21.2 rule 3), so the floor is read on that square.
       expect(
         controls
-          .filter((control) => control.height < 44 || control.width < 44)
-          .map((control) => `${control.name} ${control.width}x${control.height}`),
-        `${named}: every control of the head is at least 44 by 44 px`
+          .filter((control) => control.targetHeight < 44 || control.targetWidth < 44)
+          .map(
+            (control) =>
+              `${control.name} ${control.targetWidth}x${control.targetHeight} (its box ${control.width}x${control.height})`
+          ),
+        `${named}: every control of the head answers a press in a square of at least 44 by 44 px`
       ).toEqual([]);
       expect(
         await hitTargetsOf(page, HEAD_CONTROLS),

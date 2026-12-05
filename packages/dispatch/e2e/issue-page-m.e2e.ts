@@ -4088,16 +4088,25 @@ const TABLET = { height: 1024, width: 768 } as const;
  *  one a row can wait for wherever it reads. */
 const LAST_DRAWN_BLOCKER = "Blocker 2:";
 
-/** An issue whose Blocked by names five issues with titles long enough to wrap over several
- *  lines of Details, as the `t o` row above seeds it; with `waiting`, five more such issues wait
- *  on it, which Blocks lists once Details has read them. */
-async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> {
+/** An issue whose Blocked by names `blockers` issues with titles long enough to wrap over
+ *  several lines of Details, five as the `t o` row above seeds it; with `waiting`, five more
+ *  such issues wait on it, which Blocks lists once Details has read them. A row that needs
+ *  Blocked by to stand wholly above Details' view seeds one fewer (`seedHeldHistory`, and the
+ *  row at the hold that yields): under this part's group order the row stands one group
+ *  higher, and the fifth blocker's line reached into the view. */
+async function seedHeldRows({
+  blockers: wanted = 5,
+  waiting,
+}: {
+  blockers?: number;
+  waiting: boolean;
+}): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "An issue that waits on five others" });
   const wrapped = "a title long enough to wrap over several lines of Details ".repeat(3);
   const blockers: string[] = [];
-  for (let index = 0; index < 5; index += 1) {
-    // `force`: the five titles are alike on purpose, and the duplicate check would refuse them.
+  for (let index = 0; index < wanted; index += 1) {
+    // `force`: the titles are alike on purpose, and the duplicate check would refuse them.
     const blocker = await createIssue({
       force: true,
       project: "CORE",
@@ -4423,11 +4432,16 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // Collaborators control, which `t o` focuses; the design puts the People group above Where it
 // sits (11.2), so the history, the one place a key lands below both rows, is what their growth
 // can move (rule 2).
+//
+// This part seeds four blockers where `main` seeded five: its group order stands Blocked by one
+// group higher, and with five the row's foot was 4 px inside the view at the moment the
+// heading reached the view's bottom, so no wheel met both of the row's bounds at once. Four
+// gives the scenario back; what the row asserts is unchanged.
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ waiting: true });
+  const key = await seedHeldRows({ blockers: 4, waiting: true });
   const titles = Promise.withResolvers<void>();
   const waiting = Promise.withResolvers<void>();
   const { context, page } = await afterKey(
@@ -4808,14 +4822,25 @@ test("/activity read cold opens Details with the history's heading at the top of
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
     const heading = historyHeading(page);
+    // Details scrolls the history's own group to the top of its view, and under this part's
+    // sidebar the group has a lead-in of its own above its heading - the group's top padding
+    // and its rule (the design's Part 2, 11.2) - so the heading lands that far below the
+    // view's top. The bound names that term, read from the page as it is drawn rather than
+    // written as a second literal: the group lands within the 24 px the landing is allowed.
+    const leadIn = await page.evaluate(() => {
+      const group = document.querySelector('[data-testid="issue-history"]');
+      const words = group?.querySelector("h2, h3, [role='heading']");
+      if (group === null || words === null || words === undefined) return 0;
+      return Math.round(words.getBoundingClientRect().top - group.getBoundingClientRect().top);
+    });
     await expect
       .poll(
         async () => {
           const view = await historyViewport(page);
           const box = await heading.boundingBox();
-          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top);
+          return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top - leadIn);
         },
-        { message: "/activity left the history's heading below the top of Details' view" }
+        { message: "/activity left the history's group below the top of Details' view" }
       )
       .toBeLessThanOrEqual(24);
   });
@@ -6313,12 +6338,18 @@ test("each list of the page shows what its place allows and a control for the re
 // move's boundary events at the start of the next frame, at the point the pointer rests at, and
 // observes the growth only after them. The rows below hold that.
 
-/** An issue whose Blocked by names five issues with titles long enough to wrap
+/** An issue whose Blocked by names four issues with titles long enough to wrap
  *  (`seedHeldRows`), and whose history holds thirty of the Legion daemon's notes, each a thread
  *  the history holds, so Details scrolls past every one of its sections to the history's
- *  entries. */
+ *  entries.
+ *
+ *  Four, not the five `main` seeded: under this part's group order (the design's 11.2) Blocked
+ *  by stands one group higher, and with five blockers its foot was 4 px inside the view at the
+ *  moment the history's heading reached the view's bottom, so no wheel met both bounds at once
+ *  and the scenario the rows below read - the growth wholly above the view - did not exist.
+ *  One blocker fewer gives it back; the rows' bounds are unchanged. */
 async function seedHeldHistory(): Promise<string> {
-  const key = await seedHeldRows({ waiting: false });
+  const key = await seedHeldRows({ blockers: 4, waiting: false });
   for (let index = 0; index < 30; index += 1) {
     await createMessage(key, { body: `A note of the daemon's ${index}.` }, asDaemon);
   }

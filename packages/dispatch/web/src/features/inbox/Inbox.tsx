@@ -2891,11 +2891,11 @@ function InboxBody({
   // (the design's Part 2, 9.2 row 4; root R22; step 9's review, fix 25). An agent named only by
   // its id, with no ask of its own listed, keeps that id: nothing else names it.
   const agentTitle =
-    agentSubject === undefined
+    agent === undefined
       ? undefined
-      : "actor" in agentSubject
-        ? agentText.label(agentSubject.actor, ASK_CARD_WORDS.unnamed_agent)
-        : agentText.part(agentSubject);
+      : agentAuthor === undefined
+        ? agentText.part({ sessionId: agent, storedTitle: undefined })
+        : agentText.label(agentAuthor, ASK_CARD_WORDS.unnamed_agent);
   // Taking the agent narrowing off leaves for the Inbox of the same assignees, selection and
   // search text, with every other narrowing, the order, the banding and the view at their
   // defaults. On the page the move pushes a history entry, as following a link does, so Back
