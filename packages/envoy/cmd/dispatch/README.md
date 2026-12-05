@@ -2356,15 +2356,16 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   Each page writes its rows and its cursors in one transaction.
   Their triggers record each changed row in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock.
   After the commit, the page moves every pending change into `delivery_changes` (`delivery.DrainPending`), at most 250 rows per transaction.
-  Before reading the horizon, each pass logs `dispatch: Legion facts pass started` at Info level with `started`.
-  When it returns, it logs `dispatch: Legion facts pass` with the same `started`, including when it fails.
-  `took` measures start to return, including the drain of pending changes.
-  `failed` states whether the pass returned an error.
-  `events` counts events in committed pages.
-  `max_event_age` is the largest interval from a committed page's oldest event's `created_at` to that page's commit.
-  `events_cursor` is the events cursor after the last committed page, or the initial cursor if no page committed.
-  It is 0 if a failure prevents the first cursor read.
-  A pass with no committed events reports `events=0` and `max_event_age=0s`.
+
+  - Before it reads the horizon, each pass logs `dispatch: Legion facts pass started` at Info level with `started`.
+    When it returns, it logs `dispatch: Legion facts pass` with the same `started`, including when it fails.
+    `took` measures start to return, including the drain of pending changes.
+    `failed` states whether the pass returned an error.
+    `events` counts events in committed pages.
+    `max_event_age` is the largest interval from a committed page's oldest event's `created_at` to that page's commit.
+    `events_cursor` is the events cursor after the last committed page, or the initial cursor if no page committed.
+    It is 0 if a failure prevents the first cursor read.
+    A pass with no committed events reports `events=0` and `max_event_age=0s`.
 
   - The consumer reads an issue's plans and its runs with no cursor: a plan write (`workflowstore.PutPlan`) appends no event and sends `dispatch_workflow_plans` with its issue's key at its commit, where it appended a tuple, a run write (`workflowstore.PutStep`) does the same on `dispatch_workflow_runs`, and the next pass computes that issue as it computes an event's issue, with the issues above and below it (`legionfacts.WorkflowSignals`).
     A run moves the row where its step is of a role the deployment defines: the run starts that step, and a run that failed and returned its task sends the issue back (`sent_back`).
