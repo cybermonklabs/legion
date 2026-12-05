@@ -10,15 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // followHead is the per-issue read's check of pr's head against pull, GitHub's own read of it.
@@ -209,22 +208,18 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	return fact, err
 }
 
-// A confirmation can find a reviewer already done. Check the reviewer's row now (record.PhaseRowOf)
-// before using the whole GraphQL answer, so an active testing or review round needs no extra GitHub
-// call. An issue with no reviewer's row reads the zero row, which reviewed no head.
+// A confirmation can find a reviewer already done. Check the reviewer's row of the round the pull
+// request's task stands in (workflow.ConflictReviewer) before using the whole GraphQL answer, so an
+// active testing or review round needs no extra GitHub call. An issue with no reviewer's row reads
+// the zero row, which reviewed no head.
 func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var needed bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, pr.Issue)
-		if err != nil || issue == nil || issue.Phase != phase.Reviewing {
-			return err
-		}
-		rows, err := w.records.Phases(ctx, tx, pr.Issue)
-		if err != nil {
+		reviewer, reviewing, err := workflow.ConflictReviewer(ctx, w.records, tx, pr)
+		if err != nil || !reviewing {
 			return err
 		}
 		pr.ConflictingHead = pr.HeadSHA
-		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		needed = classify.ReviewedConflictingHead(&reviewer, &pr)
 		return nil
 	})

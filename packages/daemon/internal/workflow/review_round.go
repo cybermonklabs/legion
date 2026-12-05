@@ -56,7 +56,8 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, row reco
 
 // taskReviewer is the phase the copy of s's task stands in and the reviewer's phases row among rows,
 // its issue's, where that task stands (phaseRowIn): the round of s's task, which a start of its
-// reviewer names (ReviewerTask) where claims go by task. The reviewer's row now (record.PhaseRowOf)
+// reviewer names (ReviewerTask) and a read of its pull request's conflicting head weighs
+// (ConflictReviewer) where claims go by task. The reviewer's row now (record.PhaseRowOf)
 // is the row of whichever task's reviewer entered last, and the issue's phase the phase of
 // whichever running task comes first in today's order (issuePhaseOfTasks).
 func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
