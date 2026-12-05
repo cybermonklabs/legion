@@ -49,7 +49,10 @@
 # An own-work Job (--world own-work-1, own-work-2, own-work-3 or own-pass) runs each bundle of
 # --cases, any number of them, five times on each family of --family: claude (the default), gpt,
 # or both. Its label checkout is the role-text checkout, which holds its runs' role texts; its
-# launcher stays the launcher checkout, SKILL_SCENARIOS_LAUNCHER_CHECKOUT. It has no 12-bundle rule
+# launcher stays the launcher checkout, SKILL_SCENARIOS_LAUNCHER_CHECKOUT. Its label's profile packs
+# the pane's two plugins from the launcher's commit, so they speak its daemon's API contract, with
+# the label's skills and the label's own change to the `legion` tool's text applied, and stops the
+# Job where that change does not apply (rig.sh profile --launcher). It has no 12-bundle rule
 # and no forward-cell: the label checkout's `score.ts rebuilt` scores its runs. Each of its control
 # labels runs one world, the kind it must fail, on a label tree of the label checkout with that
 # checkout's own manifest applied, controls/<the label without ctl->.txt, whose text files are that
@@ -346,7 +349,7 @@ forward_label_tree() {
 
 forward_job() {
   local label=$group worlds=() world tree dir family bundle
-  local -a batch_env=()
+  local -a batch_env=() profile_args=()
   local own_work='' families=(claude gpt)
   if own_work_world "$one_world"; then own_work=1; fi
   if [ -n "$own_work" ]; then
@@ -433,7 +436,10 @@ forward_job() {
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     install_label_tree "$label" "$tree"
   fi
-  bash "$rig" profile "$label" "$tree"
+  # An own-work label's plugins are packed from the launcher's commit, whose daemon runs the pane,
+  # with the label's skills and its own change to the legion tool's text (rig.sh plugin_tree).
+  [ -z "$own_work" ] || profile_args=(--launcher "$SKILL_SCENARIOS_LAUNCHER_CHECKOUT")
+  bash "$rig" profile "$label" "$tree" "${profile_args[@]}"
   if [ -n "$cases_dir" ]; then
     for family in "${families[@]}"; do
       (

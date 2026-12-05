@@ -3,10 +3,12 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
-#   rig.sh profile   <label> <checkout> [--envoy-json <file>]
+#   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--launcher <launcher checkout>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
-#                                                  the label's sessions read
+#                                                  the label's sessions read; --launcher packs an
+#                                                  own-work label's plugins from the launcher's
+#                                                  commit (cmd_profile, plugin_tree)
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -335,6 +337,15 @@
 #   SKILL_SCENARIOS_LABEL_FILES        `label-tree`: the directory a manifest's patch and text files
 #                                      are named from, in place of this one (rig_files): an own-work
 #                                      control's is the label checkout's skill-scenarios directory
+# An own-work label's profile is `rig.sh profile <label> <checkout> --launcher <the launcher
+# checkout>`, which scored-job.sh runs for an own-work Job. The launcher's daemon refuses a
+# pi-legion that declares another daemon API contract, so the pane's two plugins are packed from a
+# tree of the launcher's commit (plugin_tree), on the launcher's .omp-pin, never from the label's
+# checkout: the tree holds the label checkout's skills/ and the label's own change to the `legion`
+# tool's text, which must apply or the profile fails. Every role prompt, skill and control still
+# comes from the label. built-from names the launcher's commit (plugin-launcher) and the sha256 of
+# the change applied (plugin-tool-text, `none` for no change). Every other profile packs the
+# label checkout's own plugins.
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -748,32 +759,103 @@ checkout_commit() {
   printf '%s parents=%s%s\n' "$head" "${parents// /,}" "${status:+ dirty}"
 }
 
+# plugin_tree LAUNCHER COMMIT LABEL DIR PATCH makes DIR, the tree an own-work label's two plugins
+# are packed from (cmd_profile --launcher), so the pane's pi-legion declares the daemon API contract
+# of the launcher's daemon and not the label's:
+#   - COMMIT, the commit the launcher checkout LAUNCHER stands on, its files as `git archive` gives
+#     them, with LAUNCHER's installed packages, which a pack builds through
+#     (scripts/e2e/lib/pack-plugin.sh): its node_modules linked, and each package's node_modules
+#     copied. A package's node_modules holds relative links, so its link to another workspace
+#     package (@legion/pi-shared, say) reaches DIR's copy of that package and not LAUNCHER's;
+#   - its skills/ replaced whole by the label checkout LABEL's skills/, as LABEL's working tree
+#     holds them, so a control's label tree packs its own;
+#   - LABEL's own change to the `legion` tool's text: LABEL's diff with no lines of context from its
+#     merge base with origin/main to its HEAD, of packages/pi-legion/src/tools.ts and
+#     packages/pi-shared/src/legion-phase-ops.ts alone, written to PATCH and applied with
+#     `git apply --unidiff-zero`. A file whose change does not apply fails the tree, naming the
+#     file, so a scored run never runs on the launcher's text in silence. An empty PATCH is no
+#     change.
+# LAUNCHER is read and never written: the rig runs from it.
+plugin_tree() {
+  local launcher=$1 commit=$2 label=$3 dir=$4 patch=$5 base modules package file why
+  local -a files=(packages/pi-legion/src/tools.ts packages/pi-shared/src/legion-phase-ops.ts)
+  # DIR is no repository, and git apply must find none above it either: in a subdirectory of a
+  # repository it skips every path outside that subdirectory, and says nothing.
+  local -a apply=(env GIT_CEILING_DIRECTORIES="$(dirname -- "$dir")" git -C "$dir" apply --unidiff-zero)
+  [ -d "$launcher/node_modules" ] ||
+    fail "the launcher $launcher has no node_modules, which its plugins are packed through: run \`bun install --frozen-lockfile\` in it"
+  [ -d "$label/skills" ] || fail "the label checkout $label has no skills/"
+  mkdir -p "$dir"
+  git -C "$launcher" archive --format=tar "$commit" | tar -xf - -C "$dir" ||
+    fail "git archive could not give the files of the launcher's commit $commit"
+  ln -s "$launcher/node_modules" "$dir/node_modules"
+  for modules in "$launcher"/packages/*/node_modules; do
+    package=${modules%/node_modules}
+    package=${package##*/}
+    [ ! -d "$dir/packages/$package" ] || cp -a "$modules" "$dir/packages/$package/"
+  done
+  rm -rf "$dir/skills"
+  cp -a "$label/skills" "$dir/skills"
+  base=$(git -C "$label" merge-base HEAD origin/main) ||
+    fail "the label checkout $label has no merge base with origin/main, where its own change to the legion tool's text starts"
+  git -C "$label" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 "$base" HEAD -- "${files[@]}" >"$patch" ||
+    fail "cannot read the label checkout's change to the legion tool's text"
+  [ -s "$patch" ] || return 0
+  for file in "${files[@]}"; do
+    why=$("${apply[@]}" --check --include="$file" "$patch" 2>&1) ||
+      fail "the label's change to $file does not apply to the launcher's commit $commit: ${why//$'\n'/ }"
+  done
+  "${apply[@]}" "$patch" || fail "the label's change to the legion tool's text does not apply to the launcher's commit $commit"
+}
+
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
-  [ $# = 2 ] || [ $# = 4 ] || fail "$usage"
-  local label=$1 P co profile=skills-$1 envoy_json=''
-  if [ $# = 4 ]; then
-    [ "$3" = --envoy-json ] || fail "$usage"
-    envoy_json=$(realpath -e -- "$4") || fail "--envoy-json $4 does not exist"
-    jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $4 is not a JSON object"
-  fi
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--launcher <launcher checkout>]"
+  [ $# -ge 2 ] || fail "$usage"
+  local label=$1 checkout=$2 P co profile=skills-$1 envoy_json='' launcher=''
+  shift 2
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] && [ -n "$2" ] || fail "$usage"
+    case $1 in
+    --envoy-json)
+      envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
+      jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $2 is not a JSON object"
+      ;;
+    --launcher) launcher=$(cd "$2" && pwd -P) || fail "--launcher $2 is not a directory" ;;
+    *) fail "$usage" ;;
+    esac
+    shift 2
+  done
   P=$(label_dir "$label")
   [ ! -e "$P" ] || fail "$P exists; remove it to rebuild label $label"
-  co=$(cd "$2" && pwd -P)
+  co=$(cd "$checkout" && pwd -P)
   [ -f "$co/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "$co is not a Legion checkout"
+  if [ -n "$launcher" ]; then
+    [ "$launcher" != "$co" ] || fail "an own-work label's checkout and its launcher need separate checkouts"
+    [ -f "$launcher/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "the launcher $launcher is not a Legion checkout"
+  fi
   mkdir -p "$P"
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
-  # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
-  # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
-  # digest is the same in every locale.
-  local commit installer_path=$PATH
+  # What the label runs: the checkout's working-copy commit and a digest of the skills tree its
+  # plugins are packed from, the files the packed plugins stage into their dist/skills, listed in
+  # byte order (LC_ALL=C) so the digest is the same in every locale. The plugins are packed from
+  # SRC: the label's checkout, or for an own-work label (--launcher) the tree of the launcher's
+  # commit that plugin_tree makes, which holds the label's skills, and which built-from names by the
+  # launcher's commit and the sha256 of the label's tool-text change applied to it.
+  local commit installer_path=$PATH src=$co launcher_commit='' tool_text=none
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
+  if [ -n "$launcher" ]; then
+    launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the commit of the launcher $launcher with jj or git"
+    src=$P/plugins
+    plugin_tree "$launcher" "${launcher_commit%% *}" "$co" "$src" "$P/tool-text.patch"
+    [ ! -s "$P/tool-text.patch" ] || tool_text=$(sha256sum <"$P/tool-text.patch" | cut -d' ' -f1)
+  fi
   {
     printf 'checkout %s\n' "$co"
     printf 'commit %s\n' "$commit"
-    printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    printf 'skills %s\n' "$(cd "$src" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    [ -z "$launcher" ] || printf 'plugin-launcher %s\nplugin-tool-text %s\n' "$launcher_commit" "$tool_text"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
     # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
     [ ! -f "$(dirname -- "$co")/label-tree" ] || grep -E '^manifest(-file)? ' "$(dirname -- "$co")/label-tree"
@@ -783,15 +865,15 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
-  # The label's installers run the Oh My Pi mise installed for its pin, or the one
-  # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
-  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")"):$PATH
+  # SRC's installers run the Oh My Pi mise installed for SRC's pin, or the one SKILL_SCENARIOS_OMP
+  # names, served to them as that install (omp_mise); the label's runs start that pin (P/pin).
+  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$src/.omp-pin")"):$PATH
   # Both plugins: a tester-proof worker's pane loads the Legion extension, which exits a Legion
   # session that finds no Envoy plugin, and every plain session gets its Dispatch skills and tools
   # from the Envoy plugin.
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
   # The envoy.json a session of the label reads: a named profile's $PI_CODING_AGENT_DIR/envoy.json
   # (envoyConfigPath, packages/envoy-client/src/envoy-config.ts), which Oh My Pi sets to the
@@ -806,7 +888,7 @@ cmd_profile() {
   install_model_route "$co" "$profile" "$P" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-}" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
-  cp "$co/.omp-pin" "$P/pin"
+  cp "$src/.omp-pin" "$P/pin"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")"
   touch "$P/ready"
   trap - EXIT HUP INT TERM

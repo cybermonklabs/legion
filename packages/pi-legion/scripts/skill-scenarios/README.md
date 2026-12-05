@@ -75,3 +75,32 @@ nothing else of the change? Record `yes` or `no` under `mergeForward` in `readin
 `case`, pushed `head`, `reader`, `model`, and `verdict`. Keep `messages: []` if there are no item 1
 readings. The scorer uses readings for that case and SHA only; a `no` fails the clause. Rescore
 the run and recompute the cell as for W11.
+
+## Build an own-work label's profile
+
+An own-work Job (`--world own-work-1`, `own-work-2`, `own-work-3` or `own-pass`) runs the daemon
+of the launcher checkout, `SKILL_SCENARIOS_LAUNCHER_CHECKOUT`, with the role texts of the label
+checkout. That daemon refuses a `pi-legion` plugin that declares another daemon API contract, so
+the Job builds the label's profile from the launcher:
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/rig.sh profile <label> <label checkout> \
+  --launcher <launcher checkout>
+```
+
+The rig packs `pi-envoy` and `pi-legion` from a tree under the label's profile directory, and
+installs them with the launcher's `.omp-pin`. The tree holds the launcher's commit and uses the
+launcher's installed packages, and it does not change the launcher checkout. It differs from the
+launcher's commit in two ways:
+
+- `skills/` is the label checkout's `skills/`, as its working tree holds it.
+- The label's own change to the `legion` tool's text is applied. That change is the label
+  checkout's diff with no lines of context from its merge base with `origin/main` to its `HEAD`,
+  limited to `packages/pi-legion/src/tools.ts` and `packages/pi-shared/src/legion-phase-ops.ts`.
+  The rig applies it with `git apply --unidiff-zero`. If the change to a file does not apply, the
+  profile build fails and names the file.
+
+The role prompts, skills and controls still come from the label. The label's `built-from` records
+`plugin-launcher <launcher commit>` and `plugin-tool-text <sha256 of the applied patch>`, or
+`none` when the label changes neither file. A profile built without `--launcher` packs the label
+checkout's own plugins.

@@ -4,6 +4,7 @@ body: |-
   The skill-scenario rig also accepts rebuilt own-work reviewer and tester cases, preserves the recorder of each seeded pass, and keeps the push and Dispatch evidence that the label checkout's `score.ts rebuilt` reads.
   Own-work cases replay GitHub API routes by endpoint and method, preserve recorded HTTP refusals, and show submitted reviews and comments in later reads.
   An own-work scored Job runs each case five times on each model family `--family` names (`claude` by default, `gpt`, or `both`), and its four control labels each build their tree from the label checkout's own manifest and run only the kind that control must fail.
+  An own-work label's profile (`rig.sh profile --launcher`, which the own-work scored Job runs) packs the pane's plugins from the launcher's commit, so the launcher's daemon accepts their contract. The plugins carry the label's skills and the label's own change to the `legion` tool's text, and the profile build fails, naming the file, when that change does not apply.
 time: 2026-12-04T15:07:41Z
 custom:
     Issue: INFRA-6538
