@@ -935,9 +935,15 @@ func main() {
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing. The backlink
 	//     count's mark loop (refs.RunBacklinkMarks, on refs.BacklinkMarksChannel, which every write
-	//     the issue's count reads notifies at its commit) is woken the same way, and passes every
-	//     5 s besides (refs.BacklinkFallbackTick), which bounds what a wake lost any other way
-	//     costs, a claim another process held among them.
+	//     the issue's count reads notifies at its commit) is woken the same way; after a pass that
+	//     skipped an issue another worker's claim held, and only then, it is woken too by a count's
+	//     commit, which let a claim go: a notice on refs.BacklinkCountsChannel, which a count that
+	//     stored a changed part set, in any process, sends at its commit
+	//     (refs.BacklinkIdentity.CountCommitted), or the end of a round of this process's fill that
+	//     counted an issue. It is woken as well when the identity timer below registers a
+	//     definition the process did not hold, and passes every 5 s besides
+	//     (refs.BacklinkFallbackTick), which bounds what a wake lost any other way costs, a claim
+	//     whose holder's commit sent no signal among them.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
 	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
@@ -983,7 +989,9 @@ func main() {
 	//     the count's statement reads in one statement and registers the build's definition again
 	//     when it moved, since no notification announces a migration another process committed;
 	//     the backlink count's fill (refs.RunBacklinkFill), which counts every issue the definition
-	//     holds no count of and then reads every 5 s (refs.BacklinkFallbackTick) whether the
+	//     holds no count of, starts at once when the identity timer registers a definition the
+	//     process did not hold (each registration signals the fill and the mark loop in this
+	//     process), and otherwise reads every 5 s (refs.BacklinkFallbackTick) whether the
 	//     process's definition, which the identity timer may change, has a fill to run; and the
 	//     backlink count's report (refs.RunBacklinkReport, every minute), which records the age of
 	//     the definition's oldest mark as a row, a gauge and a line, and refreshes the
@@ -1322,12 +1330,18 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
-	// The backlink count's mark loop's wake (refs.RunBacklinkMarks): each write the count reads
-	// notifies at its commit, and the hub signals it after each LISTEN too. A process the test
-	// hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) LISTENs on no such channel.
+	// The backlink count's mark loop's wakes (refs.RunBacklinkMarks): each write the count reads
+	// notifies refs.BacklinkMarksChannel at its commit, and the hub signals that wake after each
+	// LISTEN too; and each count that stored a changed part set, in any process, notifies
+	// refs.BacklinkCountsChannel at its commit, which let its issue's claim go, so its handler
+	// wakes a mark loop whose last pass skipped an issue a claim held
+	// (refs.BacklinkIdentity.CountCommitted, which only signals and so never blocks the hub). A
+	// process the test hooks run with no mark loop (DISPATCH_TEST_BACKLINK_WORKER=0) LISTENs on
+	// neither channel.
 	var backlinkMarksWake <-chan struct{}
 	if !boot.BacklinkWorkerOff {
 		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
+		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
 	}
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
@@ -1811,15 +1825,20 @@ func main() {
 	// logged, the process serves with no definition, whose reads answer no stored count, and the
 	// identity timer registers it at its next tick. The timer (refs.RunBacklinkIdentity) reads the
 	// catalog the count's statement reads every second and registers the build's definition over
-	// it when a migration, any process's, moved it. The mark loop (refs.RunBacklinkMarks) takes the
-	// marks every write of what the count reads leaves and counts each issue they name again, and
-	// the fill (refs.RunBacklinkFill) counts every issue the definition holds no count of, the most
-	// linked first; both count under the process's definition as they find it at each pass. The
-	// report (refs.RunBacklinkReport) records the age of that definition's oldest mark once a
-	// minute and refreshes its seen_at. None of these takes a lease: each issue's count takes that
-	// issue's claim row, which every process's worker shares, so two processes' workers never count
-	// one issue at once, and each raw mark is taken by one worker of a definition; each process
-	// reports its own queue. The daily sweep (refs.RunBacklinkSweep) does take one, the lease
+	// it when a migration, any process's, moved it, or when its row is gone; each registration of
+	// a definition the process did not hold wakes the mark loop and the fill at once. The mark loop
+	// (refs.RunBacklinkMarks) takes the marks every write of what the count reads leaves and counts
+	// each issue they name again, and the fill (refs.RunBacklinkFill) counts every issue the
+	// definition holds no count of, the most linked first; both count under the process's
+	// definition as they find it at each pass. After a pass that skipped an issue another worker's
+	// claim held, the mark loop passes again at the next count's commit, which let a claim go: a
+	// notice on refs.BacklinkCountsChannel (backlinks.CountCommitted, wired on the hub above) or
+	// the end of a round of the fill that counted an issue. The report (refs.RunBacklinkReport)
+	// records the age of that definition's oldest mark once a minute and refreshes its seen_at.
+	// None of these takes a lease: each issue's count takes that issue's claim row, which every
+	// process's worker shares, so two processes' workers never count one issue at once, and each
+	// raw mark is taken by one worker of a definition; each process reports its own queue. The
+	// daily sweep (refs.RunBacklinkSweep) does take one, the lease
 	// backlink-count-sweep on its own lease-pool connection, since one sweep a day across the
 	// processes is the work: from a tick at start and once in each day after it, recorded in
 	// duty_passes, it compares every stored count with a count made now, each issue under its

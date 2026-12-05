@@ -47,8 +47,9 @@ import (
 
 // BacklinkMarksChannel is the channel each mark notifies at its write's commit, which wakes the
 // mark loop (RunBacklinkMarks), and BacklinkCountsChannel the one each count that stored a changed
-// part set notifies at its commit, with {"i": issue, "d": definition, "g": generation}; a count
-// that found the part set stored notifies nothing.
+// part set notifies at its commit, with {"i": issue, "d": definition, "g": generation}, which also
+// wakes a mark loop whose last pass skipped an issue a claim held (BacklinkIdentity.CountCommitted);
+// a count that found the part set stored notifies nothing.
 const (
 	BacklinkMarksChannel  = "dispatch_backlink_marks"
 	BacklinkCountsChannel = "dispatch_backlink_counts"
@@ -56,7 +57,8 @@ const (
 
 // BacklinkFallbackTick is how often the mark loop passes with no wake: a notification sent while
 // the hub had no connection is caught up at its next LISTEN, and the tick bounds what any other
-// lost wake costs, a skipped claim's retry among them.
+// lost wake costs, among them a skipped claim's retry where the holder's commit sent this process
+// no signal (a count in another process that found its part set stored, or the sweep's compare).
 const BacklinkFallbackTick = 5 * time.Second
 
 // backlinkTakeBatch is how many raw marks one take pass takes at most, and backlinkCountBatch how
@@ -174,16 +176,32 @@ type BacklinkPass struct {
 // RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under each
 // definition the process holds, it first collects the raw marks every definition has taken that a
 // pass stopped before collecting, and then passes at once, again at once after a pass that may
-// have left more, on each signal of wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the
-// hub also signals after each LISTEN) and every BacklinkFallbackTick. While the process holds no
-// definition (BacklinkIdentity.Current) it takes and counts nothing. A failed collection or pass
-// is logged and tried again at the next wake or tick.
+// have left more, and again at each of these:
+//
+//   - a signal of wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the hub also signals
+//     after each LISTEN);
+//   - the registration of a definition the process did not hold (BacklinkIdentity.Refresh), so it
+//     counts under a definition the process comes to hold from then on;
+//   - after a pass that skipped an issue another worker's claim held, and only then, the commit of
+//     a count, which let a claim go: a count's notice on BacklinkCountsChannel
+//     (BacklinkIdentity.CountCommitted) or the end of a round of this process's fill that counted
+//     an issue (RunBacklinkFill). A pass that finds the issue still claimed waits for the next such
+//     commit, so the loop passes once for each and never spins;
+//   - every BacklinkFallbackTick.
+//
+// While the process holds no definition (BacklinkIdentity.Current) it takes and counts nothing. A
+// failed collection or pass is logged and tried again at the next wake, registration or tick.
 func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-chan struct{}) {
 	ticker := time.NewTicker(BacklinkFallbackTick)
 	defer ticker.Stop()
 	var worker *BacklinkWorker
 	collected := false
 	for {
+		// A registration or a commit before this point is one the reads below see.
+		identity.marksRegistered.clear()
+		identity.released.clear()
+		// The commits the loop waits for: none, unless its pass skipped a claimed issue.
+		var released <-chan struct{}
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker, collected = identity.worker(definition), false
@@ -203,10 +221,13 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 				if ctx.Err() != nil {
 					return
 				}
-				if err != nil {
+				switch {
+				case err != nil:
 					worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
-				} else if pass.More {
+				case pass.More:
 					continue
+				case pass.Skipped > 0:
+					released = identity.released
 				}
 			}
 		}
@@ -214,6 +235,8 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake <-ch
 		case <-ctx.Done():
 			return
 		case <-wake:
+		case <-identity.marksRegistered:
+		case <-released:
 		case <-ticker.C:
 		}
 	}

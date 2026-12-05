@@ -46,14 +46,21 @@ const backlinkFillRankSQL = backlinkIssueLinksSQL + `
 
 // RunBacklinkFill runs the fill of identity's definition until ctx ends: for each definition the
 // process holds whose fill has not ended, a round of the fill at once, again at once after a round
-// that counted an issue and did not end the fill, and every BacklinkFallbackTick otherwise, which
-// is also how soon it starts the fill of a definition the process comes to hold. While the process
-// holds no definition it fills nothing. A failed round is logged and tried again at the next tick.
+// that counted an issue and did not end the fill, at once at the registration of a definition the
+// process did not hold (BacklinkIdentity.Refresh), which is how soon it starts the fill of a
+// definition the process comes to hold, and every BacklinkFallbackTick otherwise. The end of each
+// round that counted an issue, each of whose counts committed and let its issue's claim go, wakes a
+// mark loop whose last pass skipped an issue a claim held (RunBacklinkMarks), as a count's notice
+// does (BacklinkIdentity.CountCommitted), which a count that found the part set stored does not
+// send. While the process holds no definition it fills nothing. A failed round is logged and tried
+// again at the next registration or tick.
 func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity) {
 	ticker := time.NewTicker(BacklinkFallbackTick)
 	defer ticker.Stop()
 	var worker *BacklinkWorker
 	for {
+		// A registration before this point is one the read below sees.
+		identity.fillRegistered.clear()
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
@@ -61,6 +68,9 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity) {
 			round, err := worker.fill(ctx)
 			if ctx.Err() != nil {
 				return
+			}
+			if round.counted > 0 {
+				identity.released.signal()
 			}
 			switch {
 			case err != nil:
@@ -72,6 +82,7 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-identity.fillRegistered:
 		case <-ticker.C:
 		}
 	}

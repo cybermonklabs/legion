@@ -2533,6 +2533,8 @@ Each fill, fold and recount takes one advisory lock inside its own transaction, 
   In a roll, the build that applied such a migration fills, and an older build counts nothing until it is replaced.
 
 - The mark loop (`refs.RunBacklinkMarks`) is a woken loop: each write of what the count reads leaves a raw mark that notifies `dispatch_backlink_marks` at its commit, and the loop also passes every 5 s (`refs.BacklinkFallbackTick`).
+  The identity timer's registration of a definition the process did not hold wakes it and the fill at once, so both start under that definition then rather than at their next tick.
+  After a pass that skipped an issue another worker's claim held, and only then, the loop also passes at the next commit that let a claim go: a notice on `dispatch_backlink_counts`, which the process listens for, or the end of a round of its own fill that counted an issue; a pass that finds the issue still claimed waits for the next such commit or the tick.
   A pass takes the raw marks its definition has not taken, turning each into issue marks of the definition, then counts each issue it owes, the oldest mark first, and acknowledges the marks it read at the count's commit.
   A count whose parts differ from the ones stored, in a part or a count, or that stores them for the first time, stores them under the next generation, notifies `dispatch_backlink_counts` at that commit, and logs `msg="dispatch: backlink count stored"` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at` and `committed_at`.
   A count whose parts are the ones stored, each with the same count (an issue that counts to no part and stores none among them), writes no part row, so each part keeps its generation and `counted_at`, sends no notice, and logs `msg="dispatch: backlink count unchanged"` with the same fields, `generation` the one still stored.
@@ -2540,7 +2542,7 @@ Each fill, fold and recount takes one advisory lock inside its own transaction, 
 - The fill (`refs.RunBacklinkFill`) counts every issue its definition holds no stored count of, one count pass each, beside the mark loop: the issues with the most rows in `refs` and `block_refs` pointing at them first, then by key, the order read once at the start of each round.
   The first round records `fill_started_at`; the round whose REPEATABLE READ snapshot finds no issue without a stored count records `fill_ended_at`, so an issue made during the fill is counted before it ends, by a later round or by the mark loop, and an issue made after it leaves both as they were.
   An issue another worker's claim holds is counted by a later round.
-  Once the fill has ended, the loop reads every 5 s whether the process holds a definition with a fill to run.
+  Once the fill has ended, the loop reads every 5 s whether the process holds a definition with a fill to run, and at once when the identity timer registers a definition the process did not hold.
 
 - The report (`refs.RunBacklinkReport`, `refs.BacklinkReportTick`) runs once a minute on a ticker started with the process, whether or not its worker runs, and takes no lease: each process reports its own definition's queue, so two processes write two rows and two lines a minute.
   It logs once as it starts `dispatch: backlink count reporter started` with `process`, the process id its rows carry (`docs.Service.ProcessID`), and `definition`.

@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -975,4 +978,174 @@ func TestABurstOfMarksMakesFewerCounts(t *testing.T) {
 		t.Errorf("the worker counted ACME-4 %d times (%d counts in all) for 100 marks, want at least once and fewer than 100", counts, pass.Counted)
 	}
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+}
+
+// The loops' wakes. A process runs its mark loop and its fill over its identity (RunBacklinkMarks,
+// RunBacklinkFill), and each passes, besides at its BacklinkFallbackTick, when a signal says its
+// work may have changed. The two checks below each hold one such signal, by how soon what it
+// starts is done (backlinkWokenWithin): a loop that waited for its tick instead is too late.
+
+// backlinkWokenWithin is how soon the checks of the loops' wakes require what a wake starts to be
+// done: well inside BacklinkFallbackTick, so a loop that waited for its tick misses it, and far
+// past what the passes over the fill's seed of six issues take.
+const backlinkWokenWithin = 2 * time.Second
+
+// requireWokenWithin fails t where what, which a signal of the loops started at start, took longer
+// than backlinkWokenWithin, and logs how long it took.
+func requireWokenWithin(t *testing.T, what string, start time.Time) {
+	t.Helper()
+	took := time.Since(start)
+	if took > backlinkWokenWithin {
+		t.Fatalf("%s took %s, more than %s: the loops waited for their BacklinkFallbackTick (%s) rather than being woken",
+			what, took.Round(time.Millisecond), backlinkWokenWithin, BacklinkFallbackTick)
+	}
+	t.Logf("%s took %s, within %s", what, took.Round(time.Millisecond), backlinkWokenWithin)
+}
+
+// startBacklinkLoop runs loop on a goroutine of its own, as a process runs each of its backlink
+// loops, until the check ends, and answers the goroutine's id; the check's cleanup stops it and
+// waits for it to return.
+func startBacklinkLoop(t *testing.T, loop func(ctx context.Context)) uint64 {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ids, done := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		ids <- goroutinetest.ID()
+		loop(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "a backlink loop to return", done)
+	})
+	return testwait.Receive(t, "a backlink loop to start", ids)
+}
+
+// untilBacklinkLoopWaits waits until the goroutine id, one startBacklinkLoop started, stands in a
+// select: for a loop over an identity that holds no definition, its wait for its next signal, which
+// it neither logs nor tells.
+func untilBacklinkLoopWaits(t *testing.T, id uint64, what string) {
+	t.Helper()
+	header := fmt.Sprintf("goroutine %d [select", id)
+	testwait.Eventually(t, what, func() bool {
+		return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool { return strings.HasPrefix(trace, header) })
+	})
+}
+
+// backlinkIssuesOwing is each issue definition owes an issue mark of, by key, read through q.
+func backlinkIssuesOwing(t *testing.T, q Queryer, definition string) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select distinct issue_key collate "C" from backlink_issue_marks where definition_id = $1 order by 1
+	`, definition)
+	if err != nil {
+		t.Fatalf("read the issues %s owes a mark of: %v", definition, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the issues %s owes a mark of: %v", definition, err)
+	}
+	return issues
+}
+
+// TestANewDefinitionWakesTheMarkLoopAndTheFill holds the registration's wake: a process whose mark
+// loop and fill run while it holds no definition, each standing in its wait, with marks owed (the
+// fill's seed's, and a write's that cites ACME-4), comes to hold one (Refresh), and within
+// backlinkWokenWithin of it the definition owes no mark and its fill has ended, with every stored
+// count Q. A loop that started under the definition only at its BacklinkFallbackTick would not have
+// begun by then.
+func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
+	// Not parallel: it holds the loops to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make them miss.
+	ctx := context.Background()
+	database := newFillSeed(t)
+	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler), thisBacklinkBuild())
+	marks := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil) })
+	fill := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity) })
+	untilBacklinkLoopWaits(t, marks, "the mark loop, its process holding no definition, to wait")
+	untilBacklinkLoopWaits(t, fill, "the fill, its process holding no definition, to wait")
+	before := baseBacklinkCount(t, database.Pool, "ACME-4", nil)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "cite ACME-4", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')`,
+			createReferenceComment(t, tx, "ACME-1"))
+	})
+	requireBacklinkQChanged(t, database, "ACME-4", nil, before)
+
+	registered := time.Now()
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the process's definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process holds no definition after its registration")
+	}
+	testwait.Until(t, "the definition to owe no mark and its fill to end", func() (string, bool) {
+		untaken, issueMarks := backlinkOwed(t, database.Pool, definition.ID)
+		_, ended := fillTimes(t, database, definition.ID)
+		return fmt.Sprintf("%d raw marks untaken, %d issue marks, the fill ended at %s", untaken, issueMarks, ended),
+			untaken == 0 && issueMarks == 0 && !ended.IsZero()
+	})
+	requireWokenWithin(t, "the definition's marks and fill, from its registration", registered)
+	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+}
+
+// TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds holds the wake at a claim's end: the fill stands
+// before the commit of its count of ACME-3, the first of its order, holding ACME-3's claim
+// (HoldBacklinkCount), while a write that cites ACME-3 commits; the mark loop then takes the
+// write's mark, and its pass skips ACME-3 and counts every other issue it owes. Let go, the fill
+// commits the count its snapshot held, without the write, and ends its round, and within
+// backlinkWokenWithin of the release the mark loop has counted ACME-3 again, with the write, and
+// owes nothing. A loop that passed again only at its BacklinkFallbackTick would not have by then.
+func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
+	// Not parallel: it holds a count through HoldBacklinkCount, a package variable every worker of the test process reads, and the mark loop to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make it miss.
+	ctx := context.Background()
+	database := newFillSeed(t)
+	var comment string
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) { comment = createReferenceComment(t, tx, "ACME-1") })
+	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler), thisBacklinkBuild())
+	if err := identity.Refresh(ctx); err != nil {
+		t.Fatalf("register the process's definition: %v", err)
+	}
+	definition, ok := identity.Current()
+	if !ok {
+		t.Fatal("the process holds no definition after its registration")
+	}
+	hold, err := HoldBacklinkCount("ACME-3")
+	if err != nil {
+		t.Fatalf("hold the count of ACME-3: %v", err)
+	}
+	t.Cleanup(func() { ReleaseBacklinkCount() })
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity) })
+	testwait.Receive(t, "the fill to stand before the commit of its count of ACME-3", hold.Standing())
+	before := baseBacklinkCount(t, database.Pool, "ACME-3", nil)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')
+	`, comment); err != nil {
+		t.Fatalf("cite ACME-3 while the fill holds its count: %v", err)
+	}
+	requireBacklinkQChanged(t, database, "ACME-3", nil, before)
+
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil) })
+	// The pass counts the issues it owes by their oldest mark: ACME-3's insert marked it before
+	// ACME-4, ACME-5 and ACME-6 were inserted, so a pass that has counted those met ACME-3 first.
+	testwait.Until(t, "the mark loop's pass to skip ACME-3 and count every other issue it owes", func() (string, bool) {
+		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
+		owing := backlinkIssuesOwing(t, database.Pool, definition.ID)
+		return fmt.Sprintf("%d raw marks untaken, issue marks of %v", untaken, owing), untaken == 0 && slices.Equal(owing, []string{"ACME-3"})
+	})
+	if parts := storedBacklinkParts(t, database.Pool, "ACME-3", definition.ID); len(parts) != 0 {
+		t.Fatalf("ACME-3 stores %v while the fill holds its count, want none", parts)
+	}
+
+	if !ReleaseBacklinkCount() {
+		t.Fatal("the release found no count held")
+	}
+	released := time.Now()
+	want := baseBacklinkCount(t, database.Pool, "ACME-3", nil)
+	testwait.Until(t, "ACME-3 to be counted with the write and owe no mark", func() (string, bool) {
+		parts := storedBacklinkParts(t, database.Pool, "ACME-3", definition.ID)
+		owing := backlinkIssuesOwing(t, database.Pool, definition.ID)
+		return fmt.Sprintf("ACME-3 stores %v, issue marks of %v", parts, owing), len(owing) == 0 && parts[""] == want
+	})
+	requireWokenWithin(t, "the count of ACME-3 with the write, from the release of the fill's count", released)
+	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 }

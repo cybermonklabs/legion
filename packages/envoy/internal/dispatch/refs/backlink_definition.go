@@ -351,11 +351,39 @@ func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *b
 // (RunBacklinkIdentity).
 const BacklinkIdentityTick = time.Second
 
+// backlinkWake is the wake of one of a process's backlink loops: a buffer of one, which signal
+// fills without blocking, so a signal sent while the loop is busy waits for its next wait and a
+// second one sent meanwhile folds into the first. The loop empties it (clear) before it reads its
+// work, since that read sees whatever a signal sent before it announces. Each wake has one reader.
+type backlinkWake chan struct{}
+
+func newBacklinkWake() backlinkWake { return make(backlinkWake, 1) }
+
+// signal fills w, unless a signal is in it already.
+func (w backlinkWake) signal() {
+	select {
+	case w <- struct{}{}:
+	default:
+	}
+}
+
+// clear empties w, so the loop's next wait is for a signal sent from now on.
+func (w backlinkWake) clear() {
+	select {
+	case <-w:
+	default:
+	}
+}
+
 // BacklinkIdentity is a process's count definition, kept current: the definition its worker
 // counts and fills under and its reads answer stored counts of, registered before the process
 // serves (Refresh) and again whenever the catalog its build reads moves (RunBacklinkIdentity).
 // It holds none while the catalog holds a listed view's or function's definition this build's
-// migrations did not make, and none before its first registration.
+// migrations did not make, and none before its first registration. It also carries the wakes of
+// the process's mark loop and fill: each registration of a definition the process did not hold
+// wakes both (Refresh), and each count's commit wakes a mark loop whose last pass skipped an issue
+// another worker's claim held (CountCommitted, and the end of a round of the fill that counted an
+// issue).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -367,6 +395,12 @@ type BacklinkIdentity struct {
 	// cannot verify, with the installed md5 it logged it for, so a change is logged once.
 	refresh sync.Mutex
 	logged  map[string]string
+
+	// marksRegistered and fillRegistered are the mark loop's (RunBacklinkMarks) and the fill's
+	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold, and
+	// released the mark loop's at each commit that let go of a claim its last pass may have
+	// skipped.
+	marksRegistered, fillRegistered, released backlinkWake
 }
 
 // NewBacklinkIdentity is this build's identity in the process named process (docs.Service.ProcessID)
@@ -377,7 +411,8 @@ func NewBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger)
 }
 
 func newBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger, build *backlinkBuild) *BacklinkIdentity {
-	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{}}
+	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{},
+		marksRegistered: newBacklinkWake(), fillRegistered: newBacklinkWake(), released: newBacklinkWake()}
 }
 
 func (i *BacklinkIdentity) logger() *slog.Logger {
@@ -401,9 +436,11 @@ func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
 // the build's own, the process holds no definition, and it logs `dispatch: backlink count
 // definition unverifiable` once for each object and installed definition it sees. Otherwise it
 // registers the build's definition over that catalog where the process holds none, holds one over
-// another fingerprint, or holds one whose row is gone (retired by collection), and logs `dispatch:
-// backlink count definition registered`; a catalog that reads as the definition's registers
-// nothing.
+// another fingerprint, or holds one whose row is gone (retired by collection, or deleted by a
+// test's reset), logs `dispatch: backlink count definition registered`, and wakes the mark loop
+// and the fill at once, without waiting for either, so both start under the definition then
+// rather than at their next BacklinkFallbackTick; a catalog that reads as the definition's
+// registers nothing.
 func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
@@ -438,6 +475,8 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 		return nil
 	}
 	i.current.Store(&definition)
+	i.marksRegistered.signal()
+	i.fillRegistered.signal()
 	i.logger().Info("dispatch: backlink count definition registered", "process", i.process, "definition", definition.ID,
 		"build", definition.Build, "catalog", definition.Catalog)
 	return nil
@@ -455,6 +494,15 @@ func (i *BacklinkIdentity) unverifiable(differ []string, catalog backlinkCatalog
 		i.logged[object] = installed
 		i.logger().Warn("dispatch: backlink count definition unverifiable", "process", i.process, "object", object)
 	}
+}
+
+// CountCommitted wakes the process's mark loop where its last pass skipped an issue another
+// worker's claim held (RunBacklinkMarks): a count has committed and let its issue's claim go, so
+// the loop passes again at once rather than at its next BacklinkFallbackTick. The process calls it
+// for each notice on BacklinkCountsChannel, which a count that stored a changed part set, in any
+// process, sends at its commit. It never blocks.
+func (i *BacklinkIdentity) CountCommitted() {
+	i.released.signal()
 }
 
 // worker is a worker of definition in this process.
