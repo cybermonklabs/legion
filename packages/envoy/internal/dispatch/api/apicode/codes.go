@@ -135,6 +135,7 @@ var (
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision                   = both("ADVANCES_REVISION", http.StatusConflict)
+	AgentNoAnswer                      = both("AGENT_NO_ANSWER", http.StatusConflict)
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError)
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable)
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
@@ -314,6 +315,7 @@ var (
 	InvalidIssue         = both("INVALID_ISSUE", http.StatusBadRequest)
 	InvalidIssueRef      = both("INVALID_ISSUE_REF", http.StatusBadRequest)
 	InvalidJSON          = both("INVALID_JSON", http.StatusBadRequest)
+	InterruptInput       = both("INTERRUPT_INPUT", http.StatusBadRequest)
 	InvalidKeep          = both("INVALID_KEEP", http.StatusBadRequest)
 	InvalidKeywordsOnly  = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 	InvalidKind          = both("INVALID_KIND", http.StatusBadRequest)
@@ -376,9 +378,10 @@ var (
 	// refuses; a wait's refusal takes the code of the member the request used (blocked_by's
 	// BlockedByInput for a request that names blocked_by alone).
 	NeedsInput = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired refuses a pass of a before_merge check whose input carries an empty
-	// negative_control, or one of whitespace alone: a passing before_merge result states the
-	// negative control that would have caught its failure.
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
+	// before_merge check whose input carries an empty negative_control, or one of whitespace
+	// alone: a passing before_merge result states the negative control that would have caught its
+	// failure.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	// NodeGone refuses a write on a node the store holds gone: no write moves such a node, settles
 	// it, or writes a lens, a finding, a risk or a pointer on it while it is gone.

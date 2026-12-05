@@ -9,26 +9,26 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
+import { lengthOfFirst } from "./observed-text";
 
 /** How many characters of a reading `--brief` keeps. R2 of the spec sets the number: a reader
  *  who wants the gate alone on an issue holding hundreds of results reads this much of a reading
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
-/** Escapes, in one printed line, each control, format and separator character and each lone
- *  surrogate (`\p{Cc}`, `\p{Cf}`, `\p{Zl}`, `\p{Zp}`, `\p{Cs}`): `\n` as `\n`, a point of the basic
+/** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
+ *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
  *  plane as `\uXXXX` and one past it as `\u{X…}`. `formatCheckResults` runs it over each line it
  *  assembles and the issue key it names, and `formatNoVerificationDocument` over the issue key it
  *  names, so no stored field starts a line, emits terminal escapes, reorders how its line shows,
  *  or holds a control, format or separator character a reader cannot see. */
 function escapeLineText(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, (character) => {
+  return text.replace(ESCAPED, (character) => {
     if (character === "\n") return "\\n";
     const point = character.codePointAt(0) ?? 0;
-    return point > 0xffff
-      ? `\\u{${point.toString(16)}}`
-      : `\\u${point.toString(16).padStart(4, "0")}`;
+    return point > 0xffff ? `\\u{${point.toString(16)}}` : `\\u${hex(point, 4)}`;
   });
 }
 
@@ -254,16 +254,9 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const observed = result.observed;
   if (observed === "") return [`${indent}The role recorded no reading.`];
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  // A string holds no more code points than UTF-16 units, so a reading of at most
-  // BRIEF_READING_CHARACTERS units is never cut, and builds no array of its points.
-  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
-    // A cut by code point, so no character is cut in two and printed as a lone surrogate.
-    const points = Array.from(observed);
-    if (points.length > BRIEF_READING_CHARACTERS) {
-      return [
-        `${indent}Reading: ${points.slice(0, BRIEF_READING_CHARACTERS).join("")}… (result ${result.id})`,
-      ];
-    }
+  const end = cut ? lengthOfFirst(observed, BRIEF_READING_CHARACTERS) : undefined;
+  if (end !== undefined) {
+    return [`${indent}Reading: ${observed.slice(0, end)}… (result ${result.id})`];
   }
   return [`${indent}Reading: ${observed}`];
 }
@@ -382,7 +375,6 @@ function ciCheckLines(
 ): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
-  const head = `- ${check.block_id} (${check.when}):`;
   const derived =
     at === undefined
       ? check.results?.[0]
@@ -390,13 +382,17 @@ function ciCheckLines(
         ? undefined
         : check.results?.find((result) => result.id === ci.result);
   if (derived === undefined) {
-    return [`${head} no result: ${ci.detail} ${check.text}`, passStandsLine, pullRequestLine];
+    return [
+      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      passStandsLine,
+      pullRequestLine,
+    ];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
   const outcome = derivedCase(check, ci, derived);
   const runText = outcome === undefined ? `CI run ${ci.run}` : `CI run ${ci.run}, ${outcome}`;
   return [
-    `${head} ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${runText}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${runText}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),

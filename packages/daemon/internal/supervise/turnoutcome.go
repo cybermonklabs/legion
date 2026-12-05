@@ -134,11 +134,11 @@ func (c Claim) LastRefusal() string {
 // A turn that ran no prompt of the daemon's — a phase reminder the plugin sent (pi.sendMessage),
 // an Envoy message, a background job's result — is held to dispatch://INFRA-4508's R1 as a
 // prompt's turn is. A refusal whose status cannot clear (classifyProviderError) fails the claim at
-// once with CauseProviderError, and one the producer classed as OpenAI's cyber-policy refusal
-// (RequestTurnOutcome.Code) with CauseCyberPolicy whatever its status, so the workflow holds the
-// issue for its architect, and the plugin's reminders end: the daemon answers their owed check
-// that a failed claim owes nothing (api's claimOwed), which drops every reminder. A refusal that
-// can clear, or whose report carries no status, fails nothing, and the reminders keep their pace;
+// once with CauseProviderError, so the workflow holds the issue for its architect, and the
+// plugin's reminders end: the daemon answers their owed check that a failed claim owes nothing
+// (api's claimOwed), which drops every reminder. A refusal that can clear, one the producer
+// classed as OpenAI's cyber-policy refusal (RequestTurnOutcome.Code) whatever its status among
+// them, or whose report carries no status, fails nothing, and the reminders keep their pace;
 // it counts in the claim's one run of provider-error turns (ProviderErrorRun) beside refused
 // prompts, so the run is handed to Deps.ProviderErrorRunReached once when it reaches
 // providerErrorRunTold.

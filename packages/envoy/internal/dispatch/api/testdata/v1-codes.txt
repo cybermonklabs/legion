@@ -335,7 +335,7 @@ MOVE_INPUT 400 # #4180, an issue is one tree of nodes, and its spec, plan and ve
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #4180, an issue is one tree of nodes, and its spec, plan and verification are queries over it
-NEGATIVE_CONTROL_REQUIRED 400 # #4180, an issue is one tree of nodes, and its spec, plan and verification are queries over it
+NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
 NODE_GONE 409 # #4180, an issue is one tree of nodes, and its spec, plan and verification are queries over it
 NODE_HOLDS_RESULT 409 # #4180, an issue is one tree of nodes, and its spec, plan and verification are queries over it
 NODE_IN_OTHER_ISSUE 409 # #4180, an issue is one tree of nodes, and its spec, plan and verification are queries over it
