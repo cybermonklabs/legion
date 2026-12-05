@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +23,7 @@ func subscribeExceptionFrames(t *testing.T, client *bus.Client, subject string) 
 		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception subscription to %s: %v", subject, err)
 	}
 	return received

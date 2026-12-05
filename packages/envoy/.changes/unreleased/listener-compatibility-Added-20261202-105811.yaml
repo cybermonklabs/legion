@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Set `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` to keep eligible role publishes from older daemons for up to one hour. The listener does not hand an old publish to a stopped agent unless the publish requests it. The default refusal stays unchanged.
+  The listener records the caller and outcome of each publish and send without credentials or message content. An optional `ENVOY_PROXY_PORT` takes the peer address from a required PROXY protocol header. Restrict this port to trusted proxies. The main port does not accept PROXY headers.
+time: 2026-12-02T10:58:11Z

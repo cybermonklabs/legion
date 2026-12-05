@@ -423,7 +423,7 @@ func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "leak-check")
 	runs := filepath.Join(t.TempDir(), "help-runs")
 	frames := servedLeakCheck(t, leakCheckPin, runs)
-	c := newCheckInstall(leakCheckPin, dir, procgroup.NoReaper)
+	c := newCheckInstall(leakCheckPin, dir, t.TempDir(), procgroup.NoReaper)
 	var mu sync.Mutex
 	var logged []string
 	logf := func(format string, args ...any) {
@@ -483,13 +483,12 @@ exit 1
 // answer: the cache tag and what sha256sum prints of the pair's two sha256sum lines), and a role's
 // shim told it finds the install holds it (leakguard.Installed). Every role the launcher starts is
 // told that pair under leakguard.BytecodeCheckerVar where it is told the deployment's checker
-// (leakguard.CheckerVar), over whatever value the start or the container carried, and is told
-// none where it is told no checker or the install built none; a launcher with no install tells
-// none.
+// (leakguard.CheckerVar), over whatever value the start or the container carried, and is told none
+// where it is told no checker or the install built none; a launcher with no install tells none.
 func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing.T) {
 	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "leak-check")
-	c := newCheckInstall(leakCheckPin, dir, procgroup.NoReaper)
+	dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
+	c := newCheckInstall(leakCheckPin, dir, build, procgroup.NoReaper)
 	if got := c.bytecodeChecker(); got != "" {
 		t.Fatalf("before any install the launcher names the pair %q, want none", got)
 	}
@@ -552,6 +551,46 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 	}
 }
 
+// The pod's launcher runs the check from its own copy under its build directory
+// (leakguard.ServedInstall.BuildDir), never beside the install, under the scratch every role
+// writes. An issue pod's container passes the role homes volume (RoleHomesDir), which role-init
+// covers with the rest of the roles directory in every role's namespace, binding back each role's
+// own directories alone; the controller's single-role container passes its own private directory,
+// which no other role exists to write. An install through the roles-dir form's managers builds its
+// pair there and leaves nothing behind.
+func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (pinLeakCheck).
+	pinLeakCheck(t, leakCheckPin)
+	private := t.TempDir()
+	single, err := newManagers(Config{Token: "launcher-token", Role: "tester", PrivateDir: private, Stdout: io.Discard, Stderr: io.Discard}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := single[0].check.buildDir; got != private {
+		t.Fatalf("the single-role form builds the bytecode in %q, want its private directory %s", got, private)
+	}
+	rolesDir := testerRolesDir(t)
+	homes := filepath.Join(rolesDir, RoleHomesDir)
+	managers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: io.Discard, Stderr: io.Discard,
+		LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := managers[0].check.buildDir; got != homes {
+		t.Fatalf("the roles-dir form builds the bytecode in %q, want the role homes volume %s", got, homes)
+	}
+	var last shimwire.LauncherLeakCheckResult
+	for _, frame := range slicedLeakCheck(t, leakCheckPin, packedLeakCheck(t, buildsBytecode)) {
+		last = managers[0].check.receive(context.Background(), frame, func(string, ...any) {})
+	}
+	if !last.OK || !last.Installed || !strings.HasPrefix(managers[0].check.bytecodeChecker(), "standin-1:") {
+		t.Fatalf("the install answered %#v and recorded the pair %q, want Installed with a standin-1 pair", last, managers[0].check.bytecodeChecker())
+	}
+	if entries, err := os.ReadDir(homes); err != nil || len(entries) != 0 {
+		t.Fatalf("the install left %v (%v) in the role homes volume, want nothing", entries, err)
+	}
+}
+
 // A check that cannot be installed is refused with the pod's own cause sentence, and the
 // directory, which holds an earlier install, is left as it was with nothing beside it: a body
 // that did not arrive as it was sent (and a retry of the true one then installs, since the
@@ -603,7 +642,7 @@ func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
 			parent := t.TempDir()
 			dir := filepath.Join(parent, "leak-check")
 			earlier := packedLeakCheck(t, leakguardtest.AnswersHelp(filepath.Join(t.TempDir(), "earlier-runs")))
-			if _, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, Tag: leakCheckPin, Body: earlier, Start: procgroup.NoReaper}); err != nil {
+			if _, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: leakCheckPin, Body: earlier, Start: procgroup.NoReaper}); err != nil {
 				t.Fatal(err)
 			}
 			before := tree(t, parent)
@@ -631,13 +670,16 @@ func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
 }
 
 // testerRolesDir is an issue pod's roles directory holding one role, the tester, with its
-// launcher token, which newManagers reads for each role it is given.
+// launcher token, which newManagers reads for each role it is given, and the role homes volume's
+// directory (RoleHomesDir), where the launcher builds the shared check's bytecode.
 func testerRolesDir(t *testing.T) string {
 	t.Helper()
 	rolesDir := shortTempDir(t)
 	tokenDir := filepath.Join(rolesDir, "tester", RoleLauncherDir)
-	if err := os.MkdirAll(tokenDir, 0o755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{tokenDir, filepath.Join(rolesDir, RoleHomesDir)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(tokenDir, LauncherTokenFile), []byte("launcher-token\n"), 0o400); err != nil {
 		t.Fatal(err)
@@ -801,7 +843,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	pinLeakCheck(t, leakCheckPin)
 	body := packedLeakCheck(t, leakguardtest.AnswersHelp(os.DevNull))
 	frames := slicedLeakCheck(t, leakCheckPin, body)
-	installs := t.TempDir()
+	installs, build := t.TempDir(), t.TempDir()
 	rolesDir := testerRolesDir(t)
 	// The managers whose generations the reaper skips, which run none here. A failed pass of a
 	// namespaced manager's reaper is logged rather than thrown, and the log is read below: a
@@ -836,7 +878,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	for controlTries < installsUnderReaper && controlCause == "" {
 		controlTries++
 		dir := filepath.Join(installs, fmt.Sprintf("control-%d", controlTries))
-		_, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, Tag: leakCheckPin, Body: body, Start: procgroup.NoReaper})
+		_, err := leakguard.InstallServed(context.Background(), leakguard.ServedInstall{Dir: dir, BuildDir: build, Tag: leakCheckPin, Body: body, Start: procgroup.NoReaper})
 		switch {
 		case err == nil:
 			// Each install is read once, so it goes before the next: the fixture is large.

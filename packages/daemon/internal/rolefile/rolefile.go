@@ -5,8 +5,8 @@
 // until the process is killed, a fifo, whose plain open waits for a writer for as long as none
 // comes, a device, a socket, or a regular file of any size. OpenRegular never follows a link and
 // never waits, and refuses anything but a regular file in words naming it; ReadBounded refuses a
-// file larger than its caller's bound rather than read on; RemoveTree follows no link and waits on
-// nothing anywhere it walks.
+// file larger than its caller's bound rather than read on; RemoveTree and RemoveTreeAt follow no
+// link and wait on nothing anywhere they walk.
 package rolefile
 
 import (
@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -95,6 +96,16 @@ func Openat(dirfd int, name string, flag int, perm uint32) (int, error) {
 func Unlinkat(dirfd int, name string, flags int) error {
 	for {
 		err := unix.Unlinkat(dirfd, name, flags)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+// Mkdirat is unix.Mkdirat, asked again when a signal interrupted it, as Openat asks.
+func Mkdirat(dirfd int, name string, perm uint32) error {
+	for {
+		err := unix.Mkdirat(dirfd, name, perm)
 		if !errors.Is(err, unix.EINTR) {
 			return err
 		}
@@ -212,7 +223,19 @@ func RemoveTree(path string) error {
 		return err
 	}
 	defer unix.Close(parent)
-	if err := removeAt(parent, &node{name: parentPath}, name); err != nil {
+	return RemoveTreeAt(parent, parentPath, name)
+}
+
+// RemoveTreeAt removes name and everything under it from the open directory dirfd, as RemoveTree
+// removes path from its parent, for a caller that already holds that directory open: it follows
+// no link and waits on nothing anywhere it walks, and a name that is not there answers nil. dirPath
+// is dirfd's path as the errors print it. name is one entry of dirfd: "", ".", "..", and a name
+// holding a separator answer EINVAL, and nothing is removed.
+func RemoveTreeAt(dirfd int, dirPath, name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
+		return &fs.PathError{Op: "RemoveTreeAt", Path: filepath.Join(dirPath, name), Err: unix.EINVAL}
+	}
+	if err := removeAt(dirfd, &node{name: dirPath}, name); err != nil {
 		return &fs.PathError{Op: err.op, Path: err.at.path(), Err: err.err}
 	}
 	return nil

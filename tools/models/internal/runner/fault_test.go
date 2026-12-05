@@ -193,7 +193,7 @@ func TestFaultParallelismAccountsForRunningTLCWorkers(t *testing.T) {
 					defer close(done)
 					s.model(t.Context(), selected(*m, tc.stages...), nil)
 				}()
-				synctest.Wait() // Every first-wave fault checker has entered the gate.
+				synctest.Wait()
 				close(release)
 				<-done
 				if started != len(m.Faults) || peak != tc.limit {

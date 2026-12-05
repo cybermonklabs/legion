@@ -94,6 +94,8 @@ export const realStackReasons: Record<string, string> = {
   "broker-approval.e2e.ts":
     "decisions made on the real broker, with sign-in and cross-origin refusals",
   "btw.e2e.ts": "delivery modes and sends asserted against the fake Envoy",
+  "build-typing.e2e.ts":
+    "its row types into the live document editor and reads back the markdown the server stored",
   "claim-refilling.e2e.ts": "the claim's lapse is the server's judgement against the agent list",
   "claim-unresponsive.e2e.ts":
     "unresponsive, takeable and a second agent's refusal are server decisions",
@@ -169,6 +171,8 @@ export const realStackReasons: Record<string, string> = {
   "inbox-approval-message.e2e.ts":
     "the reading pane draws the document under review from its live room",
   "inbox-cli.e2e.ts": "runs `dispatch inbox` against the server and compares it with the page",
+  "inbox-compose.e2e.ts":
+    "each send is a write the server delivers through the fake listener, and the outcomes it draws are the server's own deliveries, its broadcast's exclusions and its recorder's queued envelope, which only a live server makes",
   "inbox-decline.e2e.ts":
     "every decline is a write the server takes and the surfaces re-read; the kind it refuses to decline is the server's; the note's bound is the route's",
   "inbox-dismiss.e2e.ts": "dismiss and restore writes, bulk requests, refusals and reloads",
@@ -178,6 +182,8 @@ export const realStackReasons: Record<string, string> = {
     "every row draws the document in its live room; another session's edit, a reply and an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh the reads it holds; an approval row reads the version the server names latest against the approval it is marked against",
   "inbox-quoted-range.e2e.ts":
     "the pane draws each document from its live room with the comment's mark lit in it, and the anchor the server orphans when another session deletes the quoted words is what the pane falls back to",
+  "inbox-range-select.e2e.ts":
+    "each range ends in a dismiss, a restore or a snooze the server takes and the list reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open page",
   "inbox-read-state.e2e.ts": "reading writes the read mark and the row is re-read",
   "inbox-reading-pane.e2e.ts":
     "the answer is a write; approval is the server's computation; the withdrawal is the server's",
@@ -338,6 +344,10 @@ export const realStackReasons: Record<string, string> = {
     "the attempt is the server's count of the daemon's writes, and a start written twice keeps the server's first",
   "stored-text-reading.e2e.ts":
     "each row reads a body the live server stored and drew as its own tree, and the server's reading is what the row compares against the browser's: a recording would answer a tree recorded elsewhere rather than the one this server sends for those bytes",
+  "table-controls-interactions.e2e.ts":
+    "seeds enough live rows to fill and scroll the lists and their pickers, then checks focus and layout as writes, held reads, and live updates change the rows and controls the reader can reach",
+  "table-controls.e2e.ts":
+    "the Agents page folds a session by its last_seen against the clock and the Delivery page reads a window of dates, both of which a recording freezes; the rest count seeded rows against each other - a filter's count beside each of its values, the number waiting on the reader, the pager's total - and write before they read: a column resize, a reorder and a visibility kept for the reader, a Board disclosure and an Artifacts narrowing read back after a reload, and Mark all read",
   "task-items.e2e.ts": "asserts inside the live document editor",
   "text-typed-blocks.e2e.ts": "the live document editor, including typing a new option",
   "threads-order.e2e.ts":

@@ -21,8 +21,9 @@ body: |-
     .parent.full_name, .parent.visibility] | @tsv'`, with `GH_HOST=github.com` and no
     `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` or `PUBLIC_LEAK_CHECK_VISIBILITY_READ`, runs
     the real gh once with the token of the repository's owner (or the caller's `GH_TOKEN` or
-    `GITHUB_TOKEN`), with no shared check, visibility read or private-name pass, passes gh's output
-    and exit status on unchanged, and stops gh 15 seconds after the call started. Every other call
+    `GITHUB_TOKEN`), through the same relay and session REST budget as the guard's own reads, with
+    no shared check, visibility read or private-name pass, passes gh's output and exit status on
+    unchanged, and stops gh 15 seconds after the call started. Every other call
     is guarded as before. Where the bundle holds no gh directory for the owner and the caller sets
     no `GH_TOKEN` or `GITHUB_TOKEN`, it exits 1 and starts no gh, which the check reads as a failed
     lookup.
