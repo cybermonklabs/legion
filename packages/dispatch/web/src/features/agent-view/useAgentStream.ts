@@ -23,6 +23,7 @@ import {
   acceptHistoryReplay,
   anchorPendingGap,
   beginHistoryPage,
+  dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
   type HistoryPageRead,
@@ -175,6 +176,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     revision: number;
     resubscribe: () => void;
   }>(null);
+  // The press that started the top's walk keeps the reader's place for each page it reads on.
+  const pressPrepend = useRef<(() => void) | undefined>(undefined);
   const update = useCallback(
     (change: (previous: Heard) => Heard) =>
       setSnapshot((previous) => {
@@ -457,6 +460,22 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [automatic, loadGap, scope]);
 
+  // A press reads on past a page that gave an older cursor and no turn.
+  const due = useMemo(() => (canLoad ? dueTopRead(history) : undefined), [canLoad, history]);
+  useEffect(() => {
+    const current = active.current;
+    if (due === undefined || current?.scope !== scope || current.request !== undefined) return;
+    const revision = current.revision;
+    let cancelled = false;
+    // Publish the loading top first, as the automatic gap read does: both use one request slot.
+    queueMicrotask(() => {
+      if (!cancelled && current.revision === revision) void readPage(due, pressPrepend.current);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [due, readPage, scope]);
+
   const gaps = useMemo<readonly GapControl[]>(() => {
     const controls: GapControl[] = [];
     for (const gap of history.gaps) {
@@ -476,7 +495,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           disabled,
           error: target.error,
           kind: "page",
-          load: (beforePrepend) => readPage(target.read, beforePrepend),
+          load: (beforePrepend) => {
+            pressPrepend.current = beforePrepend;
+            return readPage(target.read, beforePrepend);
+          },
         }
       : target;
   return {

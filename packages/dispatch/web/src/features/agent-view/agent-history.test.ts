@@ -6,6 +6,7 @@ import {
   acceptHistoryReplay,
   anchorPendingGap,
   beginHistoryPage,
+  dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
   historyTopControl,
@@ -491,17 +492,16 @@ test.each([
     return;
   }
 
-  const next = duplicates.history.top;
-  if (next.kind !== "error")
-    throw new Error("expected a visible error when a duplicate page has a continuation");
-  expect(next.before).toBe(earlier);
-  const filled = acceptHistoryPage(
-    duplicates,
-    { cursor: next, kind: "top" },
-    [turn(1), turn(2)],
-    undefined,
-    2
-  );
+  // The host's cursor moved older, so the press reads on without an error.
+  const next = dueTopRead(duplicates.history);
+  if (next === undefined) throw new Error("expected the press to read on at the continuation");
+  expect(duplicates.history.top).toEqual({
+    kind: "loading",
+    page: { before: earlier, beforeTurnId: "t3", kind: "page", replay: 2 },
+    readOn: true,
+  });
+  expect(historyTopControl(duplicates.history)).toMatchObject({ error: false });
+  const filled = acceptHistoryPage(duplicates, next, [turn(1), turn(2)], undefined, 2);
   expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);
   expect(filled.history.top).toEqual({ kind: "start" });
 });
@@ -860,7 +860,8 @@ test("a refreshed top walk closes a gap still using the previous host's cursor",
   expect(duplicate.conversation.messages).toBe(replayed.conversation.messages);
   expect(duplicate.history.gaps).toMatchObject([{ newer: { id: "t3" }, older: { id: "t2" } }]);
   const next = readAtTop(duplicate.history);
-  expect(next).toMatchObject({ cursor: { before: "new before t3", kind: "error" }, kind: "top" });
+  expect(next).toMatchObject({ cursor: { before: "new before t3", kind: "page" }, kind: "top" });
+  expect(dueTopRead(duplicate.history)).toEqual(next);
 
   const joined = acceptHistoryPage(duplicate, next, [turn(2)], "new before t2", 3);
   expect(joined.conversation.messages).toBe(duplicate.conversation.messages);

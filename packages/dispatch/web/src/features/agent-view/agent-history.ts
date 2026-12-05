@@ -7,8 +7,6 @@ import {
   mergeHistory,
   mergeReplay,
   resetStreamedTurns,
-  startLiveRecords,
-  type TranscriptFrame,
   transcriptKey,
 } from "./conversation";
 
@@ -70,7 +68,10 @@ type SettledTop =
   | { readonly kind: "probe"; readonly previous: UnpagedTop }
   | PageableTop;
 
-type HistoryTop = SettledTop | { readonly kind: "loading"; readonly page: TopPage };
+/** `readOn`: a press's page added no turn and gave an older cursor, so the press reads it next. */
+type HistoryTop =
+  | SettledTop
+  | { readonly kind: "loading"; readonly page: TopPage; readonly readOn?: true };
 
 export interface AgentHistory {
   /** The turns held when a replay was requested, or undefined when not waiting for one. */
@@ -123,14 +124,9 @@ export function pauseHistory(
     newSubscription || history.beforeReplay === undefined || history.beforeReplay.length === 0
       ? conversation.messages
       : history.beforeReplay;
-  const resultPredecessors =
-    history.beforeReplay === undefined
-      ? holdLiveRecords(history.resultPredecessors, conversation.liveRecord)
-      : history.resultPredecessors;
   const { replayEarlier } = history;
   if (
     history.beforeReplay === beforeReplay &&
-    resultPredecessors === history.resultPredecessors &&
     top === history.top &&
     top.kind !== "loading" &&
     top.kind !== "probe" &&
@@ -143,7 +139,6 @@ export function pauseHistory(
     ...history,
     beforeReplay,
     loadingGap: undefined,
-    ...(resultPredecessors !== undefined && { resultPredecessors }),
     // A later subscription may have missed the first turn after a records-only replay.
     replayEarlier:
       replayEarlier?.awaitingTurn === undefined
@@ -161,25 +156,10 @@ interface MessageCoverage {
 
 type ResultPredecessors = NonNullable<AgentHistory["resultPredecessors"]>;
 
-function holdLiveRecords(
-  held: ResultPredecessors | undefined,
-  tail: AgentConversation["liveRecord"]
-): ResultPredecessors | undefined {
-  let links: Record<string, string> | undefined;
-  for (let record = tail; record?.previous !== undefined; record = record.previous) {
-    const { key, previous } = record;
-    if (held?.[key] !== undefined) continue;
-    links ??= { ...held };
-    links[key] = previous.key;
-  }
-  return links ?? held;
-}
-
 interface RecordCoverage {
   readonly messages: MessageCoverage | undefined;
   readonly lastResultAt: number | undefined;
   readonly first: string | undefined;
-  readonly last: TranscriptFrame | undefined;
   readonly links: ResultPredecessors | undefined;
 }
 
@@ -190,7 +170,6 @@ function recordCoverage(
   followingResult?: string
 ): RecordCoverage {
   let first: string | undefined;
-  let last: TranscriptFrame | undefined;
   let previous: string | undefined;
   let links: Record<string, string> | undefined;
   let complete = true;
@@ -203,14 +182,12 @@ function recordCoverage(
       // Do not infer an edge across an unreadable record.
       complete = false;
       previous = undefined;
-      last = undefined;
       continue;
     }
     if (frame.kind !== "message" && frame.kind !== "tool-result") continue;
     if (frame.seq <= 0) {
       complete = false;
       previous = undefined;
-      last = undefined;
       continue;
     }
     const key = transcriptKey(frame);
@@ -229,7 +206,6 @@ function recordCoverage(
         links[key] = previous;
       }
     }
-    last = frame;
     previous = key;
   }
   if (
@@ -244,7 +220,6 @@ function recordCoverage(
   }
   return {
     first: complete ? first : undefined,
-    last,
     lastResultAt,
     links: links ?? held,
     messages: oldest && newest && ids ? { first: oldest, ids, last: newest } : undefined,
@@ -327,7 +302,7 @@ function anchorReplayCursor(history: AgentHistory, beforeTurnId: string): AgentH
     replayEarlier: { cursor: anchor(cursor), replay: replayEarlier.replay },
     top:
       top.kind === "loading" && top.page.recordsBefore === origin
-        ? { kind: "loading", page: anchor(top.page) }
+        ? { ...top, page: anchor(top.page) }
         : top.kind === "page" || top.kind === "error"
           ? anchor(top)
           : top,
@@ -467,11 +442,7 @@ export function acceptHistoryReplay(
     boundary === undefined
       ? anchorPendingGap(previous.history, previous.conversation)
       : EMPTY_HISTORY;
-  const heldRecords =
-    boundary === undefined && history.beforeReplay === undefined
-      ? holdLiveRecords(history.resultPredecessors, previous.conversation.liveRecord)
-      : history.resultPredecessors;
-  const records = recordCoverage(frames, heldRecords);
+  const records = recordCoverage(frames, history.resultPredecessors);
   // The first request can time out before any turns arrived. A bounded retry must account
   // for turns the view received live in the meantime, even without a new responder event.
   const retained = history.beforeReplay;
@@ -625,14 +596,11 @@ export function acceptHistoryReplay(
       replay
     );
   }
-  const conversation = startLiveRecords(
-    mergeReplay(
-      boundary === undefined
-        ? previous.conversation
-        : resetStreamedTurns(previous.conversation, boundary),
-      frames
-    ),
-    records.last
+  const conversation = mergeReplay(
+    boundary === undefined
+      ? previous.conversation
+      : resetStreamedTurns(previous.conversation, boundary),
+    frames
   );
   return {
     conversation,
@@ -706,6 +674,12 @@ export function historyTopControl(history: AgentHistory, hasTurns = false): Hist
     return { kind: "unavailable" };
   }
   return hasTurns ? { disabled: true, kind: "waiting" } : undefined;
+}
+
+/** The read a top press still owes after a page that gave an older cursor and no turn. */
+export function dueTopRead(history: AgentHistory): HistoryPageRead | undefined {
+  const { top } = history;
+  return top.kind === "loading" && top.readOn ? { cursor: top.page, kind: "top" } : undefined;
 }
 
 export function beginHistoryPage(history: AgentHistory, read: HistoryPageRead): AgentHistory {
@@ -866,10 +840,23 @@ export function acceptHistoryPage(
   const direct = directTop(top);
   if (reachesFirst && exhausted) {
     top = { kind: "start" };
-  } else if (read.kind === "top" || direct?.before === before) {
-    const continued = next !== undefined && (addedTurns || read.kind !== "top");
+  } else if (read.kind === "top") {
+    // The host's cursors only move older, so a press reads on until a page adds a turn or the
+    // host has nothing older. Only a dead cursor, the one just read, shows an error.
+    top = exhausted
+      ? { kind: "start" }
+      : next === undefined
+        ? topAt("error", cursor, replay)
+        : addedTurns
+          ? topAt("page", next, replay)
+          : {
+              kind: "loading",
+              page: { ...cursorPosition(next), kind: "page", replay },
+              readOn: true,
+            };
+  } else if (direct?.before === before) {
     top =
-      continued || (addedTurns && exhausted && firstHeld === undefined)
+      next !== undefined || (addedTurns && exhausted && firstHeld === undefined)
         ? topAt("page", next ?? null, replay)
         : topAt("error", next ?? cursor, replay);
   } else if (next !== undefined && direct === undefined && top.kind !== "start") {

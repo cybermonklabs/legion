@@ -761,6 +761,80 @@ test("a view whose first replay never arrived shows the top line while older tur
   }
 });
 
+// A press reads on past a page the session answered with an older cursor and no turn, such as a
+// page of tool results, and keeps the reader's place until a page adds a turn. Only a read that
+// fails shows the error (dispatch://LINUX-2507/comment/4df06745-b65a-4f87-bd33-e1382fa378a8).
+test("a top press reads on past a page with no turn and shows an error only for a failed read", async () => {
+  const page = (earlier: string, frames: AgentStreamFrame[]): AgentStreamHistoryPage => ({
+    earlier,
+    frames,
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  });
+  const listed: AgentStreamFrame = {
+    kind: "tool-result",
+    result: { at: 2, isError: false, output: "listed", toolCallId: "list", toolName: "bash" },
+    seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+    v: 1,
+  };
+  const older = turn("t2", 2, AGENT_STREAM_TRANSCRIPT_SEQ);
+  const continuation = Promise.withResolvers<AgentStreamHistoryPage>();
+  const read = spyOn(api, "getAgentStreamHistory")
+    .mockResolvedValueOnce(page("before list", [listed]))
+    .mockReturnValueOnce(continuation.promise)
+    .mockResolvedValueOnce(page("before t1", [older]))
+    .mockRejectedValueOnce(new ApiError(503, { code: "STREAM_UNAVAILABLE" }));
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 3, 3), turn("t4", 4, 4)] });
+    const ids = () => result.current.conversation.messages.map(({ id }) => id);
+    const shownAtKeepPlace: number[] = [];
+    const control = result.current.history.control;
+    if (control?.kind !== "page" || control.disabled) throw new Error("no earlier turns to load");
+    await act(() => control.load(() => shownAtKeepPlace.push(ids().length)));
+    await act(async () => {});
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["before t3", "before list"]);
+    expect(result.current.history.control).toMatchObject({
+      disabled: true,
+      error: false,
+      kind: "page",
+    });
+
+    await act(async () => continuation.resolve(page("before t2", [older])));
+    // The press kept the reader's place before each page it applied, t2's page among them.
+    expect(shownAtKeepPlace).toEqual([2, 2]);
+    expect(ids()).toEqual(["t2", "t3", "t4"]);
+    expect(result.current.history.control).toMatchObject({
+      disabled: false,
+      error: false,
+      kind: "page",
+    });
+    await act(async () => {});
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // A duplicate page reads on too; the continuation read that fails shows the top's error.
+    await act(() => pressEarlier(result.current));
+    await act(async () => {});
+    expect(read.mock.calls.map((call) => call[1])).toEqual([
+      "before t3",
+      "before list",
+      "before t2",
+      "before t1",
+    ]);
+    expect(result.current.history.control).toMatchObject({
+      disabled: false,
+      error: true,
+      kind: "page",
+    });
+    expect(ids()).toEqual(["t2", "t3", "t4"]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 // While the page is away, the session can write more than one replay holds, so the replay of the
 // reconnect starts after the newest turn the view kept. The turns between are still on the host:
 // the view keeps its turns and must still reach those, not draw the two runs as one conversation.
