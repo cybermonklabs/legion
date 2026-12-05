@@ -1120,7 +1120,8 @@ type Issue struct {
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
-// counts. A task that has not started names no place or branch. Needs is empty when it has none.
+// counts. A task that has not started names no place, and a branch only once one was given to it.
+// Needs is empty when it has none.
 type TaskView struct {
 	ID            string           `json:"id"`
 	State         string           `json:"state"`

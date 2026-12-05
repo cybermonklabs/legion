@@ -133,7 +133,7 @@ func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
-// copy line names (workingCopyAt) and the runtime places (Config.WorkspaceDir): key for the
+// copy line names (workingCopyLineOf) and the runtime places (Config.WorkspaceDir): key for the
 // issue's own branch, and <KEY>.<part>, the branch without legion/, for the branch of a task of its
 // own (claim.BranchName), so claim.IssueBranch of the name is the branch again. False for a branch
 // of another issue or of no task of one. The issue's own branch is read as claim.IssueBranch
@@ -155,8 +155,8 @@ type WorkspaceDir func(key string, repo ghrepo.Repository, role claim.Role) stri
 
 // workingCopyAt is the working copy line of the working copy name (workingCopyName: an issue key,
 // or a task's <KEY>.<part>) under the directory dir gives role's process of that name on repo, and
-// the branch alone where dir is nil or gives none: the one writer of the line, for a composing
-// (WorkingCopy, taskWorkingCopy) and for a send (Engine.WorkingCopyAtSend).
+// the branch alone where dir is nil or gives none (workingCopyLineOf): the line a send writes
+// again (Engine.WorkingCopyAtSend).
 func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
 	where := ""
 	if dir != nil {
@@ -166,7 +166,8 @@ func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir Wor
 }
 
 // workingCopyLineOf formats the working copy line for name at directory where, or the branch alone
-// when where is empty: the one formatter shared by workingCopyOf and workingCopyAt.
+// when where is empty: the one writer of the line, for a composing (workingCopyOf, under
+// WorkingCopy and taskWorkingCopy) and for a send (workingCopyAt).
 func workingCopyLineOf(name, where string) string {
 	if where == "" {
 		return workingCopyOpening(name) + "."
@@ -176,7 +177,7 @@ func workingCopyLineOf(name, where string) string {
 
 // workingCopyOpening is how the working copy line of the working copy name begins, up to its
 // branch, claim.IssueBranch(name): legion/<KEY> for an issue key, and a task's own branch,
-// legion/<KEY>.<part> (claim.TaskBranch), for its <KEY>.<part>. It is the part workingCopyAt
+// legion/<KEY>.<part> (claim.TaskBranch), for its <KEY>.<part>. It is the part workingCopyLineOf
 // writes and workingCopyLine finds the same way, whatever the directory.
 func workingCopyOpening(name string) string {
 	return workingCopyBranch + claim.IssueBranch(name)
@@ -187,7 +188,7 @@ func workingCopyOpening(name string) string {
 const workingCopyBranch = workingCopyLabel + ": branch "
 
 // workingCopyDirectory is what stands between the branch and the directory in a working copy line
-// that names one (workingCopyAt, workingCopyLine).
+// that names one (workingCopyLineOf, workingCopyLine).
 const workingCopyDirectory = ", directory "
 
 // workingCopyEnd is what ends the working copy line of a task this release composes: taskOpening

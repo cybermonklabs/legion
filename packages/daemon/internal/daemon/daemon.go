@@ -1447,8 +1447,8 @@ type plan struct {
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
-	// the one there to the head of the issue's pull request, at every reviewer launch
-	// (workflowRuntime.ensureReviewClone); nil without a workflow.
+	// the one there to the head of the pull request of the reviewer's task (reviewHead), at every
+	// reviewer launch (workflowRuntime.ensureReviewClone); nil without a workflow.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
 	// reviewHead is the head of the reviewer's pull request as the store records it, which a reviewer's
 	// launch is given to review (workflowRuntime.reviewHead, specs.reviewHead), and which every
@@ -4357,9 +4357,8 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
 // (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
-// transaction's context, where its
-// commit hooks register (store.OnCommit). A lock not taken is the error what names, wrapping the
-// lock's own.
+// transaction's context, where its commit hooks register (store.OnCommit). A lock not taken is the
+// error what names, wrapping the lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {

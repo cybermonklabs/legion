@@ -1733,11 +1733,11 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 
 // MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
 // PullRequestRowByNumber read the pull requests MergePullRequest, TaskPullRequests,
-// PullRequestOnBranch, PullRequestByBranch and
-// PullRequestByNumber read, by the same query, each as its row alone: with none of what it
-// remembers of its settled heads, and marked with the read that made it (PullRequest.readBy), so
-// PutPullRequest refuses it. They are a reader's that never writes the record back and reads
-// neither its SettledHeads nor its head run's Settled, which the whole read would load for nothing.
+// PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber read, by the same query, each
+// as its row alone: with none of what it remembers of its settled heads, and marked with the read
+// that made it (PullRequest.readBy), so PutPullRequest refuses it. They are a reader's that never
+// writes the record back and reads neither its SettledHeads nor its head run's Settled, which the
+// whole read would load for nothing.
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	pr, err := pullRequestWhere(ctx, tx, issue, "MergePullRequestRow", func(pr PullRequest) bool { return pr.merges })
 	if err != nil {
@@ -1854,21 +1854,22 @@ const pullRequestsOfIssues = "select " + pullRequestColumns + " from pull_reques
 
 // PullRequestsOf is the pull request of each of issues' merge, by issue key, in one query whatever
 // the number of issues: a caller that must name the pull request of every issue of a tree makes no
-// read per issue (admit's tellStalledTrees), and the state's build reads every issue's in one
-// (projection's Project). The pull request of an issue's merge is its row of the task that merges
-// (PullRequest.merges, the rule MergePullRequest reads by), the first of them by branch as
-// MergePullRequest reads it, so an issue whose tasks each hold a pull request is named by the one
-// of its merge. An issue the record holds no such pull request for has no entry, nor does one
-// whose plan holds no task that merges, and no issues at all reads nothing — the query is not
-// made.
+// read per issue (admit's tellStalledTrees). The state's build reads every issue's pull requests
+// in one query too, through ProjectionPullRequests over the same query (pullRequestsOfIssues),
+// which keeps each task's row beside the merge's. The pull request of an issue's merge is its row
+// of the task that merges (PullRequest.merges, the rule MergePullRequest reads by), the first of
+// them by branch as MergePullRequest reads it, so an issue whose tasks each hold a pull request is
+// named by the one of its merge. An issue the record holds no such pull request for has no entry,
+// nor does one whose plan holds no task that merges, and no issues at all reads nothing — the
+// query is not made.
 //
 // It reads the state the record holds, whichever it is. OpenPullRequests, the other read of
 // several of this table, answers the open ones alone and could not serve this caller: a tree
 // that has stopped with its work already merged is exactly the tree that caller reports, and a
 // merged pull request is the fact its controller most needs to read. It reads none of what each
 // pull request remembers of its settled heads (PullRequest.SettledHeads). An error names how many
-// issues the read was of and the first of them, not every key: the state's read asks for each
-// issue of the project.
+// issues the read was of and the first of them, not every key: a caller may ask for every issue of
+// a tree.
 func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PullRequest, error) {
 	if len(issues) == 0 {
 		return nil, nil

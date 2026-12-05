@@ -222,13 +222,14 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 // running or queued at the close keeps the row it has. The run's record opens the retro with its
 // bound, RetroAfterCloseBound after that row's start, the agent and the entry of a running retro,
 // and a retro_bound row due at the bound ends it should nobody report it (retroBoundEnded). A
-// retro owed or queued is handed its task (retroAfterCloseTask, which names pr, the issue's pull
-// request row as the close read it, nil for none) by a start of its agent that names the run and
-// no phase, at the issue's generation, as a production check's look names its check: the outbox
-// fences it on the run's open retro, resumes a suspended claim, relaunches a retired one in its
-// kept session and creates one that never launched. A running retro gets no task: its turn goes
-// on, and its completion is taken on its entry. The walk of the run is read for a retro handed its
-// task alone, whose step row and task stand on it.
+// retro owed or queued is handed its task (retroAfterCloseTask, over the standing whose pull
+// request part names pr, the issue's merge pull request row as the close read it, nil for none:
+// standingPart's readPull) by a start of its agent that names the run and no phase, at the issue's
+// generation, as a production check's look names its check: the outbox fences it on the run's open
+// retro, resumes a suspended claim, relaunches a retired one in its kept session and creates one
+// that never launched. A running retro gets no task: its turn goes on, and its completion is taken
+// on its entry. The walk of the run is read for a retro handed its task alone, whose step row and
+// task stand on it.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest) error {
 	if plan.kind == retroCloseNone {
 		return nil

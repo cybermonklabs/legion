@@ -267,12 +267,12 @@ func StepRoleSQL(key, generation string) string {
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// StoppedColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
-// stands at (record.TaskPlace's Kind and Position), and the plan step whose agent works that place:
-// the step at the place for a step, and for a retro the task's last step of the type
-// implementation, which runs it. Role, Key, Agent and At are that step's role, agent key, agent
-// name and place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where
-// no step works the place: a merge, and the retro of a task with no step of the type
+// StoppedColumn, ActsColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld),
+// the place it stands at (record.TaskPlace's Kind and Position), and the plan step whose agent
+// works that place: the step at the place for a step, and for a retro the task's last step of the
+// type implementation, which runs it. Role, Key, Agent and At are that step's role, agent key,
+// agent name and place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero
+// where no step works the place: a merge, and the retro of a task with no step of the type
 // implementation. It holds the rows as the store keeps them and decides nothing: record.RunningOf
 // reads the steps from them. ByTask says the plan of this run holds more than one task
 // (record.ClaimsByTask), so a step of it reads its own agent's claim rather than the role's row.
@@ -317,7 +317,8 @@ func StoppedColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
 }
 
-// ActsColumn reads every act of a plan, including waits and stopped steps.
+// ActsColumn is RunningColumn's read of every task of the run that stands at an act, whatever its
+// state and its wait: a step that waits and a stopped one among them (record's TaskActsOf).
 func ActsColumn(key, generation string) string {
 	return stepsColumn(key, generation, `true`, `t.task`)
 }
@@ -330,8 +331,8 @@ func AgentWaitersColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
 }
 
-// stepsColumn is the read RunningColumn, StoppedColumn and AgentWaitersColumn make, of the tasks
-// the SQL condition which names, over their alias t, in the SQL order order names.
+// stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
+// the tasks the SQL condition which names, over their alias t, in the SQL order order names.
 func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
@@ -345,8 +346,8 @@ func stepsColumn(key, generation, which, order string) string {
 		`and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)), '[]') end`
 }
 
-// DecodeRunning reads what RunningColumn and StoppedColumn answer: planned is false for NULL, a
-// run with no plan rows, and rows is the array otherwise, in its order.
+// DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
+// for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
 func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil

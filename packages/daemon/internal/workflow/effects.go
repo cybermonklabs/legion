@@ -337,9 +337,11 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue stri
 // of, on stored, the plan of issue's run, which is not nil: the plan task the start names
 // (record.SuperviseRequest.PlanTask); else, for a start that names none (a wake), the task of the
 // running step of the agent of its claim (record.Issue.StepOfAgent, the agent read as factAgent
-// reads it) where that step is of the start's role, and of its phase where it names one, as
-// nameStartBranch reads it; else the first task, in task id order, whose step of the role the plan
-// names that claim for (taskOfClaim, on the claim factClaim reads), a step its agent has left. ok
+// reads it: the role's own name for a start that names no claim) where that step is of the start's
+// role, and of its phase where it names one; else the first task, in task id order, whose step of
+// the role the plan names that claim for (taskOfClaim, on the claim factClaim reads), a step its
+// agent has left. nameStartBranch reads the same step for a start that names a claim, and for one
+// that names none the step of the claim the role's phases row names (record.ReadWorkerClaim). ok
 // is false where no task is, and where the plan holds no task the start names.
 func startTaskScope(issue record.Issue, stored *record.StoredPlan, start *record.SuperviseRequest) (TaskScope, bool, error) {
 	if start.PlanTask != "" {
@@ -1955,8 +1957,7 @@ func pullRequestPart(pr *record.PullRequest) string {
 // session has no earlier task to read them from, the number of its own task's pull request among
 // them, which a merger of a task that does not hold the issue's own branch would otherwise look for
 // on legion/<KEY>, another task's. It tells that line alone of the pull request, and nothing a
-// start of the retro or the merge reads of it (Standing.pullNotes), so an issue of one task is told
-// one line more in a resume than before tasks named their pull request, and nothing else.
+// start of the retro or the merge reads of it (Standing.pullNotes).
 func resumeText(issue record.Issue, at Standing) string {
 	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + at.owners
 }

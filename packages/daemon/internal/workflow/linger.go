@@ -354,14 +354,15 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is the child's pull request, the one of its merge
-// (leave's read, record.Store.MergePullRequestRow), while it is open: the daemon closes no pull
-// request, and a merge of it later closes nothing (merged). The second is each recorded issue
-// under the child that is not done, with its status, in key order: the move ends the child alone,
-// so an issue under it in the workflow runs on, and one out of the workflow stays out
-// (record.Beneath, over members, the tree's records). A child with nothing to name gets the first
-// sentence alone, so every reader of that bare reason stays valid. The record holds no state that
-// says a pull request is in the merge queue (the daemon hears only GitHub's removal from it,
-// intake.PullRequestDequeued), so the notice cannot say so.
+// (leave's read, record.Store.MergePullRequestRow), while it is open: the leave closes no pull
+// request, and a merge of it later closes only the issue's other tasks' pull requests (merged,
+// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// done, with its status, in key order: the move ends the child alone, so an issue under it in the
+// workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
+// tree's records). A child with nothing to name gets the first sentence alone, so every reader of
+// that bare reason stays valid. The record holds no state that says a pull request is in the merge
+// queue (the daemon hears only GitHub's removal from it, intake.PullRequestDequeued), so the
+// notice cannot say so.
 func leftNotice(child record.Issue, status string, pr *record.PullRequest, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
 	if pr != nil && pr.State == record.PullRequestOpen {

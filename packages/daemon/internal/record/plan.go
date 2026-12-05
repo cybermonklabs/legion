@@ -1151,20 +1151,19 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 // hold's reason, its place, its counts, its branch, the needs whose join conflicted, whether its
 // join branch merged into its branch and the attempt of its join (JoinConflicts, JoinUnmerged,
 // JoinAttempt), the start a wait on children holds of it (HeldStart), since the carried run keeps
-// its phase and its wait (Issue.ChildrenWait),
-// whose return sends each task's held start, and the wait of its step for its join or its agent
-// since when (StepWait, StepWaitSince) with what the start that found it waiting kept for the start
-// after the wait (WaitedStart), since a step that waits goes on waiting for an agent that still
-// runs another task's step, and one that waits for its join goes on to wait for it at the new
-// generation, where the settle queues the join again (the workflow's joinAgain); and to keeps
-// every name from gave a task (AssignTaskBranch), since the run goes on in those branches. Without
-// carried, the plan starts from its start: each task waits at no act with no hold, no held start,
-// no step wait and no kept start, every count 0 and no branch, and to has given no name yet, so the
-// first of its tasks to start takes the issue's branch. Neither copies a count of starts, which
-// step_starts keeps by place alone. Where from has no plan rows it writes nothing, so an issue that
-// ran before plans goes on as it did; a generation to that holds a plan already is refused. The
-// names keys held (KeyNames) are the issue's in every generation, so the copy keeps them where they
-// stand and writes none.
+// its phase and its wait (Issue.ChildrenWait), whose return sends each task's held start, and the
+// wait of its step for its join or its agent since when (StepWait, StepWaitSince) with what the
+// start that found it waiting kept for the start after the wait (WaitedStart), since a step that
+// waits goes on waiting for an agent that still runs another task's step, and one that waits for
+// its join goes on to wait for it at the new generation, where the settle queues the join again
+// (the workflow's joinAgain); and to keeps every name from gave a task (AssignTaskBranch), since
+// the run goes on in those branches. Without carried, the plan starts from its start: each task
+// waits at no act with no hold, no held start, no step wait and no kept start, every count 0 and
+// no branch, and to has given no name yet, so the first of its tasks to start takes the issue's
+// branch. Neither copies a count of starts, which step_starts keeps by place alone. Where from has
+// no plan rows it writes nothing, so an issue that ran before plans goes on as it did; a generation
+// to that holds a plan already is refused. The names keys held (KeyNames) are the issue's in every
+// generation, so the copy keeps them where they stand and writes none.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
 	describe := fmt.Sprintf("carry the plan of %s from generation %d to %d", issue, from, to)
 	if from == to {

@@ -3477,10 +3477,10 @@ type Store interface {
 	PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error)
 	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
 	// PullRequestRowByNumber read what MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByBranch and PullRequestByNumber read, by
-	// the same query, as each pull request's row alone: none of what it remembers of its settled
-	// heads, and a record PutPullRequest refuses, naming the read. They are the reads of every
-	// reader that never writes the record back.
+	// PullRequestByBranch and PullRequestByNumber read, by the same query, as each pull request's
+	// row alone: none of what it remembers of its settled heads, and a record PutPullRequest
+	// refuses, naming the read. They are the reads of every reader that never writes the record
+	// back.
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
@@ -3976,10 +3976,11 @@ type Store interface {
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers and the tasks
 	// it recorded it added: with carried, each task where it stands, with its branch, the needs
-	// whose join conflicted, its
-	// held start, its step's wait and what its start kept for after that wait, and every name from
-	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no held
-	// start, no step wait and no kept start. It writes nothing where from has no plan rows.
+	// whose join conflicted (join_conflicts), whether its join branch merged into its branch
+	// (join_unmerged), the attempt of its join (join_attempt), its held start, its step's wait and
+	// what its start kept for after that wait, and every name from gave a task; without, each task
+	// waiting at no act with its counts at 0, no branch, no held start, no step wait and no kept
+	// start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error

@@ -1068,7 +1068,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// round after the wait takes it; the other is judged again at each delivery.
 	if decides {
 		if why, seen := earlierRound(fact, reviewer, byApp, s.walk.Wait); why != "" {
-			e.logOnCommit(ctx, "workflow: a review of an earlier round decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
+			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
 				"entry", reviewer.Entry, "entry_raised_at", reviewer.EntryRaisedAt)
 			if seen {
@@ -1813,8 +1813,9 @@ func toldFinding(r round) record.StuckTold {
 // inside that walk (basePush, Config.ReadBaseMergeStates), since the record it overwrites as it
 // goes is what tells a redelivered push from a first delivery.
 //
-// It reads the pull request's row alone (pullRequestRow, pullRequestRowByBranch): it writes
-// nothing of the record and reads none of what it remembers of its settled heads.
+// It reads the pull request's row alone (pullRequestRow, pullRequestRowByBranch, and the row of
+// the completing task's pull request, scopePullRequestRow): it writes nothing of the record and
+// reads none of what it remembers of its settled heads.
 func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	if e.cfg.ReadMergeState == nil {
 		return nil
