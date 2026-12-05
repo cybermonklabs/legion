@@ -473,8 +473,9 @@ call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
 run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 
-# worker-image.yaml's build job: the call mode beside the closed and draft event terms. The draft
-# term still needs every pull request trigger that runs the build to list ready_for_review.
+# A build job whose call mode stands beside the closed and draft event terms, as worker-image.yaml's
+# build job's did while pull requests called it. The draft term still needs every pull request
+# trigger that runs the build to list ready_for_review.
 call_mode_events="if: \${{ inputs.mode == '' && github.event.action != 'closed' && !github.event.pull_request.draft }}"
 root=$(fixture call-mode-beside-event-terms)
 call_modes "$root" "$call_mode_events" ""

@@ -134,7 +134,7 @@ jobs:
             echo "tags=${IMAGE}:sha-${short}"
           } >> "$GITHUB_OUTPUT"
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-a-branch-no-build-takes
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
       - name: Read the contract entries' merge order
         id: contract_order
         run: |

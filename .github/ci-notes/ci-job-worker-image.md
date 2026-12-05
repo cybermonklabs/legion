@@ -76,13 +76,13 @@ The root `.dockerignore` drops the same two kinds of file from the build's conte
 Its line `packages/daemon/**/*_test.go` stands beside Envoy's `packages/envoy/**/*_test.go`, and its line `**/testdata/**` drops every testdata directory.
 The filter then leaves out exactly what the context lacks.
 
-No build from the root context reads either kind of file.
+The reads below found no image build from the root context that reads either kind of file.
 The worker Dockerfile's go stage builds `./cmd/legion` and Envoy's `./cmd/cipher`, its go-notices stage runs go-licenses over the same two, and no stage runs `go test` or `go vet`.
-`go build` reads no `_test.go` file and skips every directory named `testdata`, so only a `//go:embed` in a non-test file could read one.
-In the two Go modules the images build, the one non-test file that embeds a testdata path is `packages/envoy/internal/testnats/grant.go`, in a test-helper package.
-`go list -deps` names no `internal/testnats`, and no package that embeds a testdata path, for any binary of an image whose context the root `.dockerignore` shapes.
-Those binaries are the worker image's `./cmd/legion` and `./cmd/cipher`, the Envoy image's `./cmd/listener`, `./cmd/dispatch`, `./cmd/cipherd` and `./cmd/cipher`, and the merge-window image's `./cmd/merge-window`.
-The Bun builds of the worker image's plugin stage and of the Envoy image's web stage load no testdata file either.
+`go build` compiles no `_test.go` file into a binary.
+On 2026-12-05 `go list -deps` read the closure of each Go binary an image of the root context builds, and listed no package that embeds a testdata path and no `packages/envoy/internal/testnats`, the test-helper package whose `packages/envoy/internal/testnats/grant.go` embeds two testdata files.
+The closures were 1,462 packages for the worker image's `./cmd/legion`, 646 for `./cmd/cipher`, which the worker and Envoy images both build, 1,079 for the Envoy image's `./cmd/listener`, `./cmd/dispatch` and `./cmd/cipherd` together, and 207 for the merge-window image's `./cmd/merge-window`.
+That read covers the embed patterns and the imports of those closures; it is no survey of every file of the repository.
+`.github/scripts/check-image-build-inputs.sh`, which the lint job runs on every change, fails a Bun build of an image stage that imports a file the root `.dockerignore` drops, the worker image's plugin stage and the Envoy image's web stage among them; it does not read a file a build opens by path at run time.
 The Envoy and merge-window builds share the root `.dockerignore`, so the `**/testdata/**` line narrows their context too.
 The merge group runs `envoy-smoke` and `merge-window-image` whenever a change selects them, and so builds both on the tree that lands.
 
@@ -168,7 +168,7 @@ nothing names an unattested image: that fails closed. Of a release run's two cal
 build-only one's build enters the group: the attest-only call's build skips on its `if:`, and a
 job its `if:` skips enters no job-level group.
 
-## Why the contract-order step keeps a branch no build takes
+## Why the contract-order step keeps its pre-cutover branch
 
 The stamp records the built commit's contract entries in main's merge order.
 The Dockerfile's Go stage links it into `legion` (`scripts/daemon-contract-order.sh`).
@@ -186,12 +186,22 @@ Its build refuses an empty stamp rather than link an unstamped `legion`.
 The build job's contract_order step writes an empty stamp, and stops, for a commit whose version.go
 still declares `const DaemonAPIVersion = <n>`: a commit from before the cutover to entry files
 (dispatch://INFRA-1569), which holds no scripts/daemon-contract-order.sh and whose Dockerfile takes
-no stamp. That branch served a pull request's build, which ran the merge ref's copy of
-worker-image.yaml and checked out the pull request's head, so a head from before the cutover met a
-copy of the step from after it. Every build now checks out the commit whose copy of the file it
-runs (`BUILT_SHA` is `github.sha`: the merge group's commit, main's, or the dispatched ref's), and
-that copy is from after the cutover, so no build takes the branch. The step's lines stay as they
-are: check-image-trigger-paths.sh pins them in BUILD_PLUMBING_STEPS, and
+no stamp. Without the branch, the step would fail there on the missing script. The step runs from
+the copy of worker-image.yaml its caller selected, and checks out `BUILT_SHA`, which is
+`github.sha`, the commit of the run that calls or dispatches it; the two need not be one revision.
+A pull request's build paired them that way: it ran the merge ref's copy of worker-image.yaml and
+checked out the pull request's head, so a head from before the cutover met a copy of the step from
+after it.
+
+This repository's current callers select the copy at the commit they build. ci.yaml's merge-group
+call and release.yaml's two calls name `./.github/workflows/worker-image.yaml`, which GitHub reads
+at the caller's commit, and a dispatch of worker-image.yaml runs the file at the ref whose head it
+checks out. Each of those builds a commit from after the cutover, so none of them takes the branch.
+worker-image.yaml is a public reusable workflow, though: a workflow of another branch or of a fork
+can call `cybermonklabs/legion/.github/workflows/worker-image.yaml@<ref>`, and that build checks out
+the calling commit, which can be older than the revision it called. For such a build of a commit
+from before the cutover, the branch writes the empty stamp that commit's Dockerfile expects. The
+step's lines stay as they are: check-image-trigger-paths.sh pins them in BUILD_PLUMBING_STEPS, and
 worker-image-contract-order.test.sh runs them, its first case being that branch, so a change that
 removes the branch changes both.
 The pinning check reads the script as an input computed into the image build.

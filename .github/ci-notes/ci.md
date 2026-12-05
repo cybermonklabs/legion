@@ -989,8 +989,8 @@ top-level directories but infra is named; the scripts that write the image's
 third-party notices; the Oh My Pi pin; and the context's .dockerignore. Then a `!`
 pattern for each .dockerignore line that drops part of those packages, of
 packages/envoy or of skills/, which the step's some-with-excludes reads as an
-exclusion, so a pull request touching only files the build does not read builds no
-image.
+exclusion, so a merge group touching only files the build does not read builds no
+image (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a
 file the image build reads, including a new top-level directory of packages/envoy, or
 matches a file it does not read other than the two workflow files; it reads this
@@ -1000,8 +1000,8 @@ for a single glob and leaves the list flat.
 ## worker_image: Changelog fragments, which worker_image's package patterns match and
 
 Changelog fragments, which worker_image's package patterns (`'packages/daemon/**'` and the rest) match and no build reads: .dockerignore
-leaves them out of the context, so a pull request that only writes a changelog entry
-builds no worker image, and a fragment stays where it was written, so no pattern
+leaves them out of the context, so a change that only writes a changelog entry builds no
+worker image in its merge group, and a fragment stays where it was written, so no pattern
 here matches nothing.
 
 ## browser_image: Every file the browser image's build reads, for the browser-image
@@ -1287,7 +1287,7 @@ The first job, `changes`, reads the changed paths and uses one dorny/paths-filte
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
-Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+Pull-request-only jobs (`dispatch-browser-pr` and `dispatch-references`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -2138,7 +2138,7 @@ In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispa
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs a job when the queue's own generator selects it,
-on the tree the change lands as, except the three jobs that run on a pull request alone (below),
+on the tree the change lands as, except the two jobs that run on a pull request alone (below),
 so a slow test runs once, in the queue, and main stays green. The rule that
 sorts a job, read off its pull-request runs (attempt 1, every leg of the job that ran succeeded,
 a job's time from its first leg's start to its last leg's end; the numbers below are
@@ -2179,10 +2179,10 @@ dashboard is held to (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-
 A job whose numbers cross the line moves class by the same rule. dispatch-references is in
 neither class: it is outside ci-ok, runs on a pull request alone and never in the queue, whose
 full lane already runs every row of it
-(.github/ci-notes/ci.md#the-reference-rows-preview-job). dispatch-browser-pr and worker-image,
-the two jobs ci-ok reads as pull request only, run on a pull request alone too, and ci-ok accepts
-their skip in the queue
-(.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if).
+(.github/ci-notes/ci.md#the-reference-rows-preview-job). dispatch-browser-pr, the one job ci-ok
+reads as pull request only, runs on a pull request alone too, and ci-ok accepts its skip in the
+queue (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). worker-image runs in the
+queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
 What this accepts: a slow test that would have failed the pull request now fails first in the
 queue, where the failure takes the entry out and the queue rebuilds the groups behind it. Every
@@ -2502,7 +2502,8 @@ its `if:` the draft term alone, and it gates nothing (CI_OK_EXEMPT); the daemon 
 step of lint runs on a pull request and on a merge group (ci-job-lint.yaml), and
 dispatch-browser-pr and the dispatch-references preview on a pull request, so an approval's run
 skips all three, and each ran at the same head on that head's push run; worker-image runs on a
-pull request alone, so an approval's run skips it as a merge group does; ci-ok's step "Refuse a
+merge group alone, so an approval's run skips it where a merge group runs it
+(.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only); ci-ok's step "Refuse a
 draft pull request" runs on a draft's run alone, and an approval's run is of a pull request that
 is no draft, so it skips that step as a merge group does; cancel-started, ci-ok's steps "Refuse a
 re-run attempt of a merge-group run" and "Hold a failing verdict until this group is the front of
@@ -4321,7 +4322,9 @@ passing no `attest_digest`, leaves it empty, so the build job runs.
 
 The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile and
 pushes it when the package does not already hold an image built from it. Unlike the worker-image
-job, this job has no `pull_request` term: it runs on a merge group too, so the image a
+job, which runs on a merge group alone
+(.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only), this job has no
+event term: it runs on a merge group too, so the image a
 merged head's `container:` jobs pin — the shard and alone jobs of
 .github/workflows/dispatch-browser.yaml — is built from that head.
 
