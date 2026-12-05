@@ -185,6 +185,7 @@ import { ThreadTitle } from "./ThreadTitle";
 import { answerFailure, clarificationFailure } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
+import { seedAskThreads } from "./useAskThreadRead";
 import { useControlName } from "./useControlName";
 import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
@@ -1008,6 +1009,14 @@ function InboxBody({
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
+  const threadCache = useQueryClient();
+  // The list's one response carries each ask's thread, so it seeds them all: a card the reader
+  // opens draws from that seed and asks for nothing the list already answered
+  // (`seedAskThreads`). On the layout lane, so the seed is in the cache before the commit that
+  // draws a card can read it.
+  useLayoutEffect(() => {
+    seedAskThreads(threadCache, inbox.data, inbox.dataUpdatedAt);
+  }, [inbox.data, inbox.dataUpdatedAt, threadCache]);
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
    *  it. A thread stays in the Inbox, read or not, until it is dismissed. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -1437,6 +1446,7 @@ function InboxBody({
       dismissWrite.pending.has(id) ||
       answered.current === id,
     listRef,
+    onHostFilter: onFilterChange,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
     onOpenRowLeft: (id) => {

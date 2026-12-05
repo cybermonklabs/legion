@@ -1,13 +1,44 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
+import type { Ask, AskRead, InboxRow } from "../../api/types";
 import type { AskThreadQuery } from "./AskThread";
 import {
   clearPendingAskThreadInvalidation,
   hasPendingAskThreadInvalidation,
 } from "./ask-thread-freshness";
+
+/**
+ * Puts every ask thread the Inbox's own read carries into the cache (`["ask-thread", <id>]`), so
+ * the list's one response is what each card draws from and no card asks again for a thread that
+ * response already answered. The Inbox draws one card at a time now (the design's Part 2, 9.1),
+ * and a card is where the seed used to land (`useAskThreadRead`'s `initialThread`), so the list
+ * seeds the threads itself.
+ *
+ * A thread the cache already holds is left as it is - it is a card's own read, or a write that
+ * went over it - and so is one whose ask an event invalidated while the list was in flight
+ * (`hasPendingAskThreadInvalidation`), which its card reads for itself.
+ */
+export function seedAskThreads(
+  queryClient: QueryClient,
+  rows: readonly InboxRow[] | undefined,
+  updatedAt: number
+): void {
+  for (const row of rows ?? []) {
+    const thread = row.thread;
+    if (thread === undefined || thread === null) continue;
+    if (queryClient.getQueryData<AskRead>(["ask-thread", row.id]) !== undefined) continue;
+    if (hasPendingAskThreadInvalidation(queryClient, row)) continue;
+    // The row is the ask the thread belongs to, as every card's own seed names it
+    // (`ReadingPane`'s `initialThread`).
+    queryClient.setQueryData<AskRead>(
+      ["ask-thread", row.id],
+      { ask: row, ...thread },
+      { updatedAt }
+    );
+  }
+}
 
 interface UseAskThreadReadOptions {
   readonly ask: Pick<Ask, "id" | "issue_key">;

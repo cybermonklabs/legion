@@ -46,6 +46,11 @@ export interface PaneSelectionOptions {
   columns: boolean;
   /** The address this list is on. The selection is written into its `?item=`. */
   filter: InboxRoute;
+  /** A host that owns the filter (the Inbox drawer's `onFilterChange`), which the selection is
+   *  told to instead of the address: the host holds `?item=` in its own state, and writing the
+   *  address it never reads would leave the selection unanswered and settle it again at every
+   *  commit. */
+  onHostFilter?: ((next: InboxRoute) => void) | undefined;
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own. */
   leftByReader: (id: string) => boolean;
@@ -129,6 +134,7 @@ export function usePaneSelection({
   filter,
   leftByReader,
   listRef,
+  onHostFilter,
   onOpenRowLeft,
   openFoldedBand,
   pane,
@@ -201,6 +207,12 @@ export function usePaneSelection({
       written.inboxDefaultPick === entry.inboxDefaultPick &&
       written.inboxOverList === entry.inboxOverList
     ) {
+      return;
+    }
+    // A host that owns the filter is told instead: it holds `?item=` itself, and the address it
+    // never reads would answer this selection with the one before it at every commit.
+    if (onHostFilter !== undefined) {
+      onHostFilter({ ...filter, item: id });
       return;
     }
     // Replace, but for a row the reader opens below the column's width: a reader walking the
