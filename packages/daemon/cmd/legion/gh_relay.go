@@ -233,6 +233,10 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
+	if upstream.Context().Err() != nil {
+		reservation.finish(0)
+		panic(http.ErrAbortHandler)
+	}
 	response, err := r.transport.RoundTrip(upstream)
 	status := 0
 	if response != nil {
@@ -249,6 +253,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
 	response, capture := cache.response(response)
+	defer capture.release()
 	for name, values := range response.Header {
 		w.Header()[name] = values
 	}

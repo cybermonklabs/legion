@@ -230,11 +230,7 @@ func TestTheRelayUsesOnlyPrivateTmpWithASharedTmpdir(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			shared, err := os.MkdirTemp("/tmp", "gh-shared-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(shared) })
+			shared := t.TempDir()
 			env, proxy := ghRelayRig(t)
 			env["TMPDIR"] = shared
 			if long {

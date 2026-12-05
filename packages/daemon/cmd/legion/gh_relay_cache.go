@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,6 +53,31 @@ type ghRelayCache struct {
 	answerBound, totalBound int64
 	// Tests advance the completed store's deadline only after it finds a held lock.
 	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	// Pending publications belong to this call, not the shared on-disk cache.
+	mu      sync.Mutex
+	pending map[string]*ghCachePublication
+}
+
+type ghCachePublication struct {
+	done       chan struct{}
+	publishers int
+}
+
+// Wait only for responses already publishing this exact key, never for an upstream request.
+func (c *ghRelayCache) wait(ctx context.Context, name string) bool {
+	for {
+		c.mu.Lock()
+		publication := c.pending[name]
+		c.mu.Unlock()
+		if publication == nil {
+			return ctx.Err() == nil
+		}
+		select {
+		case <-publication.done:
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 func newGhRelayCache() *ghRelayCache {
@@ -192,6 +218,9 @@ func (c *ghRelayCache) request(request *http.Request, onError func()) *ghCacheRe
 		return nil
 	}
 	r := &ghCacheRead{ctx: request.Context(), cache: c, name: ghCacheKey(request), onError: onError}
+	if !c.wait(r.ctx, r.name) {
+		return nil
+	}
 	if c.dir == "" || !ghStateDir(c.dir, c.uid) {
 		r.failed(errGhCachePrivate)
 		return nil
@@ -324,9 +353,23 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 		capacity = int64(min(32<<10, bodyBound))
 	}
 	overhead := ghCacheHeaderSize + len(metadata) + 4 + ghCacheTagSize
-	return response, &ghCacheCapture{read: r, answer: answer, metadata: metadata,
+	capture := &ghCacheCapture{read: r, answer: answer, metadata: metadata,
 		bodyLimit: bodyBound, limit: int(answerBound) + ghCacheHeaderSize + ghCacheTagSize,
 		data: make([]byte, ghCacheHeaderSize, int(capacity)+overhead)}
+	// Register before the handler exposes any response bytes to the next request.
+	r.cache.mu.Lock()
+	if r.cache.pending == nil {
+		r.cache.pending = make(map[string]*ghCachePublication)
+	}
+	publication := r.cache.pending[r.name]
+	if publication == nil {
+		publication = &ghCachePublication{done: make(chan struct{})}
+		r.cache.pending[r.name] = publication
+	}
+	publication.publishers++
+	capture.publication = publication
+	r.cache.mu.Unlock()
+	return response, capture
 }
 
 // ghCacheCapture receives bytes only as they stream to gh. The raw body is followed by binary
@@ -339,6 +382,24 @@ type ghCacheCapture struct {
 	metadata, data []byte
 	bodyLimit      int
 	limit          int
+	publication    *ghCachePublication
+}
+
+// release also runs on a handler abort. Other cold misses may still publish this key.
+func (s *ghCacheCapture) release() {
+	if s == nil || s.publication == nil {
+		return
+	}
+	c := s.read.cache
+	c.mu.Lock()
+	publication := s.publication
+	s.publication = nil
+	publication.publishers--
+	if publication.publishers == 0 {
+		delete(c.pending, s.read.name)
+		close(publication.done)
+	}
+	c.mu.Unlock()
 }
 
 func (s *ghCacheCapture) Write(data []byte) (int, error) {
@@ -374,7 +435,11 @@ func (s *ghCacheCapture) grow(extra int) bool {
 }
 
 func (s *ghCacheCapture) store() {
-	if s == nil || s.data == nil {
+	if s == nil {
+		return
+	}
+	defer s.release()
+	if s.data == nil {
 		return
 	}
 	// gh can close after the last byte, and relay shutdown cancels its HTTP context.

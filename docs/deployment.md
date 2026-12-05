@@ -344,6 +344,12 @@ A larger answer still streams to gh in full and is not stored.
 A marker records that a cache write is in progress.
 After an interrupted write, the next store sees the marker, removes abandoned temporary files and recounts stored bytes under the cache lock.
 Before waiting for storage, the relay flushes every completed eligible response so gh receives its final buffered bytes.
+Within one call, an eligible response registers pending publication for its exact cache key before gh receives any response bytes.
+A later eligible lookup waits for every pending publisher of that key, then reads the stored entry.
+Already-running cold reads still send separate upstream requests.
+Other keys, identities, caller validators and exempt paths do not wait for that publication.
+Each wait ends with its request's context, without canceling the original store or counting a budget refusal.
+Publishers release their registrations on completion, failure or abort, including answers that exceed the capture bound.
 Once an eligible body has fully streamed, its cache store uses a separate five-second deadline, independent of gh's hangup or relay shutdown.
 This lets concurrent pod cache writers finish without waiting forever on a stuck lock.
 The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
