@@ -73,9 +73,9 @@ A bound takes no 15 per cent. A step whose time is a limit its own script sets, 
 after an exit 1 by a rate_limit read of its own `timeout 30`, with waits of 10 s and 20 s between
 them, 3 x (30 + 30) + 10 + 20 = 210 s - counts that bound as it is, and only the step's measured
 work beside it takes the 15 per cent. The budgets of the legs' own check and comparison, and the
-figures their jobs count for the rows upload and the report step, are first figures: each section
-says what it was read from, and the full-lane run of the pull request that added those steps
-measures them and replaces them.
+figures their jobs count for the rows upload and the report step, were derived before those steps
+ran: each section says what they were read from, and what the full-lane run 47452478870 of the
+pull request that added those steps measured for each.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
 from the runners' spread rather than from the maximum, because on that step the maximum was a
@@ -495,8 +495,9 @@ maxima of their nearest kin, the upload of the merged report (3 s) and the ci-ok
 ([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)). So
 2,346 + 240 + 900 + 3 + 1 = 3,490 s, or 58 min 10 s, and the job allows 59 minutes. Its `env:`
 passes that number as JOB_TIMEOUT_MINUTES, which gh-read.sh's waits in the two checks and in the
-report step stay within (check-workflow-files.sh holds the two equal). These four figures are
-first figures, to be replaced by the full-lane run's measurements.
+report step stay within (check-workflow-files.sh holds the two equal). On the full-lane run
+47452478870 the four took at most 2 s (the rows upload), 6 s (the own check), 4 s (the
+comparison) and 1 s (the report step), each within what the job counts for it.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -989,8 +990,9 @@ the first line of a multi-line path is translated into the container. `if-no-fil
 its default, `warn`: a leg whose browser step wrote no lists uploads nothing, its log says so, and
 its own check fails it, naming the artifact it lacks. The name carries the run attempt, so a
 re-run leg uploads under its own attempt, which is what the comparison's rule for an upload reads.
-The job counts the upload at 3 s, the measured maximum of the upload of the merged report, a
-first figure.
+The job counts the upload at 3 s, the measured maximum of the upload of the merged report before
+this change. On the full-lane run 47452478870 of cybermonklabs/legion#7184 the six legs' rows
+uploads took 1 to 2 s, so the 3 s stands.
 
 ## Each leg's own check, and its budget
 
@@ -1012,13 +1014,12 @@ step, as JOB_TIMEOUT_MINUTES keeps it within the job.
 Its budget is a bound and its work. The artifacts read goes through gh-read.sh's ladder, 210 s at
 most, as [the report jobs' section](#the-report-jobs-measured-steps-and-their-budget) derives it,
 and a bound takes no 15 per cent. Its work is the two version reads, the jq over the list and one
-`bunx playwright merge-reports` over a directory that holds the leg's one blob: 15 s, the whole of
-the leg-check harness's case O1 (.github/scripts/dispatch-browser-leg-check.test.sh) in the
-issue's pod on 2026-12-04, where merge-reports alone took 0.76 to 0.83 s over three runs on a
-blob of three rows. 15 x 1.15 = 17.25 s, and 210 + 17.25 = 227.25 s, at the next whole minute
-above, is the 4 minutes the step carries. A leg's real blob holds some 270 rows and their traces,
-so this is a first figure, to be replaced by the full-lane run's measurement. The read is one gh
-call a page, of 100 artifacts, on its first attempt.
+`bunx playwright merge-reports` over a directory that holds the leg's one blob. On the full-lane
+run 47452478870 the whole step, its read included, took 1 to 6 s in the ten legs, and 6 s in
+shard (5) (job 145460153376), whose blob held 474 rows. 6 x 1.15 = 6.9 s, and
+210 + 6.9 = 216.9 s, at the next whole minute above, is the 4 minutes the step carries. Its
+calls: one gh call a page of 100 artifacts, and that run held 68 artifacts when its last leg read
+them, so one call a leg.
 
 ## The comparison of the shard legs' row ids, and its budget
 
@@ -1065,12 +1066,16 @@ by `--connect-timeout 10` and by `--speed-time 10` below the 1 MiB a second of `
 which a rows artifact, far under 1 MiB, can stay above for less than a second:
 8 x 2 x (10 + 10) = 320 s. So one download is 127 + 320 = 447 s at most, and six at once take the
 longest one's. Bounds take no 15 per cent. The work is leg-rows.ts over six legs' lists, the
-copies and the jq and yq reads, counted at 2 s (leg-rows.ts read six lists of 1,617 rows in 0.03 s
-in the issue's pod on 2026-12-04): 2 x 1.15 = 2.3 s. 420 + 447 + 2.3 = 869.3 s, at the next whole
-minute above, is the 15 minutes the step carries; a first figure, to be replaced by the full-lane
-run's measurement. Its calls: the jobs read, one gh call a page of 30; the artifacts read, one a
-page of 100; and for each owed leg two curl requests, the list of the artifacts of its name and
-the download, which redirects once.
+copies and the jq and yq reads. On the full-lane run 47452478870 the step took 2 to 4 s in each
+leg, and 4 s in shard (2) (job 145460153202), the one leg that found all six lists uploaded and
+compared them, its reads and six downloads included: 4 x 1.15 = 4.6 s, and
+420 + 447 + 4.6 = 871.6 s, at the next whole minute above, is the 15 minutes the step carries.
+Its calls: the jobs read, one gh call a page of 30, and the artifacts read, one a page of 100; on
+that run, which held 89 jobs and at most 68 artifacts, three and one in each leg. The leg that
+compares also makes two curl requests to the API for each owed leg, the list of the artifacts of
+its name and the download, which redirects once to the storage address. So that run's ten
+comparisons made 10 x 4 + 6 x 2 = 52 API requests and its ten own checks 10, 62 in all, and its
+report job's jobs read three more.
 
 ## The alone job, and what it keeps the same as the shard job
 
@@ -1173,7 +1178,9 @@ The leg now ends with its own check, the comparison of the shard legs' row ids a
 report step, as the shard leg does; an alone leg is not sharded and uploads no rows artifact. The
 two checks carry their own 4 and 15 minutes, and the report step is counted at its measured 1 s,
 as the shard job's section says: 1,068 + 240 + 900 + 1 = 2,209 s, or 36 min 49 s, rounded up to
-37 minutes, which the job's `env:` passes as JOB_TIMEOUT_MINUTES. First figures, as there.
+37 minutes, which the job's `env:` passes as JOB_TIMEOUT_MINUTES. On the full-lane run
+47452478870 the four alone legs' own checks took 1 to 2 s, their comparisons 3 s and their report
+steps under 1 s.
 
 ## The bus leg, chromium-bus
 
@@ -1873,8 +1880,14 @@ verdict step's 1 s and the ci-ok report's 1 s, which a report job does not run, 
 durations", neither of which that sample lists; 1 s is what the other one-command steps measure.
 240 + 40 = 280 s, which is 4 min 40 s, so 5 min, and the job's `env:` passes it as
 JOB_TIMEOUT_MINUTES. The job's budget is above the step's, so the step's own budget fires first
-and names the step. These are first figures, to be replaced by the report jobs' measurements on
-the full-lane run of the pull request that added them.
+and names the step. On the runs of the pull request that added the report jobs, the report job
+of the full-lane run 47452478870 took 47 s; over it and four more (the nightly's 47453026420 and
+the scratch runs 47453015175, 47453023940 and 47453030591, which planted a missing blob report, a
+read in the shard container and a refused jobs read) the job's maximum was 69 s, in run
+47453030591, whose refused jobs read spent 32 s on the ladder. Each step's maximum over the five:
+Set up job 1 s, the checkout 24 s, "Read this run's jobs" 32 s, inside its own 240 s, the report
+action 22 s, and the post steps and Complete job under 1 s. The steps without a budget of their
+own sum to 47 s, and 240 + 47 = 287 s, 4 min 47 s, keeps the 5 minutes.
 
 What that sample does not hold: no browser step failed in any of those runs, so no blob
 report in them carries a failed row's trace, and the download, the merge and reading
@@ -2035,8 +2048,8 @@ refuses to let report. The step is each job's last, which is the shape
 
 Each job's budget counts the step at 1 s, the measured maximum of the ci-ok report step of the
 job that made the report before this change
-([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)): a first figure,
-to be replaced by the full-lane run's measurements. On a merge group the job's result decides,
+([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)). On the full-lane
+run 47452478870 the step took at most 1 s in every job. On a merge group the job's result decides,
 the step reads the run's jobs and posts through gh-read.sh, whose wait stays within the job's
 JOB_TIMEOUT_MINUTES where the job sets it. In the shard and alone jobs it runs the gh and yq
 their containers mount ([that section](#the-gh-and-yq-the-shard-and-alone-containers-mount)).

@@ -294,7 +294,7 @@ jobs:
       - name: Check this leg's own blob report and row lists
         if: always()
         # why: .github/ci-notes/dispatch-browser.md#each-legs-own-check-and-its-budget
-        # 3 x (30 + 30) + 10 + 20 = 210 s, + 15 x 1.15 = 227.25 s -> 4 min.
+        # 3 x (30 + 30) + 10 + 20 = 210 s, + 6 x 1.15 = 216.9 s -> 4 min.
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
@@ -303,7 +303,7 @@ jobs:
       - name: Compare the shard legs' row ids
         if: always()
         # why: .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget
-        # 2 x 210 = 420 s, + 127 + 8 x 2 x (10 + 10) = 447 s for the six downloads at once, + 2 x 1.15 = 869.3 s -> 15 min.
+        # 2 x 210 = 420 s, + 127 + 8 x 2 x (10 + 10) = 447 s for the six downloads at once, + 4 x 1.15 = 871.6 s -> 15 min.
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -438,7 +438,7 @@ jobs:
       - name: Check this leg's own blob report and row lists
         if: always()
         # why: .github/ci-notes/dispatch-browser.md#each-legs-own-check-and-its-budget
-        # 3 x (30 + 30) + 10 + 20 = 210 s, + 15 x 1.15 = 227.25 s -> 4 min.
+        # 3 x (30 + 30) + 10 + 20 = 210 s, + 6 x 1.15 = 216.9 s -> 4 min.
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
@@ -447,7 +447,7 @@ jobs:
       - name: Compare the shard legs' row ids
         if: always()
         # why: .github/ci-notes/dispatch-browser.md#the-comparison-of-the-shard-legs-row-ids-and-its-budget
-        # 2 x 210 = 420 s, + 127 + 8 x 2 x (10 + 10) = 447 s for the six downloads at once, + 2 x 1.15 = 869.3 s -> 15 min.
+        # 2 x 210 = 420 s, + 127 + 8 x 2 x (10 + 10) = 447 s for the six downloads at once, + 4 x 1.15 = 871.6 s -> 15 min.
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
