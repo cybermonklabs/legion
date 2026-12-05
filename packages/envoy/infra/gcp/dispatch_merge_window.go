@@ -60,8 +60,10 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // (14,960 of cybermonklabs/legion, 8,871 of the deployment repository), asked 64 to a request and
 // 4 requests at once, as the evaluator asks them, in gVisor pods whose CPU request equals the
 // limit, each with a maintenance pass inside the base, a worker that held the base one merge
-// before took 94 s and 109 s for legion and 130 s and 134 s for the deployment repository at 16
-// CPU, and a new worker took up to 364 s, so it needs at most two passes for one base. Memory
+// before took 99 s and 103 s for legion and 135 s and 147 s for the deployment repository at 16
+// CPU. A new worker took 254 s and 256 s for legion and 160 s and 179 s for the deployment
+// repository, one pass each; on legion bases of 22,318 and 23,079 questions it took 403 s and
+// 421 s, two passes. So a worker with no answer needs at most two passes for one base. Memory
 // stays 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
