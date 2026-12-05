@@ -99,8 +99,10 @@ harness_test(
 )
 
 # Job test: "Test the Go CPU record's reader". It reads fixtures captured from real runs, served by
-# a stand-in gh, with bash, Python and jq, and reads no network. Its F1 and F2 cases run factors on
-# its default --root, packages/envoy, whose go.mod names the module.
+# a stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
+# fixture Go modules it writes, and its R0 cases hold the reader's job and step names to the
+# workflows that name them: ci-job-envoy-go.yaml's Postgres jobs and steps, and the harness steps
+# of ci-job-test.yaml, ci-job-envoy-go.yaml and ci-job-envoy-go-race.yaml.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -109,7 +111,9 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//packages/envoy:go.mod",
+        "//:.github/workflows/ci-job-envoy-go.yaml",
+        "//:.github/workflows/ci-job-envoy-go-race.yaml",
+        "//:.github/workflows/ci-job-test.yaml",
     ],
 )
 
@@ -1198,10 +1202,12 @@ exports_files(
         "go-release-notices.sh",
         "go-tagged-tests.sh",
         "go_build_tags.py",
+        "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
+        "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
         "race_memory.py",

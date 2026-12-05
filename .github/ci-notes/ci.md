@@ -104,8 +104,9 @@ The [longest measured remainder](https://github.com/cybermonklabs/legion/actions
 In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
 In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
-The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
-The remaining 25 s is not a limit on an individual Docker pull.
+On main, the 12-minute job limit fit the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace, and the remaining 25 s was not a limit on an individual Docker pull.
+With Bazel the job has no Bun install step: each target installs through Bazel's own Bun (`.github/actions/bazel-test`), inside the Bazel step's time, so `.github/scripts/install-frozen-bun.sh` and its 90 s attempts do not bound it.
+The job keeps the 12-minute limit over the measured remainder and the 60 s Zsh limit, leaving 215 s, which the measurements above do not cover for Bazel's setup and install.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.

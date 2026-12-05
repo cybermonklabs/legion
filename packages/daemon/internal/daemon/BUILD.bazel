@@ -300,6 +300,7 @@ go_test(
         "decision_senders_test.go",
         "defaultbranch_test.go",
         "deployment_role_launch_test.go",
+        "deployment_roles_test.go",
         "deployment_step_role_test.go",
         "design_gates_publish_test.go",
         "design_news_agents_moves_test.go",

@@ -902,9 +902,12 @@ check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 
 
 echo "case R0: the nine probed job names match the workflow's Postgres jobs"
 workflow="$script_dir/../workflows/ci-job-envoy-go.yaml"
+# The legs job's matrix is the changes job's list of the unit's legs that hold targets, so the
+# names it can take are those of the legs its BAZEL_UNIT names (envoy-go/legs[5]).
 workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
   .[] | select(.services.postgres)
-  | if .strategy.matrix.leg then .name as $name | .strategy.matrix.leg[]
+  | if .strategy.matrix.leg then .name as $name
+    | range(1; (.env.BAZEL_UNIT | capture("\\[(?<legs>[0-9]+)\\]$").legs | tonumber) + 1)
     | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
 actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
@@ -913,15 +916,18 @@ check "both inventories have the same nine job names" \
   "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
 
 echo "case R0 step names: the reader's copied names match named workflow steps"
+# The Bazel cutover (INFRA-6699) removed two of the steps the reader names: the harness pool's wait
+# and the go test events check. The reader keeps their names for the runs before it, and each is
+# held absent from the live workflow it stood in ("removed").
 step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import go_cpu_record as r
 
 def step(symbol, files, match="exact"):
     print(symbol, files, match, getattr(r, symbol), sep="\t")
 
-step("POOL_WAIT_STEP", "ci-job-test.yaml")
+step("POOL_WAIT_STEP", "ci-job-test.yaml", "removed")
 step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
-step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml")
+step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml", "removed")
 step("IDLE_ROUNDTRIPS_STEP_PREFIX", "ci-job-envoy-go.yaml", "prefix")
 # Run, setup and cleanup labels come from Actions rather than workflow step names.
 for prefix in r.SETUP_STEPS:
@@ -940,34 +946,155 @@ while IFS=$'\t' read -r symbol workflow_list match step_name; do
       fi
     done <<< "$step_names"
   done
-  check "$symbol ($step_name) matches a step in $workflow_list" "$found"
+  if [[ $match == removed ]]; then
+    absent=true
+    [[ $found == false ]] || absent=false
+    check "the cutover removed $symbol ($step_name), and no step of $workflow_list carries it" "$absent"
+  else
+    check "$symbol ($step_name) matches a step in $workflow_list" "$found"
+  fi
 done <<< "$step_specs"
 
 echo "case R0 direct steps: each named workflow step runs its mapped harness"
+# The cutover made each of these harnesses a Bazel target of its job, so no step runs it directly
+# any more: each is held absent, by its step's name and by its run line, from the live workflows.
+removed_direct=(
+  packages/envoy/scripts/database-skips.test.sh
+  packages/envoy/scripts/forced-order.test.sh
+  .github/scripts/dispatch-browser-run-reads.test.sh
+  .github/scripts/harness-pool.test.sh
+)
 direct_pairs=$(
-  yq -o=json -I=0 '.jobs[].steps[] | select(has("name") and has("run")) | {"name": .name, "run": .run}' \
+  yq -o=json -I=0 '.jobs[].steps[] | select(has("name")) | {"name": .name, "run": .run}' \
     "$script_dir/../workflows/"{ci-job-test,ci-job-envoy-go,ci-job-envoy-go-race}.yaml |
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+    REMOVED="${removed_direct[*]}" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import json
+import os
 import sys
 
 import go_cpu_record as r
 
-paths = {}
+names, paths = set(), {}
 for line in sys.stdin:
     step = json.loads(line)
+    names.add(step["name"])
     run = step["run"]
     if isinstance(run, str) and (path := r.direct_path("Run " + run.partition("\n")[0].strip())):
         paths.setdefault(step["name"], set()).add(path)
 
+removed = set(os.environ["REMOVED"].split())
 for script, name in r.DIRECT_HARNESS_STEPS.items():
-    found = any(r.harness_is(script, path) for path in paths.get(name, ()))
-    print(str(found).lower(), script, name, sep="\t")
+    if script in removed:
+        run_anywhere = any(r.harness_is(script, path) for found in paths.values() for path in found)
+        print("removed", str(name not in names and not run_anywhere).lower(), script, name, sep="\t")
+    else:
+        found = any(r.harness_is(script, path) for path in paths.get(name, ()))
+        print("live", str(found).lower(), script, name, sep="\t")
+for script in sorted(removed - set(r.DIRECT_HARNESS_STEPS)):
+    print("unknown", "false", script, "", sep="\t")
 '
 )
-while IFS=$'\t' read -r found script step_name; do
-  check "$script matches the run line of step \"$step_name\"" "$found"
+while IFS=$'\t' read -r kind found script step_name; do
+  case $kind in
+    live) check "$script matches the run line of step \"$step_name\"" "$found" ;;
+    removed) check "the cutover removed step \"$step_name\", and no step runs $script directly" "$found" ;;
+    *) check "$script, held removed here, is one of the reader's direct harnesses" "$found" ;;
+  esac
 done <<< "$direct_pairs"
+
+echo "case R0 Bazel jobs: kept reads no verdict from the log of a job that ran through Bazel"
+# A job with the step "Set up Bazel" runs its harnesses as Bazel targets, whose verdicts are in
+# their test logs: kept names that for each such job, reads none of its log, and says of no harness
+# that no job ran it. The stand-in for read_log ends the case if kept asks for a log.
+bazel_kept=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import contextlib
+import io
+
+import go_cpu_record as r
+
+def no_log(job_id):
+    raise SystemExit(f"kept read the log of job {job_id}")
+
+r.read_log = no_log
+steps = [{"name": r.BAZEL_SETUP_STEP, "conclusion": "success"},
+         {"name": "Run the reached test targets with Bazel", "conclusion": "success"}]
+cache = r.KeptCache("m", set(), {".github/scripts/check-workflow-files.test.sh"})
+for run in (1, 2):
+    cache.jobs[run] = {name: {"id": 70 + 10 * index + run, "name": name, "conclusion": "success", "steps": steps}
+                       for index, name in enumerate((r.TEST_JOB, r.RACE_FORCED_ORDER_JOBS[1]))}
+    cache.metadata[run] = {"event": "merge_group"}
+verdicts = r.KeptVerdicts("m", {})
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    r.compare_harness_cases([1], [2], cache, verdicts)
+print(verdicts.failed)
+print(err.getvalue(), end="")
+' 2>&1)
+check "a base and a head run through Bazel fail once for each job that runs harnesses or proofs" \
+  "$(is "$(head -n 1 <<< "$bazel_kept")" 4)"
+check "each naming its test job, which ran through Bazel" \
+  "$(is "$(grep -c '^go_cpu_record.py kept: run [12], test / test: it ran through Bazel' <<< "$bazel_kept")" 2)"
+check "and the forced-order job, the Bazel form of race leg 6" \
+  "$(is "$(grep -c '^go_cpu_record.py kept: run [12], envoy-go-race / envoy-go-race (forced-order): it ran through Bazel' <<< "$bazel_kept")" 2)"
+check "and no harness is said to have run in no job" "$(is "$(grep -c 'no job ran harness' <<< "$bazel_kept")" 0)"
+race_names=$(yq -r '.jobs[].name' "$script_dir/../workflows/ci-job-envoy-go-race.yaml" | sed 's/^/envoy-go-race \/ /')
+forced_order=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import go_cpu_record as r
+print(r.RACE_FORCED_ORDER_JOBS[1])')
+check "RACE_FORCED_ORDER_JOBS' Bazel-form name ($forced_order) is a job of ci-job-envoy-go-race.yaml" \
+  "$(is "$(grep -cxF "$forced_order" <<< "$race_names")" 1)"
+
+echo "case R0 Bazel events: an invocation's window is its test binary's own CPU rows"
+# bazel-test writes each Go target's events after it ran, with no Time, so its window comes from
+# the CPU rows go-cpu-exec recorded while the binary ran: the rows whose -test.run selects the file's
+# tests, else the whole-package rows. Two targets of one package that ran at once keep their rows.
+bazel_art="$work/bazel-events"
+mkdir -p "$bazel_art/cpu"
+bazel_event() { # bazel_event <file> <package> <test>...
+  local file=$1 package=$2 test
+  shift 2
+  for test in "$@"; do
+    printf '{"Action":"run","Package":"%s","Test":"%s"}\n{"Action":"pass","Package":"%s","Test":"%s"}\n' \
+      "$package" "$test" "$package" "$test"
+  done > "$bazel_art/$file.jsonl"
+  printf '{"Action":"pass","Package":"%s","Elapsed":1}\n' "$package" >> "$bazel_art/$file.jsonl"
+}
+bazel_row() { # bazel_row <id> <start> <wall> <cwd> [-test.run regex]
+  local args='[]'
+  [[ -z ${5:-} ]] || args=$(jq -cn --arg run "$5" '["-test.run", $run]')
+  jq -cn --arg id "$1" --argjson start "$2" --argjson wall "$3" --arg cwd "$4" --argjson args "$args" \
+    '{v:1, id:$id, parent:null, binary:"api.test", start:$start, wall_s:$wall, cwd:$cwd, args:$args,
+      user_s:1, sys_s:0.5, self_user_s:0, self_sys_s:0, children_user_s:0, children_sys_s:0, exit:0}' \
+    > "$bazel_art/cpu/$1.json"
+}
+api_pkg=github.com/sjawhar/envoy/internal/dispatch/api
+bazel_event bazel-legs-1-packages-envoy-internal-dispatch-api-api_test "$api_pkg" TestA TestB
+bazel_event bazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test "$api_pkg" TestSlow
+bazel_row whole 1796427000.5 30 packages/envoy/internal/dispatch/api
+bazel_row part 1796427010.25 5 packages/envoy/internal/dispatch/api '^(TestSlow)$'
+bazel_windows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import json
+import sys
+from pathlib import Path
+
+import go_cpu_record as r
+
+art = Path(sys.argv[1])
+invs = r.artifact_invocations(art)
+for inv in invs:
+    print("window", inv.name, inv.first_ns, inv.last_ns, ",".join(sorted(inv.rows)), sep="\t")
+rows = [("test", json.loads(p.read_text())) for p in sorted((art / "cpu").glob("*.json"))]
+entry = {"name": r.GO_JOBS[0], "job": {"steps": []}}
+for row in r.invocation_rows(entry, rows, invs, "github.com/sjawhar/envoy", None):
+    print("row", row.row_id, row.invocation, sep="\t")
+' "$bazel_art" 2>&1)
+check "the whole-package file's window is its unfiltered row's start and end" \
+  "$(contains "$bazel_windows" $'^window\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_test\t1796427000500000000\t1796427030500000000\twhole$')"
+check "the part's file takes the row whose -test.run selects its tests" \
+  "$(contains "$bazel_windows" $'^window\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test\t1796427010250000000\t1796427015250000000\tpart$')"
+check "each row reads under its own file though their times overlap" \
+  "$(is "$(grep '^row' <<< "$bazel_windows" | sort)" \
+    $'row\tpart\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_part_test\nrow\twhole\tbazel-legs-1-packages-envoy-internal-dispatch-api-api_test')"
 
 echo "case R1: roundtrips selects executions, and keeps invocation, service and exact window"
 rt="$work/roundtrips"
@@ -1396,6 +1523,17 @@ mv "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl" "$work/remove
 rt_refuses 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row' --runs 91001
 mv "$work/removed-pg-stat" "$race_art/cpu/$((rt_start+5))-900.json"
 mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-pg-stat.jsonl"
+# Since the Bazel cutover the pg-stat run's events are the file bazel-test writes for the pg-stat
+# unit's target, and the race job's probe declares that name: it reads on the same service.
+bazel_stat_inv=bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test
+mv "$race_art/$stat_inv.jsonl" "$race_art/$bazel_stat_inv.jsonl"
+cp "$race_art/pg/services.tsv" "$work/stat-services"
+printf '%s\t%s\n' "$bazel_stat_inv" pg-stat-statements > "$race_art/pg/services.tsv"
+read_captured "$rt" roundtrips --runs 91001
+check "a Bazel run's pg-stat invocation, declared under its own name, reads its own service" \
+  "$(is "$status:$(pick 'roundtrips rows' "key=$race:$bazel_stat_inv:$api" service localhost_p50_us)" $'0:pg-stat-statements\t3100')"
+mv "$race_art/$bazel_stat_inv.jsonl" "$race_art/$stat_inv.jsonl"
+mv "$work/stat-services" "$race_art/pg/services.tsv"
 
 printf '%s\t%s\n' half-bound private > "$art/pg/services.tsv"
 rt_load "$art/pg/roundtrips-private.tsv" "$rt_start.100000" 7200 4800

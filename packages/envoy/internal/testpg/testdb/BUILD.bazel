@@ -11,8 +11,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -20,5 +22,8 @@ go_test(
     name = "testdb_test",
     srcs = ["testdb_test.go"],
     embed = [":testdb"],
-    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

@@ -329,7 +329,12 @@ GO_JOBS = COUNTED_JOBS[:9]
 IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
 ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 SKIP_COUNTER_STEP = "Test the database skip counter"
-PG_STAT_INVOCATION = "race-impossible-internal-dispatch-api-pg-stat"
+# The pg-stat run's invocation: its gotestsum file before the Bazel cutover (INFRA-6699), and after
+# it the events .github/actions/bazel-test writes for the pg-stat unit's one target.
+PG_STAT_INVOCATIONS = (
+    "race-impossible-internal-dispatch-api-pg-stat",
+    "bazel-pg-stat-1-packages-envoy-internal-dispatch-api-api_pg_stat_test",
+)
 PG_STAT_PACKAGE = "internal/dispatch/api"
 # The name of a Go job's artifact, by its job id.
 ARTIFACT = "go-test-events-{}"
@@ -347,6 +352,9 @@ NO_TEST_FILES = "no test files"
 NOT_RUN = "ran no test binary"
 SHOWS = (RAN, FAILED_BUILD, NO_TEST_FILES, NOT_RUN)
 
+# The step each Go job runs since the Bazel cutover (INFRA-6699) to install Bazel and restore its
+# caches: setup, not test, in that job's steps.
+BAZEL_SETUP_STEP = "Set up Bazel"
 # The setup steps, by the starts of their names as the jobs API gives them: what a job does before
 # its tests (a leg's steps: `Set up job`, `Initialize containers`, `Run actions/checkout@<sha>`,
 # `Run ./.github/actions/setup-bun`, `Run bun install --frozen-lockfile`, `Run actions/setup-go@
@@ -370,6 +378,7 @@ SETUP_STEPS = (
     "Sample the service's connections",
     "Start a Postgres that preloads",
     IDLE_ROUNDTRIPS_STEP_PREFIX,
+    BAZEL_SETUP_STEP,
 )
 # The setup step whose seconds are the factor cache_restore_s, so it has no `setup` column too.
 CACHE_RESTORE_STEP = "Run actions/cache/restore"
@@ -1688,6 +1697,43 @@ class Invocation:
     elapsed: dict[str, float]
     ran: set[str]
     clones: dict[str, CloneSummary]
+    # The CPU rows a Bazel invocation's window is taken from (bazel_window); each is matched to it
+    # by id. Empty for an invocation whose events carry their own times.
+    rows: set[str] = field(default_factory=set)
+
+
+def bazel_window(artifact: Path, package: str, tests: set[str]) -> tuple[int, int, set[str]] | None:
+    """The window of a Bazel events file, which holds no `Time`: .github/actions/bazel-test writes
+    it after the target ran, with `go tool test2json` over its test.log. Its test binary's own CPU
+    rows (go-cpu-exec's start and wall, recorded while it ran) are its window: the rows of its
+    package whose -test.run selects every top-level test the file ran, else the package's rows
+    with no -test.run (a whole-package target). None when no row is its."""
+    selected, whole = [], []
+    for file in sorted((artifact / "cpu").glob("*.json")):
+        try:
+            row = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        directory = package_dir(str(row.get("cwd", ""))) if isinstance(row, dict) else None
+        if (not directory or row.get("parent") is not None
+                or not str(row.get("binary", "")).endswith(".test") or not package.endswith(f"/{directory}")
+                or not is_number(row.get("start")) or not is_number(row.get("wall_s"))):
+            continue
+        selector = test_run_arg(row.get("args") or [])
+        if selector == "-":
+            whole.append(row)
+            continue
+        try:
+            if tests and all(re.search(selector, test) for test in tests):
+                selected.append(row)
+        except re.error:
+            continue
+    rows = selected or whole
+    if not rows:
+        return None
+    starts = [round(row["start"] * MICROS) for row in rows]
+    ends = [start + round(row["wall_s"] * MICROS) for start, row in zip(starts, rows)]
+    return min(starts) * 1000, max(ends) * 1000, {str(row.get("id")) for row in rows}
 
 
 def artifact_invocations(artifact: Path) -> list[Invocation]:
@@ -1695,7 +1741,7 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
     writers = Counter()
     for path in sorted(artifact.glob("*.jsonl")):
         first, last = None, None
-        packages, ran, no_binary = set(), set(), set()
+        packages, ran, no_binary, tests = set(), set(), set(), set()
         elapsed, clones = {}, {}
         for event in json_events(path):
             stamp = event.get("Time")
@@ -1710,6 +1756,8 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
             if event.get("Test"):
                 if event.get("Action") == "run":
                     ran.add(package)
+                    if "/" not in event["Test"]:
+                        tests.add(event["Test"])
             else:
                 output = event.get("Output")
                 if event.get("Action") == "output" and isinstance(output, str) and (
@@ -1725,9 +1773,14 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
                 if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
                     elapsed[package] = event["Elapsed"]
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
+        rows = set()
+        if (start_ns is None or end_ns is None) and path.name.startswith("bazel-") and len(packages) == 1:
+            window = bazel_window(artifact, next(iter(packages)), tests)
+            if window is not None:
+                start_ns, end_ns, rows = window
         if start_ns is not None and end_ns is not None:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
-                                          (ran | elapsed.keys()) - no_binary, clones))
+                                          (ran | elapsed.keys()) - no_binary, clones, rows))
     for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
         writer, sep, part = inv.raw_name.rpartition("-")
         if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
@@ -1797,7 +1850,9 @@ def invocation_rows(
         start = round(start * MICROS)
         end = start + round(row["wall_s"] * MICROS)
         path = import_path(module, package)
-        hits = [inv for inv in by_package[path] if inv.first_ns <= start * 1000 <= inv.last_ns]
+        # A Bazel invocation holds the rows its window came from; any other holds a row by time.
+        hits = ([inv for inv in by_package[path] if row_id in inv.rows]
+                or [inv for inv in by_package[path] if not inv.rows and inv.first_ns <= start * 1000 <= inv.last_ns])
         if len(hits) > 1:
             raise MissingEvidence(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
         if hits:
@@ -2056,17 +2111,25 @@ DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+
 SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
 FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
 CALLOUT_PROOF = "scripts/callout-check.sh"
-RACE_LEG_SIX = "envoy-go-race / envoy-go-race (leg 6)"
+# The job that runs forced-order.sh's proof: race leg 6 before the Bazel cutover (INFRA-6699), and
+# the forced-order job of ci-job-envoy-go-race.yaml after it.
+RACE_FORCED_ORDER_JOBS = ("envoy-go-race / envoy-go-race (leg 6)", "envoy-go-race / envoy-go-race (forced-order)")
 TEST_JOB = "test / test"
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 DIRECT_HARNESS_STEPS = {
     SKIP_HARNESS: SKIP_COUNTER_STEP,
     FORCED_HARNESS: "Test forced-order.sh's refusals",
-    ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
+    # Since the Bazel cutover the test job runs only its --runner-worker case directly.
+    ".github/scripts/gh-read.test.sh": "Read the job's start off the real Runner.Worker",
     ".github/scripts/dispatch-browser-run-reads.test.sh": "Test the browser lane's run reads",
     ".github/scripts/harness-pool.test.sh": "Test the harness pool",
 }
+# The pool, its wait and these direct steps are gone since the Bazel cutover (INFRA-6699): a job
+# with BAZEL_SETUP_STEP runs its harnesses and proofs as Bazel targets, whose verdicts are in each
+# target's test.log (the job's bazel-bep-* artifacts), so kept reads no verdict from its log.
+BAZEL_LOG_UNREAD = (f'it ran through Bazel (its step "{BAZEL_SETUP_STEP}"), so its harness and proof '
+                    "verdicts are in its Bazel targets' test logs, which kept does not read (UNKNOWN)")
 
 
 def kept_git(root: Path, *args: str, failed_as: str = "") -> str:
@@ -2292,6 +2355,11 @@ class KeptCache:
         self.used_jobs[run, job["name"]] = job
         job_id = job["id"]
         if job_id not in self.logs:
+            if any(step.get("name") == BAZEL_SETUP_STEP for step in job.get("steps") or ()):
+                # Its harnesses and proofs ran as Bazel targets, whose output is in their test.log,
+                # not in the job's log: read none, rather than read their absence as a verdict.
+                self.logs[job_id] = (KeptLog(), BAZEL_LOG_UNREAD)
+                return self.logs[job_id]
             text, why = read_log(job_id)
             self.logs[job_id] = ((kept_log(text, self.harnesses, job.get("steps") or []), None)
                                  if text is not None else (KeptLog(), why))
@@ -2388,10 +2456,12 @@ def compare_proofs(old_report: tuple[KeptLog, str | None], head_report: tuple[Ke
                 verdicts.fail(f"{where}, {key[0]}:{key[2]} #{key[3]}: {actual} (base passed)")
 
 
-def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> dict[str, list[KeptLog]]:
-    by_harness = defaultdict(list)
+def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> tuple[dict[str, list[KeptLog]], bool]:
+    """The harness reports of the run's jobs that ran harnesses, and whether one of them went
+    unread (each such job already failed, naming why)."""
+    by_harness, unread = defaultdict(list), False
     for name, job in cache.jobs[run].items():
-        if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, RACE_LEG_SIX) or any(
+        if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, *RACE_FORCED_ORDER_JOBS) or any(
             step.get("name") == POOL_WAIT_STEP or ".test.sh" in step.get("name", "")
             for step in job.get("steps", ())
         )):
@@ -2399,30 +2469,35 @@ def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> di
         log, why = cache.log_at(run, job)
         if why:
             verdicts.fail(f"run {run}, {name}: {why}")
+            unread = True
         for harness in log.harnesses:
             by_harness[harness].append(log)
-    return by_harness
+    return by_harness, unread
 
 
 def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: KeptCache, verdicts: KeptVerdicts) -> None:
     if not cache.harnesses:
         return
-    base_shells = defaultdict(list)
+    base_shells, base_unread = defaultdict(list), False
     for base in base_runs:
         if cache.metadata[base].get("event") != "merge_group" and any(
             h not in (SKIP_HARNESS, FORCED_HARNESS) for h in cache.harnesses
         ) and not kept_job_ran(cache.jobs[base].get(TEST_JOB)):
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
-        for harness, reports in kept_shell_reports(base, cache, verdicts).items():
-            base_shells[harness].extend((base, report) for report in reports)
+        reports, unread = kept_shell_reports(base, cache, verdicts)
+        base_unread = base_unread or unread
+        for harness, logs in reports.items():
+            base_shells[harness].extend((base, report) for report in logs)
     for head in head_runs:
-        head_shells = kept_shell_reports(head, cache, verdicts)
+        head_shells, head_unread = kept_shell_reports(head, cache, verdicts)
         for harness in sorted(cache.harnesses):
             if not head_shells[harness]:
-                verdicts.fail(f"head run {head}: no job ran harness {harness}")
+                if not head_unread:
+                    verdicts.fail(f"head run {head}: no job ran harness {harness}")
                 continue
             if not base_shells[harness]:
-                verdicts.fail(f"base runs: no job ran harness {harness}")
+                if not base_unread:
+                    verdicts.fail(f"base runs: no job ran harness {harness}")
                 continue
             for report in head_shells[harness]:
                 if not report.harnesses[harness]:
@@ -2540,7 +2615,7 @@ def kept_command(args: argparse.Namespace) -> int:
                         where += f" (head source {head_run}: {head_name})"
                     before = verdicts.failed
                     compare_go_tests(old, head_events, where, moves, verdicts)
-                    if name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, RACE_LEG_SIX):
+                    if name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, *RACE_FORCED_ORDER_JOBS):
                         compare_proofs(cache.log_at(base, jobs[base][name]),
                                        cache.log_at(head_run, jobs[head_run][head_name]), where, verdicts)
                     compared += len(old.tests)
@@ -2868,8 +2943,9 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
     mode = (pg / "mode.txt").read_text(encoding="utf-8").strip()
     mapping = declared_services(pg)
     race = entry["name"] == RACE_IMPOSSIBLE_JOB
-    if race and mapping.get(PG_STAT_INVOCATION) != "pg-stat-statements":
-        raise MissingEvidence(f"{PG_STAT_INVOCATION}: no pg-stat-statements declaration in pg/services.tsv")
+    stat_invocation = next((inv for inv in PG_STAT_INVOCATIONS if mapping.get(inv) == "pg-stat-statements"), None)
+    if race and stat_invocation is None:
+        raise MissingEvidence(f"{' or '.join(PG_STAT_INVOCATIONS)}: no pg-stat-statements declaration in pg/services.tsv")
     services = {"postgres", *mapping.values()}
     services.update(path.stem.removeprefix("roundtrips-") for path in pg.glob("roundtrips-*.tsv"))
     probes = {service: read_service_probe(pg / f"roundtrips-{service}.tsv") for service in sorted(services)}
@@ -2898,8 +2974,8 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
             directory = packages.local.get(package)
             if (inv.raw_name, package) not in seen and directory is not None and packages.uses_postgres(directory):
                 raise MissingEvidence(f"{inv.name}:{directory}: no CPU row (UNKNOWN)")
-    if race and (PG_STAT_INVOCATION, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
-        raise MissingEvidence(f"{PG_STAT_INVOCATION}:{PG_STAT_PACKAGE}: no CPU row (UNKNOWN)")
+    if race and (stat_invocation, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
+        raise MissingEvidence(f"{stat_invocation}:{PG_STAT_PACKAGE}: no CPU row (UNKNOWN)")
     by_service = defaultdict(list)
     for row in binaries:
         service = mapping.get(row.raw_invocation, mapping.get(row.invocation, "postgres"))

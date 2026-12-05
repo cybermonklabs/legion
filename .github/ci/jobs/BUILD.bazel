@@ -182,10 +182,25 @@ filegroup(
 )
 
 filegroup(
+    name = "action_install_tmux",
+    srcs = [
+        "//.github/actions/install-tmux:all_files",
+    ],
+)
+
+filegroup(
     name = "action_install_uv",
     srcs = [
         ":ci_tools",
         "//.github/actions/install-uv:all_files",
+    ],
+)
+
+filegroup(
+    name = "action_install_zsh",
+    srcs = [
+        ":ci_tools",
+        "//.github/actions/install-zsh:all_files",
     ],
 )
 
@@ -469,7 +484,9 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_claude_code",
+        ":action_install_zsh",
         ":action_private_names_packed_plugin",
+        ":action_pull_test_images",
         ":action_setup_bazel",
         ":action_setup_bun",
     ],
@@ -506,6 +523,7 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_install_jj",
         ":action_install_omp",
+        ":action_install_tmux",
         ":action_install_uv",
         ":action_pull_test_images",
         ":action_setup_bazel",
@@ -546,6 +564,8 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
+        # The dashboard job's step "Run bun install --frozen-lockfile".
+        "//.github/scripts:install-frozen-bun.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -571,6 +591,8 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
+        # The dashboard job's step "Run bun install --frozen-lockfile".
+        "//.github/scripts:install-frozen-bun.sh",
         "//packages/envoy:go.mod",
     ],
 )
@@ -623,6 +645,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_zsh",
         ":action_setup_bazel",
     ],
 )
@@ -648,6 +671,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_pull_test_images",
         ":action_setup_bazel",
     ],
 )
@@ -665,7 +689,15 @@ job_steps_test(
     ],
 )
 
-# envoy-go: .github/workflows/ci-job-envoy-go.yaml.
+# envoy-go: .github/workflows/ci-job-envoy-go.yaml. Its Postgres jobs' step "Time round trips to
+# the idle service and start the round-trip probe" runs .github/scripts/postgres-roundtrips.sh,
+# which builds packages/envoy's internal/testpg/roundtrips with the host go under the root Go
+# workspace, and reads each service's address with postgres-service-address.sh.
+go_srcs(
+    name = "envoy_go_roundtrips_go_srcs",
+    deps = ["//packages/envoy/internal/testpg/roundtrips"],
+)
+
 job_steps_test(
     name = "envoy-go_steps",
     data = [
@@ -678,9 +710,13 @@ job_steps_test(
         ":action_install_model_tools",
         ":action_pull_test_images",
         ":action_setup_bazel",
+        ":envoy_go_roundtrips_go_srcs",
         ":pg_connection_ceiling",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:postgres-roundtrips.sh",
+        "//.github/scripts:postgres-service-address.sh",
+        "//:go_work",
         "//packages/envoy:go.mod",
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy/internal/tests3:seaweedfs.go",
@@ -897,6 +933,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_omp",
+        ":action_install_tmux",
         ":action_setup_bazel",
     ],
 )
