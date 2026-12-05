@@ -56,7 +56,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			delay = max(delay, limit.Wait)
 		}
 		// A read cut short by its deadline still marks its rows; the write has a bound of its own.
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 		_, writeErr := r.pool.Exec(writeCtx, `
 			update pull_request_window_facts

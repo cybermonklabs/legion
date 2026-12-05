@@ -36,13 +36,13 @@
 //
 // Armed is the deadlines pending on the fake, in order: every timer armed and neither fired nor
 // stopped, a Sleep in progress and a deadline context not yet ended among them. AwaitArmed waits for
-// a count of them, AwaitArmedAt for one deadline among them and AwaitArmedCountAt for a count of
-// timers at one deadline, as clockwork's BlockUntilContext does, so a test moves the fake past a
-// deadline only once the code has armed it. The fake signals each change of what is armed (an arm,
-// a Stop or Reset, a firing, a move), and a wait reads the pending deadlines again at that signal
-// (testwait.UntilChanged), not at a pace, so it returns at the arm itself. It gives up where the
-// wait the tests share does, and a failure names what the test expected, the deadlines it saw and
-// the fake's moment.
+// a count of them, AwaitArmedAt for one deadline among them, AwaitArmedCountAt for a count of
+// timers at one deadline and AwaitArmedWhere for any other condition on them, as clockwork's
+// BlockUntilContext does, so a test moves the fake past a deadline only once the code has armed it.
+// The fake signals each change of what is armed (an arm, a Stop or Reset, a firing, a move), and a
+// wait reads the pending deadlines again at that signal (testwait.UntilChanged), not at a pace, so
+// it returns at the arm itself. It gives up where the wait the tests share does, and a failure
+// names what the test expected, the deadlines it saw and the fake's moment.
 //
 // SetWhen reads the fake's present and its pending deadlines, asks a question of them and makes
 // the move the answer names, under one hold of the fake's lock. A test that reads Armed and then
@@ -428,10 +428,21 @@ func (c *Fake) AwaitArmedCountAt(t testing.TB, what string, at time.Time, n int)
 	})
 }
 
-// awaitArmed is the wait of AwaitArmed, AwaitArmedAt and AwaitArmedCountAt: it waits until holds
-// reports true of the deadline of every pending timer, earliest first, and returns the reading
-// that held. It reads them again at each change of what is armed (testwait.UntilChanged), and a
-// failure prints what with what the last reading saw (armedReading).
+// AwaitArmedWhere waits until holds reports true of the deadline of every pending timer, earliest
+// first, and returns the reading that held. It is for a row whose condition no count or deadline
+// names alone. It reads again at each change of what is armed and at each move of the fake, as
+// AwaitArmed does, so it returns at the change that makes holds true. holds runs outside the
+// fake's lock, so it may read the fake (Now, Armed). what names what the test waits for; a failure
+// prints it with what the last reading saw (armedReading).
+func (c *Fake) AwaitArmedWhere(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
+	t.Helper()
+	return c.awaitArmed(t, what, holds)
+}
+
+// awaitArmed is the wait of AwaitArmed, AwaitArmedAt, AwaitArmedCountAt and AwaitArmedWhere: it
+// waits until holds reports true of the deadline of every pending timer, earliest first, and
+// returns the reading that held. It reads them again at each change of what is armed
+// (testwait.UntilChanged), and a failure prints what with what the last reading saw (armedReading).
 func (c *Fake) awaitArmed(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
 	t.Helper()
 	var held []time.Time

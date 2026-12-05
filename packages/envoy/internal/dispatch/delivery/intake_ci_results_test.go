@@ -4,14 +4,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ciResultsEnvelope is the payload of the listener's workflow envelope of run 7001 of repo, a run of
@@ -113,9 +118,11 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 	for _, row := range []struct {
 		name, words, attempt string
 		change               func(*ciResultsGitHub)
+		waits                []time.Duration
 	}{
 		{name: "a pending read", words: "its read is pending", attempt: "1", change: func(g *ciResultsGitHub) { g.run["status"] = "in_progress" }},
-		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway }},
+		{name: "a failed read", words: "read CI-results run 7001 attempt 1", attempt: "1", change: func(g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway },
+			waits: []time.Duration{githubPageRetryWait, 2 * githubPageRetryWait}},
 		{name: "an attempt past the int32 range", words: "malformed run_attempt", attempt: "2147483648", change: func(*ciResultsGitHub) {}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -124,12 +131,20 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			github := newCIResultsGitHub(t)
 			github.change(row.change)
 			natsClient := intakeTestClient(t)
-			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
+			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed())
+			// A read GitHub answers 502 asks again after 1 s and then 2 s (githubPageRetryWait). On
+			// waits, which the row moves past each wait once the read has armed it, the retries
+			// cost the row none of the real clock's seconds, and the row reads the waits made.
+			waits := clocktest.New(time.Date(2026, 12, 1, 10, 20, 0, 0, time.UTC))
+			intake.ciResults.clock = waits
+			startIntake(t, intake)
 			awaitBoundDurable(t, natsClient)
 
 			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
 			publishGitHubEnvelope(t, natsClient, topic, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", row.attempt))
-			awaitAcknowledged(t, natsClient)
+			if spans := acknowledgePastPageWaits(t, natsClient, waits); !slices.Equal(spans, row.waits) {
+				t.Fatalf("%s waited %v before asking GitHub again, want %v", row.name, spans, row.waits)
+			}
 
 			warned := false
 			for _, record := range logs() {
@@ -145,6 +160,38 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 				t.Fatalf("the %s recorded the reads %+v, %v; want none", row.name, reads, err)
 			}
 		})
+	}
+}
+
+// acknowledgePastPageWaits waits for the intake to have acknowledged every message the test's
+// stream holds, as awaitAcknowledged does, and meanwhile moves waits, the fake the intake's reader
+// of CI-results runs waits on between the tries of a GitHub page read (CIResults.clock), past each
+// wait once the read has armed it. It returns the span of each wait it moved past, in the order it
+// moved: githubPageRetryWait times the attempt the wait follows. Nothing but the read's page waits
+// is armed on waits, so every deadline there is one of them. An intake that neither acknowledges
+// nor arms a wait fails the row at testwait's give-up, naming the stream's last sequence, the
+// consumer's state and its error, and where the fake stands.
+func acknowledgePastPageWaits(t *testing.T, natsClient *bus.Client, waits *clocktest.Fake) []time.Duration {
+	t.Helper()
+	last := streamLastSeq(t, natsClient)
+	var spans []time.Duration
+	for {
+		var armed []time.Time
+		acknowledged := false
+		testwait.Until(t, "the intake to acknowledge the stream, or its read to arm a wait before asking a page again", func() (failureText, bool) {
+			info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			acknowledged = err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
+			armed = waits.Armed()
+			at := waits.Now()
+			return func() string {
+				return fmt.Sprintf("intake has not acknowledged through stream sequence %d: %+v, %v; no wait armed, the fake stands at %v", last, info, err, at)
+			}, acknowledged || len(armed) > 0
+		})
+		if acknowledged {
+			return spans
+		}
+		spans = append(spans, armed[0].Sub(waits.Now()))
+		waits.Set(armed[0])
 	}
 }
 

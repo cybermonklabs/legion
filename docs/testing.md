@@ -779,9 +779,10 @@ Every top-level test of these packages, in every build (a file behind `e2e`, `mu
 another tag included, since it runs in some lane), calls `t.Parallel()` as its first statement, or
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
-- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
-  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
-  and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
+- in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`,
+  `internal/dispatch/delivery`, `internal/bus`, `cmd/listener`, the broker's
+  `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd` and
+  `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
@@ -988,17 +989,13 @@ re-index's xid window (`Measure` needs the process to itself), the statement tim
 resolver tests that replace the default logger.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS account on the package's shared
-server. A test that needs to advance a deadline or pacing wait gives the reconciler a
-`clocktest.Fake` through its unexported `clock.Clock` field.
-The harness's wrapper checks the configured `PassTimeout`; the fake preserves
-`context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
-pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
-decision from a completed pass that matches each durable record of the pull request's subject,
-which the witness lists from the CI stream's subject state (`subjectKeys`: nats.go's `Keys` can
-leave out a key written again while it lists), then check NATS. Filing alone precedes
-verify-mode publication and is not an absence witness.
-These tests run beside the others. One deadline control keeps the real timer and stays serial.
+Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
+A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
+The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
+The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
+Settlement tests wait for a scheduling decision from a completed pass that matches each durable record of the pull request's subject, which the witness lists through `subjectRecords` over `bus.KeyValue.HeldEntries` (nats.go's `Keys` can leave out a key written again while it lists), then check NATS.
+Filing alone precedes verify-mode publication and is not an absence witness.
+Every test of the package runs in parallel beside the others.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 The one exception is `TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce`, which calls `t.Parallel` through `dispatchSlots.parallelHoldingItsProcesses` only after its old process exits.
@@ -1428,6 +1425,8 @@ To test code that meets the consumer gone, delete it with `testnats.HoldConsumer
 `TestADrainEndsTheKVWatchersBeforeTheConnection` and the `consumers already gone` row of `TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain` do; with a plain delete and a 25 s stall before the end, the first failed 2 of 2, and with the hold it passed 2 of 2.
 The heartbeats are the test's own timers, so a stall of a process past a whole check can still let nats.go replace the consumer. `ConsumerHold.Replaced` says whether it did, from the server's record of the creates (it follows `$JS.API.CONSUMER.CREATE.<stream>.>` from before the delete, so a stall loses none), and a test requires the loss's own outcome only where it did not, and only for that consumer. A create counts only where it is the lost consumer's own replacement: nats.go makes that one from the lost one's configuration, by start sequence at the sequence after the last it was delivered, with the same filter, so another consumer made on the stream by start sequence does not count.
 To test code that meets nats.go's replacement, wait until the server lists it (it starts at the lost one's next sequence, `DeliverByStartSequencePolicy`; `awaitReplacedConsumer` in `packages/envoy/cmd/listener/drain_watchers_test.go`), and do not require the bucket empty afterwards, since the replacement may have been in flight.
+To have nats.go make the replacement at once, rather than at a heartbeat check 10 to 20 s after the loss, read the consumer with `testnats.OrderedConsumerGap` before the server loses it, and once the client has reconnected send its heartbeat through the client's own connection (`ConsumerGap.Send`): it reports one delivery past the last the consumer made, which nats.go reads as a gap and answers with the same reset its heartbeat check makes (`js.go` `checkForSequenceMismatch`, `tryResetOrderedConsumer`); the bucket must take no write between the read and the send.
+`TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch` does; without the heartbeat it passes in 20 s through the heartbeat check.
 Either way, read what the code says it did (`kvwatch.Watcher.End` logs `<name> watcher ended` once every stop it made has returned, whatever it found).
 A NATS that falls silent for a few seconds loses the client's connection, and the code then meets none of the consumers the test arranged: a drain finds the connection reconnecting, or a reconnect makes every watcher again first. Read which from a record independent of the code under test: the bus's `envoy nats disconnected` and `envoy nats reconnected` lines, in order (`mainConnection` in the same file). Still lost at the drain (a disconnect with its error after the last reconnect), require only what the code says of a lost connection. A disconnect with no error is a close, which leaves a lost connection lost: nats.go reports one whenever the connection has a socket, and a reconnect to a frozen server has one, since the kernel still accepts the dial. Made again before the drain, require what any run requires, the end of each watcher and the buckets empty, and drop only the outcomes of the arrangement the reconnect replaced: a test that reads any earlier disconnect as "lost" lets a real leak after a reconnect pass.
 A count of what is left reads a listing that reports its own failure (jetstream's `ListConsumers` or `ConsumerNames` and their `Err`), never nats.go's older listing, whose channel closes on a failed request as on an empty stream.

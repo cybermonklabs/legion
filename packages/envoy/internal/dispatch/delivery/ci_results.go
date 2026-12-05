@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -80,23 +81,45 @@ type CIRunRead struct {
 
 // CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
 // once (Read). It holds the pool it records through, the App's client, the rename pairs the boot
-// read, which a project's stored default repository is read under, and the reads of GitHub that
-// do not change, held for the life of the process (specresults.Reads). Its zero value is not
-// usable: NewCIResults makes one.
+// read, which a project's stored default repository is read under, the clock its page reads wait
+// on, and the reads of GitHub that do not change, held for the life of the process
+// (specresults.Reads). Its zero value is not usable: NewCIResults makes one.
 type CIResults struct {
 	pool    *store.Pool
 	github  *githubapp.Client
 	renames refs.Renames
-	reads   specresults.Reads
+	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
+	// clock.Real, which NewCIResults gives it, or the clock an option sets (WithPageClock).
+	clock pageClock
+	reads specresults.Reads
 	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative
 	// control of the test that holds that rule sets it, and nothing else does.
 	ignoreCallerShape bool
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, reading each project's default repository under renames.
-func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
-	return &CIResults{pool: pool, github: github, renames: renames}
+// github, reading each project's default repository under renames, and whose page reads wait
+// between their tries on the real clock, or on the clock an option sets (WithPageClock). Each
+// option is applied after those defaults, in order, so an option replaces a default.
+func NewCIResults(
+	pool *store.Pool, github *githubapp.Client, renames refs.Renames, options ...CIResultsOption,
+) *CIResults {
+	reader := &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
+	for _, option := range options {
+		option(reader)
+	}
+	return reader
+}
+
+// CIResultsOption sets a part of the reader NewCIResults makes in place of its default.
+type CIResultsOption func(*CIResults)
+
+// WithPageClock makes c the clock the reader's GitHub page reads wait on between their tries
+// (CIResults.clock), in place of the real clock. A test that moves a fake clock past each wait
+// uses it, so a read asked again after GitHub's 502 holds the test for none of the real clock's
+// seconds; production passes none, and its reads wait on the real clock.
+func WithPageClock(c clock.Clock) CIResultsOption {
+	return func(reader *CIResults) { reader.clock = c }
 }
 
 // Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
@@ -182,7 +205,7 @@ func (c *CIResults) Read(ctx context.Context, project string, key specresults.Ru
 	} else if found {
 		return CIRunRead{Outcome: CIRunReadBefore}, nil
 	}
-	run, err := FetchWorkflowRun(ctx, c.github, owner, name, key.RunID)
+	run, err := FetchWorkflowRun(ctx, c.clock, c.github, owner, name, key.RunID)
 	if err != nil {
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d: %w", key.RunID, key.Attempt, err)
 	}
@@ -292,7 +315,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 		return nil, refusedAs(apicode.SpecFilesRefused, "%s", files.Refusal(run.Repository, run.HeadSHA)), nil
 	}
 
-	jobs, err := ListWorkflowRunAttemptJobs(ctx, c.github, owner, name, key.RunID, int(key.Attempt))
+	jobs, err := ListWorkflowRunAttemptJobs(ctx, c.clock, c.github, owner, name, key.RunID, int(key.Attempt))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -597,7 +620,7 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 		return nil, refused, err
 	}
 	what := fmt.Sprintf("artifact %d, %s, of run %d", artifact.ID, artifact.Name, r.base.ID)
-	content, err := ReadArtifactFile(ctx, r.ci.github, r.owner, r.name, artifact, specReportFile, SpecReportLimit)
+	content, err := ReadArtifactFile(ctx, r.ci.clock, r.ci.github, r.owner, r.name, artifact, specReportFile, SpecReportLimit)
 	switch {
 	case errors.Is(err, ErrArtifactNotFound):
 		return nil, refusedAs(apicode.ArtifactExpired, "GitHub no longer holds %s, the report of job %q: %v", what, job.Name, err), nil
@@ -656,7 +679,7 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 // upload, as expired (ARTIFACT_EXPIRED). A failed listing is an error.
 func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob) (FetchedArtifact, *ciRunRefusal, error) {
 	report, runID := specReportArtifact(id, r.base.Attempt), r.base.ID
-	listed, err := ListWorkflowRunArtifacts(ctx, r.ci.github, r.owner, r.name, runID, report)
+	listed, err := ListWorkflowRunArtifacts(ctx, r.ci.clock, r.ci.github, r.owner, r.name, runID, report)
 	if err != nil {
 		return FetchedArtifact{}, nil, err
 	}
