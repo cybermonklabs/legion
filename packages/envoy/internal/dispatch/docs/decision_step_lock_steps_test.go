@@ -104,6 +104,11 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // document's search row and its re-index mark (document_search, refs_grammar_owed); the decisions
 // document's version event takes the issue's row, which its append locks and moves the last_seq
 // of. Those are the rows the spec's fence finds taken since the decisions document's fence.
+//
+// Each version's write records its reference excerpts (refs' QueueRecordExcerpts), which raises
+// the document's row of reference_excerpt_freshness to the version, under its fence, after its
+// block and tie rows and before its version event. Each is held by a gate on the document's own
+// row, which stops the record's insert whether it adds the row or raises it.
 func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 	r := decisionStepRig(t)
 	// What the run under way wrote, which its steps' holds and gates name.
@@ -152,6 +157,14 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			}, decisionsFence),
+			fenced(docsStep{
+				name: "the decisions document's excerpt freshness", order: docsProjectionStep,
+				hold: gatedDocsWrites(r, "insert", "reference_excerpt_freshness", func() string {
+					return "new.artifact_id = " + docsLiteral(decisions) + "::uuid"
+				}),
+				at:    excerptRecordStatement,
+				takes: []docsTableLock{{"reference_excerpt_freshness", docsRowExclusiveMode}},
+			}, decisionsFence),
 			{
 				name: "the decisions document's version event", order: docsEventStep,
 				hold: holdDocsTableWrites("events"), at: docsEventStatement,
@@ -179,6 +192,14 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				hold:  gatedDocsWrites(r, "insert", "block_refs", func() string { return "new.artifact_id = " + docsLiteral(spec) + "::uuid" }),
 				at:    "insert into block_refs (",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
+			}, specFence),
+			fenced(docsStep{
+				name: "the spec's excerpt freshness", order: docsProjectionStep,
+				hold: gatedDocsWrites(r, "insert", "reference_excerpt_freshness", func() string {
+					return "new.artifact_id = " + docsLiteral(spec) + "::uuid"
+				}),
+				at:    excerptRecordStatement,
+				takes: []docsTableLock{{"reference_excerpt_freshness", docsRowExclusiveMode}},
 			}, specFence),
 			{
 				name: specEvent, order: docsEventStep,
@@ -308,6 +329,11 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 		},
 	}
 }
+
+// excerptRecordStatement is how both of refs' recorders of a version's reference excerpts start
+// (RecordExcerpts, QueueRecordExcerpts: unnestedExcerpts), the statement that raises the
+// document's reference_excerpt_freshness row.
+const excerptRecordStatement = "with e(kind, id, block_id, text) as (select * from unnest("
 
 // issueDocument creates document slug of issue in project holding markdown as its version 1,
 // written by author and indexed as an upload of a new document is, and settles it, as the decisions
