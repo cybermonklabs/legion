@@ -10,7 +10,7 @@ import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
 import type { MarkdownEngine } from "./markdown-engine";
 import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
-import { SEARCH_HIGHLIGHT_ATTRIBUTE, SEARCH_HIGHLIGHT_MARK } from "./search-highlight";
+import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
 /**
  * The half of the Markdown engine written against ProseMirror's own classes, behind the same
@@ -81,7 +81,7 @@ function pictureSerializer(schema: Schema): DOMSerializer {
  *  schema serializes identically. */
 function displaySchemaOf(schema: Schema): Schema {
   return new Schema({
-    marks: schema.spec.marks.addToEnd(SEARCH_HIGHLIGHT_MARK, {
+    marks: schema.spec.marks.addToEnd(DISPLAY_HIGHLIGHT_MARK, {
       toDOM: () => ["mark", { [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }],
     }),
     nodes: schema.spec.nodes,
