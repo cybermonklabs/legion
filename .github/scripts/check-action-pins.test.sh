@@ -406,9 +406,27 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "counts the buildx step it held to the rule" "$(contains "$out" 'all 1 docker/setup-buildx-action steps set cleanup: false')"
 
+# GitHub hands every with: value to the action as a string, and the action reads cleanup through
+# core.getBooleanInput, which reads the string 'false' as false, as it reads YAML's false.
+echo "case: a buildx step with cleanup: 'false', a quoted string the action reads as false, passes"
+root=$(fixture buildx-cleanup-quoted-false)
+buildx_workflow "$root" "          cleanup: 'false'"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "counts the buildx step it held to the rule" "$(contains "$out" 'all 1 docker/setup-buildx-action steps set cleanup: false')"
+
 echo "case: a buildx step with cleanup: true is refused"
 root=$(fixture buildx-cleanup-true)
 buildx_workflow "$root" "          cleanup: true"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line, the step and the job" \
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+
+# YAML 1.1 collapses plain no/off to False. The checker must require an accepted false literal.
+echo "case: a buildx step with cleanup: no is refused rather than treated as false"
+root=$(fixture buildx-cleanup-no)
+buildx_workflow "$root" "          cleanup: no"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file, the line, the step and the job" \

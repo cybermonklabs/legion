@@ -208,6 +208,14 @@ That job runs no script at all (`.github/scripts/check-release-credentials.sh`).
 It reads the repository from the build's `image` output, or from the caller's `image` input when the build job skipped.
 `$GITHUB_ENV` gives later build steps the same `${IMAGE}` they always read.
 
+## Why the builder skips its teardown
+
+The buildx step sets `cleanup: false`, as `.github/scripts/check-action-pins.sh` requires of every buildx step ([the rule's note](ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown)).
+With the default, `cleanup: true`, the action's Post step removes the builder it made (`docker buildx rm`) on a runner GitHub discards when the job ends.
+This build measured that teardown.
+[Job 145770431233 of run 47550988866](https://github.com/cybermonklabs/legion/actions/runs/47550988866/job/145770431233), a dispatched build on `ubuntu-24.04` with the default, spent 57 s in it: its Post step's `docker buildx rm` ran from 18:10:20.68Z to 18:11:18.05Z.
+With `cleanup: false` the builder goes with the runner.
+
 ## Why build metadata omits the event payload
 
 `provenance: false` only stops the attestation attaching to the pushed image.
@@ -275,7 +283,7 @@ The subject's repository is the build job's `image` output, derived with `.githu
 The `attest` job holds `id-token` and `attestations: write`, so it runs no script of its own to derive the repository.
 In an attest-only call the build job skipped and has no output.
 The caller passes the `image` its earlier build call reported, and that value wins here.
-`release.yaml`'s `worker_image_attest` passes `needs.worker_image.outputs.image`.
+The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worker_image.outputs.image`.
 
 ## Why a kind proof dispatches the build of its own head first
 
