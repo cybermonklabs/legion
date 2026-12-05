@@ -299,7 +299,7 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none @max-[761px]/frame:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -319,19 +319,7 @@ export function NodeRow({
       // gives the focus back to the row as it closes (decision 396).
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
-      {/* One faint guide per level above the row, each at the middle of that level's bullet
-          (the prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px
-          wide on a phone). The rows stand one under another, so a level's guides join into one
-          line down its whole branch. */}
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      <LevelGuides depth={depth} />
       <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
         <Bullet
           collapsed={collapsed}
@@ -466,6 +454,23 @@ export function NodeRow({
   );
 }
 
+/** One faint guide per level above a row, each at the middle of that level's bullet (the
+ *  prototype's `.tn > .kids`, 9 px into a level 23 px wide, and 8 px into one 17 px wide on a
+ *  phone). The rows stand one under another, so a level's guides join into one line down its
+ *  whole branch. A node's row and the row a deeper branch folds to (`TreeRows.tsx`) both draw
+ *  them, in a box that is `relative`. */
+export function LevelGuides({ depth }: { depth: number }): ReactNode {
+  return Array.from({ length: depth }, (_unused, guide) => (
+    <span
+      aria-hidden="true"
+      className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] @max-[761px]/frame:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
+      // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
+      key={guide}
+      style={{ "--guide": guide } as CSSProperties}
+    />
+  ));
+}
+
 /** The bullet's box, as every row draws it: 24 px tall, its dot centred in it. */
 const BULLET_BOX =
   "col-start-1 row-start-1 flex h-6 w-[18px] items-center justify-center self-start";
@@ -475,41 +480,36 @@ const BULLET_BOX =
  * media query at 760 px), for every row that reads as the outline's: this one, and a filter's own
  * row, which c-row reads by the same marks.
  *
- * From 761 px up the row is three columns: the bullet's 18 px, the words, and the column of the
- * kind's tag, the author and the time, which is as wide as that one line needs and never more
- * than two fifths of the row; a state takes a second, smaller line under it (ruling 5). At 760 px
- * and below the bullet's column is 16 px and the tag, the author, the time and the state stand on
- * one small line under the words, the tag first (ruling 4, the 390 px pictures).
- *
- * A phone class is `max-[761px]:`, not `max-[760px]:`: Tailwind writes an arbitrary `max-[N]`
- * as `(width < N)`, so only 761 draws 760 px itself as a phone, as the prototype's query and the
- * header's (`HEADER_SCROLLS_QUERY`, `(max-width: 760px)`) do. The row's indent and its guides
- * follow the same rule.
+ * At frame widths of 761 px or more the row has three columns: the 18 px bullet, the words,
+ * and the tag, author and time. The last column takes at most two fifths of the row.
+ * The state takes a second, smaller line in that column (ruling 5).
+ * Below 761 px, `@max-[761px]/frame:` narrows the bullet to 16 px and moves the tag, author,
+ * time and state below the words, with the tag first (ruling 4). The indent and guides use
+ * the same frame width, so opening Details can change the row layout without a window resize.
  */
 export const NODE_ROW_LAYOUT = {
   /** The bullet's column: 18 px, and 16 px on a phone, its dot at the column's middle. */
-  bullet: `${BULLET_BOX} max-[761px]:w-4`,
+  bullet: `${BULLET_BOX} @max-[761px]/frame:w-4`,
   /** The bullet of a node that holds others, which is its fold control: on a phone 24 px
    *  square, the least target WCAG 2.5.8 allows, reaching 4 px left of the column and 4 px into
    *  the 6 px before the words, as the prototype's does, so it covers none of them, with its dot
    *  kept at the column's middle, where the guide of the level under it hangs. */
-  foldControl: `${BULLET_BOX} cursor-pointer max-[761px]:-ml-1 max-[761px]:w-6 max-[761px]:justify-start max-[761px]:pl-[8.5px]`,
-  /** The box the row's parts stand in (the prototype's `.card`). Below 768 px the words stand
-   *  6 px past the bullet's column, as the prototype's do (the architect's ruling on this part's
-   *  pull request). Not named `card`: `text-on-background.test.ts` reads that name as
-   *  `shell-classes.ts`'s `card` ground, which a row is not drawn on. */
-  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 max-[768px]:gap-x-1.5 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:pr-1",
+  foldControl: `${BULLET_BOX} cursor-pointer @max-[761px]/frame:-ml-1 @max-[761px]/frame:w-6 @max-[761px]/frame:justify-start @max-[761px]/frame:pl-[8.5px]`,
+  /** The box the row's parts stand in (the prototype's `.card`). `@max-[768px]/frame:` leaves
+   *  6 px past the bullet's column below a frame width of 768 px. Not named `card`:
+   *  `text-on-background.test.ts` reads that name as `shell-classes.ts`'s `card` ground. */
+  box: "relative grid min-w-0 grid-cols-[18px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-0.5 pr-1.5 @max-[768px]/frame:gap-x-1.5 @max-[761px]/frame:grid-cols-[16px_minmax(0,1fr)] @max-[761px]/frame:pr-1",
   /** The words' column, and everything the row draws under them. */
   content: "col-start-2 row-start-1 min-w-0",
   /** The column of the tag, the author, the time and the state, and on a phone their line. */
   margin:
-    "col-start-3 row-start-1 min-w-0 self-start text-right text-xs leading-6 max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:text-left max-[761px]:leading-4",
+    "col-start-3 row-start-1 min-w-0 self-start text-right text-xs leading-6 @max-[761px]/frame:col-start-2 @max-[761px]/frame:row-start-2 @max-[761px]/frame:text-left @max-[761px]/frame:leading-4",
   /** Its first line: the tag, then the author and the time. */
   marginLine:
-    "flex flex-wrap items-baseline justify-end gap-x-[7px] max-[761px]:mr-1.5 max-[761px]:inline-flex max-[761px]:justify-start max-[761px]:gap-x-1.5",
+    "flex flex-wrap items-baseline justify-end gap-x-[7px] @max-[761px]/frame:mr-1.5 @max-[761px]/frame:inline-flex @max-[761px]/frame:justify-start @max-[761px]/frame:gap-x-1.5",
   /** Its second, smaller line: the state; on a phone, after the first on the same line. */
   marginState:
-    "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
+    "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold @max-[761px]/frame:inline-flex @max-[761px]/frame:justify-start",
 } as const;
 
 /**

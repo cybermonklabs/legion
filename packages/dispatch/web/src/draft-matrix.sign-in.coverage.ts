@@ -17,6 +17,7 @@ const REASONS = {
   8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area. They do not re-key that pane's composer or change the shell's route or margin.",
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
   10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
+  11: "11. `detailsBeside` sets the right margin of `<main>` and supplies the frame's initial width. Opening or closing Details does not replace or re-key the route or its frame. The forms that switch inside the frame are separate census items. The Threads matrix narrows and widens the frame while a reply draft is open.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -86,6 +87,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[4],
   }),
   ...answers("AppShell | - | form | (!issueFrame && !fillsViewport) ? …", { reason: REASONS[4] }),
+  ...answers("AppShell | - | form | (fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | (isCompactViewport) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | (fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers(
@@ -99,6 +101,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("AppShell | - | form | isCompactViewport || …", { reason: REASONS[5] }),
   ...answers("AppShell | - | form | (iconRailShown) ? …", { reason: REASONS[5] }),
+  ...answers("AppShell | - | form | (detailsBeside) ? …", { reason: REASONS[11] }),
   ...answers(
     "AppShell | - | form | if (agentSheetOpen && (!workspace.shown || !isCompactViewport))",
     {

@@ -18,9 +18,9 @@ import {
 } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
+import { useFrameQuery } from "./page-frame";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -103,9 +103,9 @@ export function IssuePresets({
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
   // The row of seven is drawn exactly where the one control is not.
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const row = !useFrameQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const phone = useFrameQuery(HEADER_SCROLLS_QUERY);
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
   // The ids a control's name and signal are read by; one prefix per drawn row, since two issue
@@ -190,7 +190,7 @@ export function IssuePresets({
             takes it once it opens. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
-          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
+          className="relative flex min-w-0 @max-[761px]/frame:flex-1 @min-[761px]/frame:shrink"
           data-testid="issue-presets"
           onMouseDown={keepFocusOnPress}
         >
@@ -376,15 +376,14 @@ function step(key: string, at: number, count: number): number | undefined {
  * before the name, the name (14 px: Conversation 88 px, Spec 34, Verification 76, Plan 28,
  * Decisions 64), the label's 6 px and 12 px and the room (Spec 23 px, Verification 91, Plan 61,
  * Decisions 110), and 2 px between controls. Dashboard, which holds no room, adds its name and
- * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px and
- * Dashboard's, which the 1168 px the row has at 1280 px (less the 56 px rail and the 28 px
- * insets) and the 1328 px it has at 1440 px hold on one line. Below 1280 px the one control's
- * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is the
- * shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with its room,
- * takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of padding, its
- * 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps when the
- * signals arrive. Threads, the last control of the row, holds no room (`Signal`), so these
- * widths leave it out.
+ * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px plus Dashboard's
+ * width. The controls fit on one line from a frame width of 1280 px. Below that, the single
+ * control's widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the
+ * menu is the shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with
+ * its room, takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of
+ * padding, its 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps
+ * when the signals arrive. Threads, the last control of the row, holds no room (`Signal`), so
+ * these widths leave it out.
  */
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",

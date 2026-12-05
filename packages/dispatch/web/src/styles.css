@@ -1,6 +1,35 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* Shared controls use the issue frame when drawn in it, and Tailwind's window breakpoints
+   elsewhere, including panels portaled out of the frame. */
+@custom-variant layout-sm {
+  @container frame (width >= 40rem) {
+    @slot;
+  }
+  @media (width >= 40rem) {
+    &:not(:where([data-page-frame] *)) {
+      @slot;
+    }
+  }
+}
+
+@custom-variant layout-md {
+  @container frame (width >= 48rem) {
+    @slot;
+  }
+  @media (width >= 48rem) {
+    &:not(:where([data-page-frame] *)) {
+      @slot;
+    }
+  }
+}
+
+/* INFRA-6938, “No cap for text, either”: prose uses the width its container gives it. */
+.prose {
+  max-width: none;
+}
+
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
    tablet-width window below `md`. The Agents broadcast composer compacts under it (and further
    under `short`, where two stacked rows of controls would still take half the height). The
@@ -668,7 +697,7 @@ html:has([data-issue-page]) {
   );
 }
 
-@media (max-width: 760px) {
+@container frame (max-width: 760px) {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
     scroll-margin-top: calc(
       -1 *
@@ -708,9 +737,9 @@ html:has([data-issue-page]) {
     scroll-padding-bottom: 5rem;
   }
   /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
-     the screen. The new issue page has no such sheet: its panel is Details, which opens over the
-     page (R14), so nothing covers the foot there, and a landing centred on
-     a passage is centred on the screen rather than 80 px above it. */
+     the screen. The new issue page's Details takes room at the right or covers the whole
+     screen. Neither form covers just the foot, so a landing centred on a passage is centred
+     in the viewport without an 80 px offset. */
   html:has([data-issue-page]) {
     scroll-padding-bottom: 0;
   }
@@ -818,11 +847,11 @@ html:has([data-issue-page]) {
 }
 
 /* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and below `xl` (1280 px at a 16 px default font), where a pointer of the device
-   is coarse, the 44 px floor above, in the floor's own query, which is in no cascade layer and
-   so replaces the box's own layered rem height at every default font size, rather than adding a
-   minimum beside it. An ask header's
+   `min-h-11` and `layout-md:min-h-8`), as the page draws it: 2.75rem, 2rem from `layout-md` (the
+   frame's width inside `[data-page-frame]`, and the window's elsewhere), and below `xl` (1280 px
+   at a 16 px default font), where a pointer of the device is coarse, the 44 px floor above, in the
+   floor's own query. The floor is in no cascade layer and so replaces the box's own layered rem
+   height at every default font size, rather than adding a minimum beside it. An ask header's
    first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
    height and centres its words on it, so the kind, who asked, the time and the label share one
    baseline beside the box whatever its height. A change to the box's classes or to the floor
@@ -831,14 +860,25 @@ html:has([data-issue-page]) {
   --copy-box: 2.75rem;
 }
 
-@media (min-width: 48rem) {
+@media (width >= 48rem) {
   :root {
     --copy-box: 2rem;
   }
 }
 
+[data-page-frame] > * {
+  --copy-box: 2.75rem;
+}
+
+@container frame (width >= 48rem) {
+  [data-page-frame] > * {
+    --copy-box: 2rem;
+  }
+}
+
 @media (width < 80rem) and (any-pointer: coarse) {
-  :root {
+  :root,
+  [data-page-frame] > * {
     --copy-box: 44px;
   }
 }
@@ -1057,11 +1097,8 @@ html:has([data-issue-page])
   margin-left: auto;
 }
 
-/* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
-   document at ~600px inside a column twice as wide; the column is the measure here. */
 .dispatch-doc .milkdown .editor {
   min-height: 24rem;
-  max-width: none;
 }
 
 /* A priority's description is drawn in the documents' editor (`PriorityDescription.tsx`), but it

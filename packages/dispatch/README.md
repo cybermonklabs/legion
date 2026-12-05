@@ -175,18 +175,27 @@ A baseline comes only from the pinned container, through
 `e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
 machine with no container.
 
-A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and
-`bun run e2e:layout` runs all of it. It reads the routes of `e2e/layout-routes.ts` - every
-reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
-reader's choice in this browser draws another way (the new issue page, the project's board), and
-the project page and its Architecture tab, which a project with an architecture source draws -
-over the review corpus and a stress layer that writes
-production's lengths (`e2e/layout-seed.ts`), at 360, 900, 1280, 1440 and 1920 px, and again in
-each state a route names (the Peek drawer open, rows or agents selected, the issues table searched
-for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened,
-the Inbox's first item opened and left, and the stress layer's approval of a spec and its
-Verification document opened by its own row, whatever item the Inbox lists first). A state is
-read once what it opened is drawn.
+A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout").
+`bun run e2e:layout` runs it over the review corpus and a stress layer (`e2e/layout-seed.ts`).
+`e2e/layout-routes.ts` defines the routes and their browser setup. It includes every reviewed
+route and routes excluded only from pixel comparisons or scans. It also covers the new issue
+page, the project board, the project page and its Architecture tab, plus `delivery-not-set-up`
+and `sign-in`. The check reads the plain load and each named state (the Peek drawer open, rows or
+agents selected, the issues table searched for the stress issue, whose row the plain load's
+window does not draw, Dashboard's tiles opened, the Inbox's first item opened and left, and the
+stress layer's approval of a spec and its Verification document opened by its own row, whatever
+item the Inbox lists first). A state is read once what it opened is drawn. Pair states run only
+at comparison widths.
+It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 768, 1024, 1279 and
+1664 px on the new issue page, where open Details must not overlap the column above 761 px.
+From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's
+24 px insets, capped blocks, and exempt box widths (compared at 1440 and 3840 px).
+The check compares matching in-flow blocks at least 480 px wide at 2560 and 3840 px.
+It reports a block that grows by less than 1 px and differs from its content width by more than 1 px.
+At 3840 px it judges the measured `block` or `flow-root` parent instead when a block in its flow
+has computed `width: auto` and `max-width: none` and fills its content box within 1 px.
+It measures content width on a hidden copy at 3840 px. It skips blocks marked `data-keeps-width`
+and their descendants.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
 does for anything but a code block, one picture wider than the box, a data table or a board's

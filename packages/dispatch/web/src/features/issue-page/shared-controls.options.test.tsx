@@ -1975,6 +1975,7 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
 // fix changed a control (each such entry says so), the class that fix draws. Each string
 // below is that class, its theme's constants written out from `theme/classes.ts`, for every class
 // a shared control builds from a template of its own, and `null` where the element has no class.
+// `layout-sm` and `layout-md` keep the respective viewport breakpoints outside an issue frame.
 // The reason box of Request changes and the answer box of an ask grow with their text
 // (`growingField`) on both sides of `NoTooltips`, so that a reason Dispatch wrote after it refused
 // an approval for the form of The Spec shows whole. Below `xl` with a coarse pointer, each is
@@ -1993,7 +1994,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "approvalPillClassName stale":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
     badgeSelectWrapper:
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
     "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
@@ -2005,11 +2006,11 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-line-strong text-ink-secondary",
     "ApprovalSteps Approve":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary",
+      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium layout-md:min-h-8 layout-md:py-1 bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary",
     // The header's second action in `secondaryButton`'s look, as the
     // `RefusableButton` it was drew it.
     "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled md:min-h-8 md:py-1",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled layout-md:min-h-8 layout-md:py-1",
     "ApprovalSteps reason": "min-w-0 text-xs [overflow-wrap:anywhere] text-ink-secondary",
 
     // `main`'s features/doc/ApprovalChip.tsx: the Reviews dialog's backdrop, its box, its heading,
@@ -2045,13 +2046,13 @@ test("the default shapes keep their recorded class strings", async () => {
       "rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
 
     "AssigneeControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "AssigneeControl badge, assigned":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-badge-info text-badge-info-ink",
     "AssigneeControl badge, unassigned":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
     "PriorityControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "PriorityControl badge, P0":
       "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-badge-danger text-badge-danger-ink",
     "PriorityControl badge, P1":
@@ -2088,11 +2089,11 @@ test("the default shapes keep their recorded class strings", async () => {
     // The shared list wraps the badge in a trigger and puts the clear action inside the list
     // as Inherit. The trigger has a separate description.
     "RepoControl wrapper":
-      "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
+      "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm layout-md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "RepoControl box, its own":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
+      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed layout-md:max-xl:-my-1.5 min-w-0 max-w-full",
     "RepoControl box, inherited":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
+      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed layout-md:max-xl:-my-1.5 min-w-0 max-w-full",
     "RepoControl clear": null,
     "RepoControl description": "sr-only",
     "RepoControl refusal": "border-t px-3 py-2 text-sm border-line text-danger",
@@ -2119,7 +2120,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "IssueLabels chip":
       "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary",
     "IssueLabels trigger":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled",
+      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2 border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled",
 
     // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
     // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
@@ -2188,9 +2189,9 @@ test("the default shapes keep their recorded class strings", async () => {
     // Both boxes from `components/copy-button-classes.ts`: the same
     // tokens as `main`'s, `shrink-0` written after the base box both forms share.
     "CopyButton, icon":
-      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover ",
+      "inline-flex min-h-11 items-center rounded-lg layout-md:min-h-8 min-w-11 shrink-0 justify-center layout-md:min-w-8 text-link hover:text-link-hover ",
     "CopyButton, labelled":
-      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-link hover:text-link-hover ",
+      "inline-flex min-h-11 items-center rounded-lg layout-md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-link hover:text-link-hover ",
     "CopyButton copied": "ml-1 text-xs font-medium text-success",
     "CopyButton failed": "ml-1 text-xs font-medium text-danger",
     // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
@@ -2206,7 +2207,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "RefusableButton primary":
       "rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
     "RefusableButton secondary-compact":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled ",
+      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2 border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled ",
 
     "ConnectionDot connected": "h-2.5 w-2.5 rounded-full bg-dot-success",
     "ConnectionDot connecting": "h-2.5 w-2.5 rounded-full bg-dot-warning",
@@ -2238,13 +2239,14 @@ test("the default shapes keep their recorded class strings", async () => {
       "min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium bg-surface-muted text-ink-secondary",
 
     // `main`'s features/doc/ProofDocument.tsx: the open-decisions `<nav>`.
-    "ProofDocument open decisions navigator": "flex min-h-11 items-center gap-2 md:h-7 md:min-h-0",
+    "ProofDocument open decisions navigator":
+      "flex min-h-11 items-center gap-2 layout-md:h-7 layout-md:min-h-0",
     "ProofDocument open decisions":
       "inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold bg-badge-info text-badge-info-ink",
     "ProofDocument open decision link":
       "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-link hover:text-link-hover",
     "ProofDocument Next open decision":
-      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-line-strong not-refused:hover:border-accent text-ink-secondary",
+      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full layout-md:min-h-7 layout-md:min-w-7 border-line-strong not-refused:hover:border-accent text-ink-secondary",
     "ProofDocument block references":
       "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold bg-badge-info text-badge-info-ink",
     // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's

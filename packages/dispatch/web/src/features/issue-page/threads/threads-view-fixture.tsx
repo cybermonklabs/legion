@@ -22,6 +22,7 @@ import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { type FrameFixture, frameAt } from "../frame-width-fixture";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
 import { AppProviders } from "../slots/stage-fixtures";
@@ -147,8 +148,13 @@ export function drawThreads(
   path: string,
   {
     client = signedInAsReader(newQueryClient()),
+    frame = frameAt(1440),
     published,
-  }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
+  }: {
+    readonly client?: QueryClient;
+    readonly frame?: FrameFixture;
+    readonly published?: PublishedReferences;
+  } = {}
 ): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -163,7 +169,8 @@ export function drawThreads(
           <AtAddress held={held} />
         </NoTooltips>
       </AppProviders>
-    </MemoryRouter>
+    </MemoryRouter>,
+    frame
   );
   return {
     address(): string | undefined {
@@ -200,30 +207,22 @@ function widthMatches(width: number, query: string): boolean {
   return clause[1] === "min" ? width >= px : width <= px;
 }
 
-/** A window `width` px wide that a case can narrow and widen, as a resize does. */
+/** Stub media queries for a fixed window width. `restore` reinstates `matchMedia`. */
 export function stubWindow(width: number) {
   const original = window.matchMedia;
-  let current = width;
-  const heard = new Set<() => void>();
   window.matchMedia = ((query: string) => ({
-    addEventListener: (_type: string, listener: () => void) => heard.add(listener),
+    addEventListener: () => {},
     addListener: () => {},
     dispatchEvent: () => true,
     get matches() {
-      return widthMatches(current, query);
+      return widthMatches(width, query);
     },
     media: query,
     onchange: null,
-    removeEventListener: (_type: string, listener: () => void) => heard.delete(listener),
+    removeEventListener: () => {},
     removeListener: () => {},
   })) as unknown as typeof window.matchMedia;
   return {
-    resize(next: number): void {
-      current = next;
-      act(() => {
-        for (const listener of heard) listener();
-      });
-    },
     restore(): void {
       window.matchMedia = original;
     },

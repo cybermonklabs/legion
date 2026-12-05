@@ -10,7 +10,7 @@
  * | The reader leaves a reply box, then opens it again        | typed     | -        | -     |
  * | The box at the foot and a reply box keep their own drafts | typed     | typed    | -     |
  * | Another record opens, then the record again               | typed     | typed    | typed |
- * | The window narrows below 1024 px, then widens             | -         | typed    | -     |
+ * | The frame narrows below 1024 px, then widens              | -         | typed    | -     |
  * | New thread opens, then the record again                   | -         | typed    | -     |
  * | The thread New thread sent, then a page holds it          | -         | typed    | -     |
  * | An edit goes for a reply box, then opens again            | -         | -        | typed |
@@ -33,6 +33,7 @@ import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { frameAt } from "../frame-width-fixture";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -185,23 +186,22 @@ for (const box of ["foot", "reply", "edit"] as const) {
   });
 }
 
-test(`${HOST} · the window narrows below 1024 px, then widens · typed`, async () => {
-  const window = stubWindow(1440);
+test(`${HOST} · the frame narrows below 1024 px, then widens · typed`, async () => {
+  const frame = frameAt(1440);
   answerThreads();
   const user = userEvent.setup();
-  const drawn = drawThreads(threadsAt(REMARK_ID));
+  const drawn = drawThreads(threadsAt(REMARK_ID), { frame });
   try {
     await opened(REMARK_ID);
     await write(user, field("foot"));
-    window.resize(390);
+    frame.resize(390);
     expect(screen.getByRole("button", { name: THREADS_WORDS.back_to_list })).toBeTruthy();
     expect(field("foot").value).toBe(BODY);
-    window.resize(1440);
+    frame.resize(1440);
     expect(document.querySelector("[data-thread-list]")).not.toBeNull();
     expect(field("foot").value).toBe(BODY);
   } finally {
     drawn.done();
-    window.restore();
   }
 });
 

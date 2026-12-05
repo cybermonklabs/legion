@@ -1,15 +1,34 @@
 import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Page } from "@playwright/test";
 
+import { DEFAULT_MARGIN_WIDTH } from "../web/src/features/margin/margin-width";
+import { expectTimeout } from "./expect-timeout";
+import {
+  compareIssueBoxes,
+  type IssueBox,
+  type IssueGeometry,
+  type IssueSnapshot,
+  measureIssueGeometry,
+} from "./layout-issue-measure";
 import {
   LAYOUT_WIDTHS,
   type LayoutBreachKind,
   type LayoutReading,
   measureLayout,
+  measureWidths,
+  type WidthReading,
+  type WidthReadingOptions,
 } from "./layout-measure";
-import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
+import {
+  type LayoutRoute,
+  type LayoutSeed,
+  type LayoutState,
+  openNewIssueDetails,
+} from "./layout-routes";
 import { type InFlightRequests, trackDocumentRequests, waitForRouteSettled } from "./review-routes";
+import { stubRecording } from "./stub/selection";
 
 /** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
  *  drawn, unless the route names a floor of its own (`minElements`) with why. */
@@ -172,8 +191,12 @@ export interface ReadingPlace {
 /** One failure of a reading, with the fields that name it and the message a row prints. */
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
+      readonly type:
+        | "viewport"
+        | "too-few-elements"
+        | "width-rule"
+        | "issue-geometry"
+        | "read-error";
       readonly place: ReadingPlace;
     }
   | {
@@ -265,6 +288,153 @@ export function judgeReading(
   return failures;
 }
 
+function placeText(place: ReadingPlace, state = place.state ?? "plain load"): string {
+  return `${place.route} in ${state} at ${place.width} px`;
+}
+
+function roundHundredths(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** Judges each width finding separately, even when several come from the same element. */
+export function judgeWidths(
+  place: ReadingPlace,
+  reading: WidthReading,
+  overlaysAt1440: WidthReading["overlays"] = []
+): LayoutFailure[] {
+  const where = placeText(place);
+  const failures: LayoutFailure[] = [];
+  const report = (detail: string) =>
+    failures.push({ message: `${where}: ${detail}`, place, type: "width-rule" });
+  const px = (number: number) => `${roundHundredths(number)} px`;
+  for (const selector of reading.missing) report(`no visible ${selector} to measure`);
+  if (reading.detailsOverlap !== undefined) {
+    const { columnRight, detailsLeft } = reading.detailsOverlap;
+    report(
+      `Details starts at ${px(detailsLeft)} but [data-page-column] ends at ${px(columnRight)}`
+    );
+  }
+  if (reading.column !== undefined) {
+    const { content, space } = reading.column;
+    const inset = 24;
+    const expectedLeft = space.left + inset;
+    const expectedRight = space.right - inset;
+    if (Math.abs(content.left - expectedLeft) > 1 || Math.abs(content.right - expectedRight) > 1) {
+      report(
+        `the column [data-page-column] is ${px(content.right - content.left)} wide where the space ` +
+          `less the inset is ${px(expectedRight - expectedLeft)}; edges are ${px(content.left)} and ` +
+          `${px(content.right)}, expected ${px(expectedLeft)} and ${px(expectedRight)}`
+      );
+    }
+  }
+  for (const cap of reading.caps) {
+    report(
+      `${cap.selector} is capped at ${px(cap.width)} in a parent with ${px(cap.parentWidth)} of content width`
+    );
+  }
+  if (place.width === 3840) {
+    const baseline = new Map(overlaysAt1440.map((box) => [box.selector, box.width]));
+    for (const box of reading.overlays) {
+      const original = baseline.get(box.selector);
+      if (original !== undefined && box.width > original) {
+        report(
+          `${box.selector} is ${px(box.width)} wide, more than its ${px(original)} at 1440 px`
+        );
+      }
+    }
+  }
+  return failures;
+}
+
+/** Judges growth per Verification v20's `c-width` (dispatch://INFRA-6938/artifact/verification-md@v20).
+ *  An in-flow block that gains less than 1 px has no cap if its width matches its content.
+ *  A block with auto width and no max-width that fills its measured parent in block flow
+ *  takes its width from that parent, so the check judges the parent instead.
+ *  A block marked `data-keeps-width` is left out of the readings. */
+export function judgeGrowth(
+  place: ReadingPlace,
+  narrow: WidthReading,
+  wide: WidthReading
+): LayoutFailure[] {
+  // The wider page can draw more of a group, so a matching path must also have the same selector.
+  const wideBlocks = new Map(wide.blocks.map((block) => [block.key, block]));
+  const failures: LayoutFailure[] = [];
+  for (const { key, selector, width } of narrow.blocks) {
+    const wider = wideBlocks.get(key);
+    // A box can be hidden or replaced at the larger width. Without a match there is no growth to judge.
+    if (wider === undefined || wider.selector !== selector || wider.width - width >= 1) continue;
+    const { contentWidth, fillingParent } = wider;
+    if (
+      fillingParent?.blockFlow &&
+      fillingParent.autoWidth &&
+      fillingParent.noMaxWidth &&
+      wideBlocks.has(fillingParent.key)
+    ) {
+      continue;
+    }
+    if (contentWidth !== undefined && Math.abs(wider.width - contentWidth) <= 1) continue;
+    const detail = selector.startsWith("[")
+      ? ""
+      : `${contentWidth === undefined ? "" : `, content width ${roundHundredths(contentWidth)} px`} (at ${key})`;
+    failures.push({
+      message:
+        `${placeText(place)}: ${selector} is ${roundHundredths(width)} px wide at 2560 px and ` +
+        `${roundHundredths(wider.width)} px wide at ${place.width} px${detail}`,
+      place,
+      type: "width-rule",
+    });
+  }
+  return failures;
+}
+
+function boxText(box: IssueBox): string {
+  const [x, y, width, height] = [box.x, box.y, box.width, box.height].map(roundHundredths);
+  return `(x=${x}, y=${y}, width=${width}, height=${height} px)`;
+}
+
+export function judgeIssueGeometry(place: ReadingPlace, reading: IssueGeometry): LayoutFailure[] {
+  // The geometry diagnostics use the state as given, even if it is absent.
+  const where = placeText(place, String(place.state));
+  const details = reading.missing.map((selector) => `no visible ${selector} to measure`);
+  for (const { first, second, kind, width, height } of reading.overlaps) {
+    details.push(
+      `${first.selector} ${boxText(first.box)} ${kind === "details" ? "reaches under" : "overlaps"} ` +
+        `${second.selector} ${boxText(second.box)} by ${roundHundredths(width)} × ` +
+        `${roundHundredths(height)} px`
+    );
+  }
+  return details.map((detail) => ({
+    message: `${where}: ${detail}`,
+    place,
+    type: "issue-geometry",
+  }));
+}
+
+export function judgeIssuePair(
+  place: ReadingPlace,
+  referenceWidth: number,
+  open: IssueSnapshot,
+  reference: IssueSnapshot
+): LayoutFailure[] {
+  const difference = compareIssueBoxes(open, reference);
+  if (difference === undefined) return [];
+  const { open: a, reference: b } = difference;
+  const how =
+    difference.kind === "list"
+      ? `drawn element ${difference.index + 1} differs (${open.elements.length} vs ${reference.elements.length} elements)`
+      : `drawn element ${difference.index + 1} moved or changed size`;
+  return [
+    {
+      message:
+        `${placeText(place, String(place.state))}: ${how}: ` +
+        `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at ${place.width} px with Details open, ` +
+        `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at ${referenceWidth} px with Details closed`,
+      place,
+      type: "issue-geometry",
+    },
+  ];
+}
+
 /** How many times a load is issued again after the browser cancels it with
  *  `net::ERR_NETWORK_CHANGED`. Chromium cancels every request in flight when it sees the host's
  *  network addresses change, which a busy host does as other jobs start containers: a lazy chunk
@@ -319,13 +489,74 @@ async function loadSettled(
   await waitForRouteSettled(page, route, inFlight);
 }
 
-/** Reads the settled page: the pinned faces loaded in the document that is current now, then
- *  `measureLayout`. */
-async function measureSettledPage(page: Page): Promise<LayoutReading> {
-  // A web font that lands after the wait widens every line it sets.
+/** A document's reads must stay quiet this long to allow requests chained on earlier answers
+ *  (a pull request's check runs, then its workflow runs, `GitHubLink.tsx`) to start. */
+const READS_QUIET_MS = 250;
+
+/** Returns when no reads from the current document have been in flight for `READS_QUIET_MS`,
+ *  or at `timeout`. The CDP tracker counts a read until loadingFinished or loadingFailed,
+ *  not just until its headers arrive, and leaves out replaced documents' reads. */
+export async function waitForQuietRequests(
+  inFlight: InFlightRequests,
+  timeout = expectTimeout
+): Promise<void> {
+  const deadline = performance.now() + timeout;
+  let quietSince: number | undefined;
+  for (;;) {
+    const now = performance.now();
+    if ((await inFlight()).length > 0) {
+      quietSince = undefined;
+    } else {
+      quietSince ??= now;
+      if (now - quietSince >= READS_QUIET_MS) return;
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return;
+    // Pace the checks, without sleeping past the deadline.
+    await sleep(Math.min(50, remaining));
+  }
+}
+
+/** Before a recording row leaves a document, gives its reads time to finish their bodies for
+ *  the HAR recorder. Replay does not write a recording and skips this wait. */
+async function drainLayoutRequests(inFlight: InFlightRequests): Promise<void> {
+  if (stubRecording()) await waitForQuietRequests(inFlight);
+}
+
+/** A web font that lands after the wait widens every line it sets. */
+async function waitForLayoutFonts(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await expectPinnedFacesLoaded(page);
-  return await page.evaluate(measureLayout);
+}
+
+/** Lets reads finish before waiting for boxes inside `[data-issue-page]` to stop moving,
+ *  appearing or disappearing over two frames. The read wait gives up at its bound. The box wait
+ *  fails the reading at its bound. The Details-closed comparison (`judgeIssuePair`) compares
+ *  boxes across two documents. Late reads for header controls or pull request checks can change
+ *  those boxes. Resizing, including when Details opens, makes header labels measure and wrap
+ *  across frames (`IssuePropertiesRow.tsx`). */
+async function settleForComparison(page: Page, inFlight: InFlightRequests): Promise<void> {
+  await waitForQuietRequests(inFlight);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            new Promise<boolean>((resolve) => {
+              const boxes = () =>
+                [...document.querySelectorAll("[data-issue-page] *")]
+                  .map((element) => {
+                    const { height, width, x, y } = element.getBoundingClientRect();
+                    return `${x},${y},${width},${height},${getComputedStyle(element).visibility}`;
+                  })
+                  .join(";");
+              const before = boxes();
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
+            })
+        ),
+      { intervals: [50], message: "the issue page stopped moving", timeout: expectTimeout }
+    )
+    .toBe(true);
 }
 
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
@@ -337,20 +568,103 @@ export function requiredGroupsOf(
   return [...(route.requiredGroups ?? []), ...(state?.requiredGroups ?? [])];
 }
 
-/** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
- *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
- *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
- *  Playwright's 60 s); a route of few readings keeps that 60 s. */
-export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
-  const readings = LAYOUT_WIDTHS.length * (1 + (route.states?.length ?? 0));
+/** Both the time budget and the readings use this sorted union. */
+export function layoutWidthsOf(route: Pick<LayoutRoute, "extraWidths">): number[] {
+  return [...new Set([...LAYOUT_WIDTHS, ...(route.extraWidths ?? [])])].sort((a, b) => a - b);
+}
+
+const ISSUE_PAIR_WIDTHS = new Set([768, 900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840]);
+
+/** The shell's navigation under 768 px of window (`MD_VIEWPORT_QUERY`, `app.tsx`): it draws no
+ *  icon rail there, so the frame holds no rail's room, and it puts its navigation button into the
+ *  page's header. A reference window under 768 px takes both out, so that its frame and its page
+ *  are each as wide as beside Details, where the rail stands. */
+const WITH_RAIL_ROOM = `
+  [data-page-frame] > div { --issue-rail-width: 3.5rem; }
+  [data-issue-page] [aria-label="Open navigation"] { display: none !important; }
+`;
+
+// Mirror the box-changing declarations of the touch floor: styles.css's
+// `@media (width < 80rem) and (any-pointer: coarse)` blocks, the classes of its `touch-floor`
+// variant, and a `max-xl:` class a control carries that sizes it for touch. The first two hold
+// only where a pointer of the device is coarse, which a desktop row's browser reports as fine, so
+// there they take nothing off; they hold the reading wherever a row's browser does report a coarse
+// pointer. The touch floor belongs to the shell, so compare without it when only the reference
+// window has it. Keep other window rules in the comparison. The floor
+// also sets the copy control's height, `--copy-box`, which an ask header's lines take: a
+// reference window here is at least 896 px, past `md`, where the page without the floor draws
+// that box 2rem tall. And it holds a text box that grows with its text (`growingField`,
+// `web/src/theme/classes.ts`) to two of its lines, an `!important` utility that only a later rule
+// of its own layer outranks: without the floor the box keeps its own `min-h-24`, 6rem. One member
+// is a window class that holds at any pointer, so it is taken off in a desktop row too: the list
+// trigger over a badge (`badgeSelectTrigger`, `web/src/features/issue/badge-select.ts`)
+// overhangs its 32 px wrapper by 6 px above and below `xl` with `layout-md:max-xl:-my-1.5`, the
+// 44 px target a touch needs; without the floor it is its wrapper's height, with no margin.
+const WITHOUT_TOUCH_FLOOR = `
+  input, select, textarea,
+  [data-issue-page] [data-issue-header] :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    font-size: revert-layer;
+  }
+  button, a:not(.prose a):not(.dispatch-inline-link),
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea,
+  [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *),
+  [data-issue-page] [data-issue-header] :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+  button, a:not(.prose a):not(.dispatch-inline-link) {
+    display: revert-layer;
+    align-items: revert-layer;
+  }
+  .prose a, .dispatch-inline-link { padding-block: revert-layer; }
+  label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: revert-layer; }
+  :root, [data-page-frame] > * { --copy-box: 2rem; }
+  @layer utilities {
+    [class~="min-h-24"][class~="touch-floor:min-h-[calc(2lh+1rem+2px)]!"] { min-height: 6rem !important; }
+    [class~="layout-md:max-xl:-my-1.5"] { margin-block: 0; }
+  }
+`;
+
+/** The Details-closed window a reading beside Details at `width` is compared with, and the test
+ *  style its run adds: always 384 px narrower (Details' default width), so the frame (which holds
+ *  the rail's room) and the page beside it are each as wide as beside Details. */
+export function issueReferenceOf(width: number): { width: number; style: string } | undefined {
+  if (!ISSUE_PAIR_WIDTHS.has(width)) return undefined;
+  const narrower = width - DEFAULT_MARGIN_WIDTH;
+  if (narrower < 768) return { style: WITH_RAIL_ROOM, width: narrower };
+  return { style: width >= 1280 && narrower < 1280 ? WITHOUT_TOUCH_FLOOR : "", width: narrower };
+}
+
+/** One entry per state and width, and an extra fresh load for each reference. Use this list
+ *  for both execution and the time budget so adding a state cannot leave its references out. */
+function layoutReadsOf(route: Pick<LayoutRoute, "states" | "extraWidths">) {
+  return layoutWidthsOf(route).flatMap((width) => {
+    const reference = issueReferenceOf(width);
+    return [undefined, ...(route.states ?? [])].flatMap((state) => {
+      if (state?.widths !== undefined && !state.widths.includes(width)) return [];
+      const details = state?.details;
+      if (details !== undefined && details !== "open" && reference === undefined) return [];
+      const compare = details !== undefined && (details !== "open" || state?.act === undefined);
+      return [{ reference: compare ? reference : undefined, state, width }];
+    });
+  });
+}
+
+/** Six seconds per fresh load, including the references. A reading cost 2.9 s on the Agents
+ *  row of CI run 45301444362. A short row keeps Playwright's 60 s budget. */
+export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states" | "extraWidths">): number {
+  const readings = layoutReadsOf(route).reduce(
+    (total, read) => total + (read.reference ? 2 : 1),
+    0
+  );
   return Math.max(60_000, readings * 6_000);
 }
 
-/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then,
- *  for each of its states, loaded fresh again, settled, acted on and settled again. Fails once,
- *  after every reading, with every failure `judgeReading` found. */
+/** Reads `route` at every width, first as it loads, then in each state on a fresh load. A failed
+ *  reading does not stop the row, so the recording can still collect later reads. */
 export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {
   await route.prepare?.(page.context());
+  await route.setup?.(page);
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
   // them (`trackDocumentRequests` says why), from before the first load.
@@ -363,31 +677,95 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const address = route.path(seed);
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
-  for (const width of LAYOUT_WIDTHS) {
-    await page.setViewportSize({ height: HEIGHT, width });
-    await loadSettled(page, route, address, inFlight);
-    const plain = { route: route.name, width };
-    failures.push(
-      ...judgeReading(plain, await measureSettledPage(page), {
-        groups: requiredGroupsOf(route),
-        minElements,
-      })
-    );
-    for (const state of route.states ?? []) {
+  const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
+  const widthsAt2560 = new Map<LayoutState | undefined, WidthReading>();
+  let viewportWidth: number | undefined;
+  for (const { width, state, reference } of layoutReadsOf(route)) {
+    const place = { route: route.name, state: state?.name, width };
+    const detailsOpen = state?.details !== undefined;
+    const pinnedFoot = state?.details === "pinned-foot-pair";
+    let stage = "the page";
+    try {
+      if (viewportWidth !== width) {
+        await page.setViewportSize({ height: HEIGHT, width });
+        // A resize can start requests from the current document. In a recording, let those
+        // requests finish before the next load. The first resize has no route document yet.
+        if (viewportWidth !== undefined) await drainLayoutRequests(inFlight);
+        viewportWidth = width;
+      }
       await loadSettled(page, route, address, inFlight);
-      await state.act(page, seed);
-      await waitForRouteSettled(page, route, inFlight);
-      const acted = { route: route.name, state: state.name, width };
+      if (detailsOpen) {
+        // The outline lands on its row a frame after it draws it, and a press in between ends
+        // that landing (`landOnRow`, `abortOnReaderAct` in `IssueTree.tsx`): the reference, which
+        // nobody presses, would then draw a row the page beside Details does not.
+        if (reference !== undefined) await settleForComparison(page, inFlight);
+        await openNewIssueDetails(page);
+      }
+      await state?.act?.(page, seed);
+      if (state !== undefined) await waitForRouteSettled(page, route, inFlight);
+      await waitForLayoutFonts(page);
+      if (detailsOpen && width > 761) await settleForComparison(page, inFlight);
       failures.push(
-        ...judgeReading(acted, await measureSettledPage(page), {
+        ...judgeReading(place, await page.evaluate(measureLayout), {
           groups: requiredGroupsOf(route, state),
           minElements,
         })
       );
+      const baseline = width === 3840 ? widthsAt2560.get(state) : undefined;
+      const options: WidthReadingOptions = {
+        detailsOpen,
+        expectColumn: route.noColumn === undefined,
+        grownFrom:
+          baseline === undefined
+            ? undefined
+            : Object.fromEntries(baseline.blocks.map(({ key, width }) => [key, width])),
+      };
+      const widths = await page.evaluate(measureWidths, options);
+      if (width === 1440) overlaysAt1440.set(state, widths.overlays);
+      failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
+      if (width === 2560) widthsAt2560.set(state, widths);
+      if (baseline !== undefined) failures.push(...judgeGrowth(place, baseline, widths));
+      if (!detailsOpen || width <= 761) continue;
+
+      // The settle wait above lets reads finish and boxes stop moving before this sample.
+      const open = await page.evaluate(measureIssueGeometry, {
+        controls: state.details === "open",
+        pinnedFoot,
+        snapshot: reference !== undefined,
+      });
+      failures.push(...judgeIssueGeometry(place, open));
+      if (reference === undefined || open.snapshot === undefined) continue;
+
+      stage = `the Details-closed reference at ${reference.width} px`;
+      await page.setViewportSize({ height: HEIGHT, width: reference.width });
+      viewportWidth = reference.width;
+      await drainLayoutRequests(inFlight);
+      await loadSettled(page, route, address, inFlight);
+      if (reference.style !== "") await page.addStyleTag({ content: reference.style });
+      await expect(page.locator('[data-testid="desktop-margin-shell"][data-details]')).toBeHidden();
+      await state.act?.(page, seed);
+      if (state.act !== undefined) await waitForRouteSettled(page, route, inFlight);
+      await waitForLayoutFonts(page);
+      await settleForComparison(page, inFlight);
+      // The comparison wait lets reads and boxes settle before sampling the Details-closed reference.
+      const closed = await page.evaluate(measureIssueGeometry, { pinnedFoot, snapshot: true });
+      failures.push(...judgeIssueGeometry({ ...place, width: reference.width }, closed));
+      if (closed.snapshot !== undefined) {
+        failures.push(...judgeIssuePair(place, reference.width, open.snapshot, closed.snapshot));
+      }
+    } catch (error) {
+      failures.push({
+        message: `${placeText(place)}: could not read ${stage}: ${String(error)}`,
+        place,
+        type: "read-error",
+      });
+    } finally {
+      await drainLayoutRequests(inFlight);
+      state?.after?.(page);
     }
   }
   expect(
     failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, and pages that drew too little"
+    "layout breaches and readings that did not complete"
   ).toEqual([]);
 }

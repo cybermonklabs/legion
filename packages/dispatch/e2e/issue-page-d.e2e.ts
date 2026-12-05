@@ -2,7 +2,6 @@
  *  preference, and the view row's counts are the server's coverage, results and block reads of the
  *  seeded issue */
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
-import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import {
@@ -19,6 +18,7 @@ import {
   filterRow,
   gotoIssue,
   iconRail,
+  issueColumnWidth,
   issuePage,
   issueRead,
   marginResizeHandle,
@@ -37,6 +37,7 @@ import {
   presetToggles,
   presetToolbar,
   viewportAt,
+  viewportClientWidth,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -46,7 +47,7 @@ import { asUser } from "./users";
 
 /**
  * The new issue page's frame (part D): the icon
- * rail, Details over the page, the Contents pane and the Outline sheet, the view row and its
+ * rail, Details beside the page, the Contents pane and the Outline sheet, the view row and its
  * chords, the frame's skeleton, and the guards that today's shell is what every other reader
  * and every other page still gets. Every row but the preference-off guard turns the new page on
  * (`phase`, `withIssuePage`).
@@ -129,11 +130,26 @@ async function boxOf(
   return box;
 }
 
+/** Details must take room from the page, not cover the column. */
+async function expectDetailsBesidePage(page: Page, width: number): Promise<void> {
+  const drawer = await boxOf(marginShell(page), "Details");
+  const rail = await boxOf(iconRail(page), "the rail");
+  const root = await boxOf(issuePage(page), "the page beside Details");
+  const column = await boxOf(page.getByTestId("issue-column"), "the column beside Details");
+  const viewport = await viewportClientWidth(page);
+  // The page's outer box excludes the rail and Details. The inset is inside that box.
+  expect(root.width, `the page does not take the space beside Details at ${width} px`).toBeCloseTo(
+    viewport - rail.width - drawer.width,
+    0
+  );
+  expect(column.x + column.width, `Details covers the column at ${width} px`).toBeLessThanOrEqual(
+    drawer.x
+  );
+}
+
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
-test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
-  browser,
-}) => {
+test("the frame draws an icon rail, Details and the Contents pane @phone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
     await gotoIssue(page, `/issues/${key}/conversation`);
@@ -200,8 +216,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(column.x, "the page does not start at the rail's edge").toBe(56);
     expect(column.width, "the page's column is not 1384 px wide").toBe(1384);
 
-    // Details: hidden at the load; `Shift+M` opens it over the right of the page, the focus on
-    // its Close, with the prototype's edge shadow, no tab and no shade, the page as wide as it was.
+    // Details: hidden at load. Shift+M opens it beside the page and focuses Close. It retains
+    // the edge shadow, with no tab or shade.
     await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
     await presetToggle(page, "conversation").focus();
     await page.keyboard.press("Shift+M");
@@ -219,7 +235,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       page.getByTestId("details-shade"),
       "Details shades the page at 1440 px"
     ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(1384);
+    await expectDetailsBesidePage(page, 1440);
     // Escape closes it and gives the focus back to where it was taken from.
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape did not close Details").toBeHidden();
@@ -277,12 +293,15 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
-    // The pane: 260 px against the rail with no view on; under a view, no pane and the stage
-    // has the column's 1328 px.
+    // The pane: 260 px against the rail with no view on. A view gets the entire column.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
     expect(pane.x, "the pane is not against the rail").toBe(56);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1068 px").toBe(1068);
+    // Window less the rail, the Contents pane and 24 px per side.
+    const viewport = await viewportClientWidth(page);
+    expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
+      issueColumnWidth(viewport, { pane: pane.width, rail: rail.width })
+    );
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -307,7 +326,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
+    // Window less the rail and 24 px per side. No Contents pane under a view.
+    const viewViewport = await viewportClientWidth(page);
+    expect(await stageWidth(page), "the stage under a view does not fill the column").toBe(
+      issueColumnWidth(viewViewport, { rail: rail.width })
+    );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
     // navigation" is not drawn either: the one at 768 px is the rail's own.
@@ -427,6 +450,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
         if (open) {
+          if (width > 761) await expectDetailsBesidePage(page, width);
           await assertNoSidewaysScroll(marginShell(page), `Details at ${width} px`);
           await assertNoSidewaysScroll(
             marginShell(page).getByTestId("margin-sheet"),
@@ -547,7 +571,7 @@ test("the controls are toggles with an address each, one line at every width, an
     }
     // Conversation turns every view off from an address of the issue that is no view's.
     await gotoIssue(page, `/issues/${key}/collaborators`);
-    // `/collaborators` opens Details, which then stands over the page until the reader closes it.
+    // `/collaborators` opens Details, which stays open until the reader closes it.
     await expect(marginShell(page)).toBeVisible();
     await closeDetails(page);
     await presetToggle(page, "conversation").click();
@@ -739,21 +763,17 @@ test("the controls are toggles with an address each, one line at every width, an
 
 // "760 px and below" starts at 760 px itself, where `HEADER_SCROLLS_QUERY` (`(max-width:
 // 760px)`) matches, the header scrolls away and the view row is the band that stays (decision
-// 72 of the parts). Tailwind builds `max-[760px]:` as `@media not all and (min-width:
-// 760px)`, which is under 760 px alone, so the row's classes are `max-[761px]:`; with
-// `max-[760px]:` the row has no sticky box at 760 px, and this row fails on "the view row has no
-// sticky box at 760 px", and with the one control's `max-[760px]:flex-1` it fails on "the one
-// control does not fill the row at 760 px".
+// 72 of the parts). Tailwind builds `@max-[761px]/frame:` as `@container frame (width < 761px)`.
+// An upper bound of 760 px instead leaves no sticky view row at exactly 760 px and stops
+// the one control from filling its row.
 test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
   browser,
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(760));
     await gotoIssue(page, `/issues/${key}/conversation`);
-    expect(
-      await page.evaluate((query) => window.matchMedia(query).matches, HEADER_SCROLLS_QUERY),
-      `${HEADER_SCROLLS_QUERY} does not match at 760 px`
-    ).toBe(true);
+    const frame = await boxOf(page.locator("[data-page-frame]"), "the page frame");
+    expect(frame.width, "the frame does not measure 760 px").toBe(760);
     // The band whose height `useIdentityBlock` publishes at this width is the row's nearest
     // sticky box (`identity-block.ts`'s `stickyAncestor`), and with none it publishes 0. The
     // hook is mounted by the identity block, which no slot of this part draws, so the row reads

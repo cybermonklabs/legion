@@ -12,6 +12,7 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/cont
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { KEY_REPORTS, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -119,7 +120,7 @@ import {
   marginSectionDisclosure,
   pinsList,
 } from "./issue-page-h";
-import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
+import { focusedNodeId, focusInside, openEveryDeeperBranch, pickPreset } from "./issue-page-i";
 import {
   clearOfBox,
   composer,
@@ -1329,12 +1330,11 @@ test("a new entry arriving while the reader is on a filter leaves Details where 
     // Up to the panel's own top, off the history and onto the issue's properties.
     await scrollHistoryTo(page, 0);
 
-    // Away to a view the page draws in its own column; Details, and the history in it, stay
-    // drawn beside it - that is what makes the arrival below reach a history the reader is not
-    // reading.
-    const spec = presetToggle(page, "spec");
-    await spec.click();
-    await expect(spec).toHaveAttribute("aria-pressed", "true");
+    // Choose Spec through the view row, whether it draws toggles or a menu beside Details.
+    // Details and its history stay drawn beside Spec, so the new entry reaches the history
+    // while the reader is on another view.
+    await pickPreset(page, "Spec");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(issue.key, "spec")}$`, "u"));
     expect(await historyScrollTop(page)).toBe(0);
 
     await createMessage(issue.key, { body: "Arrived while away" }, asDaemon);
@@ -7763,6 +7763,11 @@ async function seedBand(): Promise<{ readonly large: BandIssue; readonly runs: B
     project: "CORE",
     title: "Twenty runs, each with a large handoff",
   });
+  // Keep all runs on one local day so a day heading cannot appear under the pointer.
+  const now = Date.now();
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const anchor = now - midnight >= 62 * 60_000 ? now : midnight - 60_000;
+  const ago = (minutes: number) => new Date(anchor - minutes * 60_000).toISOString();
   const reported: string[] = [];
   for (let run = 1; run <= 20; run += 1) {
     const handoff = await createHandoff(
@@ -7775,7 +7780,6 @@ async function seedBand(): Promise<{ readonly large: BandIssue; readonly runs: B
       },
       implementer
     );
-    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     await putStep(runs.key, crypto.randomUUID(), {
       agent: `legion-core-${runs.key.toLowerCase()}-implementer`,
       ended_at: ago(60 - 2 * run),

@@ -14,9 +14,14 @@
 export const SHELL_MAIN_INSET_STEPS = 6;
 export const SHELL_RAIL_INSET_STEPS = 20;
 type InsetClass<Prefix extends string, Steps extends number> = `${Prefix}${Steps}`;
+// INFRA-6938 R1: the content column fills the space beside the rail and open panels, less this
+// one inset of the shell's `<main>`, 24 px (`SHELL_MAIN_INSET_STEPS`).
 export const shellMainInset: InsetClass<"p-", typeof SHELL_MAIN_INSET_STEPS> = "p-6";
 export const shellLeftRailInset: InsetClass<"xl:pl-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pl-20";
 export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pr-20";
+// The new issue page's inset inside its frame: the shell's 24 px from a 48 rem frame.
+export const framePageInset = "px-3.5 @min-[48rem]/frame:px-6";
+export const pageColumn = "w-full min-w-0";
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
@@ -105,9 +110,9 @@ export function inputClasses(recessed: boolean): string {
     : "border-line-strong bg-surface focus:border-focus";
 }
 /** The shape of both compact secondary buttons: a 44 px tap target through phone widths, 28 px
- *  from `sm`. */
+ *  from `layout-sm`. */
 const secondaryButtonCompactShape =
-  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
+  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2";
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share. */
 export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;

@@ -150,6 +150,11 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
   return () => undefined;
 }
 
+/** The reader's read mark on an issue, `PUT /api/v1/me/issues/{key}/state`: the one write a
+ *  layout row answers itself on replay (`answerIssueReadMarks`), so the HAR's answer to it is
+ *  never served (`e2e/__tests__/stub-recordings.test.ts` reads this to leave it out). */
+export const ISSUE_READ_MARK_PATH = /\/api\/v1\/me\/issues\/[^/]+\/state$/;
+
 /** Answers, on replay, one write the recording does not hold: the reader's read mark on an issue
  *  (`PUT /api/v1/me/issues/{key}/state`), with the server's `UserIssueState` - the fields the
  *  mark wrote over what a new reader holds. A replayed issue page sends it and the HAR holds no
@@ -162,7 +167,7 @@ export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promis
  *  server, which answers it, so this does nothing there. */
 export async function answerIssueReadMarks(page: Page): Promise<void> {
   if (stubRecording()) return;
-  await page.route(/\/api\/v1\/me\/issues\/[^/]+\/state$/, async (route) => {
+  await page.route(ISSUE_READ_MARK_PATH, async (route) => {
     if (route.request().method() !== "PUT") {
       await route.fallback();
       return;

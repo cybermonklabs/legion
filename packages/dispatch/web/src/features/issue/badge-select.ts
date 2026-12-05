@@ -5,17 +5,16 @@ import { hasFocusVisibleRing } from "../../theme/classes";
 const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center rounded-sm";
 
 /** The "tinted badge with a control over it" wrappers: the wrapper is the 44 px tap target
- *  (32 px from `md`) and draws the keyboard focus ring. Under it is the shared list's single pick
- *  whose trigger shows the badge (the priority, the issue header's assignee, an ask card's
- *  hand-on, an Inbox Snooze: `badgeSelectTrigger`). */
-export const badgeSelectWrapper = `${badgeSelectFrame} md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+ *  (32 px from `layout-md`) and draws the keyboard focus ring. Under it is the shared list's
+ *  single pick whose trigger shows the badge (the priority, the issue header's assignee, an ask
+ *  card's hand-on, an Inbox Snooze: `badgeSelectTrigger`). */
+export const badgeSelectWrapper = `${badgeSelectFrame} layout-md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The same wrapper in the new issue page's header properties line, where the controls are the
  *  line's own height, as the pictures draw them: 24 px, the least a touch target may be (WCAG
  *  2.5.8), because the header at 390 px is held to eight lines and 250 px, nine and 280 px while
- *  an approval request waits on the reader, which leaves no room for more. It is 24 px at every
- *  width, from `md` too, since a 24 px target holds at every width and not only on a phone. It
- *  holds a value - a person, a priority - so it narrows to its line rather than keep its width,
- *  and the value inside breaks anywhere (`min-w-0 max-w-full`). */
+ *  an approval request waits on the reader, which leaves no room for more. The minimum is 24 px
+ *  at every width. The wrapper holds a value - a person, a priority - so it narrows to its line
+ *  rather than keep its width, and the value inside breaks anywhere (`min-w-0 max-w-full`). */
 export const badgeSelectHeaderWrapper = `relative inline-flex min-h-6 min-w-0 max-w-full items-center rounded-sm has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
@@ -40,27 +39,30 @@ export const badgeSelectTruncatedBadge =
  *  name as its title, rather than wrap, since a `title` can give back what it cut. */
 const badgeSelectPageFrame =
   "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm";
-export const badgeSelectPageWrapper = `${badgeSelectPageFrame} md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectPageWrapper = `${badgeSelectPageFrame} layout-md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
 /** The trigger of a list laid over the badge, filling its wrapper's tap target and leaving the
  *  focus ring to the wrapper; each wrapper's overhang is added below. */
 const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
 /** The trigger of a list laid over the badge in `badgeSelectWrapper` (the priority, the issue
- *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. Below
- *  1280 px every button is at least 44 px tall (`styles.css`), and from `md` the wrapper is
- *  32 px: there the trigger overhangs it by 6 px above and below rather than make its line 12 px
- *  taller, so the line is the height it was when a native select lay over the badge, and the
- *  trigger is still the 44 px target that select was. */
-export const badgeSelectTrigger = `${badgeSelectTriggerFrame} md:max-xl:-my-1.5`;
+ *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. From
+ *  `layout-md` the wrapper is 32 px, and below 1280 px the trigger overhangs it by 6 px above and
+ *  below, so it is a 44 px target without making its line 12 px taller. The overhang holds at any
+ *  pointer, while the 44 px floor of `styles.css` holds below 1280 px only where a pointer of the
+ *  device is coarse. It reads `layout-md` as the wrapper does, so beside Details, where the frame
+ *  is narrower than the window, the two switch at one width. */
+export const badgeSelectTrigger = `${badgeSelectTriggerFrame} layout-md:max-xl:-my-1.5`;
 /** The same trigger in `badgeSelectPageWrapper`, which is `badgeSelectWrapper`'s height: it
  *  narrows with its wrapper, so the badge inside it wraps within the line. */
 export const badgeSelectPageTrigger = `${badgeSelectTrigger} min-w-0 max-w-full`;
-/** The same trigger in `badgeSelectHeaderWrapper`, which is 24 px at every width: below 1280 px
- *  the 44 px trigger overhangs it by 10 px above and below, so the header's line stays 24 px and
- *  the trigger is the 44 px target the select laid over it was; from 1280 px it is the wrapper's
- *  height. It narrows with its wrapper, so the value inside it wraps within the line. */
-export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full max-xl:-my-2.5`;
+/** The same trigger in `badgeSelectHeaderWrapper`: the wrapper's 24 px at every width, as the
+ *  header's rule in `styles.css` draws every control of `[data-issue-header]` (at least 24 by 24
+ *  px, or spaced so that a 24 px circle on it meets no other target, WCAG 2.2's 2.5.8). It takes
+ *  no overhang: below 1280 px a 44 px box reached past its line into the title's editor above it
+ *  where the title wraps, so a press there opened the list in place of the editor. It narrows
+ *  with its wrapper, so the value inside it wraps within the line. */
+export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full`;
 
 /** The handlers a badge-select wrapper spreads. A press on the trigger, or in the list it opens
  *  (portalled, but a React child of the wrapper), is kept out of the row, card or header under

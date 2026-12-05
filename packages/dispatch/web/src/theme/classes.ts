@@ -866,16 +866,17 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
+/** Compact approval and header controls follow the frame when it contains them. */
+export const pageCompactControlSize = "layout-md:min-h-0 layout-md:py-px";
+
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
- *  the phone's `☰`. From `md` up its 20 px line, `md:py-px` and its border make it 24 px tall,
- *  and below `md`, `min-h-6` lifts it to 24 px. Below 1280 px, where a pointer of the device
- *  is coarse, the 44 px floor in `styles.css` outranks those classes until the header's own rule
- *  lowers that floor. 24 px is the least
- *  a touch target may be (WCAG 2.5.8), and ruling 3 gives the header's controls that size at
- *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
- *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
- *  R13, rulings 3 and 8 of its build-rulings-md). */
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+ *  the phone's `☰`. `layout-md:` draws 1 px vertical padding from 48 rem (768 px at the default
+ *  font size), measured on the frame when present and on the window otherwise. Below that width,
+ *  `min-h-6` keeps the control at least 24 px tall. Below 1280 px, where a pointer of the device
+ *  is coarse, the 44 px floor in `styles.css` outranks those classes until the new header's own
+ *  rule lowers that floor, so its controls fit the height limit (dispatch://INFRA-1196 R13,
+ *  rulings 3 and 8). */
+export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium ${pageCompactControlSize} layout-md:min-w-0 border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
@@ -990,11 +991,9 @@ export const pageStateText = {
  * and while it answers a question the waiting colour around it and on the line naming the
  * question (`.cbox.answering`, `.tgt.ans`). Its foot fades the outline into the paper above it.
  * The line is one row of text that grows to 150 px; the kinds it writes are chips in their
- * kind's colour, filled while pressed (`.ck`), and on a phone they are drawn only while the
- * caret is in the box. Every word in it says what it is, so the colours repeat what is written
- * (R6). A phone here is a window 760 px wide or narrower, the prototype's breakpoint; Tailwind
- * builds `max-[761px]:` as a width under 761 px, so it holds 760 px (decision 72 of
- * dispatch://INFRA-1196/artifact/part-decisions-md).
+ * kind's colour, filled while pressed (`.ck`). Below a frame width of 761 px,
+ * `@max-[761px]/frame:` hides the chips unless focus is within the composer.
+ * Every word in it says what it is, so the colours repeat what is written (R6).
  */
 export const pageComposer = {
   answering:
@@ -1002,7 +1001,7 @@ export const pageComposer = {
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
   // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
   // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold @max-[761px]/frame:hidden @max-[761px]/frame:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -1018,9 +1017,9 @@ export const pageComposer = {
   // On a phone the field takes the line's whole width once the box holds the caret, and the
   // kinds and Send stand under it (the prototype's `.cbox:focus-within .crow1`).
   field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
-  foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
-  line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
+    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet @max-[761px]/frame:group-focus-within:basis-full",
+  foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 @max-[761px]/frame:pt-2.5",
+  line: "flex min-w-0 items-end gap-2 @max-[761px]/frame:group-focus-within:flex-wrap",
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
@@ -1059,7 +1058,7 @@ export const pageRowOption =
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium layout-md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {

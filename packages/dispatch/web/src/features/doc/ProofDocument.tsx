@@ -55,6 +55,7 @@ import {
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import { FrameSizeContext } from "../issue-page/page-frame";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -65,7 +66,7 @@ import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, COMPACT_VIEWPORT_REM } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -374,6 +375,7 @@ export function ProofDocument({
   const [quoteRefusal, setQuoteRefusal] = useState<string | undefined>(undefined);
   const [openDecisionIndex, setOpenDecisionIndex] = useState(0);
   const { createEditor, loadTransport } = useContext(DocumentRuntime);
+  const frameSize = useContext(FrameSizeContext);
   const margin = useMargin();
   const { blockPlacements } = margin;
   // The editor effect and its callbacks reach the margin's latest functions through this ref
@@ -1048,20 +1050,22 @@ export function ProofDocument({
             },
             onSynced: () => {
               refusals = 0;
+              // The compact layout's own rule, `COMPACT_VIEWPORT_QUERY` (in rem, so the layout and
+              // the rule switch at one width at any default font size): against the frame's width
+              // inside a frame, and the window's outside one, read at sync, so narrowing the frame
+              // does not restart the editor or its transport.
+              const frame = frameSize?.read();
+              const compact =
+                frame === undefined
+                  ? globalThis.document.documentElement.clientWidth > 0 &&
+                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
+                  : frame.width > 0 && frame.width < COMPACT_VIEWPORT_REM * frame.rem;
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
-                // The rule follows the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the
-                // window's pixels: that query is in rem, so the layout and the rule switch at one
-                // width at any default font size. A pane publishes no presence at all: the reader
-                // is skimming a document from a list, not working in it, and the width rule would
-                // read the window rather than the column and send it.
-                awareness:
-                  !page ||
-                  (globalThis.document.documentElement.clientWidth > 0 &&
-                    window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
-                    ? null
-                    : connection.awareness,
+                // A pane publishes no presence at all: the reader is skimming a document from a
+                // list, not working in it.
+                awareness: !page || compact ? null : connection.awareness,
                 askStateOf: (blockId) => askStates.current.get(blockId),
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
@@ -1199,6 +1203,7 @@ export function ProofDocument({
     documentRef,
     focusInEditor,
     followBlockHash,
+    frameSize,
     hasRequirementSlots,
     loadTransport,
     page,
@@ -1334,7 +1339,7 @@ export function ProofDocument({
       {page && version === undefined && openDecision !== undefined ? (
         <nav
           aria-label="Open decisions"
-          className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
+          className={`flex min-h-11 items-center gap-2 ${tooltips ? "layout-md:h-7 layout-md:min-h-0" : "layout-md:min-h-7"}`}
         >
           <span
             className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
@@ -1356,6 +1361,9 @@ export function ProofDocument({
             {(question) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                // A control: the one link to the open decision keeps its width as a control does,
+                // while the document's own text above and below takes the column's whole width.
+                data-keeps-width=""
                 href={blockFragment(openDecision.block_id ?? "")}
                 onClick={(event) => {
                   event.preventDefault();
@@ -1383,7 +1391,7 @@ export function ProofDocument({
           {openBlockAsks.length > 1 ? (
             <button
               aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
+              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full layout-md:min-h-7 layout-md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
               onClick={() =>
                 setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
               }

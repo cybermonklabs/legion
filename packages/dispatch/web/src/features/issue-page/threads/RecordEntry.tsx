@@ -20,7 +20,7 @@ import { RowText } from "../RowText";
  *  phone (`NodeRow.tsx`), taken as a margin so each reply's box stands to the right of the entry
  *  it answers (R9). */
 export const ENTRY_INDENT =
-  "ml-[calc(var(--row-depth)*23px)] max-[761px]:ml-[calc(var(--row-depth)*17px)]";
+  "ml-[calc(var(--row-depth)*23px)] @max-[761px]/frame:ml-[calc(var(--row-depth)*17px)]";
 
 /** The depth an element of a record stands at, for `ENTRY_INDENT`. */
 export function depthStyle(depth: number): CSSProperties {

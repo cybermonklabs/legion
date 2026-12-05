@@ -24,7 +24,7 @@ const leaves = cells(`${HOST} · the reader leaves a reply box, then opens it ag
 const apart = cells(`${HOST} · the box at the foot and a reply box keep their own drafts`, TYPED);
 const another = (box: string) =>
   cells(`${HOST} · another record opens, then the record again · ${box}`, TYPED);
-const narrows = cells(`${HOST} · the window narrows below 1024 px, then widens`, TYPED);
+const narrows = cells(`${HOST} · the frame narrows below 1024 px, then widens`, TYPED);
 const newThread = cells(`${HOST} · New thread opens, then the record again`, TYPED);
 const sentThread = cells(`${HOST} · the thread New thread sent, then a page holds it`, TYPED);
 const editGoes = cells(`${HOST} · an edit goes for a reply box, then opens again`, TYPED);

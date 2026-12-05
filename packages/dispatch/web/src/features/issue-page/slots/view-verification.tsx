@@ -81,7 +81,7 @@ export function ViewVerificationSlot({
   const addressed = useMemo(() => ({ named, tell: onAddressDrawn }), [named, onAddressDrawn]);
   return (
     <NoTooltips>
-      {/* The stage's column, which the body draws its own measure in. */}
+      {/* The Verification body fills this column, with side margins at narrow frame widths. */}
       <div className="flex w-full min-w-0 flex-col">
         <VerificationFilterBody
           // The reader's acts since the address was followed, which the stage watches and the

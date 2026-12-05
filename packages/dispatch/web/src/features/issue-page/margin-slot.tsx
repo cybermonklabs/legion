@@ -28,11 +28,10 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
 const MarginDrawsSlotContext = createContext(false);
 
 /**
- * The margin as a drawer: on the issue page the panel opens over the right of the page, the
- * Details drawer, instead of keeping a column of its own, so the page's own column is the window
- * less the navigation rail. The shell holds whether it is open, as it holds every other
- * preference of the margin's, and a page reads it to draw the control that opens it. Undefined
- * wherever the margin is a column, which is every other page.
+ * The new issue page's Details opens beside the column above 761 px. The shell gives `main`
+ * a right margin equal to its width. At 761 px and below it opens as a full-screen sheet with
+ * a shade. The shell holds whether it is open, and the page reads that state for its Details
+ * control. On every other page, where the margin uses a column, this context is undefined.
  */
 export interface MarginDrawer {
   readonly open: boolean;

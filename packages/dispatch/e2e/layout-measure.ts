@@ -4,7 +4,7 @@
  *  nothing and imports nothing, and every helper is declared inside it. It reads sideways only: a
  *  box cut at its bottom, or one that scrolls down, is no breach of the rule.
  *
- *  It reports four kinds of breach:
+ *  It reports scrolling, clipping and group breaches:
  *  - `page-scroll`: the document is wider than the viewport, so the page scrolls sideways. One
  *    breach for each outermost element that runs past the viewport's right edge with no ancestor
  *    to hold it - an element inside a box that clips or scrolls is that box's, never the page's,
@@ -84,13 +84,295 @@ export interface LayoutBreach {
  *  and the page does not. */
 export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
 
-/** The viewport widths the layout rule holds a page to: a phone, a tablet, the wide layout's
- *  first width (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`), a laptop and a desktop. The rule
- *  holds at every width from 360 to 1920 px; these are the widths the test samples. */
-export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920] as const;
+/** 360 and 900 px sample phone and tablet layouts. At 1280, 1440, 1920, 2560 and 3840 px the
+ *  check measures space, column insets and capped blocks. It compares exempt boxes at 1440 and
+ *  3840 px. See `ISSUE_PAGE_WIDTHS` in `layout-routes.ts` for the new issue page's extra samples. */
+export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920, 2560, 3840] as const;
+
+interface HorizontalBox {
+  readonly left: number;
+  readonly right: number;
+}
+
+export interface WidthReading {
+  /** In-flow boxes at least 480 px wide inside the column. The key is a stable path across
+   *  loads. The selector is the name from `selectorOf`. Parts marked `data-keeps-width` are excluded. */
+  readonly blocks: readonly {
+    readonly key: string;
+    readonly selector: string;
+    readonly width: number;
+    /** The max-content border-box width, read only for a block that did not grow. */
+    readonly contentWidth?: number;
+    /** The parent this block fills, and whether normal block flow gives the block its width. */
+    readonly fillingParent?: {
+      readonly key: string;
+      readonly blockFlow: boolean;
+      readonly autoWidth: boolean;
+      readonly noMaxWidth: boolean;
+    };
+  }[];
+  readonly column?: {
+    readonly space: HorizontalBox;
+    readonly content: HorizontalBox;
+  };
+  readonly caps: readonly {
+    readonly selector: string;
+    readonly width: number;
+    readonly parentWidth: number;
+  }[];
+  readonly overlays: readonly { readonly selector: string; readonly width: number }[];
+  readonly detailsOverlap?: {
+    readonly columnRight: number;
+    readonly detailsLeft: number;
+  };
+  readonly missing: readonly string[];
+}
+
+export interface WidthReadingOptions {
+  readonly expectColumn?: boolean;
+  readonly detailsOpen?: boolean;
+  /** The 2560 px block widths by key, supplied only for the 3840 px comparison. */
+  readonly grownFrom?: Readonly<Record<string, number>>;
+}
+
+/** Reads the width rule inside the page. Like `measureLayout`, this closes over nothing. */
+export function measureWidths({
+  expectColumn = false,
+  detailsOpen = false,
+  grownFrom,
+}: WidthReadingOptions = {}): WidthReading {
+  const viewport = window.innerWidth;
+  const columnMarker = "[data-page-column]";
+  const detailsMarker = '[data-testid="desktop-margin-shell"][data-details]';
+  const column = document.querySelector(columnMarker);
+  const missing: string[] = [];
+  const blocks: WidthReading["blocks"][number][] = [];
+  const caps: WidthReading["caps"][number][] = [];
+  const overlays: WidthReading["overlays"][number][] = [];
+  const reading: WidthReading = { blocks, caps, missing, overlays };
+  const wide = viewport >= 1280;
+  const detailsBeside = detailsOpen && viewport > 761;
+  if (!wide && !detailsBeside) return reading;
+
+  const boxOf = (el: Element | null): DOMRect | undefined => {
+    if (!el?.checkVisibility({ visibilityProperty: true })) return undefined;
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 ? box : undefined;
+  };
+  const pixels = (value: string): number => Number.parseFloat(value) || 0;
+  const contentBox = (box: DOMRect, style: CSSStyleDeclaration): HorizontalBox => {
+    return {
+      left: box.left + window.scrollX + pixels(style.borderLeftWidth) + pixels(style.paddingLeft),
+      right:
+        box.right + window.scrollX - pixels(style.borderRightWidth) - pixels(style.paddingRight),
+    };
+  };
+  // getComputedStyle().width returns used pixels even for auto and percentages. Typed OM
+  // preserves the computed value, and conversion accepts only a pure length, not a percentage.
+  const hasLength = (el: Element, property: "width" | "max-width"): boolean => {
+    const value = el.computedStyleMap?.().get(property);
+    if (value === undefined || !(value instanceof CSSNumericValue)) return false;
+    try {
+      return value.to("px").unit === "px";
+    } catch {
+      return false;
+    }
+  };
+  const selectorOf = (el: Element): string => {
+    for (const name of ["data-testid", "id", "aria-label", "data-control", "role"]) {
+      // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
+      const value = el.getAttribute(name);
+      if (value) return `[${name}=${JSON.stringify(value)}]`;
+    }
+    const tag = el.tagName.toLowerCase();
+    const classes = [...el.classList].slice(0, 3).map((name) => `.${CSS.escape(name)}`);
+    return `${tag}${classes.join("")}`;
+  };
+
+  const columnBox = boxOf(column);
+  const details = viewport > 761 ? boxOf(document.querySelector(detailsMarker)) : undefined;
+  if ((expectColumn || detailsBeside) && columnBox === undefined) missing.push(columnMarker);
+  if (detailsBeside && details === undefined) missing.push(detailsMarker);
+  const detailsOverlap =
+    detailsBeside &&
+    details !== undefined &&
+    columnBox !== undefined &&
+    details.left < columnBox.right &&
+    columnBox.left < details.right
+      ? {
+          columnRight: columnBox.right + window.scrollX,
+          detailsLeft: details.left + window.scrollX,
+        }
+      : undefined;
+  if (!wide) return { ...reading, detailsOverlap };
+
+  const signInCardSelector = 'main > section:has(a[href="/auth/start"])';
+  const overlaySelector = [
+    '[role="dialog"]',
+    '[data-testid="inbox-drawer"]',
+    detailsMarker,
+    '[role="menu"]',
+    '[role="tooltip"]',
+    '[data-control="selection-bar"]',
+    '[data-testid="connection-pill"]',
+    signInCardSelector,
+  ].join(", ");
+  const occurrences = new Map<string, number>();
+  for (const el of document.querySelectorAll(overlaySelector)) {
+    const box = boxOf(el);
+    if (box === undefined) continue;
+    // Keep repeated, unnamed boxes separate. Labelled instances match even if the order changes.
+    const selector = el.matches(signInCardSelector)
+      ? "main > section (sign-in card)"
+      : selectorOf(el) +
+        (el.hasAttribute("role") && el.hasAttribute("aria-label")
+          ? `[role=${JSON.stringify(el.getAttribute("role"))}]`
+          : "");
+    const count = (occurrences.get(selector) ?? 0) + 1;
+    occurrences.set(selector, count);
+    overlays.push({
+      selector: count === 1 ? selector : `${selector} (${count})`,
+      width: box.width,
+    });
+  }
+  if (column === null || columnBox === undefined) return { ...reading, detailsOverlap };
+
+  const totalWidth = (selectors: string): number =>
+    [...document.querySelectorAll(selectors)].reduce((sum, el) => sum + (boxOf(el)?.width ?? 0), 0);
+  const space = {
+    left: totalWidth(
+      '[data-testid="app-shell"] > aside[aria-label="Navigation"]:not([role="dialog"]), ' +
+        '[data-testid="sidebar-rail"], [data-testid="icon-rail"], [data-testid="issue-contents"]:not([role="dialog"])'
+    ),
+    right:
+      document.documentElement.clientWidth -
+      totalWidth(
+        '[data-testid="margin-rail"], [data-testid="desktop-margin-shell"]:not([data-details])'
+      ) -
+      (details?.width ?? 0),
+  };
+
+  // Both widths load the same route, data and state. CSS reflow changes the boxes, not their
+  // DOM order, so the child indices from the column identify the element across fresh loads.
+  const blockKeyOf = (el: Element): string => {
+    let key = "";
+    for (
+      let node: Element | null = el;
+      node !== null && node !== column;
+      node = node.parentElement
+    ) {
+      let index = 0;
+      for (
+        let sibling = node.previousElementSibling;
+        sibling !== null;
+        sibling = sibling.previousElementSibling
+      ) {
+        index += 1;
+      }
+      key = `/${node.localName}:${index}${key}`;
+    }
+    return key;
+  };
+
+  const contentWidthOf = (el: Element, parent: Element): number => {
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.removeAttribute("id");
+    for (const child of copy.querySelectorAll("[id]")) child.removeAttribute("id");
+    copy.setAttribute("inert", "");
+    copy.setAttribute("aria-hidden", "true");
+    copy.style.cssText +=
+      "position:absolute!important;visibility:hidden!important;pointer-events:none!important;" +
+      "width:max-content!important;max-width:none!important;min-width:0!important;" +
+      "left:0!important;top:0!important";
+    // The same parent preserves the inherited styles and container queries. Read and remove
+    // the out-of-flow copy synchronously so it never draws.
+    parent.append(copy);
+    try {
+      return copy.getBoundingClientRect().width;
+    } finally {
+      copy.remove();
+    }
+  };
+
+  // A data table sizes its own columns and cells. Exclude its subtree, not the page block
+  // that wraps it, which can still cap the column's content (as on Pipeline).
+  const tableSelector = "table, [role~='table'], [role~='grid']";
+  const excluded = new Set<Element>();
+  for (const el of column.querySelectorAll("*")) {
+    const parent = el.parentElement;
+    if (parent === null) continue;
+    const style = getComputedStyle(el);
+    if (
+      excluded.has(parent) ||
+      el.matches(tableSelector) ||
+      el.hasAttribute("data-keeps-width") ||
+      style.position === "absolute" ||
+      style.position === "fixed" ||
+      style.cssFloat !== "none"
+    ) {
+      excluded.add(el);
+      continue;
+    }
+    // Length caps do not set a non-replaced inline box's width (e.g. an Answers option's
+    // prose span). A display: contents element has no box, but its children still count.
+    if (style.display === "inline" || style.display === "contents") continue;
+    const box = boxOf(el);
+    if (box === undefined || box.width < 480) continue;
+    const selector = selectorOf(el);
+    const key = blockKeyOf(el);
+    // A display:contents wrapper has no parent content box of its own.
+    let holder = parent;
+    let holderStyle = getComputedStyle(holder);
+    while (holderStyle.display === "contents" && holder.parentElement !== null) {
+      holder = holder.parentElement;
+      holderStyle = getComputedStyle(holder);
+    }
+    const content = contentBox(holder.getBoundingClientRect(), holderStyle);
+    const parentWidth = content.right - content.left;
+    const baseline = grownFrom?.[key];
+    let contentWidth: number | undefined;
+    let fillingParent: WidthReading["blocks"][number]["fillingParent"];
+    if (baseline !== undefined && box.width - baseline < 1) {
+      contentWidth = contentWidthOf(el, parent);
+      const scrollX = window.scrollX;
+      if (
+        Math.abs(box.left + scrollX - content.left) <= 1 &&
+        Math.abs(box.right + scrollX - content.right) <= 1
+      ) {
+        const blockFlow =
+          (holderStyle.display === "block" || holderStyle.display === "flow-root") &&
+          /^(block|flow-root|flex|grid|table|list-item|-webkit-box)( |$)/.test(style.display);
+        const computed = blockFlow ? el.computedStyleMap?.() : undefined;
+        const width = computed?.get("width");
+        const maxWidth = computed?.get("max-width");
+        fillingParent = {
+          autoWidth:
+            width !== undefined && width instanceof CSSKeywordValue && width.value === "auto",
+          blockFlow,
+          key: blockKeyOf(holder),
+          noMaxWidth:
+            maxWidth !== undefined &&
+            maxWidth instanceof CSSKeywordValue &&
+            maxWidth.value === "none",
+        };
+      }
+    }
+    blocks.push({ contentWidth, fillingParent, key, selector, width: box.width });
+    if (parentWidth - box.width > 1 && (hasLength(el, "max-width") || hasLength(el, "width"))) {
+      caps.push({ parentWidth, selector, width: box.width });
+    }
+  }
+  return {
+    ...reading,
+    column: { content: contentBox(columnBox, getComputedStyle(column)), space },
+    detailsOverlap,
+  };
+}
 
 export interface LayoutReading {
-  /** The width of the viewport the page was read at, in CSS pixels. */
+  /** The width of the window the page was read in, in CSS pixels: `window.innerWidth`, which a
+   *  classic scrollbar does not take from, so a row that draws one reads the width it asked for.
+   *  The breaches below read the root's client width, the room the page has beside the scrollbar. */
   readonly viewport: number;
   /** How many elements under `body` it read. */
   readonly elements: number;
@@ -104,6 +386,7 @@ export interface LayoutReading {
 
 export function measureLayout(): LayoutReading {
   const root = document.documentElement;
+  // The room the page draws in: the window less a classic scrollbar, where one is drawn.
   const viewport = root.clientWidth;
   const PICTURE = "img, picture, video, canvas";
   const PICTURE_OR_ICON = `${PICTURE}, svg`;
@@ -552,5 +835,11 @@ export function measureLayout(): LayoutReading {
 
   const content = document.querySelector("[data-testid='main-content']");
   const contentElements = content === null ? 0 : content.querySelectorAll("*").length;
-  return { breaches, contentElements, elements: all.length, groups: [...groups], viewport };
+  return {
+    breaches,
+    contentElements,
+    elements: all.length,
+    groups: [...groups],
+    viewport: window.innerWidth,
+  };
 }

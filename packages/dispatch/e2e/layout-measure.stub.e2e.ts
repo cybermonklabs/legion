@@ -12,16 +12,24 @@
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { expect, type Page, type Route } from "@playwright/test";
+import { type BrowserContext, expect, type Page, type Route } from "@playwright/test";
 
 import {
+  judgeGrowth,
   judgeReading,
+  judgeWidths,
   type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import { compareIssueBoxes, measureIssueGeometry } from "./layout-issue-measure";
+import {
+  type LayoutBreach,
+  type LayoutReading,
+  measureLayout,
+  measureWidths,
+} from "./layout-measure";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
@@ -450,28 +458,6 @@ const allowed = [
   entries(120),
 ].join("");
 
-test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
-  page,
-}) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
-});
-
-test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
-  const reading = await measure(page, allowed);
-  expect(
-    reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
-  ).toEqual([]);
-  expect([...reading.groups].sort()).toEqual(["components", "labels"]);
-});
-
 /** The rules of the built sheets that set a font stack the pin does not open, each with why the
  *  page never draws in it: the stack is overridden, or it is a face the build ships itself. */
 const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: string }[] = [
@@ -538,290 +524,733 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
   return found;
 }
 
-// Every font stack the app's built sheets set opens with a family the layout rows declare a
-// pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
-// included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
-// reading's text in a face of its own. The row walks every rule of the sheets the rows load
-// (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
-// `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
-// shows that a sheet that adds an unpinned stack fails it.
-test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
-  const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
-  const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
-  expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
-  await page.setContent(
-    '<!doctype html><html><body><p data-font="root">words</p>' +
-      '<p class="font-mono" data-font="font-mono">mono</p><code data-font="code">code</code>' +
-      '<p class="font-sans" data-font="font-sans">sans</p>' +
-      '<div class="milkdown"><code data-font="editor code">code</code></div>' +
-      '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
-      "</body></html>"
-  );
-  for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
-  await page.addStyleTag({ content: PINNED_FACE_SHEET });
-  const overridden = OVERRIDDEN_STACKS.map(
-    ({ selector, property }) => `${selector} { ${property}: `
-  );
-  const unexplained = (found: readonly string[]) =>
-    found.filter((stack) => !overridden.some((rule) => stack.startsWith(rule)));
-  const found = await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]);
-  expect(unexplained(found)).toEqual([]);
-  // Each overridden rule named above is still in the sheets: one that left them goes from the list.
-  expect(overridden.filter((rule) => !found.some((stack) => stack.startsWith(rule)))).toEqual([]);
-  const firsts = await page.evaluate(() =>
-    [...document.querySelectorAll("[data-font]")].map((element) => [
-      element.getAttribute("data-font"),
-      getComputedStyle(element).fontFamily.split(",")[0]?.trim().replace(/^"|"$/g, ""),
-    ])
-  );
-  expect(firsts).toHaveLength(6);
-  expect(firsts.filter(([, first]) => !PINNED_FAMILIES.includes(first ?? ""))).toEqual([]);
-  // A sheet that adds a stack of its own, as a new library's would, is read and refused.
-  await page.addStyleTag({
-    content: "@layer extra { .new-stack { font-family: Georgia, serif; } }",
-  });
-  expect(unexplained(await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]))).toEqual([
-    ".new-stack { font-family: Georgia, serif }",
-  ]);
-});
+/** These controls take no `scene` and need no replay routes. Give each a clean page, and
+ *  report its failure without stopping the other controls in the row. */
+function layoutStepRunner(context: BrowserContext, failures: string[]) {
+  return async (title: string, run: (page: Page) => Promise<void>): Promise<void> => {
+    try {
+      await test.step(title, async () => {
+        const page = await context.newPage();
+        try {
+          await run(page);
+        } finally {
+          await page.close();
+        }
+      });
+    } catch (error) {
+      failures.push(`${title}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+}
 
-// A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
-// the page holds in the document, so a window a state left scrolled to the right reports the one
-// page-scroll breach and the same cut at the page's left edge.
-test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page }) => {
-  const row =
-    '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
-    '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
-    `<span>near</span><span data-testid="far">far</span></div>${entries(120)}`;
-  const said = (reading: LayoutReading) =>
-    reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-  const expected = ['page-scroll [data-testid="far"]', 'clipped [data-testid="left-cut"]'];
-  const unscrolled = await measure(page, row);
-  expect(said(unscrolled)).toEqual(expected);
-  await page.evaluate(() => window.scrollTo(540, 0));
-  expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
-});
-
-// The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
-// call): it passes once the faces load, and again after the next load, and a face the route
-// answers with a 404 fails it, as a sheet that never reached the page would. And a page can
-// replace its document after `page.goto` returns: the app reloads when a lazy chunk fails to
-// download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a trace of the
-// agents row). The layout sheet reaches the new document without another call, so the reading
-// taken there is still in the pinned faces and with no transitions.
-test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
-  page,
+// SLOW(>=2s): ten self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+test("a layout reading reports each breach once and fails where it must @pr", async ({
+  context,
 }) => {
-  const origin = "http://layout-fonts.test";
-  await page.route(`${origin}/`, (route) =>
-    route.fulfill({
-      body: '<!doctype html><p style="transition: opacity 2s">words</p>',
-      contentType: "text/html",
-    })
-  );
-  await page.goto(`${origin}/`);
-  await pinFontFaces(page);
+  const failures: string[] = [];
+  const step = layoutStepRunner(context, failures);
 
-  const firstDocument = await page.evaluate(() => performance.timeOrigin);
-  await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.location.reload())]);
-  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocument);
-  const sheet = await page.evaluate(() => {
-    const style = document.getElementById("layout-pinned-sheet");
-    return {
-      fontFaces: style?.textContent?.match(/@font-face/g)?.length ?? 0,
-      noTransitions: style?.textContent?.includes("transition: none !important") ?? false,
-      transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
-    };
+  // A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
+  // the page holds in the document, so a window a state left scrolled to the right reports the one
+  // page-scroll breach and the same cut at the page's left edge.
+  await step("a window scrolled sideways reads as it does unscrolled", async (page) => {
+    const row =
+      '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
+      '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
+      `<span>near</span><span data-testid="far">far</span></div>${entries(120)}`;
+    const said = (reading: LayoutReading) =>
+      reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
+    const expected = ['page-scroll [data-testid="far"]', 'clipped [data-testid="left-cut"]'];
+    const unscrolled = await measure(page, row);
+    expect(said(unscrolled)).toEqual(expected);
+    await page.evaluate(() => window.scrollTo(540, 0));
+    expect(await page.evaluate(() => window.scrollX)).toBe(540);
+    expect(said(await page.evaluate(measureLayout))).toEqual(expected);
   });
-  expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
 
-  await page.goto(`${origin}/`);
-  await pinFontFaces(page);
-  await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
-    route.fulfill({ body: "gone", status: 404 })
+  await step(
+    "a layout reading fails on a blank page, and on any breach of a drawn one",
+    async (page) => {
+      const place = { route: "control", width: 360 } as const;
+      const blank = await measure(page, "<p>Loading…</p>");
+      expect(failureIdentities(judgeReading(place, blank))).toEqual([
+        { place, type: "too-few-elements" },
+      ]);
+      expect(judgeReading(place, blank)[0]?.message).toContain("fewer than 100");
+      // A route that names a lower floor for itself is still refused below it.
+      expect(judgeReading(place, blank, { minElements: 40 })[0]?.message).toContain(
+        "fewer than 40"
+      );
+      // The shell does not count: a blank region inside a shell of 200 elements is still blank.
+      await page.evaluate(() => {
+        document.body.insertAdjacentHTML(
+          "afterbegin",
+          // Spaced, so the shell's 200 words wrap and the one failure is the blank region's.
+          `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
+        );
+      });
+      expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
+        { place, type: "too-few-elements" },
+      ]);
+
+      const drawn = await measure(page, entries(120));
+      expect(judgeReading(place, drawn)).toEqual([]);
+
+      // Nothing accepts a breach: a row of chips that scrolls sideways fails the reading.
+      const scrolled = await measure(page, `${chipStrip.body}${entries(120)}`);
+      expect(failureIdentities(judgeReading(place, scrolled))).toEqual([
+        { count: 1, element: chipStrip.locator, kind: "box-scroll", place, type: "breach" },
+      ]);
+    }
   );
-  await page.goto(`${origin}/`);
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
+
+  await step("a layout reading counts the breaches of one element as one failure", async (page) => {
+    const place = { route: "counted", width: 360 } as const;
+    // Two cut blocks in one named region, whose nearest name is the region's.
+    const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
+    const two = await measure(
+      page,
+      `<div data-testid="region" style="overflow: hidden; width: 200px">${cut.repeat(2)}</div>${entries(120)}`
+    );
+    const failures = judgeReading(place, two);
+    expect(failureIdentities(failures)).toEqual([
+      { count: 2, element: '[data-testid="region"]', kind: "clipped", place, type: "breach" },
+    ]);
+    expect(failures[0]?.message).toContain("(2 of them)");
+  });
+
+  await step(
+    "a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator",
+    async (page) => {
+      const place = { route: "grouped", width: 360 } as const;
+      const drawn = await measure(page, entries(120));
+      expect(failureIdentities(judgeReading(place, drawn, { groups: ["labels"] }))).toEqual([
+        { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
+      ]);
+      const marked = await measure(
+        page,
+        `<div data-layout-group="labels">${entries(3)}</div>${entries(120)}`
+      );
+      expect(judgeReading(place, marked, { groups: ["labels"] })).toEqual([]);
+      // A marked copy the page does not show - hidden, or in a closed Details - marks nothing.
+      for (const hidden of [
+        `<div data-layout-group="labels" style="display: none">${entries(3)}</div>`,
+        `<details><summary>Labels</summary><div data-layout-group="labels">${entries(3)}</div></details>`,
+      ]) {
+        const copy = await measure(page, `${hidden}${entries(120)}`);
+        expect(failureIdentities(judgeReading(place, copy, { groups: ["labels"] }))).toEqual([
+          { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
+        ]);
+      }
+
+      // Two elements past the viewport inside one region: one named for itself, one named for the
+      // region. Each is reported by its own locator, so the region's does not swallow the other's.
+      const scrolled = await measure(
+        page,
+        `<div data-testid="region"><div data-testid="deep" style="height: 10px; width: 900px"></div>` +
+          `<div style="height: 10px; width: 900px"></div></div>${entries(120)}`
+      );
+      const pageScrolls = failureIdentities(judgeReading(place, scrolled));
+      expect(pageScrolls).toHaveLength(2);
+      expect(pageScrolls).toEqual(
+        expect.arrayContaining([
+          { count: 1, element: '[data-testid="deep"]', kind: "page-scroll", place, type: "breach" },
+          {
+            count: 1,
+            element: '[data-testid="region"]',
+            kind: "page-scroll",
+            place,
+            type: "breach",
+          },
+        ])
+      );
+    }
+  );
+
+  await step(
+    "openCappedGroups opens every closed group, one press each, and stops at its bound",
+    async (page) => {
+      await measure(page, closedGroups(3));
+      expect(await openCappedGroups(page, { atLeast: 3 })).toBe(3);
+      expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(0);
+      expect(await openCappedGroups(page, { atLeast: 0 })).toBe(0);
+      // A state that needs a group to open fails where none is closed.
+      await expect(openCappedGroups(page, { atLeast: 1 })).rejects.toThrow("fewer than 1");
+
+      // Kept to one group by name, it leaves the others closed.
+      await measure(page, closedGroups(3));
+      expect(await openCappedGroups(page, { atLeast: 1, group: "g2" })).toBe(1);
+      expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(2);
+
+      // Past its bound it throws rather than pressing on.
+      await measure(page, closedGroups(3));
+      await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
+        "still closed"
+      );
+    }
+  );
+
+  await step(
+    "the layout measure reports each defect the rule names, by kind and by locator",
+    async (page) => {
+      const missed: string[] = [];
+      for (const defect of defects) {
+        const reading = await measure(page, defect.body);
+        const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
+        if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
+          missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
+        }
+      }
+      expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+    }
+  );
+
+  await step("the layout measure reports nothing of what the rule allows", async (page) => {
+    const reading = await measure(page, allowed);
+    expect(
+      reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
+    ).toEqual([]);
+    expect([...reading.groups].sort()).toEqual(["components", "labels"]);
+  });
+
+  // Every font stack the app's built sheets set opens with a family the layout rows declare a
+  // pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
+  // included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
+  // reading's text in a face of its own. The row walks every rule of the sheets the rows load
+  // (`web/dist/assets`), reads the computed stack of the root's text, Tailwind's `font-mono` and
+  // `font-sans`, the `code` that takes `font-mono`, the editor's code and a document's words, and
+  // shows that a sheet that adds an unpinned stack fails it.
+  await step("every font stack the app sets opens with a pinned face", async (page) => {
+    const assets = fileURLToPath(new URL("../web/dist/assets/", import.meta.url));
+    const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
+    expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
+    await page.setContent(
+      '<!doctype html><html><body><p data-font="root">words</p>' +
+        '<p class="font-mono" data-font="font-mono">mono</p><code data-font="code">code</code>' +
+        '<p class="font-sans" data-font="font-sans">sans</p>' +
+        '<div class="milkdown"><code data-font="editor code">code</code></div>' +
+        '<div class="dispatch-doc"><div class="proof-editor"><p data-font="document">words</p></div></div>' +
+        "</body></html>"
+    );
+    for (const sheet of sheets) await page.addStyleTag({ path: `${assets}${sheet}` });
+    await page.addStyleTag({ content: PINNED_FACE_SHEET });
+    const overridden = OVERRIDDEN_STACKS.map(
+      ({ selector, property }) => `${selector} { ${property}: `
+    );
+    const unexplained = (found: readonly string[]) =>
+      found.filter((stack) => !overridden.some((rule) => stack.startsWith(rule)));
+    const found = await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]);
+    expect(unexplained(found)).toEqual([]);
+    // Each overridden rule named above is still in the sheets: one that left them goes from the list.
+    expect(overridden.filter((rule) => !found.some((stack) => stack.startsWith(rule)))).toEqual([]);
+    const firsts = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-font]")].map((element) => [
+        element.getAttribute("data-font"),
+        getComputedStyle(element).fontFamily.split(",")[0]?.trim().replace(/^"|"$/g, ""),
+      ])
+    );
+    expect(firsts).toHaveLength(6);
+    expect(firsts.filter(([, first]) => !PINNED_FAMILIES.includes(first ?? ""))).toEqual([]);
+    // A sheet that adds a stack of its own, as a new library's would, is read and refused.
+    await page.addStyleTag({
+      content: "@layer extra { .new-stack { font-family: Georgia, serif; } }",
+    });
+    expect(unexplained(await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]))).toEqual([
+      ".new-stack { font-family: Georgia, serif }",
+    ]);
+  });
+
+  // The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may
+  // call): it passes once the faces load, and again after the next load, and a face the route
+  // answers with a 404 fails it, as a sheet that never reached the page would. And a page can
+  // replace its document after `page.goto` returns: the app reloads when a lazy chunk fails to
+  // download, which a loaded box provokes (`net::ERR_NETWORK_CHANGED`, seen in a trace of the
+  // agents row). The layout sheet reaches the new document without another call, so the reading
+  // taken there is still in the pinned faces and with no transitions.
+  await step(
+    "a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces",
+    async (page) => {
+      const origin = "http://layout-fonts.test";
+      await page.route(`${origin}/`, (route) =>
+        route.fulfill({
+          body: '<!doctype html><p style="transition: opacity 2s">words</p>',
+          contentType: "text/html",
+        })
+      );
+      await page.goto(`${origin}/`);
+      await pinFontFaces(page);
+
+      const firstDocument = await page.evaluate(() => performance.timeOrigin);
+      await Promise.all([page.waitForEvent("load"), page.evaluate(() => window.location.reload())]);
+      expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(firstDocument);
+      const sheet = await page.evaluate(() => {
+        const style = document.getElementById("layout-pinned-sheet");
+        return {
+          fontFaces: style?.textContent?.match(/@font-face/g)?.length ?? 0,
+          noTransitions: style?.textContent?.includes("transition: none !important") ?? false,
+          transition: getComputedStyle(document.querySelector("p") as Element).transitionDuration,
+        };
+      });
+      expect(sheet).toEqual({ fontFaces: 10, noTransitions: true, transition: "0s" });
+
+      await page.goto(`${origin}/`);
+      await pinFontFaces(page);
+      await page.route("**/__layout-fonts/liberation/LiberationSans-Bold.ttf", (route) =>
+        route.fulfill({ body: "gone", status: 404 })
+      );
+      await page.goto(`${origin}/`);
+      await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
+    }
+  );
+
+  // The settle wait counts the Inbox number's reads of the document the page shows, and of no
+  // document the page replaced: a replaced document's reads stay in `page.requests()` answered by
+  // nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
+  // 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
+  // here leaves two such reads: one sent before its successor's navigation request, and one sent
+  // after it and before the successor commits. The shown document's own read is held, and the wait
+  // settles only once that read has its answer.
+  //
+  // The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
+  // - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
+  // a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
+  // restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
+  // poll began before the read's answer reached the tracker, and the next one, at most 100 + d
+  // later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
+  // read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
+  // 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
+  // 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
+  // 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
+  // about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
+  // range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
+  // of run 45450047809.)
+  //
+  // Run on every pull request, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`:
+  // a stubbed row the pull-request lane does not schedule is a row whose cost was paid and whose
+  // feedback was given away), as a step of this row, which is how the lane holds the 350 rows
+  // dispatch://INFRA-1407's R1 allows. A page held mid-reload, then its read held 1,500 ms and
+  // the 500 ms quiet after it, which is most of this row's time.
+  await step(
+    "the settle wait waits on the shown document's Inbox reads and on no replaced one's",
+    async (page) => {
+      const origin = "http://layout-settle.test";
+      const html = (read: string) =>
+        `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
+      // The first load is answered; the reload's document request is held, so the replaced document
+      // is still there to send a read after its successor's navigation request.
+      const successor = Promise.withResolvers<Route>();
+      let documents = 0;
+      await page.route(`${origin}/`, async (route) => {
+        documents += 1;
+        if (documents === 1)
+          await route.fulfill({ body: html("before"), contentType: "text/html" });
+        else successor.resolve(route);
+      });
+      const reads: Route[] = [];
+      await page.route(`${origin}/api/v1/inbox?*`, (route) => {
+        reads.push(route);
+      });
+
+      const inFlight = await trackDocumentRequests(page);
+      await page.goto(`${origin}/`);
+      await expect.poll(() => reads.length).toBe(1);
+      // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
+      // after its successor's navigation request: Playwright evaluates nothing in a page whose
+      // navigation is pending.
+      await page.evaluate(() => {
+        window.location.reload();
+        setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
+      });
+      const held = await successor.promise;
+      await expect.poll(() => reads.length).toBe(2);
+      await held.fulfill({ body: html("shown"), contentType: "text/html" });
+      await expect.poll(() => reads.length).toBe(3);
+      const [before, after, shown] = reads;
+      if (before === undefined || after === undefined || shown === undefined) {
+        throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
+      }
+      // The control's premise: both reads of the replaced document are still listed, answered by
+      // nothing and failed by nothing, and the second was sent after the successor's own request.
+      const listed = await page.requests();
+      for (const read of [before, after]) {
+        expect(listed.includes(read.request())).toBe(true);
+        expect([read.request().existingResponse(), read.request().failure()]).toEqual([null, null]);
+      }
+      expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
+
+      let answeredAt = 0;
+      const answer = (async () => {
+        // Held long enough that a wait which ignored the read would settle well before it is answered.
+        await page.waitForTimeout(SHOWN_READ_HOLD_MS);
+        answeredAt = Date.now();
+        await shown.fulfill({ json: [] });
+      })();
+      await waitForRouteSettled(
+        page,
+        { ready: (current) => [current.getByRole("main")] },
+        inFlight
+      );
+      const settledAt = Date.now();
+      await answer;
+      expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
+    }
+  );
+
+  expect(failures, "steps that failed").toEqual([]);
 });
+
+// SLOW(>=2s): five self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+test("the width rule finds what R1 forbids @pr", async ({ context }) => {
+  const failures: string[] = [];
+  const step = layoutStepRunner(context, failures);
+
+  await step(
+    "the width rule reads the column's content edges beside the rails and panels",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 1920 });
+      await page.setContent(`
+    <style>
+      body { margin: 0; display: flex; }
+      aside { width: 56px; }
+      [data-testid="issue-contents"] { width: 240px; }
+      [data-testid="desktop-margin-shell"] { width: 384px; }
+      main { box-sizing: border-box; flex: 1; padding: 20px; border: 4px solid; }
+    </style>
+    <aside data-testid="icon-rail"></aside>
+    <aside data-testid="issue-contents"></aside>
+    <main data-page-column>Column</main>
+    <aside data-testid="desktop-margin-shell"></aside>
+  `);
+      const place = { route: "width-fixture", width: 1920 };
+      const full = await page.evaluate(measureWidths, { expectColumn: true });
+      expect(full.column).toEqual({
+        content: { left: 320, right: 1512 },
+        space: { left: 296, right: 1536 },
+      });
+      expect(judgeWidths(place, full)).toEqual([]);
+      await page.addStyleTag({ content: "main { max-width: 900px; }" });
+      const capped = await page.evaluate(measureWidths, { expectColumn: true });
+      expect(judgeWidths(place, capped).map((failure) => failure.message)).toEqual([
+        expect.stringContaining("is 852 px wide where the space less the inset is 1192 px"),
+      ]);
+    }
+  );
+
+  await step(
+    "the width rule finds length caps on blocks and table wrappers, not inline text or table parts",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 1920 });
+      await page.setContent(`
+    <style>body { margin: 0; } main { padding: 24px; }</style>
+    <main data-page-column>
+      <div style="padding: 0 20px; border: 2px solid">
+        <div id="capped" style="max-width: 60rem">Capped block</div>
+        <div id="fixed" style="width: 600px">Fixed block</div>
+        <span id="inline-prose" style="max-width: 600px; font: 16px monospace">${"words ".repeat(15)}</span>
+        <div style="width: 80%; max-width: 95%">Bubble</div>
+        <table style="width: 100%; table-layout: fixed">
+          <thead><tr><th style="width: 550px">Header</th><th>Second header</th></tr></thead>
+          <tbody><tr><td style="width: 550px">Cell</td><td>Second cell</td></tr></tbody>
+        </table>
+        <table style="width: 900px"><tr><td>A narrower native table</td></tr></table>
+        <div role="table" style="width: 900px">
+          <div role="rowgroup"><div role="row" style="width: 800px">
+            <div role="cell" style="width: 550px">A narrower ARIA table</div>
+          </div></div>
+        </div>
+        <div role="grid" style="width: 900px">
+          <div role="row"><div role="gridcell" style="width: 550px">An ARIA grid cell</div></div>
+        </div>
+        <div data-control="table-shell" style="max-width: 800px; overflow-x: auto">
+          <table style="width: 900px"><tr><td>Table in a capped wrapper</td></tr></table>
+        </div>
+        <div style="display: flex"><div style="width: auto">Intrinsic width ${"word ".repeat(30)}</div></div>
+        <span style="display: inline-block; width: 100px">Chip</span>
+        <div data-keeps-width style="max-width: 800px"><div style="width: 600px">Kept</div></div>
+        <div style="position: absolute; width: 800px"><div style="width: 600px">Floating</div></div>
+      </div>
+    </main>
+  `);
+      // The inline text is wider than its declared max-width, but narrower than its parent.
+      const prose = await page.locator("#inline-prose").boundingBox();
+      expect(prose?.width).toBeGreaterThan(600);
+      expect(prose?.width).toBeLessThan(1828);
+      expect((await page.evaluate(measureWidths, {})).caps).toEqual([
+        { parentWidth: 1828, selector: '[id="capped"]', width: 960 },
+        { parentWidth: 1828, selector: '[id="fixed"]', width: 600 },
+        { parentWidth: 1828, selector: '[data-control="table-shell"]', width: 800 },
+      ]);
+    }
+  );
+
+  // A cap in any form keeps a block from growing with the window: a length in `min()` or `clamp()`
+  // (`max-w-[min(1000px,100%)]` is the codebase's own idiom, `GitHubLink.tsx`), a fixed width, or a
+  // grid track. A block capped by percentages alone grows with its column, so it is not named.
+  await step("the width rule finds blocks that do not grow from 2560 to 3840 px", async (page) => {
+    await page.setViewportSize({ height: 900, width: 2560 });
+    await page.setContent(`
+    <style>body { margin: 0; } main { padding: 24px; }</style>
+    <main data-page-column>
+      <div id="min-capped" style="max-width: min(1000px, 100%)">Capped by min()</div>
+      <div id="clamp-capped" style="max-width: clamp(0px, 100%, 62.5rem)">Capped by clamp()</div>
+      <div id="min-sized" style="width: min(1000px, 100%)">Sized by min()</div>
+      <div style="display: grid; grid-template-columns: minmax(0, 1000px)">
+        <div id="grid-capped">Sized by a grid track</div>
+      </div>
+      <div id="percent-only" style="max-width: min(90%, 100%)">Percentages alone</div>
+      <!-- This control keeps its width to exercise the data-keeps-width exemption. -->
+      <div id="kept" data-keeps-width style="width: 600px">Kept at a fixed width</div>
+      <div id="content-sized" style="width: max-content; font: 16px monospace">
+        This line of text gives its box an intrinsic width of more than 600 pixels.
+      </div>
+      <div style="display: flex; justify-content: space-between; font: 16px monospace">
+        <div id="intrinsic-parent">
+          <div>This line of text gives its box an intrinsic width of more than 600 pixels.</div>
+          <div id="filling-row" style="display: flex">A short title</div>
+        </div>
+        <div>Action</div>
+      </div>
+      <div style="display: flex; font: 16px monospace">
+        <div id="nested-max-parent">
+          <div id="nested-max-capped" style="max-width: 1000px">
+            ${"This line is wider than the nested cap and must wrap. ".repeat(4)}
+          </div>
+        </div>
+      </div>
+      <div style="display: flex">
+        <div id="nested-width-parent">
+          <div id="nested-width-capped" style="width: 1000px">A short label</div>
+        </div>
+      </div>
+    </main>
+  `);
+    const narrow = await page.evaluate(measureWidths, {});
+    await page.setViewportSize({ height: 900, width: 3840 });
+    const wide = await page.evaluate(measureWidths, {
+      grownFrom: Object.fromEntries(narrow.blocks.map(({ key, width }) => [key, width])),
+    });
+    expect(wide.blocks).toContainEqual(
+      expect.objectContaining({
+        contentWidth: expect.any(Number),
+        selector: '[id="content-sized"]',
+      })
+    );
+    const fillingRow = wide.blocks.find((block) => block.selector === '[id="filling-row"]');
+    expect(fillingRow?.contentWidth).toBeLessThan(480);
+    expect(fillingRow?.fillingParent).toEqual({
+      autoWidth: true,
+      blockFlow: true,
+      key: wide.blocks.find((block) => block.selector === '[id="intrinsic-parent"]')?.key,
+      noMaxWidth: true,
+    });
+    for (const [child, parent] of [
+      ["nested-max-capped", "nested-max-parent"],
+      ["nested-width-capped", "nested-width-parent"],
+    ] as const) {
+      const parentKey = wide.blocks.find((block) => block.selector === `[id="${parent}"]`)?.key;
+      expect(parentKey).toBeDefined();
+      expect(
+        wide.blocks.find((block) => block.selector === `[id="${child}"]`)?.fillingParent?.key
+      ).toBe(parentKey);
+    }
+    const place = { route: "width-fixture", width: 3840 };
+    expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
+      'width-fixture in plain load at 3840 px: [id="min-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="clamp-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="min-sized"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="grid-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="nested-max-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="nested-width-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    ]);
+  });
+
+  await step(
+    "the width rule compares each open overlay and the sign-in card to its own 1440 px width",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await page.setContent(`
+    <div role="dialog" aria-label="Growing" style="width: 50vw">Growing dialog</div>
+    <div role="dialog" aria-label="Fixed" style="width: 500px">Fixed dialog</div>
+    <div role="dialog" style="display: none">Hidden dialog</div>
+    <aside data-testid="inbox-drawer" style="width: 384px">Drawer</aside>
+    <div role="menu" style="width: 240px">Menu</div>
+    <div role="tooltip" style="width: 200px">Preview</div>
+    <div role="toolbar" data-control="selection-bar" style="width: 300px">Selection</div>
+    <div data-testid="connection-pill" style="width: 150px">Toast</div>
+    <main><section style="width: 50vw; max-width: 448px"><a href="/auth/start">Sign in</a></section></main>
+  `);
+      const baseline = await page.evaluate(measureWidths, {});
+      expect(baseline.column).toBeUndefined();
+      expect(baseline.missing).toEqual([]);
+      expect(baseline.overlays.map((box) => box.width)).toEqual([
+        720, 500, 384, 240, 200, 300, 150, 448,
+      ]);
+      await page.setViewportSize({ height: 900, width: 3840 });
+      const place = { route: "overlay-fixture", state: "open", width: 3840 };
+      const wide = await page.evaluate(measureWidths, {});
+      expect(judgeWidths(place, wide, baseline.overlays).map((failure) => failure.message)).toEqual(
+        [
+          'overlay-fixture in open at 3840 px: [aria-label="Growing"][role="dialog"] is 1920 px wide, more than its 720 px at 1440 px',
+        ]
+      );
+      await page.addStyleTag({ content: "main > section { max-width: none !important; }" });
+      const uncapped = await page.evaluate(measureWidths, {});
+      expect(
+        judgeWidths(place, uncapped, baseline.overlays).map((failure) => failure.message)
+      ).toContain(
+        "overlay-fixture in open at 3840 px: main > section (sign-in card) is 1920 px wide, more than its 448 px at 1440 px"
+      );
+    }
+  );
+
+  // Keep the Details cases in one pull-request row. Each step sets its own fixture.
+  await step("the issue layout readings find Details overlap and moved boxes", async (page) => {
+    await test.step("Details clears the column from 762 px but can cover the phone page", () =>
+      checkDetailsColumnFixture(page));
+    await test.step("header and view controls clear one another and the Details box", () =>
+      checkDetailsControlsFixture(page));
+    await test.step("whole-page movement is allowed but a 2 px change inside it fails", () =>
+      checkIssueBoxFixture(page));
+  });
+
+  expect(failures, "steps that failed").toEqual([]);
+});
+
+async function checkDetailsColumnFixture(page: Page): Promise<void> {
+  await page.setViewportSize({ height: 900, width: 762 });
+  await page.setContent(`
+    <style>
+      body { margin: 0; }
+      aside { position: fixed; inset: 0 0 0 auto; width: 384px; }
+      @media (max-width: 761px) { aside { width: 100%; } }
+    </style>
+    <main data-page-column>Column</main>
+    <aside data-testid="desktop-margin-shell" data-details>Details</aside>
+  `);
+  const options = { detailsOpen: true };
+  const overlapping = await page.evaluate(measureWidths, options);
+  expect(overlapping.detailsOverlap).toEqual({ columnRight: 762, detailsLeft: 378 });
+  await page.setViewportSize({ height: 900, width: 761 });
+  expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
+  await page.setViewportSize({ height: 900, width: 762 });
+  await page.addStyleTag({ content: "main { margin-right: 384px; }" });
+  expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
+}
+
+async function checkDetailsControlsFixture(page: Page): Promise<void> {
+  await page.setViewportSize({ height: 900, width: 900 });
+  await page.setContent(`
+    <style>
+      body { margin: 0; }
+      button, [role="button"] { box-sizing: border-box; width: 100px; height: 28px; }
+      [data-issue-header] { display: contents; }
+      [data-filter-row] { position: relative; height: 32px; top: 32px; }
+      [data-testid="header"] { position: absolute; top: 0; left: 0; }
+      [data-testid="view"] { position: absolute; top: -32px; left: 100px; }
+      aside { position: fixed; top: 0; bottom: 0; left: 200px; width: 384px; }
+    </style>
+    <main data-issue-page>
+      <header data-issue-header>
+        <button data-testid="header"><span role="button">Nested</span></button>
+      </header>
+      <div data-filter-row><button data-testid="view">View</button></div>
+    </main>
+    <aside data-testid="desktop-margin-shell" data-details>Details</aside>
+  `);
+  const options = { controls: true };
+  expect(await page.evaluate(measureIssueGeometry, options)).toMatchObject({
+    missing: [],
+    overlaps: [],
+  });
+  await page.addStyleTag({
+    content: '[data-testid="view"] { left: 98px; top: -6px; } aside { left: 197px; }',
+  });
+  const reading = await page.evaluate(measureIssueGeometry, options);
+  expect(reading.overlaps).toEqual([
+    {
+      first: {
+        box: { height: 28, width: 100, x: 0, y: 0 },
+        selector: expect.stringContaining('button[data-testid="header"]'),
+      },
+      height: 2,
+      kind: "controls",
+      second: {
+        box: { height: 28, width: 100, x: 98, y: 26 },
+        selector: expect.stringContaining('button[data-testid="view"]'),
+      },
+      width: 2,
+    },
+    {
+      first: {
+        box: { height: 28, width: 100, x: 98, y: 26 },
+        selector: expect.stringContaining('button[data-testid="view"]'),
+      },
+      height: 28,
+      kind: "details",
+      second: {
+        box: { height: 900, width: 384, x: 197, y: 0 },
+        selector: '[data-testid="desktop-margin-shell"][data-details]',
+      },
+      width: 1,
+    },
+  ]);
+  // A boxless scope with no drawn controls, or with its marker removed, still fails.
+  const hiddenHeader = await page.addStyleTag({
+    content: '[data-testid="header"] { display: none; }',
+  });
+  expect((await page.evaluate(measureIssueGeometry, options)).missing).toEqual([
+    "[data-issue-header]",
+  ]);
+  await hiddenHeader.evaluate((style) => {
+    style.parentNode?.removeChild(style);
+  });
+  await page.locator("[data-issue-header]").evaluate((header) => {
+    header.removeAttribute("data-issue-header");
+  });
+  expect((await page.evaluate(measureIssueGeometry, options)).missing).toEqual([
+    "[data-issue-header]",
+  ]);
+}
+
+async function checkIssueBoxFixture(page: Page): Promise<void> {
+  const tree = `
+    <style>body { margin: 0; } main { width: 300px; } article { height: 40px; }</style>
+    <main data-issue-page>
+      <article><button data-testid="shifted">Go</button></article>
+      <p>Another box</p>
+    </main>
+  `;
+  const options = { snapshot: true };
+  await page.setContent(tree);
+  // The static fixture is ready to measure when `setContent` completes.
+  const original = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  await page.setContent(tree);
+  await page.addStyleTag({ content: "main { margin: 23px 0 0 56px; }" });
+  // The inline style is in place, so this sample includes the fixed margin.
+  const shifted = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  if (original === undefined || shifted === undefined)
+    throw new Error("issue fixture drew no snapshot");
+  expect(compareIssueBoxes(original, shifted)).toBeUndefined();
+  const move = await page.addStyleTag({ content: "button { position: relative; left: 1px; }" });
+  // The inline style is in place, so this sample includes the one-pixel shift.
+  const onePixel = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  if (onePixel === undefined) throw new Error("issue fixture drew no snapshot");
+  expect(compareIssueBoxes(original, onePixel)).toBeUndefined();
+  await move.evaluate((style) => {
+    style.textContent = "button { position: relative; left: 2px; }";
+  });
+  // The style edit completes before this sample reads the two-pixel shift.
+  const twoPixels = (await page.evaluate(measureIssueGeometry, options)).snapshot;
+  if (twoPixels === undefined) throw new Error("issue fixture drew no snapshot");
+  expect(compareIssueBoxes(original, twoPixels)).toMatchObject({
+    kind: "box",
+    open: { box: { x: 0 }, selector: 'button[data-testid="shifted"]' },
+    reference: { box: { x: 2 }, selector: 'button[data-testid="shifted"]' },
+  });
+}
 
 /** How long the settle row holds the shown document's own Inbox read before it answers it. */
 const SHOWN_READ_HOLD_MS = 1500;
-
-// The settle wait counts the Inbox number's reads of the document the page shows, and of no
-// document the page replaced: a replaced document's reads stay in `page.requests()` answered by
-// nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
-// 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
-// here leaves two such reads: one sent before its successor's navigation request, and one sent
-// after it and before the successor commits. The shown document's own read is held, and the wait
-// settles only once that read has its answer.
-//
-// The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
-// - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
-// a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
-// restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
-// poll began before the read's answer reached the tracker, and the next one, at most 100 + d
-// later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
-// read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
-// 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
-// 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
-// 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
-// about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
-// range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
-// of run 45450047809.)
-//
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
-// the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
-test("the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr", async ({
-  page,
-}) => {
-  const origin = "http://layout-settle.test";
-  const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
-  // The first load is answered; the reload's document request is held, so the replaced document
-  // is still there to send a read after its successor's navigation request.
-  const successor = Promise.withResolvers<Route>();
-  let documents = 0;
-  await page.route(`${origin}/`, async (route) => {
-    documents += 1;
-    if (documents === 1) await route.fulfill({ body: html("before"), contentType: "text/html" });
-    else successor.resolve(route);
-  });
-  const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/inbox?*`, (route) => {
-    reads.push(route);
-  });
-
-  const inFlight = await trackDocumentRequests(page);
-  await page.goto(`${origin}/`);
-  await expect.poll(() => reads.length).toBe(1);
-  // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
-  // after its successor's navigation request: Playwright evaluates nothing in a page whose
-  // navigation is pending.
-  await page.evaluate(() => {
-    window.location.reload();
-    setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
-  });
-  const held = await successor.promise;
-  await expect.poll(() => reads.length).toBe(2);
-  await held.fulfill({ body: html("shown"), contentType: "text/html" });
-  await expect.poll(() => reads.length).toBe(3);
-  const [before, after, shown] = reads;
-  if (before === undefined || after === undefined || shown === undefined) {
-    throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
-  }
-  // The control's premise: both reads of the replaced document are still listed, answered by
-  // nothing and failed by nothing, and the second was sent after the successor's own request.
-  const listed = await page.requests();
-  for (const read of [before, after]) {
-    expect(listed.includes(read.request())).toBe(true);
-    expect([read.request().existingResponse(), read.request().failure()]).toEqual([null, null]);
-  }
-  expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
-
-  let answeredAt = 0;
-  const answer = (async () => {
-    // Held long enough that a wait which ignored the read would settle well before it is answered.
-    await page.waitForTimeout(SHOWN_READ_HOLD_MS);
-    answeredAt = Date.now();
-    await shown.fulfill({ json: [] });
-  })();
-  await waitForRouteSettled(page, { ready: (current) => [current.getByRole("main")] }, inFlight);
-  const settledAt = Date.now();
-  await answer;
-  expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
-});
-
-test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
-  page,
-}) => {
-  const place = { route: "control", width: 360 } as const;
-  const blank = await measure(page, "<p>Loading…</p>");
-  expect(failureIdentities(judgeReading(place, blank))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
-  expect(judgeReading(place, blank)[0]?.message).toContain("fewer than 100");
-  // A route that names a lower floor for itself is still refused below it.
-  expect(judgeReading(place, blank, { minElements: 40 })[0]?.message).toContain("fewer than 40");
-  // The shell does not count: a blank region inside a shell of 200 elements is still blank.
-  await page.evaluate(() => {
-    document.body.insertAdjacentHTML(
-      "afterbegin",
-      // Spaced, so the shell's 200 words wrap and the one failure is the blank region's.
-      `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
-    );
-  });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
-
-  const drawn = await measure(page, entries(120));
-  expect(judgeReading(place, drawn)).toEqual([]);
-
-  // Nothing accepts a breach: a row of chips that scrolls sideways fails the reading.
-  const scrolled = await measure(page, `${chipStrip.body}${entries(120)}`);
-  expect(failureIdentities(judgeReading(place, scrolled))).toEqual([
-    { count: 1, element: chipStrip.locator, kind: "box-scroll", place, type: "breach" },
-  ]);
-});
-
-test("a layout reading counts the breaches of one element as one failure @pr", async ({ page }) => {
-  const place = { route: "counted", width: 360 } as const;
-  // Two cut blocks in one named region, whose nearest name is the region's.
-  const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
-  const two = await measure(
-    page,
-    `<div data-testid="region" style="overflow: hidden; width: 200px">${cut.repeat(2)}</div>${entries(120)}`
-  );
-  const failures = judgeReading(place, two);
-  expect(failureIdentities(failures)).toEqual([
-    { count: 2, element: '[data-testid="region"]', kind: "clipped", place, type: "breach" },
-  ]);
-  expect(failures[0]?.message).toContain("(2 of them)");
-});
-
-test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr", async ({
-  page,
-}) => {
-  const place = { route: "grouped", width: 360 } as const;
-  const drawn = await measure(page, entries(120));
-  expect(failureIdentities(judgeReading(place, drawn, { groups: ["labels"] }))).toEqual([
-    { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
-  ]);
-  const marked = await measure(
-    page,
-    `<div data-layout-group="labels">${entries(3)}</div>${entries(120)}`
-  );
-  expect(judgeReading(place, marked, { groups: ["labels"] })).toEqual([]);
-  // A marked copy the page does not show - hidden, or in a closed Details - marks nothing.
-  for (const hidden of [
-    `<div data-layout-group="labels" style="display: none">${entries(3)}</div>`,
-    `<details><summary>Labels</summary><div data-layout-group="labels">${entries(3)}</div></details>`,
-  ]) {
-    const copy = await measure(page, `${hidden}${entries(120)}`);
-    expect(failureIdentities(judgeReading(place, copy, { groups: ["labels"] }))).toEqual([
-      { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
-    ]);
-  }
-
-  // Two elements past the viewport inside one region: one named for itself, one named for the
-  // region. Each is reported by its own locator, so the region's does not swallow the other's.
-  const scrolled = await measure(
-    page,
-    `<div data-testid="region"><div data-testid="deep" style="height: 10px; width: 900px"></div>` +
-      `<div style="height: 10px; width: 900px"></div></div>${entries(120)}`
-  );
-  const pageScrolls = failureIdentities(judgeReading(place, scrolled));
-  expect(pageScrolls).toHaveLength(2);
-  expect(pageScrolls).toEqual(
-    expect.arrayContaining([
-      { count: 1, element: '[data-testid="deep"]', kind: "page-scroll", place, type: "breach" },
-      { count: 1, element: '[data-testid="region"]', kind: "page-scroll", place, type: "breach" },
-    ])
-  );
-});
 
 /** `count` closed groups of eleven, each with a "+1" control as `CappedGroup` draws it: it reads
  *  `aria-expanded="false"`, names its group in `aria-controls`, and opens it when pressed. */
@@ -834,25 +1263,3 @@ function closedGroups(count: number): string {
       `onclick="this.parentElement.setAttribute('data-layout-open', ''); this.setAttribute('aria-expanded', 'true')">+1</button></div>`
   ).join("");
 }
-
-test("openCappedGroups opens every closed group, one press each, and stops at its bound @pr", async ({
-  page,
-}) => {
-  await measure(page, closedGroups(3));
-  expect(await openCappedGroups(page, { atLeast: 3 })).toBe(3);
-  expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(0);
-  expect(await openCappedGroups(page, { atLeast: 0 })).toBe(0);
-  // A state that needs a group to open fails where none is closed.
-  await expect(openCappedGroups(page, { atLeast: 1 })).rejects.toThrow("fewer than 1");
-
-  // Kept to one group by name, it leaves the others closed.
-  await measure(page, closedGroups(3));
-  expect(await openCappedGroups(page, { atLeast: 1, group: "g2" })).toBe(1);
-  expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(2);
-
-  // Past its bound it throws rather than pressing on.
-  await measure(page, closedGroups(3));
-  await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
-    "still closed"
-  );
-});

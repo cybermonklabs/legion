@@ -27,7 +27,14 @@ import {
 import { updateBanner } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { seedReplyNesting } from "./issue-layout-seed";
-import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
+import {
+  closeDetails,
+  gotoIssue,
+  issueColumnWidth,
+  openDetails,
+  phase,
+  viewportClientWidth,
+} from "./issue-page";
 import {
   blockNode,
   DESKTOP,
@@ -224,8 +231,7 @@ async function expectFormAtFoot(page: Page, when: string): Promise<void> {
   ).toBeLessThanOrEqual(1);
 }
 
-/** Fails unless the line stands where the outline does: its left edge and width are the
- *  outline's, at most 1,000 px (R1). */
+/** Fails unless the line aligns with the outline and both fill the content column (R1). */
 async function expectFormOnOutline(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
   // The outline is measured once, at the instant the form above was, because the row compares
@@ -240,7 +246,14 @@ async function expectFormOnOutline(page: Page, when: string): Promise<void> {
     Math.abs(box.width - (outline?.width ?? 0)),
     `the form is ${box.width.toFixed(1)} px wide and the outline ${outline?.width.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
-  expect(box.width, `the form is wider than 1,000 px ${when}`).toBeLessThanOrEqual(1000);
+  const viewport = await viewportClientWidth(page);
+  // At 761 px there is no rail or pane and the page retains its 14 px inset per side.
+  const atCompactInset = page.viewportSize()?.width === PHONE_FORM_MAX + 1;
+  const width = atCompactInset ? viewport - 2 * 14 : issueColumnWidth(viewport, { pane: 260 });
+  expect(
+    Math.abs(box.width - width),
+    `the form is ${box.width.toFixed(1)} px wide, not the column's ${width} px ${when}`
+  ).toBeLessThanOrEqual(1);
 }
 
 /** Fails unless the line is 10 px from each side of the viewport (R1, at 760 px and below). */
