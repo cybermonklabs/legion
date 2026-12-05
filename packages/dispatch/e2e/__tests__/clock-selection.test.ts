@@ -67,6 +67,11 @@ const refused: readonly { title: string; argv: readonly string[]; answer: string
     answer: "e2e/nested-directive.e2e.ts",
   },
   {
+    title: "the sustained browser budget, which needs a real minute with one worker",
+    argv: playwrightArgv("e2e/background-read-budget.e2e.ts"),
+    answer: "e2e/background-read-budget.e2e.ts",
+  },
+  {
     title: "an option's own value standing between the command word and the filter",
     argv: playwrightArgv("--repeat-each", "2", "heavy-bodies"),
     answer: "heavy-bodies",
@@ -313,6 +318,15 @@ describe("the reader against the option classes it steps over", () => {
 });
 
 describe("the pattern the wall-clock projects select their files by", () => {
+  test("it selects the sustained browser budget in the alone lane", () => {
+    expect(clockSpecPattern.test("e2e/background-read-budget.e2e.ts")).toBe(true);
+    expect(clockSpecPattern.test("e2e/background-read-fixture.ts")).toBe(false);
+    expect(
+      clockFileOnCommandLine(
+        playwrightArgv("--project=chromium-alone", "e2e/background-read-budget.e2e.ts")
+      )
+    ).toBeUndefined();
+  });
   test("it holds no module those specs import, which is what the `.e2e.ts` suffix is for", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);

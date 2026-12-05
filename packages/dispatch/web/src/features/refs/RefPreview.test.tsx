@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -9,8 +9,10 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AskRead,
   BlockPin,
@@ -90,7 +92,7 @@ function Harness({ children }: { children?: ReactNode }): ReactNode {
   return (
     <MemoryRouter>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
           first
@@ -1172,7 +1174,7 @@ test.each([
       .mockImplementationOnce(() =>
         refresh instanceof Error ? Promise.reject(refresh) : Promise.resolve(refresh)
       );
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>

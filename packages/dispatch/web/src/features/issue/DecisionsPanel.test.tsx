@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -9,9 +9,11 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactText,
@@ -134,7 +136,7 @@ beforeAll(async () => {
 afterEach(cleanup);
 
 function renderPanel(
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   return render(
@@ -264,7 +266,7 @@ test("Keep records the decision and moves it from Waiting for your review to You
 // Keep's answer, it would put the kept decision back under Waiting for your review, Keep and all.
 test("a read of the decisions asked before a Keep does not put the kept decision back as waiting", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const before = Promise.withResolvers<IssueDecisions>();
   const read = spyOn(api, "getIssueDecisions")
     .mockResolvedValueOnce(issueView())
@@ -561,7 +563,7 @@ test("a Keep the reader stopped says it may have been made, not a message's word
   const keep = spyOn(api, "keepDecision").mockRejectedValue(
     new NetworkError("/api/v1/decisions/keep", new TypeError("Failed to fetch"))
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     renderPanel(queryClient);
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
@@ -587,7 +589,7 @@ test("a change the reader stopped says it may have been posted, not a message's 
     new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
   );
   const text = spyDecisionsText();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     renderPanel(queryClient);
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });

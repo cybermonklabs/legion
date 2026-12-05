@@ -6,9 +6,9 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import { readerOf, readInBackground } from "../../api/read-purpose";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -151,12 +151,12 @@ export function IssueHistory({
   const log = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(
         issueKey,
-        pageParam === null
+        context.pageParam === null
           ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
+          : { before: context.pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
       ),
     // A page can hold more than the server's 200 once a read of this key's own log sits above a
     // full response (mergeEventPages); it is still a full page with older events beneath it.
@@ -182,17 +182,17 @@ export function IssueHistory({
   // open of Details reads the cache however long ago the outline read it. The asks tell a reply
   // under a question, the outline's, from one under an approval request.
   const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
+    queryFn: (context) => readerOf(context).listComments(issueKey),
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: (context) => readerOf(context).listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
+    queryFn: (context) => readerOf(context).listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -461,10 +461,12 @@ export function IssueHistory({
   // The history reads on, a page at a time, for the thread of the turn an address names or of the
   // writer's landing, or for the entries it draws next (`short`), once the threads' reads have
   // answered, while no read of the log is out, and never after one failed: the next page's
-  // failure, which a refetch leaves standing, is read again only by a press.
+  // failure, which a refetch leaves standing, is read again only by a press. No one pressed for a
+  // page it reads on to, so each is a background read (`readInBackground`), where a page a press
+  // of Show more or Retry reads is the person's.
   const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
   useEffect(() => {
-    if (readsOn) readOlderPage();
+    if (readsOn) readInBackground(queryClient, readOlderPage);
   });
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({

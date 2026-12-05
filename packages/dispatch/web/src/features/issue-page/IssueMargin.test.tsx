@@ -2,7 +2,7 @@ import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
@@ -21,12 +21,14 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
@@ -218,7 +220,7 @@ const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
  *  reads are never stale, so none of those is read again by its age or a window focus; a read that
  *  holds no answer, as one whose first read failed does, is stale all the same. */
 function detailsQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
 }
@@ -3378,7 +3380,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -4906,7 +4908,7 @@ test("with no checkVisibility, Add still lists a control that takes a press", as
  *  holds under a box of the sheet's own (`MarginSheet.tsx`'s `SheetBody`, which the phone's
  *  sheet hides while a margin thread is open), the box found by the test id `sheet-body`. */
 function renderDetailsDrawer(details: IssueDetails) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   return render(
@@ -5863,7 +5865,7 @@ function DocumentEditor(): ReactNode {
 test("the margin's own cards are drawn only while a document's editor is on the page", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(
@@ -5917,7 +5919,7 @@ test("a request for the Labels row opens a closed Development in the drawer that
   const { restore } = stubIssueApi();
   const kept = userPreferenceStorageKey("alice", "issue.margin-sections");
   window.localStorage.setItem(kept, "development");
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(
@@ -6008,7 +6010,7 @@ function IssueKeys(): null {
 /** The details slot and the margin's own content in a column, under the issue page's keys
  *  (`IssueKeys`), so the key `l` reads the labels' control the slot draws for `details`. */
 function renderWithKeys(details: IssueDetails) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   return render(
@@ -6133,7 +6135,7 @@ test("while the labels are saving, the key l is off, and on again once the save 
 // still turns it off.
 test("with Details closed, l is on for the labels control, and off while its row inside Details is hidden or inert", async () => {
   const { restore } = stubIssueApi();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(

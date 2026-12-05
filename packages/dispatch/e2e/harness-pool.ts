@@ -30,7 +30,7 @@
  *  still shows the collision.
  */
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -49,6 +49,7 @@ import { isDispatchProcess } from "./harness-processes";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
+import { requestLogVariable } from "./server-request-log";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -385,7 +386,7 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
+  const keep = keepLogs && stacks.length > 0;
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.
@@ -470,6 +471,9 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       try {
         stackOwnBus = await bus?.start(index, logDir, stopping.signal);
         const own: Record<string, string> = {};
+        const stackDir = join(runDir, `worker-${index}`);
+        mkdirSync(stackDir, { recursive: true });
+        own[requestLogVariable] = join(stackDir, "requests.log");
         // How many stacks share this machine, which each stack's own server reads: it divides the
         // machine's CPUs by this for its GOMAXPROCS, so four servers on a four-vCPU runner take
         // one core each rather than four (e2e/run-server.sh). One stack passes it too, and the
@@ -486,6 +490,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           env: own,
           listeners: options.listeners,
           logDir,
+          requestLog: own[requestLogVariable],
           signal: stopping.signal,
         });
         if (harness.processControl !== undefined) {

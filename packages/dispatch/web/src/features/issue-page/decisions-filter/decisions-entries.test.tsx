@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
@@ -53,7 +54,9 @@ async function mountEntries(
     staleTime = Number.POSITIVE_INFINITY,
   }: { answeredAt?: number; staleTime?: number } = {}
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime } },
+  });
   const given = { updatedAt: answeredAt };
   if (decisions !== null) client.setQueryData(["decisions", KEY], decisions, given);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, given);

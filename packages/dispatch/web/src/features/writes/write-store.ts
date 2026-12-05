@@ -11,6 +11,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
+import { readInBackground } from "../../api/read-purpose";
 import type { AuthenticatedUser } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
@@ -1431,7 +1432,11 @@ export class Writes {
    *  carries that ended with no verdict is made needless and kept no longer (`#outdate`). The
    *  landing is told before the store reads anything again for it, so every read it starts was
    *  sent after it: a listener that orders Dispatch's answers by when each read went out
-   *  (`issue-field-writes.ts`) counts those reads as newer than the landing. */
+   *  (`issue-field-writes.ts`) counts those reads as newer than the landing. What the landing
+   *  reads again - its kind's refresh, a listener's, and every query where its kind has no
+   *  `landed` of its own - reads for the press that awaits the write, a person's read; for a
+   *  write no press awaits - one a reload took up, or one sent again after a refusal - it is a
+   *  background read (`readInBackground`), as no press stands behind it. */
   #landed(entry: Entry, answer: unknown): void {
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
@@ -1446,9 +1451,13 @@ export class Writes {
     }
     this.#outdate(entry.write);
     const refreshedAll = kind?.landed === undefined && (!awaited || answer === null);
-    if (kind?.landed !== undefined) kind.landed(this.#client, entry.write, answer, awaited);
-    this.#emit({ answer, kind: "landed", write: entry.write });
-    if (refreshedAll) void this.#client.invalidateQueries();
+    const land = () => {
+      if (kind?.landed !== undefined) kind.landed(this.#client, entry.write, answer, awaited);
+      this.#emit({ answer, kind: "landed", write: entry.write });
+      if (refreshedAll) void this.#client.invalidateQueries();
+    };
+    if (awaited) land();
+    else readInBackground(this.#client, land);
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }

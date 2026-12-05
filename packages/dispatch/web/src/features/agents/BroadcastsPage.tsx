@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { readerOf } from "../../api/read-purpose";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -27,7 +27,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 export function BroadcastsPage(): ReactNode {
   useDocumentTitle("Broadcasts · Dispatch");
   const broadcasts = useQuery({
-    queryFn: () => api.listBroadcasts(),
+    queryFn: (context) => readerOf(context).listBroadcasts(),
     queryKey: ["broadcast", "list"],
   });
 

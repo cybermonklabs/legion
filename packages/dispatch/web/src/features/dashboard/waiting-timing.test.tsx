@@ -1,13 +1,16 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+
+import { ApiError } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Comment,
   HandoffSummary,
@@ -190,7 +193,7 @@ function draw(store: Store) {
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
   mismatches.length = 0;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -447,7 +450,7 @@ test("P2: with eleven items and the next five shown, one leaving draws ten and n
 });
 
 test("L1: a live delta that moves the phase to testing marks Testing with no reload", async () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
   const state = (phase: string): LegionIssueResponse =>
@@ -487,7 +490,7 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   spies.push(spyOn(api, "listHandoffs").mockImplementation(async () => store.handoffs));
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const inPlanning: LegionIssueResponse = planningBody;
   client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
   // The two reads as Dashboard reads them (`DashboardTab.tsx`).

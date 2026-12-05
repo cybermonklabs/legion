@@ -4,8 +4,9 @@ import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
-import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
+import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
@@ -585,7 +586,7 @@ export function useRefPicker({
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
   const parts = useQuery({
     enabled: openedNode !== undefined,
-    queryFn: () => api.getReferences(openedNode ?? "", { kind: "part_of" }),
+    queryFn: (context) => readerOf(context).getReferences(openedNode ?? "", { kind: "part_of" }),
     queryKey: ["references", "to", openedNode, "part_of"],
   });
   const documents = useQuery({

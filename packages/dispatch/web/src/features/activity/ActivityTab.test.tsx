@@ -1,12 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+
+import { ApiError } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -51,7 +54,7 @@ function message(
 }
 
 function newQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }

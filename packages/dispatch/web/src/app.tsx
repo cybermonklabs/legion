@@ -17,6 +17,7 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
+import { BACKGROUND_READ, useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
 import type { AuthenticatedUser } from "./api/types";
 import {
   type AgentWorkspace,
@@ -211,6 +212,9 @@ const SettingsPage = lazy(() =>
 );
 
 function IssuePageFallback(): ReactNode {
+  // While the page's code is on its way, every scope open stays open for the reads the page
+  // mounts once it comes (`useReadScopeHold`).
+  useReadScopeHold();
   return (
     <div aria-busy="true">
       <header className={`mb-6 border-b pb-6 ${borderDefault}`}>
@@ -268,6 +272,7 @@ function IssuePageFallback(): ReactNode {
  * `IssuePageFallback`.
  */
 function IssueFrameFallback(): ReactNode {
+  useReadScopeHold();
   return (
     <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
@@ -361,6 +366,10 @@ function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
 }
 
 function ShellSkeleton(): ReactNode {
+  // While it stands in for the shell - drawn once the sign-in check has answered and the stores
+  // have loaded the person's drafts - every scope open stays open for the reads the shell then
+  // mounts (`useReadScopeHold`).
+  useReadScopeHold();
   return (
     <div aria-busy="true" className={`xl:flex ${canvasText}`}>
       <header
@@ -1057,8 +1066,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
             takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            nothing the socket does makes the pill terminal: once reconnecting has gone on for two
+            minutes it offers a reload, and the page keeps trying underneath. Storage that refuses
+            the browser's budget of background starts holds the page's own reads for the rest of
+            its life, so the pill offers the same reload from then on (`useLiveSocketPill`). */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
@@ -1393,14 +1404,18 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
  *  news too, so it is read again here, and the gate drops their writes as it would any other
  *  login's; one that goes out before that read lands carries their `Dispatch-Login` and is
  *  refused `409 LOGIN_CHANGED` before it runs.
+ *
+ *  No one pressed anything for this check: another tab went away holding the sign-out, and this
+ *  tab reads who is signed in on its own, so each read is a background read (`BACKGROUND_READ`).
  */
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   // The hold this read decides about. A sign-out of the same person that begins while it reads
   // takes a hold of its own, which this release must not lift (`Writes.heldSignOut`).
   const held = writes.heldSignOut(login);
+  const reader = api.reading(BACKGROUND_READ);
   const signedInNow = async () =>
-    api.whoAmI().then(
+    reader.whoAmI().then(
       (user) => user.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );
@@ -1502,6 +1517,18 @@ export function AuthGate(): ReactNode {
   return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} />;
 }
 
+/** Opens a person's scope at each navigation (`useNavigationReadScope`): a leaf of its own, so
+ *  the location it reads redraws nothing else. */
+function NavigationReadScope(): null {
+  useNavigationReadScope();
+  return null;
+}
+
 export function App(): ReactNode {
-  return <AuthGate />;
+  return (
+    <>
+      <NavigationReadScope />
+      <AuthGate />
+    </>
+  );
 }

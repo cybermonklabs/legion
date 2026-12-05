@@ -1,12 +1,13 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { LIVE_SOCKET_MAX_AGE_CLOSE, sleep } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { quietConsoleError } from "../__tests__/act-warnings";
 import { realClock } from "../__tests__/fake-clock";
 import {
   type FakeLiveSocket,
@@ -14,7 +15,8 @@ import {
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
-import { ApiError, isDeliveryNotConfigured } from "./client";
+import { BackgroundAdmission } from "./background-admission";
+import { ApiError, createApiClient, isDeliveryNotConfigured } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
   type AgentHandlers,
@@ -31,6 +33,8 @@ import {
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
+import { BACKGROUND_READ, INTERACTIVE_READ } from "./read-purpose";
+import { webBrowserIdentifier, webSocketParameters, webTabIdentifier } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -200,7 +204,9 @@ test("the snapshot is written with setQueryData and resolves the first load", as
   try {
     const { socket, sub } = await opened();
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    expect(socket.url).toBe(`${protocol}//${window.location.host}/ws/live`);
+    expect(socket.url).toBe(
+      `${protocol}//${window.location.host}/ws/live?${new URLSearchParams(webSocketParameters())}`
+    );
     expect(socket.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
 
     socket.receive(snapshot(sub));
@@ -985,16 +991,38 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-// A browser sets no header on a websocket, so the socket names the page's build in its address,
-// which is how Dispatch tells a socket of one build from another's.
-test("the socket names the page's entry chunk in its address", async () => {
+// A browser sets no header on a websocket, so the socket names the page's build, its browser and
+// its tab in its address, on its first connect and on each reconnect, which is how Dispatch tells
+// a socket of one build, browser and tab from another's.
+test("the socket address names the build, the browser and the tab, and so does every reconnect", () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.5);
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
-    const address = new URL(sockets.latest().url);
-    expect(address.pathname).toBe("/ws/live");
-    expect(address.searchParams.get("web_build")).toBe("/assets/index-current.js");
+    sockets.latest().open();
+    startFeed(sockets.latest());
+    // Dispatch restarts: the page reopens within the first attempt's spread.
+    sockets.latest().drop(1012);
+    jest.advanceTimersByTime(1_000);
+    expect(sockets.sockets).toHaveLength(2);
+    expect(
+      sockets.sockets.map((socket) => {
+        const address = new URL(socket.url);
+        return [address.pathname, Object.fromEntries(address.searchParams)];
+      })
+    ).toEqual(
+      Array.from({ length: 2 }, () => [
+        "/ws/live",
+        {
+          web_browser: webBrowserIdentifier(),
+          web_build: "/assets/index-current.js",
+          web_tab: webTabIdentifier(),
+        },
+      ])
+    );
   } finally {
+    random.mockRestore();
     stop();
     script.remove();
   }
@@ -1267,6 +1295,54 @@ test("two minutes of failed reconnects read as stuck, and the next open clears i
   } finally {
     random.mockRestore();
     stop();
+  }
+});
+
+// Storage that refuses the browser's shared budget of background starts (`background-admission.ts`)
+// holds every background read of the page for the rest of its life, so the page's own updates stop
+// as they do when no socket comes back: the connection pill says so - live updates are not reaching
+// this page - and offers the Reload that opens the storage anew. A person's reads and writes never
+// wait for the budget, so they go on.
+test("storage that refuses the background budget holds only background reads, and the connection pill says live updates are not reaching the page", async () => {
+  const refusing = new BackgroundAdmission({
+    indexedDB: undefined,
+    locks: undefined,
+    now: () => Date.now(),
+    visibility: { isFocused: () => true, subscribe: () => () => {} },
+    wait: sleep,
+  });
+  const sent: string[] = [];
+  const api = createApiClient(
+    async (input, init) => {
+      sent.push(`${new Headers(init?.headers).get("Dispatch-Web-Read")} ${String(input)}`);
+      return Response.json({ key: "CORE-1" }, { status: init?.method === "POST" ? 201 : 200 });
+    },
+    undefined,
+    sleep,
+    "initial",
+    refusing
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const pill = renderHook(() => useLiveSocketPill(refusing), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  const logged = quietConsoleError();
+  try {
+    expect(pill.result.current).toBe("none");
+    void api.reading(BACKGROUND_READ).getIssue("CORE-1");
+    await act(settle);
+    expect(pill.result.current).toBe("stuck");
+    expect(logged).toHaveBeenCalledTimes(1);
+
+    await api.reading(INTERACTIVE_READ).getIssue("CORE-2");
+    await api.createIssue({ project: "CORE", title: "Ship the widgets" }, { key: "write-1" });
+    expect(sent).toEqual(["interactive /api/v1/issues/CORE-2", "write /api/v1/issues"]);
+  } finally {
+    logged.mockRestore();
+    pill.unmount();
+    liveSocketFor(client).close();
+    client.clear();
   }
 });
 

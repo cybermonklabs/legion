@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -37,12 +37,14 @@ import {
   answerInboxReads,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
-import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
+import { ApiError, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -192,7 +194,7 @@ test("a cold Inbox hydrates every ask thread from its one list response", async 
   });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("per-row fetch"));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const view = render(
@@ -258,7 +260,7 @@ test("an unchanged old Inbox cache does not refetch every thread on remount", as
     () => new Promise<InboxRow[]>(() => {})
   );
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("old cache must not refresh"));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   queryClient.setQueryData(["inbox"], [row], { updatedAt: Date.now() - 30_001 });
@@ -295,7 +297,7 @@ test("Inbox labels an artifact-owned ask with its project and document page link
     route_status_reason: null,
     replies: [],
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // A document ask has no issue, so it reaches its project's default assignee: that person's
   // list is where it shows.
   const view = render(
@@ -340,7 +342,7 @@ test("Inbox puts every ask waiting on the viewer under Waiting on you", async ()
     route_status_reason: null,
     replies: [],
   }));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?group=waiting-on"]}>
       <QueryClientProvider client={queryClient}>
@@ -385,7 +387,7 @@ test("Inbox keeps rows waiting on agents below Waiting on you without duplicatin
     route_status_reason: null,
     replies: [],
   }));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?group=waiting-on"]}>
       <QueryClientProvider client={queryClient}>
@@ -440,7 +442,7 @@ test("Inbox keeps an agent's latest reply on its Waiting-on-you row", async () =
     route_status_reason: null,
     replies: [],
   }));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -482,7 +484,7 @@ test("Inbox partitions by waiting_on: an agent's progress note keeps its ask und
     route_status_reason: null,
     replies: [],
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?group=waiting-on"]}>
       <QueryClientProvider client={queryClient}>
@@ -539,7 +541,7 @@ test("Inbox preserves server priority order within Waiting on you", async () => 
     route_status_reason: null,
     replies: [],
   }));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?group=waiting-on&sort=priority"]}>
       <QueryClientProvider client={queryClient}>
@@ -572,7 +574,7 @@ test("Inbox preserves server priority order within Waiting on you", async () => 
   const emptyView = render(
     <MemoryRouter>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <Inbox />
       </QueryClientProvider>
@@ -894,7 +896,7 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
       title: "Planner",
     },
   ]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1&group=waiting-on"]}>
       <QueryClientProvider client={queryClient}>
@@ -1000,7 +1002,7 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
   const view = render(
     <MemoryRouter initialEntries={["/?agent=idle-session"]}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <RouteProbe />
         <Inbox />
@@ -1070,7 +1072,7 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1"]}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <Inbox />
       </QueryClientProvider>
@@ -1171,7 +1173,7 @@ test("under a host that owns the filter, the agent chip's press tells the host a
   const view = render(
     <MemoryRouter initialEntries={["/agents"]}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <RouteProbe />
         <Inbox
@@ -1225,7 +1227,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
     route_status_reason: null,
     replies: [],
   }));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?group=waiting-on"]}>
       <QueryClientProvider client={queryClient}>
@@ -1449,7 +1451,7 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
     route_status_reason: null,
     replies: [],
   }));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -1532,7 +1534,7 @@ test("an ask answered elsewhere while the reader's focus is in its form hands th
   }));
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -1688,7 +1690,7 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
       state: "answered",
     };
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -2053,7 +2055,7 @@ test("after the reader's own answer fails, an answer from elsewhere still holds 
     replies: [],
   }));
   const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new Error("offline"));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -2757,7 +2759,7 @@ test("a caller supplying onFilterChange (the Inbox drawer) keeps the filter loca
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = mockPeople();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const changes: InboxRoute[] = [];
@@ -3589,7 +3591,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
     new NetworkError("/api/v1/me/asks/ask-a/snooze", new TypeError("Failed to fetch"))
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const drawn = (askId: string) => (
@@ -3633,7 +3635,7 @@ test("a snooze out when the control is drawn for another ask holds the row of th
   const user = userEvent.setup();
   const landing = Promise.withResolvers<{ snoozed_until: string }>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => landing.promise);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   /** Each set of asks the list held for a snooze out, in order. */
@@ -3730,7 +3732,7 @@ test("a Snooze pick keeps its row in its band, held, through the commit after it
   });
   const getAsk = mockAskReads([askA, askB, askC]);
   const commits = recordCommits<null>(() => drawnSnooze("ask-b", "CORE-2: Which format?"));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -3801,7 +3803,7 @@ test("an Un-snooze press keeps its button held in Later through the commit after
   });
   const getAsk = mockAskReads([askA, askB, askC]);
   const commits = recordCommits<null>(() => drawnSnooze("ask-b", "CORE-2: Which format?"));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -5803,7 +5805,7 @@ test("a snooze or an un-snooze out says so in the control's status, which says n
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => snoozed.promise);
   const unsnoozed = Promise.withResolvers<void>();
   const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(() => unsnoozed.promise);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const drawn = (snoozedUntil: string | null) => (
@@ -5848,7 +5850,7 @@ test("a row's Snooze list opens with a text box, a typed word narrows the preset
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until }) => ({
     snoozed_until,
   }));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -6722,7 +6724,7 @@ test("a click on a row selects it", async () => {
 /** The Inbox on a route of its own, as the app mounts it (`app.tsx`): a link out of the list
  *  unmounts it, so the address a followed link leaves behind is the link's. */
 function renderRoutedInbox() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7101,7 +7103,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7170,7 +7172,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7243,7 +7245,7 @@ test("in the reading column, a question taken off the list under the focus in it
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7302,7 +7304,7 @@ test("in the reading column, j from the page after a control went from the colum
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7370,7 +7372,7 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7447,7 +7449,7 @@ test("from 1280 px, Enter from the focus stop a Snooze in the column handed the 
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -7699,7 +7701,7 @@ test("the Inbox's range keys", async () => {
   }
 
   // The drawer registers the three range keys in its dialog scope.
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const drawer = render(

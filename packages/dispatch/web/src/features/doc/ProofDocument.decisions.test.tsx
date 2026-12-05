@@ -14,7 +14,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 

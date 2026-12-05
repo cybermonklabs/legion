@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent } from "../../api/types";
 import type { MachinePane, MachineWindow } from "./machine-model";
 import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
@@ -53,7 +54,7 @@ function window(panes: readonly MachinePane[], layout?: string): MachineWindow {
 /** happy-dom lays nothing out and has no `ResizeObserver`, so every case drives the component
  *  through its `width` seam. */
 function draw(node: ReactNode) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>{node}</QueryClientProvider>

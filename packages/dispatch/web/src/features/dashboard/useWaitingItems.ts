@@ -1,8 +1,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   AskApprovalDocument,
   Decision,
@@ -256,7 +256,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
 export const openAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
+    queryFn: (context) => readerOf(context).listIssueAsks(key, "open"),
   });
 
 /** The comments of the issue's decisions document, which hold the Changes: one document's
@@ -266,7 +266,7 @@ export const openAsksQuery = (key: string) =>
 const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
-    queryFn: () => api.listComments(key, artifact),
+    queryFn: (context) => readerOf(context).listComments(key, artifact),
   });
 
 /** The reader's unread threads of the issue, every one, with no `limit`, under a key of its own
@@ -275,7 +275,7 @@ const decisionChangesQuery = (key: string, artifact: string) =>
 const dashboardRepliesQuery = (key: string) =>
   queryOptions({
     queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
+    queryFn: (context) => readerOf(context).listMyReplies({ issue: key, state: "unread" }),
   });
 
 export { dashboardRepliesQuery, isDaemon };

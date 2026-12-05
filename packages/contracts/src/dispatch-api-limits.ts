@@ -401,10 +401,38 @@ export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
  *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
  *  into Go as `contracts.DispatchWebBuildHeader`. */
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
-/** The query parameter a page's `GET /ws/live` names its build in, the value
- *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
- *  into Go as `contracts.LiveSocketWebBuildParam`. */
+/** The query parameter a page's two sockets, `GET /ws/live` and `GET /ws/doc/{room}`, name its
+ *  build in, the value `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a
+ *  websocket. Generated into Go as `contracts.LiveSocketWebBuildParam`. */
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+/** The request header a dashboard page names its browser in on every request it makes: an
+ *  identifier the page mints at random once and keeps in its origin's storage, so every tab of that
+ *  browser names the same one and a reload names it again (a page whose storage refuses keeps one
+ *  for its own life). Dispatch writes it on the request's log line as `web_browser` and grants
+ *  nothing by it. Generated into Go as `contracts.DispatchWebBrowserHeader`. */
+export const DISPATCH_WEB_BROWSER_HEADER = "Dispatch-Web-Browser";
+/** The request header a dashboard page names its tab in on every request it makes: an identifier
+ *  each loaded document mints at random and never stores, so a reload and a duplicated tab each
+ *  name their own. Dispatch writes it on the request's log line as `web_tab` and grants nothing by
+ *  it. Generated into Go as `contracts.DispatchWebTabHeader`. */
+export const DISPATCH_WEB_TAB_HEADER = "Dispatch-Web-Tab";
+/** The request header a dashboard page names the purpose of each request in, one of
+ *  `DISPATCH_WEB_READ_KINDS`. Dispatch writes it on the request's log line as `web_read` and grants
+ *  nothing by it. Generated into Go as `contracts.DispatchWebReadHeader`. */
+export const DISPATCH_WEB_READ_HEADER = "Dispatch-Web-Read";
+/** The purposes a request names in `DISPATCH_WEB_READ_HEADER`: `initial`, a read of the page's
+ *  first load; `interactive`, a read a person's own gesture started (a search, a hover, a further
+ *  page, the read after their own write); `background`, a refresh no one asked for at that moment;
+ *  and `write`, every write. */
+export const DISPATCH_WEB_READ_KINDS = ["initial", "interactive", "background", "write"] as const;
+/** The query parameter a page's two sockets, `GET /ws/live` and `GET /ws/doc/{room}`, name its
+ *  browser in, the value `DISPATCH_WEB_BROWSER_HEADER` carries, since a browser sets no header on a
+ *  websocket. Generated into Go as `contracts.WebSocketBrowserParam`. */
+export const WEB_SOCKET_BROWSER_PARAM = "web_browser";
+/** The query parameter a page's two sockets, `GET /ws/live` and `GET /ws/doc/{room}`, name its tab
+ *  in, the value `DISPATCH_WEB_TAB_HEADER` carries, since a browser sets no header on a websocket.
+ *  Generated into Go as `contracts.WebSocketTabParam`. */
+export const WEB_SOCKET_TAB_PARAM = "web_tab";
 
 /** The request header that marks a direct session message from the live view. */
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";

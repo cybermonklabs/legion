@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a drop of files, and a press on a keystroke React has not rendered, neither of which user-event has a form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -8,8 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import {
   type ComposerAnchor,
   type ComposerKind,
@@ -78,7 +80,7 @@ function Composer({
 }
 
 test("Composer uploads dropped files and inserts their references", async () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
@@ -141,7 +143,7 @@ test("Composer posts a document ask and comment to the artifact routes", async (
   const createArtifactComment = spyOn(api, "createArtifactComment").mockResolvedValue(
     undefined as never
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const owner = {
@@ -212,7 +214,7 @@ test("Composer posts a document ask and comment to the artifact routes", async (
 });
 
 function renderComposer(kind: "ask" | "comment" | "suggestion") {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return render(
@@ -284,7 +286,7 @@ test("Composer sends the browser mark id for asks, comments, and suggestions", a
 // occurrence, which the server anchors, and offers no other kind.
 test("Composer on a closed issue sends a quote anchor by its quote and occurrence", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
@@ -420,7 +422,7 @@ test("Composer adds and removes ask option rows", async () => {
 
 test("Escape after typing only an ask option prompts before discarding", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   let closed = false;
@@ -454,7 +456,7 @@ test("Escape after typing only an ask option prompts before discarding", async (
 // is not dropped with nothing said, and Discard is what drops it.
 test("Close over a typed margin comment prompts before discarding, as Escape does", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   let closed = 0;
@@ -544,7 +546,7 @@ function renderMarginCompose(
   kind: ComposerKind = "comment",
   bindOnPress = false
 ) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -943,7 +945,7 @@ test("a refusal no document binds for ends at the wait's bound, telling the read
 
 test("Escape on a suggestion with only a replacement shows the discard prompt instead of closing silently", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   let closed = false;
@@ -977,7 +979,7 @@ test("Composer reports onSaved before onClose", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const calls: string[] = [];
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -1006,7 +1008,7 @@ test("Composer reports onSaved before onClose", async () => {
 test("inline Composer posts a reply to its thread root with Ctrl+Enter", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -1053,7 +1055,7 @@ test("edit Composer PATCHes the author comment body and reads Save", async () =>
     indexed: false,
     item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -1101,7 +1103,7 @@ test("edit Composer saves the text in the field at Save time, not the text of th
     indexed: false,
     item: graphNode({ id: "comment-1", issue_key: "CORE-1", kind: "comment" }),
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(

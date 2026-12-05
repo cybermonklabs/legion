@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskAnswer, AskRead } from "../../api/types";
 
 // The card `AskCard.test.tsx` and `AskCard.stopped-writes.test.tsx` both render, and the reads
@@ -101,7 +102,7 @@ export interface DrawnCard {
 
 export function renderCard(
   node: ReactNode,
-  queryClient: QueryClient = new QueryClient({
+  queryClient: QueryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
 ): DrawnCard {

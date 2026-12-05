@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -13,8 +13,10 @@ import { issue } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, agentMessageRequest, api } from "../../api/client";
+import { ApiError, agentMessageRequest } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   BroadcastCreated,
@@ -197,7 +199,7 @@ interface RenderedDialog {
  *  bound to the window. */
 function renderDialog(
   agents = [planner, reviewer, builder],
-  queryClient = new QueryClient({
+  queryClient: QueryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   })
 ): RenderedDialog {
@@ -255,7 +257,7 @@ function reloadAfterSend(dialog: RenderedDialog): QueryClient {
   for (const [name, kept] of previous) {
     if (kept !== null) window.sessionStorage.setItem(name, kept);
   }
-  return new QueryClient();
+  return new DispatchQueryClient();
 }
 
 function renderRecovery(client: QueryClient): RenderResult {
@@ -2500,7 +2502,7 @@ test("Compose can stop the earlier session write that blocks its direct send", a
     return message(session, input.body, [attempt(session, "sent")]);
   });
   const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const session = renderSessionRow(planner, client);
   const row = within(session.container);
   let dialog: RenderedDialog | undefined;

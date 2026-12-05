@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -7,10 +7,12 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { api } from "../../__tests__/shared-api";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -54,7 +56,7 @@ function renderChip(
     page?: boolean;
   } = {}
 ) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
@@ -279,7 +281,7 @@ test("approving again after a stopped approval and a change request goes under i
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
     new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -354,7 +356,7 @@ test("a change request the reader stopped says it may have been made, not that i
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
     new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -492,7 +494,7 @@ test("a change request made with its answer lost closes the dialog, refuses noth
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
     new ApiError(409, { code: "KEY_COMMITTED", error: "made; the answer was lost" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -579,7 +581,7 @@ test("a form refusal of Approve survives a redraw of the header, for the version
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
     specFormRefusal()
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const header = (drawing: number, latest: number) => (
@@ -622,7 +624,7 @@ test("a header drawn again while its Approve is out takes the focus when Dispatc
   const user = userEvent.setup();
   const refused = Promise.withResolvers<ArtifactReview>();
   const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(refused.promise);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const header = (drawing: number) => (
@@ -753,7 +755,7 @@ test("a second approval takes the earlier form refusal away", async () => {
 /** The header's chip beside the shell's pending-writes corner, over one app's write queue, as a
  *  page draws them. */
 function renderChipInShell(target: Artifact) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return render(
@@ -957,7 +959,7 @@ test("a change request refused on one document posts none of its reason on the d
   const createArtifactReview = spyOn(api, "createArtifactReview").mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: "not a reviewer of CORE-1" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(

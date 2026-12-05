@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
+import { openPageLoadScope, watchReadGestures } from "./api/read-purpose";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
@@ -17,6 +18,12 @@ import "./styles.css";
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
 // never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
 const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+
+// What each read is for (`api/read-purpose.ts`): the reads the page's load mounts are its first
+// load's (`initial`) until they have all answered and the page has gone quiet, and the reads each
+// press or key of a person mounts are theirs (`interactive`), for the page's whole life.
+openPageLoadScope(queryClient);
+watchReadGestures(queryClient, window);
 
 const root = document.getElementById("root");
 if (root === null) {

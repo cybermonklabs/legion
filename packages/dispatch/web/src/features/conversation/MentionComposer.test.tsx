@@ -1,12 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { DispatchWritingBox } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import {
-  type MutationKey,
-  onlineManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { type MutationKey, onlineManager, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -28,8 +23,10 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   AskRead,
@@ -180,7 +177,7 @@ function boxFor(props: ComposerOptions): DispatchWritingBox {
  *  instance - an Agents row's owner and seed when the reader picks an issue. `inMain` draws it in
  *  the shell's main content, as the app shell draws it. */
 function renderComposer(options: ComposerOptions = {}) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const composer = (props: ComposerOptions) => {
@@ -526,7 +523,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
   const stored = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
           markdown={text}
@@ -632,7 +629,7 @@ async function expectPillsAsStored(
   const stored = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
           markdown={text}
@@ -903,7 +900,7 @@ test("reopening the same reply restores its canonical prefills after cancel", as
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }
@@ -952,7 +949,7 @@ test("a reply's prefill on today's composer names each party its parent was deli
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }
@@ -990,7 +987,7 @@ test("a reply's prefill on today's composer names each party its parent was deli
  *  (`answered`), drawn while its host lists that message standing: `composer` draws it under
  *  another listing, `lines` reads its status lines and `offersUse` whether it offers Use it here. */
 function renderKeptReply() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const sendKey: MutationKey = ["conversation-composer", "CORE-1"];
@@ -1097,7 +1094,7 @@ const OLDER_DRAFT_RESTORED = "[@Planner](dispatch://agent/A) please look";
 test("an unsent reply an older build kept with its mentions comes back naming them, and sends to them", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const sendKey: MutationKey = ["inbox-thread", "thread-1"];
@@ -1139,7 +1136,7 @@ test("an unsent reply an older build kept with its mentions comes back naming th
 test("a draft an older build kept for an address with its mentions comes back naming them, and sends to them", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const sendKey: MutationKey = ["conversation-composer", "CORE-1"];
@@ -1300,7 +1297,7 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
   const createMessage = spyOn(api, "createMessage").mockRejectedValue(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const owner: ComposerOwner = { issueKey: "CORE-1", kind: "issue" };
@@ -1634,7 +1631,7 @@ test("every mention in the draft survives the edits around it", async () => {
 test("opening the picker refetches the live agents", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["agents"], [planner]);
@@ -1809,7 +1806,7 @@ test("a mention survives its target going offline before Send", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData(["agents"], [planner]);
@@ -3658,7 +3655,7 @@ test("a refusal belongs to the mark it answered: a newer anchor leaves it behind
       </>
     );
   }
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -3693,7 +3690,7 @@ function HostHolds(): ReactNode {
 }
 
 function renderHostedComposer() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const invalidated = spyOn(queryClient, "invalidateQueries");
@@ -4135,7 +4132,7 @@ function renderMovingReply() {
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }
@@ -4477,7 +4474,7 @@ test("a composer holding a refused send of its own takes no carried draft, even 
   const user = userEvent.setup();
   const intake = createRef<DraftIntake>();
   const owner: ComposerOwner = { issueKey: "CORE-1", kind: "issue" };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -4731,7 +4728,9 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     await user.paste("Look");
     const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
     // user-event's paste carries text, never files.
-    fireEvent.paste(field, { clipboardData: { files: [file] } });
+    await act(async () => {
+      fireEvent.paste(field, { clipboardData: { files: [file] } });
+    });
 
     const send = await screen.findByRole("button", { name: "Uploading file…" });
     expect(send).toHaveAttribute("aria-disabled", "true");
@@ -4817,7 +4816,7 @@ const threadReplyKey: MutationKey = ["conversation-composer", "CORE-1", "thread-
 /** A host that takes its reply composer off the page and puts it back, as a thread collapsing and
  *  opening again does: the composer unmounts and a new one mounts under the same send name. */
 function renderRemountedReply(user: UserEvent) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const invalidated = spyOn(queryClient, "invalidateQueries");
@@ -4944,7 +4943,7 @@ function renderLeavableComposer(mutationKey?: MutationKey) {
   summaryRead.mockImplementation(() =>
     Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }))
   );
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   function Host(): ReactNode {

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
 import * as theme from "../../theme/classes";
@@ -69,7 +70,7 @@ function roundsOf(
 /** The track `legion` and `handoffs` draw, under a router and the page's providers, as
  *  Dashboard draws it. */
 function drawTrack(legion: LegionIssueResponse, handoffs: readonly HandoffSummary[] | undefined) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <MemoryRouter>
       <AppProviders client={client}>

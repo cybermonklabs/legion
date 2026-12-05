@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 
 import { threadReadRequest } from "../../api/client";
 import { myRepliesKey, myRepliesOwnerQuery } from "../../api/queries";
+import { readInBackground } from "../../api/read-purpose";
 import type { Ask } from "../../api/types";
 import { type EventFreshness, useIsHuman } from "../../hooks/useIsHuman";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -103,12 +104,17 @@ export function useMarkThreadRead({
     },
     resetKey: `${threadId} ${newestShownAt ?? ""}`,
   });
+  // The mark is the dwell's, which no press made, so the unread counts it refreshes once it lands
+  // are read in the background (`readInBackground`).
   useSendMarkOnce({
     mark:
       seen === undefined || seen.threadId !== threadId
         ? undefined
         : { key: `${threadId} ${seen.at}`, value: seen.at },
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+    onSuccess: () =>
+      void readInBackground(queryClient, () =>
+        queryClient.invalidateQueries({ queryKey: myRepliesKey })
+      ),
     request: (readThrough: string) => threadReadRequest(threadId, readThrough),
     shouldSend: watched,
     target: `read:thread:${threadId}`,

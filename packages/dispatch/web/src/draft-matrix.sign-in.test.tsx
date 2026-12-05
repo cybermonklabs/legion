@@ -56,7 +56,7 @@
  * file answers for to a test above or to one of them.
  */
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { type MutationKey, QueryClient } from "@tanstack/react-query";
+import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -72,9 +72,11 @@ import {
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { answerRequests } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
+import { api } from "./__tests__/shared-api";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
-import { ApiError, api } from "./api/client";
+import { ApiError } from "./api/client";
+import { DispatchQueryClient } from "./api/query-client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
 import { composerNameOf } from "./features/conversation/composer-names";
 import { threadReplySendKey } from "./features/conversation/usePhoneThread";
@@ -164,7 +166,7 @@ function freshFor30s(queryClient: QueryClient): void {
 
 /** TanStack's own client, as `renderApp` builds it, with the sign-in check fresh for 30 s. */
 function tanstackClient(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   freshFor30s(client);
   return client;
 }
@@ -306,7 +308,7 @@ function answerIssueReads(): () => void {
 /** A query client that holds every read `before` holds, as a page whose reads are answered
  *  before its shell is drawn would: each composer can draw in the shell's first commit. */
 function holdingTheReadsOf(before: QueryClient): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const { queryKey, state } of before.getQueryCache().getAll()) {
     if (state.data !== undefined) client.setQueryData(queryKey, state.data);
   }

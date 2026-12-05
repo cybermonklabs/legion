@@ -21,7 +21,7 @@ import {
 } from "@legion/proof-editor/testing";
 import {
   focusManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -36,8 +36,9 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import {
@@ -46,6 +47,7 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   Comment,
@@ -375,7 +377,7 @@ function renderTree(
     reveal?: readonly TreeNode[];
   } = {}
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   if (decisions !== undefined) client.setQueryData(["decisions", KEY], decisions);
@@ -527,7 +529,7 @@ function renderPageTree(
     messages = [],
   }: { readonly comments?: readonly Comment[]; readonly messages?: readonly MessageRead[] } = {}
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: reader });
@@ -9187,7 +9189,7 @@ test("the outline says the issue holds nothing only once the reads its nodes com
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client);
@@ -9409,7 +9411,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: KEY, kind: "issue" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   seedBodyReads(client, { comments: [] });
@@ -9505,7 +9507,7 @@ function renderAddressedBody(
   issue: IssueDetails = { ...issueDetails(), artifacts: [] },
   unread: readonly QueryKey[] = []
 ) {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   seedBodyReads(client, { comments });

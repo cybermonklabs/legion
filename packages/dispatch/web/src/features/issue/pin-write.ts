@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { holdBackReads, replaceQueryData } from "../../api/query-client";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, isLive, ofKind, type Writes, writesOf } from "../writes/write-store";
@@ -45,11 +46,15 @@ function staleState(error: unknown): UserIssueState | undefined {
  * One attempt of a pin: the viewer's state of the issue - as the last pin's answer left it, or
  * read afresh - with the item pinned or unpinned, put back under the next sequence. Dispatch
  * answers a write another tab or device got in first with `STATE_STALE` and its current row,
- * which the pin is put on once more.
+ * which the pin is put on once more. The state is read for the person's press of the pin, as
+ * part of its write (`INTERACTIVE_READ`): the press now, its Retry, or the press a reload makes
+ * again under its key.
  */
 function pinAttempt({ issueKey, operation }: PinWrite) {
   return async (bounds: WriteBounds): Promise<UserIssueState> => {
-    let base = authoritative.get(issueKey) ?? stateForIssue(await api.getMyState(), issueKey);
+    let base =
+      authoritative.get(issueKey) ??
+      stateForIssue(await api.reading(INTERACTIVE_READ).getMyState(), issueKey);
     for (let stale = 0; ; stale += 1) {
       try {
         const next = await api.putIssueState(

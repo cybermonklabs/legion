@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { DEFAULT_PANE_WIDTH, PaneDivider, usePaneWidth } from "./PaneDivider";
@@ -28,7 +30,7 @@ function Columns(): ReactNode {
 }
 
 function renderDivider(): void {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <QueryClientProvider client={client}>

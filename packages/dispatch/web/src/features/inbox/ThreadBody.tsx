@@ -19,8 +19,8 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import { agentMessagesQuery, askThreadQuery, issueQuery, myRepliesKey } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Actor,
   CommentWithTrees,
@@ -347,10 +347,10 @@ function CommentThreadBody({
   const commentsKey = commentListKey(owner);
   const comments = useQuery({
     queryKey: commentsKey,
-    queryFn: () =>
+    queryFn: (context) =>
       owner.kind === "issue"
-        ? api.listComments(owner.issueKey)
-        : api.listArtifactComments(owner.artifactId),
+        ? readerOf(context).listComments(owner.issueKey)
+        : readerOf(context).listArtifactComments(owner.artifactId),
   });
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
@@ -465,7 +465,7 @@ function MessageThreadBody({
   const messagesKey = ["issue-messages", issueKey];
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: (context) => readerOf(context).listIssueMessages(issueKey),
   });
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {

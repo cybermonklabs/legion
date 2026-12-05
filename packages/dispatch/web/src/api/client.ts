@@ -30,10 +30,13 @@ import {
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_UPLOAD_SOURCE_FIELD,
-  DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
-import { runningBuild } from "./build";
+import {
+  type Admission,
+  type BackgroundAdmission,
+  backgroundAdmission,
+} from "./background-admission";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -50,6 +53,12 @@ import {
   routeUrl,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
+import {
+  attemptReadKind,
+  type ReadRequestContext,
+  type WebReadKind,
+  webRequestHeaders,
+} from "./request-context";
 
 import type {
   ArtifactVersionContent,
@@ -598,10 +607,11 @@ export function isAgentListRefilling(error: unknown): boolean {
 // The retry policy every query in the app shares: an auth outcome (401), a missing architecture
 // source, an unconfigured credential broker or delivery timeline, a stored document outside
 // Proof's schema, a stored history that cannot load, a reference closure or a search cut at its
-// bound, or a GitHub read of a repository without the App installed is definitive or too costly to
-// send again at once; any other failure (dropped connection, a read past its deadline, 5xx, a
-// document holding content this build cannot read yet) is worth a couple of automatic attempts
-// before surfacing a Retry affordance to the user.
+// bound, a GitHub read of a repository without the App installed, or a read made with no read
+// context (`MissingReadContextError`, the code's own mistake) is definitive or too costly to send
+// again at once; any other failure (dropped connection, a read past its deadline, 5xx, a document
+// holding content this build cannot read yet) is worth a couple of automatic attempts before
+// surfacing a Retry affordance to the user.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
@@ -612,7 +622,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
-    !isGitHubTokenUnavailable(error)
+    !isGitHubTokenUnavailable(error) &&
+    !(error instanceof MissingReadContextError)
   );
 }
 
@@ -982,23 +993,120 @@ function watchBody(response: Response, arrived: () => void): Response {
   });
 }
 
+/**
+ * A read made with no read context to name: through a client bound to none that refuses such a
+ * read (`ContextlessReads`), which it does before it sends anything, or by a query function its
+ * query client handed no bound client (`readerOf` in `read-purpose.ts`: a plain `QueryClient`,
+ * which binds none). It is a read the code forgot to give its purpose, never a refusal of
+ * Dispatch's, so no query asks it again (`isRetryableQueryError`).
+ */
+export class MissingReadContextError extends Error {
+  /** The read's path, for a read the client refused; absent for a query function handed none. */
+  readonly path: string | undefined;
+
+  constructor(path?: string) {
+    super(
+      path === undefined
+        ? "this query function was handed no client bound to a read context"
+        : `the read of ${path} names no read context`
+    );
+    this.name = "MissingReadContextError";
+    this.path = path;
+  }
+}
+
+/** What a client bound to no read context does with a read (`DispatchApiClient`): names it
+ *  `initial`, as a client made for a caller's own reads may, or refuses it before it is sent
+ *  (`MissingReadContextError`), as the page's shared client (`api`) does, so a read of the page
+ *  that misses its context shows rather than going out under a purpose it never had. */
+export type ContextlessReads = "initial" | "refuse";
+
+/** What a client asks before each attempt of a background read (`admitted`):
+ *  the browser's one budget of background starts (`background-admission.ts`), which the page's
+ *  client asks through the page's coordinator (`backgroundAdmission`). */
+export type ReadAdmission = Pick<BackgroundAdmission, "admit">;
+
+/** The deadline on Dispatch's silence of one request (`exchange`), as its attempts drive it
+ *  (`answered`). */
+interface SilenceDeadline {
+  /** Starts it over: as an attempt is handed to transport, and as its body goes up (an upload's),
+   *  its answer's headers arrive and each piece of its body does. */
+  readonly arrived: () => void;
+  /** Stops it while an attempt waits for the background budget to let it start: the wait is the
+   *  page's own, and no silence of Dispatch's. */
+  readonly held: () => void;
+}
+
+/**
+ * Waits for the browser's budget to let one attempt of a background read start, with the network
+ * deadline stopped meanwhile. The attempt calls the returned start's `started` once it hands the
+ * request to transport, even if it no longer needs to send.
+ *
+ * A caller's abort or a query removed from the cache ends the wait without sending. A person's
+ * read that meets this fetch promotes it: the wait ends, and the attempt goes as `interactive`
+ * without a start from the budget. This uses the read owner's signals, never TanStack's query
+ * function signal, which the query function must opt in to consuming itself.
+ */
+async function admitted(
+  admission: ReadAdmission,
+  read: Extract<ReadRequestContext, { readonly purpose: "background" }>,
+  signal: AbortSignal | null | undefined,
+  deadline: SilenceDeadline | undefined
+): Promise<Admission | undefined> {
+  const owner = read.query;
+  deadline?.held();
+  const ends = [signal, owner?.released, owner?.promoted].filter(
+    (end): end is AbortSignal => end != null
+  );
+  try {
+    return await admission.admit({ origin: read.origin, signal: AbortSignal.any(ends) });
+  } catch (error) {
+    if (owner?.promoted.aborted === true && signal?.aborted !== true && !owner.released.aborted) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
-   *  a no-route retry waits (`answered`). */
+   *  a no-route retry waits (`answered`). `contextless` is what a read made through this client
+   *  while it is bound to no read context does (`ContextlessReads`). `admission` is what each
+   *  attempt of a background read waits for before it is sent (`admitted`): the page's client
+   *  waits for the browser's budget (`createApiClient`), and a client given none sends such an
+   *  attempt at once. `readContext` is the purpose every read made through this client names
+   *  (`reading`). */
   constructor(
     private readonly fetchImpl: FetchImplementation,
     private readonly upload?: UploadImplementation,
-    private readonly wait: Sleep = sleep
+    private readonly wait: Sleep = sleep,
+    private readonly contextless: ContextlessReads = "initial",
+    private readonly admission?: ReadAdmission,
+    private readonly readContext?: ReadRequestContext
   ) {}
+
+  /** A client over this one whose reads name `context`'s purpose. This client is left as it was,
+   *  and so is the new one whatever the caller does with `context` afterwards: the new client
+   *  keeps a frozen copy of it. Its writes name `write`, as every client's do. The new client
+   *  carries nothing of its own but that context: it takes every member from this one, the same
+   *  transports and wait, and the same methods, so what a test puts in place of one of this
+   *  client's methods (`spyOn(api, …)`) answers the bound client's calls of it too. */
+  reading(context: ReadRequestContext): DispatchApiClient {
+    return Object.create(this, {
+      readContext: { value: Object.freeze({ ...context }) },
+    }) as DispatchApiClient;
+  }
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
-   *  none, and none for any other method that names none - that starts over as the request's body
-   *  goes up (an upload's), as the response's headers arrive and as each piece of its body does,
-   *  `read` included: a transfer that keeps moving goes on however slowly, either way, and one
-   *  that stops fails as headers that never come do. A caller's `init.signal` still aborts the
-   *  request, as itself. */
+   *  none, and none for any other method that names none - that starts as each attempt is handed
+   *  to transport and starts over as the request's body goes up (an upload's), as the response's
+   *  headers arrive and as each piece of its body does, `read` included: a transfer that keeps
+   *  moving goes on however slowly, either way, and one that stops fails as headers that never
+   *  come do. A background read's wait for the budget to let an attempt start (`admitted`) is the
+   *  page's own and no silence of Dispatch's: the deadline does not run through it. A caller's
+   *  `init.signal` still aborts the request, as itself. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
@@ -1006,24 +1114,31 @@ export class DispatchApiClient {
     read: (response: Response) => Promise<T>,
     uploaded?: (loaded: number, total: number) => void
   ): Promise<T> {
-    const limit =
-      deadlineMs !== undefined
-        ? deadlineMs
-        : (init.method ?? "GET").toUpperCase() === "GET"
-          ? REQUEST_DEADLINE_MS
-          : null;
+    const get = (init.method ?? "GET").toUpperCase() === "GET";
+    // A read with no context to name, through a client that refuses one, fails before it is sent
+    // and before any deadline starts (`ContextlessReads`).
+    if (get && this.readContext === undefined && this.contextless === "refuse") {
+      throw new MissingReadContextError(path);
+    }
+    const limit = deadlineMs !== undefined ? deadlineMs : get ? REQUEST_DEADLINE_MS : null;
     if (limit === null) return read(await this.answered(path, init, undefined, uploaded));
     const deadline = new AbortController();
-    let timer = setTimeout(() => deadline.abort(), limit);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const caller = init.signal ?? undefined;
-    const arrived = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => deadline.abort(), limit);
+    const silence: SilenceDeadline = {
+      arrived: () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => deadline.abort(), limit);
+      },
+      held: () => {
+        clearTimeout(timer);
+        timer = undefined;
+      },
     };
     try {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-      return await read(await this.answered(path, { ...init, signal }, arrived, uploaded));
+      return await read(await this.answered(path, { ...init, signal }, silence, uploaded));
     } catch (error) {
       // An answer Dispatch gave stays its answer and the caller's abort stays the caller's: only
       // what the deadline cut short is a timeout.
@@ -1040,50 +1155,90 @@ export class DispatchApiClient {
 
   /** Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
    *  failed is a `NetworkError`, and says Dispatch cannot be reached on its route - its method
-   *  and path (`unreachable`). `arrived`, for a request held to a deadline, runs as the request's
-   *  body goes up (an upload's), as the response's headers arrive and as each piece of its body
-   *  does, the body of a refusal included; `uploaded` is told how much of an upload's body has gone
-   *  up. Any answer of Dispatch's own - one below 500, which no gateway gives for a Dispatch that
-   *  is down - says it can be reached on that route (`reachable`), which matters only once it
-   *  could not be.
+   *  and path (`unreachable`). `deadline`, for a request held to one, is started as each attempt
+   *  is handed to transport and started over as the request's body goes up (an upload's), as the
+   *  response's headers arrive and as each piece of its body does, the body of a refusal
+   *  included, and stopped while an attempt waits for its start (`admitted`); `uploaded` is told
+   *  how much of an upload's body has gone up. Any answer of Dispatch's own - one below 500, which
+   *  no gateway gives for a Dispatch that is down - says it can be reached on that route
+   *  (`reachable`), which matters only once it could not be.
+   *
+   *  Each attempt of a background read waits first for the browser's budget of background starts
+   *  to let it start (`admitted`); every other attempt goes at once.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
-   *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
-   *  that serves the route. After the last attempt it throws
-   *  `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the caller's,
-   *  or the deadline's - rejects at once with the abort's reason and sends nothing more. */
+   *  `init`, so the same body and the same headers but for the read's purpose, which each attempt
+   *  names afresh: while a release rolls out, the next attempt may reach the build that serves the
+   *  route. After the last attempt it throws `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of
+   *  `init.signal` during a wait - the caller's, or the deadline's - rejects at once with the
+   *  abort's reason and sends nothing more. */
   private answered(
     path: string,
     init: RequestInit,
-    arrived?: () => void,
+    deadline?: SilenceDeadline,
     uploaded?: (loaded: number, total: number) => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
-    const build = runningBuild();
-    const sent = {
-      credentials: "same-origin",
-      ...init,
-      headers: [
-        ...new Headers(init.headers),
-        ["Dispatch-Trees", "1"],
-        ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
-      ],
-    } satisfies RequestInit;
+    // sends it, and no other client's bytes change. It also names the page's build, its browser,
+    // its tab and what the request is for (`webRequestHeaders`), which Dispatch writes on the
+    // request's log line and grants nothing by, on every attempt: the fetch or the upload, and
+    // each no-route retry of it. A request that is not a GET is a write - every one `send` makes,
+    // and `logout` - and names `write`. A read names the purpose of this client's read context
+    // (`reading`) as each attempt goes, so a background read a person's own read has met since an
+    // earlier attempt names `interactive` from then on (`attemptReadKind`). A client bound to no
+    // context that takes such reads names `initial` (`ContextlessReads`); one that refuses them -
+    // the page's shared client - refused this one in `exchange`, before it got here.
+    const get = (init.method ?? "GET").toUpperCase() === "GET";
+    const arrived = deadline?.arrived;
     const progress = (part?: UploadProgress) => {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
-    const attempt = async (): Promise<Response> => {
+    // One attempt, sent once it may start: at once, or, for a background read, once the budget
+    // has handed it its `start`, which is told the attempt was handed to transport however it goes
+    // on from there - every tab's background reads wait until it is - and before the attempt is
+    // answered, since the start holds the next tab's claim only that long.
+    const send = async (start?: Admission): Promise<Response> => {
+      let answering: Promise<Response>;
+      try {
+        // The query or its caller can let go after admission resolves but before this
+        // continuation runs. The unused start is still released by the finally below.
+        init.signal?.throwIfAborted();
+        if (get && this.readContext?.purpose === "background") {
+          this.readContext.query?.released.throwIfAborted();
+        }
+        const kind: WebReadKind = !get
+          ? "write"
+          : this.readContext === undefined
+            ? "initial"
+            : attemptReadKind(this.readContext);
+        const sent = {
+          credentials: "same-origin",
+          ...init,
+          headers: [
+            ...new Headers(init.headers),
+            ["Dispatch-Trees", "1"],
+            ...webRequestHeaders(kind),
+          ],
+        } satisfies RequestInit;
+        arrived?.();
+        try {
+          answering =
+            sent.body instanceof FormData && this.upload !== undefined
+              ? this.upload(path, sent, progress)
+              : this.fetchImpl(path, sent);
+        } catch (error) {
+          // A transport may throw before returning a promise. Use the same failure path as a
+          // rejected transport promise, without adding a promise turn to successful requests.
+          answering = Promise.reject(error);
+        }
+      } finally {
+        start?.started();
+      }
       let answer: Response;
       try {
-        answer =
-          sent.body instanceof FormData && this.upload !== undefined
-            ? await this.upload(path, sent, progress)
-            : await this.fetchImpl(path, sent);
+        answer = await answering;
       } catch (error) {
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
@@ -1096,6 +1251,16 @@ export class DispatchApiClient {
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
+    // A write, every read but a background one, and a background read a person's read has met
+    // since an earlier attempt (`ReadOwner.promoted`), which is theirs now, go as they are asked;
+    // so does every attempt through a client with no admission to ask.
+    const attempt = (): Promise<Response> =>
+      get &&
+      this.admission !== undefined &&
+      this.readContext?.purpose === "background" &&
+      this.readContext.query?.promoted.aborted !== true
+        ? admitted(this.admission, this.readContext, init.signal, deadline).then(send)
+        : send();
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: () =>
         new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE }),
@@ -2373,15 +2538,49 @@ export class DispatchApiClient {
 
 /** A client over `fetchImpl`. The page's own (`api`) sends its uploads through `XMLHttpRequest`
  *  (`xhrUpload`), so their progress counts against the silence deadline; one given a `fetchImpl`
- *  of its own sends them through it unless it is given an `upload` too. */
+ *  of its own sends them through it unless it is given an `upload` too. Likewise the page's own
+ *  starts each attempt of a background read only once the browser's budget of background starts
+ *  lets it (`backgroundAdmission`), and one given a `fetchImpl` of its own starts them at once
+ *  unless it is given an `admission` too. `contextless` is what a read through it bound to no read
+ *  context does (`ContextlessReads`): named `initial`, as a client made for a caller's own reads
+ *  names it, or refused before it is sent, as the page's shared client refuses it. */
 export function createApiClient(
   fetchImpl?: FetchImplementation,
   upload?: UploadImplementation,
-  wait: Sleep = sleep
+  wait: Sleep = sleep,
+  contextless: ContextlessReads = "initial",
+  admission?: ReadAdmission
 ): DispatchApiClient {
   return fetchImpl === undefined
-    ? new DispatchApiClient((...args) => fetch(...args), upload ?? xhrUpload(), wait)
-    : new DispatchApiClient(fetchImpl, upload, wait);
+    ? new DispatchApiClient(
+        (...args) => fetch(...args),
+        upload ?? xhrUpload(),
+        wait,
+        contextless,
+        admission ?? backgroundAdmission
+      )
+    : new DispatchApiClient(fetchImpl, upload, wait, contextless, admission);
 }
 
-export const api = createApiClient();
+/** The names of the members of `DispatchApiClient` that write: `send`, the one path every write
+ *  takes, and each method that takes the write's bounds (`WriteBounds`), which every write takes
+ *  and no read does. A method added later sorts itself by that parameter. */
+type WriteMember = {
+  [K in keyof DispatchApiClient]: DispatchApiClient[K] extends (...args: infer A) => unknown
+    ? [Extract<A[number], WriteBounds>] extends [never]
+      ? never
+      : K
+    : never;
+}[keyof DispatchApiClient];
+
+/** The page's shared client as the page holds it: its writes, `logout`, and `reading`, which
+ *  answers a client over the same transports bound to a read's context. It names no read: every
+ *  read of the page goes through a client bound to what the read is for - the one its query's
+ *  fetch was handed (`readerOf` in `read-purpose.ts`), or one bound by `reading` where a read
+ *  starts outside a query - so a read that misses its purpose does not compile. */
+export type WriteOnlyApiClient = Pick<DispatchApiClient, WriteMember | "logout" | "reading">;
+
+/** The page's one client. Its type names no read (`WriteOnlyApiClient`), and a read made through
+ *  it all the same - a cast, a member looked up by name - is refused before it is sent
+ *  (`MissingReadContextError`), rather than going out under a purpose it never had. */
+export const api: WriteOnlyApiClient = createApiClient(undefined, undefined, sleep, "refuse");

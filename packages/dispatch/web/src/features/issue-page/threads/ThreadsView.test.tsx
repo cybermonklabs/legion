@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
-import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
+import { DispatchQueryClient } from "../../../api/query-client";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -170,7 +170,7 @@ describe("load, failure, an older build and empty", () => {
       })
     );
     const client = signedInAsReader(
-      new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
     );
     const drawn = drawThreads(listPath, { client });
     try {

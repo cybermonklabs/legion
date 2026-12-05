@@ -13,9 +13,10 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
+import { ApiError, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -263,7 +264,7 @@ export function useReferenceQuery<
 export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
-    queryFn: () => api.getIssueSummary(key ?? ""),
+    queryFn: (context) => readerOf(context).getIssueSummary(key ?? ""),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -274,7 +275,7 @@ export const issueSummaryQuery = (key: string | undefined) =>
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
-    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
+    queryFn: (context) => readerOf(context).getProjectDocumentSummary(project ?? "", slug ?? ""),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -284,14 +285,14 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
+    queryFn: (context) => readerOf(context).getMessage(key ?? "", id ?? ""),
   });
 
 /** An artifact of an agent's conversation, by its session and slug. */
 export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session, slug],
-    queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
+    queryFn: (context) => readerOf(context).getAgentArtifact(session ?? "", slug ?? ""),
   });
 
 /** Every artifact of an agent's conversation, newest first: what the picker opens under the
@@ -300,31 +301,31 @@ export const agentArtifactQuery = (session: string | undefined, slug: string | u
 export const agentArtifactsQuery = (session: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session],
-    queryFn: () => api.listAgentArtifacts(session ?? ""),
+    queryFn: (context) => readerOf(context).listAgentArtifacts(session ?? ""),
   });
 
 /** A document's live text, or one immutable version of it when the reference pins a version. */
 export const artifactTextQuery = (id: string | undefined, version: number | undefined) =>
   queryOptions<ArtifactText | ArtifactVersionContent>({
     queryKey: ["artifact", id, version ?? "text"],
-    queryFn: () =>
+    queryFn: (context) =>
       version === undefined
-        ? api.getArtifactText(id ?? "")
-        : api.getArtifactVersion(id ?? "", version),
+        ? readerOf(context).getArtifactText(id ?? "")
+        : readerOf(context).getArtifactVersion(id ?? "", version),
   });
 
 /** One ask with its thread, followers, and edits. */
 export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["ask", id],
-    queryFn: () => api.getAsk(id ?? ""),
+    queryFn: (context) => readerOf(context).getAsk(id ?? ""),
   });
 
 /** One comment with its replies. */
 export const commentQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: ["comment", id],
-    queryFn: () => api.getComment(id ?? ""),
+    queryFn: (context) => readerOf(context).getComment(id ?? ""),
   });
 
 /** A project's architecture, which is where a component's own title is: the one read behind a
@@ -334,7 +335,7 @@ export const commentQuery = (id: string | undefined) =>
 export const architectureQuery = (project: string | undefined) =>
   queryOptions({
     queryKey: ["architecture", project],
-    queryFn: () => api.getArchitecture(project ?? ""),
+    queryFn: (context) => readerOf(context).getArchitecture(project ?? ""),
   });
 
 /** `GET /api/v1/references?to=<reference>`: the node a reference names and the edges pointing at
@@ -342,7 +343,7 @@ export const architectureQuery = (project: string | undefined) =>
 export const referencesQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference] as const,
-    queryFn: () => api.getReferences(reference ?? ""),
+    queryFn: (context) => readerOf(context).getReferences(reference ?? ""),
   });
 
 /** A block reference's graph read, under the Referenced by panel's key: its node carries the
@@ -372,13 +373,13 @@ export const blockQuery = (reference: string | undefined) =>
 export const questionsQuery = (source: TextSource | undefined) =>
   queryOptions({
     queryKey: ["references", "questions", source?.kind, source?.id] as const,
-    queryFn: async () => {
+    queryFn: async (context) => {
       // `useQuestionMap` enables the read only for a text that names its source, so an absent
       // one never reaches Dispatch.
       if (source === undefined) {
         throw new Error("the question map is read for one named source");
       }
-      return await api.getReferenceQuestions(source.kind, source.id);
+      return await readerOf(context).getReferenceQuestions(source.kind, source.id);
     },
     retry: false,
     ...EVENT_FRESH,

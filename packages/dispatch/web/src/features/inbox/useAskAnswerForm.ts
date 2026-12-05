@@ -13,6 +13,7 @@ import {
 import {
   ApiError,
   apiErrorMessage,
+  type DispatchApiClient,
   isSpecFormRefusal,
   type WriteBounds,
   type WriteMethod,
@@ -71,7 +72,7 @@ interface UseAskAnswerFormOptions {
     input: CreateCommentInput,
     bounds: WriteBounds
   ) => Promise<Comment>;
-  getAskThread: (id: string) => Promise<AskRead>;
+  getAskThread: (id: string, reader: DispatchApiClient) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */

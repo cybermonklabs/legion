@@ -1,14 +1,15 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { referenceTargetsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -267,7 +268,7 @@ test("the names already in hand stand while a tree that grew reads the new set",
       ),
     };
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -319,7 +320,7 @@ test("a names read that fails for a tree that grew keeps the names in hand, and 
     { comments: [citing] }
   );
   // No retry: the read under the new key fails on its first attempt.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -390,7 +391,7 @@ test("a names read back on a set of addresses whose failure the line counted sta
     await out;
     throw new Error("the names read failed");
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -487,7 +488,7 @@ test("The names are read in one batched request, after every other read has answ
       }
     );
     // A client and a page of the turn's own, so no answer of an earlier turn is in hand.
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>
         <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -551,7 +552,7 @@ test("a short address a comment cites is read as written and named from that ans
     },
     { comments: [{ ...comment, body: `Read ${cited} first.` }] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -592,7 +593,7 @@ test("the page publishes an ambiguous reference a comment cites as ambiguous, a 
     }),
     { comments: [{ ...comment, body: `Read ${ambiguous} and ${gone} first.` }] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -643,7 +644,7 @@ test("the page publishes an edited post a comment cites by its words, among the 
     }),
     { comments: [{ ...comment, body: `Read ${cited} first.` }] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -695,7 +696,7 @@ test("the page publishes a deleted post a comment cites by its deleted line, amo
     }),
     { comments: [{ ...comment, body: `Read ${cited} first.` }] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -979,7 +980,7 @@ test("a published name of an ask is its citation, never its question's markdown"
     }),
     { comments: [{ ...comment, body: `Read ${cited} first.` }] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1027,7 +1028,7 @@ test("what a plan task's words cite is named by one more read", async () => {
       }),
     };
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1078,7 +1079,7 @@ test("once the second read has nothing left to name, the first read's newer name
       }),
     };
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1142,7 +1143,7 @@ test("once a plan task's words stop citing an address, the page publishes no nam
       }),
     };
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1210,7 +1211,7 @@ test("one more read that fails for words that cite more keeps the names it gave,
     };
   });
   // No retry: the read under the new key fails on its first attempt.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1291,7 +1292,7 @@ test("one more read that fails while the first holds says so, and its Retry asks
     };
   });
   // No retry: the one more read fails on its first attempt.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1374,7 +1375,7 @@ test("a failed one more read's kept answer stands over no name the first read no
     };
   });
   // No retry: the one more read under its new key fails on its first attempt.
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1437,7 +1438,7 @@ test("Only the spec and the plan, Verification and decisions documents have thei
     named += 1;
     return namedTargets(refs);
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -1467,7 +1468,7 @@ test("A plan with no role that the issue names by its id has its blocks read and
   const stubs = stubTreeReads(async (refs) => namedTargets(refs), {
     comments: [{ ...comment, body: `The tasks are in ${cites}.` }],
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -1510,7 +1511,7 @@ test("another issue's spec a comment cites alone is read with its issue and publ
     },
     { comments: [{ ...comment, body: `Wait for ${cited} to be approved.` }] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1577,7 +1578,7 @@ test("what a declined ask's note cites is asked for in the one names read", asyn
     },
     { asks: [declined] }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1618,7 +1619,7 @@ test("A published name of a typed block is never its directive line", async () =
         target.ref === TASK_REF ? { ...target, ...answer } : target
       ),
     }));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>
         <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -1650,7 +1651,7 @@ test("blocks a failed refetch leaves in hand stay held while they stop counting 
   const stubs = stubTreeReads(async (refs) => namedTargets(refs), {
     held: { read: "blocks", until: blocksOut.promise },
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -1696,7 +1697,7 @@ test("a tree mounted again past 30 s reads nothing, and a comment event reads th
   const stubs = stubTreeReads(async (refs) => namedTargets(refs), { comments: stored });
   const requests = () => stubs.reduce((sent, stub) => sent + stub.mock.calls.length, 0);
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -1787,7 +1788,7 @@ function feedEvent(
  *  key the page reads it by (`referenceTargetsQuery`), and the event's rules run over the cache as
  *  the feed runs them. */
 function refreshedNames(event: DispatchEvent, held: readonly string[][]): string[][] {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   for (const refs of held) {
     client.setQueryData(referenceTargetsQuery(refs).queryKey, { targets: [] });
   }
@@ -2065,7 +2066,7 @@ test("a cited comment's edit reads the names once more, and the page publishes i
     },
     { comments: stored }
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
@@ -2131,7 +2132,7 @@ async function openCorrectedPage(stored: Comment[]) {
   let failing = false;
   let namesReads = 0;
   const sockets = installFakeLiveSockets();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const stubs = stubTreeReads(
     async (refs) => {
       namesReads += 1;

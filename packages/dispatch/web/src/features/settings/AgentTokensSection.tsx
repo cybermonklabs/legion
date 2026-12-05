@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type {
   AgentToken,
   CreatedAgentToken,
@@ -246,7 +247,10 @@ export function AgentTokensSection(): ReactNode {
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
-  const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
+  const tokens = useQuery({
+    queryKey: agentTokensQueryKey,
+    queryFn: (context) => readerOf(context).listAgentTokens(),
+  });
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
   // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
   // while the read has not answered, where it failed, and where a build before p0 answered it, no
@@ -254,7 +258,7 @@ export function AgentTokensSection(): ReactNode {
   // since the rest of the section does not need it.
   const callerScopes = useQuery({
     queryKey: whoAmIScopesQueryKey,
-    queryFn: () => api.whoAmIScopes(),
+    queryFn: (context) => readerOf(context).whoAmIScopes(),
   });
   const offersP0 = callerScopes.data?.includes("p0") === true;
   const mintScopes = offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0;

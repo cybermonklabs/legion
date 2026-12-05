@@ -5,15 +5,15 @@ import {
   type QueryKey,
   QueryObserver,
   type QueryObserverOptions,
-  QueryClient as TanStackQueryClient,
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   ArtifactText,
@@ -402,7 +402,7 @@ async function mountPage(client: QueryClient, sent: readonly string[]): Promise<
 /** The requests `incoming` sends from the loaded page, by read. */
 async function requestsFor(incoming: DispatchEvent): Promise<Record<ReadName, number>> {
   const sent = stubReads();
-  const client = new TanStackQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const unmount = await mountPage(client, sent);
   try {
     const loaded = sent.length;

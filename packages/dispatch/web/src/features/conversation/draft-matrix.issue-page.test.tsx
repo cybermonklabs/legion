@@ -70,8 +70,8 @@ import {
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";

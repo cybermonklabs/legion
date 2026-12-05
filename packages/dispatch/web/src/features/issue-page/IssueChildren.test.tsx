@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { IssueChild } from "../../api/types";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
@@ -28,7 +30,7 @@ const child: IssueChild = {
 };
 
 function drawChild(one: IssueChild): void {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   // The registry names no session, so a holder is named by the title its claim stamped.
   client.setQueryData(["agents"], []);

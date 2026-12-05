@@ -76,6 +76,10 @@ export interface DocumentConnectionOptions {
   /** The wait in milliseconds before reconnect attempt `attempt`; the connection asks for attempt
    *  0, the first after a connection was lost, each time a socket opens. */
   reconnectDelayMs: (attempt: number) => number;
+  /** What the host adds to the socket's address as query parameters, beside the two schema
+   *  versions, which win over a parameter of the same name. The provider sends them on each
+   *  socket it opens, a reconnect's included: a browser sets no header on a websocket. */
+  parameters?: Readonly<Record<string, string>>;
   callbacks: ConnectionCallbacks;
 }
 
@@ -88,6 +92,7 @@ export function createDocumentConnection({
   artifactId,
   url,
   reconnectDelayMs,
+  parameters,
   callbacks,
 }: DocumentConnectionOptions): DocumentConnection {
   const doc = new Doc();
@@ -129,12 +134,14 @@ export function createDocumentConnection({
       }
     }
   };
-  // The server decides admission from these when it accepts the socket. A server that predates
-  // `schema_creatable` ignores that parameter.
+  // The server decides admission from the two schema versions when it accepts the socket. A
+  // server that predates `schema_creatable` ignores that parameter. The host's own parameters
+  // (`parameters`) come first, so neither version can be named over.
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
     parameters: {
+      ...parameters,
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
     },

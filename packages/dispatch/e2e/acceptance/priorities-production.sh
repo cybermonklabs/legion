@@ -145,13 +145,21 @@ readonly start end
 access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
 
 # Fourth: the lines of GET answered 200, each form told by its bytes. The fields before `path` are
-# the first a line holds, and `status`, `elapsed_ms` and `bytes` come after `user_agent`, with only
-# fields the server writes after them (the four timings `db_ms`, `db_calls`, `db_wait_ms` and
-# `roster_wait_ms`, then `credential`, `search_key`, `search_shape` and `aborted` where a line
-# carries them). So the last run of the three is the one the handler wrote, never one out of a
-# quoted user agent.
+# the first a line holds, and `status`, `elapsed_ms` and `bytes` come right after `user_agent`, with
+# no field between them (`(*recorder).write` in
+# packages/envoy/internal/dispatch/accesslog/accesslog.go). Fields after `bytes` hold text the
+# caller sent - a page's `web_build`, `web_browser`, `web_tab` and `web_read` - so a run of the
+# three can stand inside a caller's value there, and the last run on the line is not always the
+# handler's. So the line is read field by field from its start, each value as slog's text handler
+# writes it: in double quotes with Go's escapes, a backslash before each quote and backslash, where
+# it is empty or holds a space, a quote, `=` or a character that does not print, and bare
+# otherwise. A value cannot then pass for fields of its own, and the run read is the one right
+# after `user_agent`'s value: the handler's. Every field before `user_agent` is read by that rule
+# rather than by its name, so a field the server adds there is read as any other.
 readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
+readonly slog_value='("([^"\\]|\\.)*"|[^ "]+)'
+readonly through_agent="^( [a-z_]+=$slog_value)* user_agent=$slog_value"
+readonly tail_fields='^ status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
 declare -A reads=() smallest=() largest=()
 for form in "${forms[@]}"; do
   reads[$form]=0 smallest[$form]='' largest[$form]=''
@@ -164,7 +172,8 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
   method="${BASH_REMATCH[1]}"
   lines=$((lines + 1))
-  if [[ ! "$line" =~ $tail_fields ]]; then
+  # The run is read from the rest of the line once `user_agent`'s value has been read.
+  if ! [[ "$line" =~ $through_agent && "${line:${#BASH_REMATCH[0]}}" =~ $tail_fields ]]; then
     at=unknown
     [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
     cannot_measure "the line of $route at $at holds no status, elapsed_ms and bytes"

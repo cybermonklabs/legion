@@ -14,6 +14,7 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { projectsQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Artifact,
   ExternalLink,
@@ -170,7 +171,7 @@ export function IssueHeader({
   const agentText = useAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
-    queryFn: () => api.getIssueSubscribers(issue.key),
+    queryFn: (context) => readerOf(context).getIssueSubscribers(issue.key),
   });
   const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
   // The count is a claim about who is subscribed, so only a read that answered makes it.

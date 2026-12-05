@@ -2,8 +2,8 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -48,7 +48,8 @@ export function PersonPage(): ReactNode {
   const nodes = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+    queryFn: (context) =>
+      readerOf(context).listPersonNodes(login, { limit: PAGE_SIZE, offset: context.pageParam }),
     queryKey: ["people", login, "nodes"],
   });
 

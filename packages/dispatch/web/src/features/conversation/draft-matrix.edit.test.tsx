@@ -116,8 +116,8 @@ import {
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { api } from "../../__tests__/shared-api";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

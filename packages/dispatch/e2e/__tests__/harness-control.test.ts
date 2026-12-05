@@ -19,6 +19,7 @@ import {
   startProcess,
   stopProcess,
 } from "../process-control";
+import { requestLog } from "../server-request-log";
 import { eventually, rowLimit, watch } from "./bounded-subprocess";
 
 // Drives the stack pool's two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
@@ -80,6 +81,7 @@ const healthChecked = process.env.STANDIN_HEALTH_CHECKED ?? "";
 const termSeen = process.env.STANDIN_TERM_SEEN ?? "";
 const termRelease = process.env.STANDIN_TERM_RELEASE ?? "";
 const proxyPort = process.env.DISPATCH_E2E_PORT ?? "";
+const requestLines = process.env.STANDIN_REQUEST_LINES === "1";
 
 let checkedWritten = false;
 const server = http.createServer((req, res) => {
@@ -99,6 +101,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("ok");
     return;
+  }
+  if (requestLines) {
+    console.error(\`level=INFO msg="dispatch: request" path=\${url.pathname} pid=\${process.pid}\`);
   }
   res.writeHead(200, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ name, pid: process.pid, port, webDist }));
@@ -367,6 +372,28 @@ test(
     } finally {
       console.error = originalError;
     }
+  },
+  rowLimit("short")
+);
+
+test(
+  "a process started again writes its request lines to the stack's request log",
+  async () => {
+    const stack = await bootControlStack({ a: { STANDIN_REQUEST_LINES: "1" } });
+    const proxyPort = stack.env.DISPATCH_E2E_PORT;
+    const log = requestLog();
+    const before = await infoFrom(proxyPort, "a");
+    await eventually("Dispatch A's request line in the stack's request log", () =>
+      log.read().some((line) => line.fields.pid === String(before.pid))
+    );
+
+    await stopProcess("a");
+    await startProcess("a");
+    const restarted = await infoFrom(proxyPort, "a");
+    expect(restarted.pid).not.toBe(before.pid);
+    await eventually("restarted Dispatch A's request line in the stack's request log", () =>
+      log.read().some((line) => line.fields.pid === String(restarted.pid))
+    );
   },
   rowLimit("short")
 );

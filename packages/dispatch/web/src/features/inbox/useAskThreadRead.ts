@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
+import type { DispatchApiClient } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type { Ask, AskRead } from "../../api/types";
 import type { AskThreadQuery } from "./AskThread";
 import {
@@ -14,7 +16,8 @@ interface UseAskThreadReadOptions {
   /** Whether the thread is read at all (`GET /api/v1/asks/{id}`). Default `true`; a host that
    *  draws no thread and sends no such read turns it off (`useAskAnswerForm`'s `readThread`). */
   readonly enabled?: boolean;
-  readonly getAskThread: (id: string) => Promise<AskRead>;
+  /** Reads the thread through `reader`, the client the thread query's fetch was bound to. */
+  readonly getAskThread: (id: string, reader: DispatchApiClient) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first render. */
   readonly initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -62,7 +65,7 @@ export function useAskThreadRead({
     initialData: refreshInitialThread ? undefined : initialThread,
     initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
     queryKey: ["ask-thread", ask.id],
-    queryFn: () => getAskThread(ask.id),
+    queryFn: (context) => getAskThread(ask.id, readerOf(context)),
     staleTime: Number.POSITIVE_INFINITY,
   });
   // In a layout effect, so that no answer from the network lands between the commit that drew the

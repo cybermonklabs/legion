@@ -11,8 +11,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
@@ -38,7 +38,7 @@ export const DOCUMENT_SETTLE_MS = 200;
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
+    queryFn: (context) => readerOf(context).getArtifact(artifactId),
     queryKey: ["artifact", artifactId],
   });
 

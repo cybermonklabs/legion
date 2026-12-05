@@ -1,14 +1,15 @@
 import { afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "../../api/types";
 import {
   borderDefault,
@@ -57,7 +58,7 @@ afterEach(() => setSystemTime());
  *  as `ReferencedBy.test.tsx`'s `renderPanel` seeds them, so the renderer reads a bare key in a
  *  citing comment's excerpt without hitting the network. */
 function clientWithSummaries(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const [key, title] of [
     ["CORE-1", "The target issue"],
     ["CORE-2", "The citing issue"],
@@ -291,7 +292,7 @@ const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
 /** Details as the details slot draws it (`slots/details.tsx`), on the cached issue, inside the
  *  Details drawer `drawer` (`IssueMargin.test.tsx`'s `renderDetails`). */
 function renderDetails(drawer: MarginDrawer) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
   });
   const view = render(
@@ -395,7 +396,7 @@ test("with page each excerpt is drawn whole, with no clamp and no Show more, and
     ...READ,
     edges: [itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)],
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>

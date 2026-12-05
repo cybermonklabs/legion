@@ -14,7 +14,7 @@ import {
   plannerAgent,
   searchResponse,
 } from "../../__tests__/search-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { KeymapProvider } from "../shell/KeymapProvider";

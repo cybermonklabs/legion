@@ -10,7 +10,6 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { GITHUB } from "../api/queries";
@@ -27,6 +26,7 @@ import {
   installFakeLiveSockets,
   RESTART_RECONNECT_MS,
 } from "./live-socket-harness";
+import { api } from "./shared-api";
 
 let sockets: FakeLiveSockets;
 const clients: QueryClient[] = [];
@@ -44,7 +44,8 @@ afterEach(() => {
 });
 
 /** A query client whose live socket this file's teardown closes: TanStack's, or the production
- *  `DispatchQueryClient` where a test reads the never-cancel refetch it adds. */
+ *  `DispatchQueryClient` where a test reads the never-cancel refetch it adds, or runs a query
+ *  function of the page's, which reads through the client that client hands it (`readerOf`). */
 function newClient(
   queries: { staleTime?: number } = {},
   Client: typeof QueryClient = QueryClient
@@ -454,7 +455,7 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
 test("the credential list held null is asked again after a gap", async () => {
   jest.useFakeTimers();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const queryClient = newClient();
+  const queryClient = newClient({}, DispatchQueryClient);
   let hook: { unmount: () => void } | undefined;
   try {
     // A Dispatch with no secrets broker answered the list with `null`, which no refresh asks again.

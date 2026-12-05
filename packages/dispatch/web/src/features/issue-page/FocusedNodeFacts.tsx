@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -243,7 +244,7 @@ function AskThreadFacts({
   // read when the second of the two changes, that read and this page, merges.
   const threads = useQuery({
     enabled: false,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
+    queryFn: (context) => readerOf(context).listIssueAskThreads(issueKey, "all"),
     queryKey: ["asks", issueKey, "thread"],
   });
   const held = threads.data?.find((row) => row.id === askId);
@@ -333,19 +334,19 @@ function ItemControls({
   // the focus landing on a row reads the cache however long ago the outline read it.
   const comments = useQuery({
     enabled: item.kind === "comment",
-    queryFn: () => api.listComments(issueKey),
+    queryFn: (context) => readerOf(context).listComments(issueKey),
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
     enabled: item.kind === "message",
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: (context) => readerOf(context).listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
     enabled: item.kind === "ask",
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
+    queryFn: (context) => readerOf(context).listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });

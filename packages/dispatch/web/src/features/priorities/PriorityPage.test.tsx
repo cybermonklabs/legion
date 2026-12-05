@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -16,9 +16,11 @@ import {
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { ApiError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   IssueSummary,
   PatchPriorityInput,
@@ -183,7 +185,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     },
   });
   const signedIn = () => {
-    const app = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const app = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     app.setQueryData(["whoami"], whoami);
     return app;
   };

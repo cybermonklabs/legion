@@ -544,3 +544,54 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     client.clear();
   }
 });
+
+// Every fetch the scheduler starts says what it is for in TanStack's fetch metadata, which
+// `DispatchQueryClient` reads for the read's purpose: a background read, and where it comes from -
+// an event's targets, or an owner's read (`targeted`), or the whole-cache refresh after an
+// incomplete replay (`recovery`), which a correction must not wait behind. A query that owes both
+// when its fetch starts is `targeted`, whichever was asked first; one whose targeted debt a fetch
+// already paid owes only the recovery.
+test("the scheduler fetches as a background read, targeted for targets, recovery for the whole cache, and targeted for a query owed both", async () => {
+  const queryClient = newClient();
+  const metas = new Map<string, unknown[]>();
+  const observers = ["CORE-1", "CORE-2", "CORE-3", "CORE-4"].map((key) => {
+    const queryKey = ["issue", key];
+    metas.set(key, []);
+    return new QueryObserver(queryClient, {
+      queryFn: () => {
+        metas
+          .get(key)
+          ?.push(queryClient.getQueryCache().find({ exact: true, queryKey })?.state.fetchMeta);
+        const { promise, resolve } = Promise.withResolvers<string>();
+        setTimeout(() => resolve(key), 50);
+        return promise;
+      },
+      queryKey,
+      retry: false,
+      staleTime: 30_000,
+    }).subscribe(() => {});
+  });
+  const target = (key: string) => ({ exact: true, queryKey: ["issue", key] });
+  try {
+    await advance(2_000);
+    // Three reads go out for their targets; while they are out, CORE-3 owes its target again,
+    // then every query owes the whole cache's refresh, then CORE-1 owes its target again.
+    refreshQueries(queryClient, [target("CORE-1"), target("CORE-2"), target("CORE-3")]);
+    refreshQueries(queryClient, [target("CORE-3")]);
+    refreshQueries(queryClient);
+    refreshQueries(queryClient, [target("CORE-1")]);
+    await advance(3_000);
+
+    const targeted = { origin: "targeted", read: "background" };
+    const recovery = { origin: "recovery", read: "background" };
+    expect(Object.fromEntries(metas)).toEqual({
+      "CORE-1": [null, targeted, targeted],
+      "CORE-2": [null, targeted, recovery],
+      "CORE-3": [null, targeted, targeted],
+      "CORE-4": [null, recovery],
+    });
+  } finally {
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});

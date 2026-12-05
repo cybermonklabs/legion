@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -16,7 +16,9 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssueDetails, IssueSummary, Project } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
@@ -153,7 +155,7 @@ function renderControl(
   if (failFirstRead) {
     listProjects.mockRejectedValueOnce(new Error("the network dropped the read"));
   }
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   queryClient.setQueryData<IssueDetails>(detailKey, {
@@ -392,7 +394,7 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
 // held to the shared table of the server's rule: the pattern checks the value as typed.
 test("RepoControl's pattern, as a browser compiles it, takes exactly the rows the server takes", () => {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -432,7 +434,7 @@ test.each(rowsAsTyped)(
       resolved_repo: stored ?? "acme/widgets",
     });
     const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-    const queryClient = new QueryClient({
+    const queryClient = new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const user = userEvent.setup();

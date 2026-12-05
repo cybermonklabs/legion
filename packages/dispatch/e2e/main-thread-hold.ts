@@ -64,7 +64,7 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
  * exactly the same hole, since they ordered this suite's own projects and nothing else on the
  * machine.
  */
-function refuseASharedRun(): void {
+export function refuseASharedRun(): void {
   const info = test.info();
   const workers = info.config.workers;
   if (workers <= 1) {

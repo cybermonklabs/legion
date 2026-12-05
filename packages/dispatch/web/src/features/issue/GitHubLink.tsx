@@ -2,8 +2,9 @@ import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api, isGitHubTokenUnavailable } from "../../api/client";
+import { type DispatchApiClient, isGitHubTokenUnavailable } from "../../api/client";
 import { GITHUB } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -41,12 +42,20 @@ interface WorkflowRun {
 
 const pageSize = 100;
 
-/** Every item of a paged GitHub list, read a page of `pageSize` at a time until a short page. */
-async function readEveryPage<T>(path: string, field: string): Promise<T[]> {
+/** Every item of a paged GitHub list, read a page of `pageSize` at a time until a short page,
+ *  each through `reader`, the client the query's fetch was bound to: every page is that fetch's
+ *  read, for what the fetch was started for, however late it goes out. */
+async function readEveryPage<T>(
+  reader: DispatchApiClient,
+  path: string,
+  field: string
+): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
     const separator = path.includes("?") ? "&" : "?";
-    const response = await api.githubRest(`${path}${separator}per_page=${pageSize}&page=${page}`);
+    const response = await reader.githubRest(
+      `${path}${separator}per_page=${pageSize}&page=${page}`
+    );
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
     if (!Array.isArray(pageItems)) {
       throw new Error(`GitHub answered ${path} with no ${field} list`);
@@ -134,8 +143,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: ["github-link", link.url],
-    queryFn: async () => {
-      const response = await api.githubRest(
+    queryFn: async (context) => {
+      const response = await readerOf(context).githubRest(
         `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
       );
       return (await response.json()) as GitHubReference;
@@ -147,15 +156,20 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
-    queryFn: async () => {
+    queryFn: async (context) => {
+      // Taken before the first page goes, so every page and the workflow runs after them read
+      // for what this fetch was started for.
+      const reader = readerOf(context);
       const repositoryPath = `repos/${address?.owner}/${address?.name}`;
       // Check runs first: a workflow run exists before its check runs, so every suite in the
       // check-run list is in the workflow-run list read after it.
       const allCheckRuns = await readEveryPage<CheckRun>(
+        reader,
         `${repositoryPath}/commits/${headSHA}/check-runs`,
         "check_runs"
       );
       const workflowRuns = await readEveryPage<WorkflowRun>(
+        reader,
         `${repositoryPath}/actions/runs?head_sha=${headSHA}`,
         "workflow_runs"
       );

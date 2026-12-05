@@ -6,6 +6,7 @@ import type {
 } from "@legion/proof-editor/transport";
 
 import { reconnectDelayMs } from "../../api/live-socket";
+import { webSocketParameters } from "../../api/request-context";
 import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
@@ -95,6 +96,15 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
   const { createDocumentConnection } = await importWhenOnline(
     () => import("@legion/proof-editor/transport")
   );
+  // The socket's address names the page's build, its browser and its tab
+  // (`webSocketParameters`), as the live socket's address does, since a browser sets no header on
+  // a websocket; the provider sends them on each socket it opens, a reconnect's included.
   return (artifactId, callbacks) =>
-    createDocumentConnection({ artifactId, callbacks, reconnectDelayMs, url: wsUrl(artifactId) });
+    createDocumentConnection({
+      artifactId,
+      callbacks,
+      parameters: webSocketParameters(),
+      reconnectDelayMs,
+      url: wsUrl(artifactId),
+    });
 }

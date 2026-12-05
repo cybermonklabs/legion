@@ -6,11 +6,14 @@ import {
   CancelledError,
   type DefaultError,
   type DefaultedQueryObserverOptions,
+  type FetchQueryOptions,
   hashKey,
   notifyManager,
   type Query,
   type QueryCacheNotifyEvent,
   QueryClient,
+  type QueryClientConfig,
+  type QueryExecuteOptions,
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
@@ -21,7 +24,16 @@ import {
 } from "@tanstack/react-query";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { ApiError, isEventHeadUnavailable, isRetryableQueryError, isSearchTimeout } from "./client";
+import {
+  ApiError,
+  api,
+  isEventHeadUnavailable,
+  isRetryableQueryError,
+  isSearchTimeout,
+  type WriteOnlyApiClient,
+} from "./client";
+import { callerRead, ReadPurposes, readFetchMeta, readInBackground } from "./read-purpose";
+import type { ReadRequestContext } from "./request-context";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
@@ -87,6 +99,21 @@ export const APP_QUERY_DEFAULTS = {
   refetchOnWindowFocus: true,
   staleTime: 30_000,
 } as const;
+
+/** What `DispatchQueryClient` is made with: TanStack's own, and `api`, the client each query
+ *  function's reader is bound from (`readerOf`, through its `reading`): the page's shared client
+ *  unless a test gives its own. */
+export interface DispatchQueryClientConfig extends QueryClientConfig {
+  readonly api?: WriteOnlyApiClient;
+}
+
+/** The refetch a query waits to start once its fetch out settles (`DispatchQueryClient`'s
+ *  `#refetch`): what it ends on, and what it reads for, which a person's call it is shared with
+ *  sets. */
+interface FollowUp {
+  readonly ended: Promise<boolean>;
+  read: ReadRequestContext;
+}
 
 /** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
  *  only `idle` says no fetch is out. */
@@ -180,13 +207,28 @@ function unlessHeldAfterSearchTimeout<Q extends Parameters<typeof heldAfterSearc
  * has taken that write (`holdBackReads`), and never sends again on its own a search that ran past
  * the server's bound (`heldAfterSearchTimeout`): `refetchQueries` passes such a query by, and its
  * focus, reconnect and interval options answer `false` for it.
+ *
+ * And it decides what each fetch reads for (`read-purpose.ts`, whose comment says how): each
+ * query function is handed a client bound to its fetch's read (`readerOf`), made from `api` (the
+ * page's shared client unless a test gives its own). A refetch it starts says the purpose of the
+ * call that asked for it, and so does the refetch it holds behind a read already out, where a
+ * person's call it shares with wins; `fetchQuery`, `prefetchQuery`, `ensureQueryData` and `query`
+ * read for the call in progress, a person's unless the caller says otherwise (`readingAs`); and a
+ * person's call that meets a background fetch of the query still out promotes it.
  */
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
-  readonly #followUps = new Map<string, Promise<boolean>>();
+  /** The refetch each query waits to start once its fetch out settles, and what it reads for. */
+  readonly #followUps = new Map<string, FollowUp>();
   /** Every function `defaultQueryOptions` made, so that a wrapped function is never wrapped
    *  again. */
   readonly #told = new WeakSet<object>();
+  readonly #purposes: ReadPurposes;
+
+  constructor({ api: reads = api, ...config }: DispatchQueryClientConfig = {}) {
+    super(config);
+    this.#purposes = new ReadPurposes(this, reads);
+  }
 
   /** Tells `listener` the hash of a query each time the query calls its function from now on:
    *  once for each attempt of a read - its first and each retry, which TanStack makes within one
@@ -197,13 +239,16 @@ export class DispatchQueryClient extends QueryClient {
   };
 
   /** TanStack's defaults, with the query's function wrapped so that each call of it tells
-   *  `onAttempt`'s listeners first, and then waits while a write holds the query's reads
-   *  (`holdBackReads`); the wrapper hands the function its context and returns what the function
-   *  returns, and a listener that throws fails no read. `skipToken`, an absent function and a
-   *  wrapped one are left as they are. Each observer's render passes a function of its own, so a
-   *  wrapper is made for each call rather than kept. The query's `refetchOnWindowFocus`,
-   *  `refetchOnReconnect` and `refetchInterval` answer `false` for a search that ran past its
-   *  bound (`heldAfterSearchTimeout`). */
+   *  `onAttempt`'s listeners first, then adds to the context TanStack made for the call the read
+   *  of the fetch it belongs to (`read-purpose.ts`: decided on the fetch's first call and kept for
+   *  the fetch, so each retry and each page of it reads alike), and then waits while a write holds
+   *  the query's reads (`holdBackReads`); the wrapper hands the function that same context and
+   *  returns what the function returns, and a listener that throws fails no read. It reads
+   *  nothing of the context but its key, never the `signal` TanStack counts a read of. `skipToken`,
+   *  an absent function and a wrapped one are left as they are. Each observer's render passes a
+   *  function of its own, so a wrapper is made for each call rather than kept. The query's
+   *  `refetchOnWindowFocus`, `refetchOnReconnect` and `refetchInterval` answer `false` for a
+   *  search that ran past its bound (`heldAfterSearchTimeout`). */
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -240,6 +285,7 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
+      this.#purposes.bind(this.getQueryCache().get(queryHash), context);
       const holds = readHolds.get(this);
       if (holds === undefined || !holdsRead(holds, context.queryKey)) return queryFn(context);
       return holdEnded(holds, context).then(() => queryFn(context));
@@ -258,6 +304,8 @@ export class DispatchQueryClient extends QueryClient {
     // Read in the call, which `waitingForPausedReads` marks for a caller whose hold over the read
     // has a bound of its own: for it a bare cancel is no answer (`#answerAfter`).
     const bounded = waitingForPaused.has(this);
+    // What the refetches read for: the call in progress's, a person's unless it says otherwise.
+    const read = this.#purposes.imperativeRead();
     const promises = notifyManager.batch(() =>
       this.getQueryCache()
         .findAll(filters)
@@ -265,7 +313,7 @@ export class DispatchQueryClient extends QueryClient {
           (query) => !query.isDisabled() && !query.isStatic() && !heldAfterSearchTimeout(query)
         )
         .map((query) => {
-          const ended = this.#refetch(query, options);
+          const ended = this.#refetch(query, options, read);
           return bounded
             ? ended.then((cancelled) => (cancelled ? this.#answerAfter(query) : undefined))
             : ended;
@@ -274,49 +322,105 @@ export class DispatchQueryClient extends QueryClient {
     return Promise.all(promises).then(() => undefined);
   }
 
-  /** Fetches `query` again, at once or once the fetch out settles (`refetchQueries`), and answers
-   *  whether that ended at a bare cancel, one that left no fetch of the query running
+  /** TanStack's, reading for the call in progress (`readingAs`), a person's unless the caller says
+   *  otherwise, and promoting for a person a background fetch of the query already out, which the
+   *  call then joins. `prefetchQuery`, `ensureQueryData` and the infinite forms come here. */
+  override fetchQuery<
+    TQueryFnData,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = never,
+  >(
+    options: FetchQueryOptions<TQueryFnData, TError, TData, TQueryKey, TPageParam>
+  ): Promise<TData> {
+    return this.#imperatively(options.queryKey, () => super.fetchQuery(options));
+  }
+
+  /** TanStack's, read for the call in progress, as `fetchQuery` is. */
+  override query<
+    TQueryFnData,
+    TError = DefaultError,
+    TData = TQueryFnData,
+    TQueryData = TQueryFnData,
+    TQueryKey extends QueryKey = QueryKey,
+    TPageParam = never,
+  >(
+    options: QueryExecuteOptions<TQueryFnData, TError, TData, TQueryData, TQueryKey, TPageParam>
+  ): Promise<TData> {
+    return this.#imperatively(options.queryKey, () => super.query(options));
+  }
+
+  /** Runs `fetch`, an imperative fetch of the query `queryKey` names, every fetch it starts taking
+   *  the call in progress's read; a person's promotes the query's background fetch out first. */
+  #imperatively<T>(queryKey: QueryKey, fetch: () => T): T {
+    const read = this.#purposes.imperativeRead();
+    if (read.purpose === "interactive") {
+      const query = this.getQueryCache().find({ exact: true, queryKey });
+      if (query !== undefined) this.#purposes.promote(query);
+    }
+    return this.#purposes.declaring(read, fetch);
+  }
+
+  /** Fetches `query` again for `read`, at once or once the fetch out settles (`refetchQueries`),
+   *  and answers whether that ended at a bare cancel, one that left no fetch of the query running
    *  (`#answered`). */
-  #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
+  #refetch(query: Query, options: RefetchOptions, read: ReadRequestContext): Promise<boolean> {
     const running = fetchOut(query);
     if (running === undefined) {
-      const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });
+      const fetched = query.fetch(undefined, {
+        ...options,
+        cancelRefetch: false,
+        meta: readFetchMeta(read),
+      });
       // `query.fetch` has made the fetch's retryer by now, and `query.promise` is its promise,
       // which a cancel rejects even where `fetched` then answers the data the cancel put back.
       const rethrow = options.throwOnError === true;
       const answered = this.#answered(query, query.promise ?? fetched, fetched, rethrow);
       return rethrow ? answered : answered.catch(() => false);
     }
+    // A person's call that meets the fetch out joins it: if it is a background read still waiting
+    // to send, it is theirs now.
+    if (read.purpose === "interactive") this.#purposes.promote(query);
     const hash = query.queryHash;
     let followUp = this.#followUps.get(hash);
     if (followUp === undefined) {
-      followUp = running
-        .then(
-          () => undefined,
-          () => undefined
-        )
-        .then(() => {
-          this.#followUps.delete(hash);
-          // Removed while it waited (a sign-out, garbage collection): nothing renders it now. A
-          // fetch waited on that answered a search past the server's bound is not followed up
-          // either: such a search is never sent again on its own (`heldAfterSearchTimeout`).
-          if (
-            this.getQueryCache().get(hash) !== query ||
-            query.isDisabled() ||
-            query.isStatic() ||
-            heldAfterSearchTimeout(query)
-          ) {
-            return false;
-          }
-          // A fetch that began after the one waited on was composed after this call: it answers,
-          // or the newer fetch a cancel of it leaves running does (`#answered`).
-          const newer = fetchOut(query);
-          if (newer !== undefined) {
-            return this.#answered(query, newer, newer, false).catch(() => false);
-          }
-          return this.#refetch(query, options);
-        });
+      const waiting: FollowUp = {
+        ended: running
+          .then(
+            () => undefined,
+            () => undefined
+          )
+          .then(() => {
+            this.#followUps.delete(hash);
+            // Removed while it waited (a sign-out, garbage collection): nothing renders it now. A
+            // fetch waited on that answered a search past the server's bound is not followed up
+            // either: such a search is never sent again on its own (`heldAfterSearchTimeout`).
+            if (
+              this.getQueryCache().get(hash) !== query ||
+              query.isDisabled() ||
+              query.isStatic() ||
+              heldAfterSearchTimeout(query)
+            ) {
+              return false;
+            }
+            // A fetch that began after the one waited on was composed after this call: it
+            // answers, or the newer fetch a cancel of it leaves running does (`#answered`), and a
+            // person's call promotes it as it would the fetch it waited on.
+            const newer = fetchOut(query);
+            if (newer !== undefined) {
+              if (waiting.read.purpose === "interactive") this.#purposes.promote(query);
+              return this.#answered(query, newer, newer, false).catch(() => false);
+            }
+            return this.#refetch(query, options, waiting.read);
+          }),
+        read,
+      };
+      followUp = waiting;
       this.#followUps.set(hash, followUp);
+    } else if (read.purpose === "interactive") {
+      // Calls for one query while it waits share its one refetch, which a person's reads for.
+      followUp.read = read;
     }
     // TanStack resolves a paused fetch's refetch at once rather than holding its caller until the
     // network returns; the follow-up still runs when it does. A caller reading again through
@@ -325,7 +429,7 @@ export class DispatchQueryClient extends QueryClient {
     // controls go (`api/read-bound.ts`).
     return query.state.fetchStatus === "paused" && !waitingForPaused.has(this)
       ? Promise.resolve(false)
-      : followUp;
+      : followUp.ended;
   }
 
   /** Whether `fetched`, a fetch of `query` whose request is `request`, ended at a bare cancel,
@@ -442,10 +546,16 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
  * while a check is out. A check the network paused, offline, has not answered either: TanStack
  * calls it `paused` rather than `fetching`, and only `idle` says no check is out, so the wait goes
  * on until the network returns and the check answers.
+ *
+ * Each caller asks for news no one asked for at that moment - a live socket refused or closed, a
+ * write answered 401 or refused for its session, another tab's sign-in, the sign-out a gone tab
+ * left undecided - so the check is a background read (`readInBackground`).
  */
 export async function askSignInAgain(client: QueryClient): Promise<void> {
-  void client.cancelQueries({ queryKey: ["whoami"] });
-  await client.invalidateQueries({ queryKey: ["whoami"] });
+  await readInBackground(client, () => {
+    void client.cancelQueries({ queryKey: ["whoami"] });
+    return client.invalidateQueries({ queryKey: ["whoami"] });
+  });
   const whoami = client.getQueryCache().find({ exact: true, queryKey: ["whoami"] });
   for (;;) {
     const out = whoami === undefined ? undefined : fetchOut(whoami);
@@ -480,8 +590,9 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
  * would find it fresh and send nothing, and the bar would show the hits with no Retry. So the
  * write marks it stale again (`Query.invalidate`, which starts no fetch): it stays held, and what
  * the reader does asks. A write made before Dispatch has taken it may hold its query's reads first
- * (`holdBackReads`), and then that read waits for the hold to end too. Answers what
- * `setQueryData` answers.
+ * (`holdBackReads`), and then that read waits for the hold to end too. The read asked again reads
+ * for the caller (`callerRead`): a person's, as a write's own answer is, unless an automatic
+ * caller says otherwise (`readingAs`). Answers what `setQueryData` answers.
  */
 export function replaceQueryData<T>(
   client: QueryClient,
@@ -494,7 +605,9 @@ export function replaceQueryData<T>(
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query !== undefined && heldAfterSearchTimeout(query)) {
     if (fetchStatus !== "idle" && query.isActive()) {
-      void query.fetch().catch(() => undefined);
+      void query
+        .fetch(undefined, { meta: readFetchMeta(callerRead(client)) })
+        .catch(() => undefined);
     } else {
       query.invalidate();
     }
@@ -647,7 +760,9 @@ function holdEnded(
  * The write's answer, put in over the reads still out, cancels a held read too, though it has
  * asked nothing yet, and what it was asked for - news of another change, a view mounting - would
  * go unread: such a query is read again once no hold names it, if anything still shows it and no
- * read of it is out already (the one `replaceQueryData` asks). `DispatchQueryClient` holds a read
+ * read of it is out already (the one `replaceQueryData` asks). It is read again as the person's
+ * read when their write's answer ends the hold, and as a background read when its deadline or its
+ * write's event does, which no one pressed (`readInBackground`). `DispatchQueryClient` holds a read
  * back in its query's function, after `onAttempt` is told, so a plain `QueryClient` lets every read
  * go. The function this answers lets the hold's reads go once; called again, it does nothing.
  */
@@ -674,11 +789,11 @@ export function holdBackReads(client: QueryClient, hold: ReadHold): EndReadHold 
   // What ends it short of its events: its deadline, then for a write still out the key's lifetime,
   // and once the answer is in, `SEND_DEADLINE_MS` after it.
   let ends = setTimeout(() => {
-    if (held.eventsDue === 0) {
-      held.drop();
-      return;
-    }
-    letReadsGo(client, ours, held);
+    readInBackground(client, () => {
+      if (held.eventsDue === 0) held.drop();
+      else letReadsGo(client, ours, held);
+    });
+    if (held.eventsDue === 0) return;
     ends = setTimeout(held.drop, IDEMPOTENCY_KEY_TTL_MS - SEND_DEADLINE_MS);
   }, SEND_DEADLINE_MS);
   return (refused = 0) => {
@@ -745,5 +860,5 @@ export function hearLiveEvent(
   }
   if (taker === undefined) return;
   taker.eventsDue -= 1;
-  if (taker.eventsDue === 0) taker.drop();
+  if (taker.eventsDue === 0) readInBackground(client, taker.drop);
 }

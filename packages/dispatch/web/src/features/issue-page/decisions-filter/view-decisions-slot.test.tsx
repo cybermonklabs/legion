@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -14,6 +14,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -387,7 +388,7 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
   // The stub of who is reading that `stubReads` set: `spyOn` hands back that same spy, which
   // keeps its answer, and this counts its calls.
   const who = spyOn(api, "whoAmI");
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const issue = issueDetails();
@@ -451,7 +452,7 @@ async function requestsOf(
   node: ReactNode
 ): Promise<number> {
   read.mockClear();
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const answered = { updatedAt: Date.now() - 31_000 };

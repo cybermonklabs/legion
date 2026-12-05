@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
@@ -10,7 +10,9 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AskRead,
   CommentRead,
@@ -39,7 +41,7 @@ const testWindow = window as unknown as HappyDOMWindow;
 const BACKTRACKING_BUDGET_MS = 2_000;
 
 function renderUnfurl(body: string, source?: Parameters<typeof Unfurl>[0]["source"]) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
       <Unfurl body={body} source={source} />
@@ -122,7 +124,7 @@ test("Unfurl shows an issue's title and status from its summary, without the ful
     documents: [],
   });
   const getIssue = spyOn(api, "getIssue");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -159,7 +161,7 @@ test("Unfurl reads the immutable document version named by a reference", async (
     number: 3,
     summary: "Version three",
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false } },
   });
 
@@ -204,7 +206,7 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
   });
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false } },
   });
 
@@ -273,7 +275,7 @@ test("Unfurl unfurls a dispatch ask reference with the question, reading no issu
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -322,7 +324,7 @@ test("Unfurl unfurls a dispatch comment reference with its own words, reading no
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -655,7 +657,7 @@ test("Unfurl links a GitHub pull request's card to the URL the body wrote", asyn
 // The trim once rescanned the closing run from every position in it, taking seconds on 64 KiB.
 test("Unfurl reads a GitHub link trailed by a long closing run in one pass", () => {
   const githubRest = spyOn(api, "githubRest");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const start = performance.now();
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -686,7 +688,7 @@ test("Unfurl renders a GitHub issue's body formatted, on one run of text, with n
       { headers: { "Content-Type": "application/json" } }
     )
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
       <Unfurl body="https://github.com/owner/repository/issues/4" />
@@ -785,7 +787,7 @@ test("Unfurl says a referenced comment was deleted and gives no part of its body
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const view = render(
     <QueryClientProvider client={queryClient}>

@@ -1,7 +1,6 @@
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
-import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
@@ -11,6 +10,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
@@ -215,7 +215,7 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: ["comments", key],
-    queryFn: () => api.listComments(key),
+    queryFn: (context) => readerOf(context).listComments(key),
   });
 
 /** The issue's messages as the tree reads them (`listIssueMessages`), under the key the feed's
@@ -223,7 +223,7 @@ export const issueCommentsQuery = (key: string) =>
 export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
+    queryFn: (context) => readerOf(context).listIssueMessages(key),
   });
 
 /**

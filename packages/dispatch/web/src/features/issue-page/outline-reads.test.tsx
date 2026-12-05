@@ -1,10 +1,11 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueDetails } from "../../api/types";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { TWO_THREADS, waitInAct } from "./outline-fixtures";
@@ -55,7 +56,7 @@ test("the body and a second caller of the outline's reads send each read once an
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
   const route = { key: issue.key, kind: "issue" } as const;
   // The app's client's `staleTime` (`main.tsx`), which a read that sets none of its own takes.
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   const reads = {
@@ -149,7 +150,7 @@ function renderReads(issue: IssueDetails, client: QueryClient, held: Held) {
 test("the outline's reads are settled once each read and each document's blocks have answered, a failure among them", async () => {
   for (const last of ["messages", "blocks"] as const) {
     const issue = issueDetails();
-    const client = new QueryClient({
+    const client = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     const messages = Promise.withResolvers<never[]>();

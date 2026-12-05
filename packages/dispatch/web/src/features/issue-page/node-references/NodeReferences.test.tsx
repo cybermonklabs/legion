@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
-import { api } from "../../../api/client";
+import { api } from "../../../__tests__/shared-api";
 import { referenceTargetsQuery } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type {
   CommentWithTrees,
   GraphEdge,
@@ -168,7 +169,7 @@ function draw(
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comments", "LAY-2"], COMMENTS);
   const view = render(
     <MemoryRouter>
@@ -270,7 +271,7 @@ test("the focus moving to another row closes the list, so the next row costs no 
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
   expect(getReferences.mock.calls).toHaveLength(1);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const onRow = (drawn: Drawn) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>

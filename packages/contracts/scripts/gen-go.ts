@@ -28,7 +28,10 @@ import {
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_SIGN_IN_REQUIRED,
   DISPATCH_SIGN_IN_SCOPES,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_TAB_HEADER,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
   DOCUMENT_BUSY_CLOSE_CODE,
@@ -98,6 +101,8 @@ import {
   SPEC_CHECK_RESULT_BOUND_MS,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  WEB_SOCKET_BROWSER_PARAM,
+  WEB_SOCKET_TAB_PARAM,
 } from "../src/dispatch-api";
 import {
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -901,14 +906,27 @@ const LiveSocketMaxSubscriptions = ${LIVE_SOCKET_MAX_SUBSCRIPTIONS}
 // DashboardEntryChunkPattern is the path of a dashboard build's entry chunk, which a page names its
 // build by and dashboard_builds.entry records. DispatchWebBuildHeader is the request header a
 // dashboard page names its build in on every request, and LiveSocketWebBuildParam the query
-// parameter its live socket names it in, since a browser sets no header on a websocket; the
-// request's log line writes it as web_build. Generated from LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-// DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and LIVE_SOCKET_WEB_BUILD_PARAM in
-// packages/contracts so the server and the dashboard name them once.
+// parameter its two sockets, GET /ws/live and GET /ws/doc/{room}, name it in, since a browser sets
+// no header on a websocket; the request's log line writes it as web_build. Generated from
+// LIVE_SOCKET_BUILD_RETIRED_CLOSE, DASHBOARD_ENTRY_CHUNK_PATTERN, DISPATCH_WEB_BUILD_HEADER and
+// LIVE_SOCKET_WEB_BUILD_PARAM in packages/contracts so the server and the dashboard name them once.
 const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of each request in, beside its build,
+// and WebSocketBrowserParam and WebSocketTabParam the query parameters its two sockets name the
+// browser and the tab in. The request's log line writes them as web_browser, web_tab and web_read,
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, WEB_SOCKET_BROWSER_PARAM and WEB_SOCKET_TAB_PARAM in packages/contracts
+// so the server and the dashboard name them once.
+const DispatchWebBrowserHeader = ${JSON.stringify(DISPATCH_WEB_BROWSER_HEADER)}
+const DispatchWebTabHeader = ${JSON.stringify(DISPATCH_WEB_TAB_HEADER)}
+const DispatchWebReadHeader = ${JSON.stringify(DISPATCH_WEB_READ_HEADER)}
+const WebSocketBrowserParam = ${JSON.stringify(WEB_SOCKET_BROWSER_PARAM)}
+const WebSocketTabParam = ${JSON.stringify(WEB_SOCKET_TAB_PARAM)}
 
 // The direct session message header and the v1 session upload field are optional source
 // markers. These are generated from packages/contracts so the dashboard and server use

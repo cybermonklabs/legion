@@ -10,25 +10,25 @@
 // and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
 // page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
-// the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
-// a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
+// the page's build, its browser and its tab, since a browser sets no header on a websocket, and
+// Dispatch closes the socket of a retired build with 4002: the page stops reconnecting and asks
+// the shell for a reload.
 
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import {
-  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts/dispatch-api-limits";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
-import { runningBuild } from "./build";
+import { type BackgroundAdmission, backgroundAdmission } from "./background-admission";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { readInBackground } from "./read-purpose";
+import { webSocketParameters } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -234,13 +234,11 @@ interface AgentSubscription {
 type Subscription = DeliverySubscription | EventsSubscription | AgentSubscription;
 
 /** The live route on this page's own origin, as the document socket builds its own, naming the
- *  page's build where it has one. */
+ *  page's build, its browser and its tab (`webSocketParameters`), read anew for each socket the
+ *  page opens, a reconnect's included. */
 function liveSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const build = runningBuild();
-  const query =
-    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
-  return `${protocol}//${window.location.host}/ws/live${query}`;
+  return `${protocol}//${window.location.host}/ws/live?${new URLSearchParams(webSocketParameters())}`;
 }
 
 /** `fn` after `ms`, and the function that cancels it. */
@@ -387,9 +385,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
     noteChange(frame.seq, frame.changed_at);
-    // A run that changed may be one whose drill-down is open; only an open one reads again.
+    // A run that changed may be one whose drill-down is open; only an open one reads again, as a
+    // background read: the socket's delta asked for it, no one's press (`readInBackground`).
     for (const run of frame.items.runs?.upsert ?? []) {
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["delivery", "run", run.id] });
+      void readInBackground(queryClient, () =>
+        queryClient.invalidateQueries({ exact: true, queryKey: ["delivery", "run", run.id] })
+      );
     }
   };
 
@@ -910,13 +911,32 @@ export function useLiveSocketState(): LiveSocketState {
 /** What the shell's connection pill shows. */
 export type LiveSocketPill = "none" | "reconnecting" | "stuck";
 
-/** The connection pill's one value of the socket's state. The shell reads it rather than the
- *  whole state, so a change time that moves with every delivery delta re-renders nothing there. */
-export function useLiveSocketPill(): LiveSocketPill {
+/** What the connection pill reads of the browser's budget of background starts
+ *  (`background-admission.ts`): whether its storage refused, and word when it does. */
+type BudgetStorage = Pick<BackgroundAdmission, "onStorageRefused" | "storageRefused">;
+
+/**
+ * The connection pill's one value of the socket's state, and of the browser's budget of
+ * background starts: `admission`, the page's own (`backgroundAdmission`) unless a test gives one.
+ * The shell reads it rather than the whole state, so a change time that moves with every delivery
+ * delta re-renders nothing there.
+ *
+ * Storage that refuses the budget holds every background read of the page for the rest of its
+ * life - the refreshes events ask for among them - so the page no longer updates on its own,
+ * whatever its socket does: the pill reads `stuck` from then on, live updates not reaching the
+ * page, and its Reload loads a page that opens the storage anew. A person's reads and writes never
+ * wait for the budget, and go on meanwhile.
+ */
+export function useLiveSocketPill(admission: BudgetStorage = backgroundAdmission): LiveSocketPill {
   const live = liveSocketFor(useQueryClient());
-  return useSyncExternalStore(live.onState, () => {
+  const budgetRefused = useSyncExternalStore(
+    useCallback((changed: () => void) => admission.onStorageRefused(changed), [admission]),
+    () => admission.storageRefused
+  );
+  const socket = useSyncExternalStore(live.onState, () => {
     const { stuck, state } = live.state();
     if (stuck) return "stuck";
     return state === "reconnecting" ? "reconnecting" : "none";
   });
+  return budgetRefused ? "stuck" : socket;
 }

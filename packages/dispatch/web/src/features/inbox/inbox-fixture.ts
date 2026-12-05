@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type { InboxRow } from "../../api/types";
 
 /** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting

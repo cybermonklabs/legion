@@ -1,9 +1,10 @@
 import { beforeAll, expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -126,7 +127,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
   }
 });
 test("a document owner shows the Comments tab and comment composer only", () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -272,7 +273,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
     }) as MediaQueryList) as typeof window.matchMedia;
   let closed = false;
   let sheetClosed = false;
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -427,7 +428,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
     }) as MediaQueryList) as typeof window.matchMedia;
   const actions: Array<[string, string]> = [];
   const selections: string[] = [];
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(

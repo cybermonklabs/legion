@@ -1,6 +1,6 @@
 import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
-import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -11,6 +11,7 @@ import { realClock, settle, tick } from "../../../__tests__/fake-clock";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
+import { DispatchQueryClient } from "../../../api/query-client";
 import type { IssueDetails, StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { refusedNote } from "../../writes/useKeyedWrite";
@@ -71,7 +72,7 @@ const refuse = (refusal: ApiError) => () => Promise.reject(refusal);
  *  pending status, the refusal and the question drawn as the header draws them. It is drawn under
  *  a router, as every page is: `navigate` moves the page under it, as a link would. */
 function renderSurface() {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -382,7 +383,7 @@ test("checking: a live event changes the issue, and the dry run's answer is stil
     "dry run of done with include_children": never,
     "dry run of done with unlink_children": never,
   });
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

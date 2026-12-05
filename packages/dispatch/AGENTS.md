@@ -13,6 +13,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 - API types come from `@legion/contracts`.
 
 - Every content write goes through the store in `features/writes/`.
+  A read goes through a client bound to what it is for: a query function's through `readerOf` (`api/read-purpose.ts`), any other through `api.reading(...)`; the shared `api` names no read.
 
 - Order server timestamps with `compareTimestamps` (`lib/timestamps.ts`), never as text or `Date.parse`.
 

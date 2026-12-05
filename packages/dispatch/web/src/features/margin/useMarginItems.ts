@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { inboxQuery, userStateQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
@@ -375,13 +376,13 @@ export function useMarginItems(
   const comments = useQuery({
     enabled: owner !== undefined,
     queryKey: commentsQueryKey,
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner === undefined) {
         throw new Error("Margin comments require an owner.");
       }
       return owner.kind === "document"
-        ? api.listArtifactComments(owner.artifactId)
-        : api.listComments(owner.key);
+        ? readerOf(context).listArtifactComments(owner.artifactId)
+        : readerOf(context).listComments(owner.key);
     },
     ...freshness,
   });
@@ -392,11 +393,12 @@ export function useMarginItems(
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
     queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin events require an issue owner.");
       }
-      return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
+      const reader = readerOf(context);
+      return fetchPinnedEvents(reader.getIssueEvents.bind(reader), owner.key, pinnedIds);
     },
   });
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
@@ -411,11 +413,12 @@ export function useMarginItems(
   const pinnedMessages = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
     queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
-    queryFn: () => {
+    queryFn: (context) => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin messages require an issue owner.");
       }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
+      const reader = readerOf(context);
+      return Promise.all(pinnedMessageIds.map((id) => reader.getMessage(owner.key, id)));
     },
   });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {

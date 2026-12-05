@@ -9,8 +9,8 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import type { Sending } from "../../hooks/useSending";
@@ -330,7 +330,7 @@ export function AgentIssuePicker({
   }, [box, handOff]);
   const issues = useQuery({
     enabled: issuePickerOpen,
-    queryFn: () => api.listIssues({ open: true }),
+    queryFn: (context) => readerOf(context).listIssues({ open: true }),
     queryKey: ["agents", "issue-picker"],
   });
   const titles = useMemo(
