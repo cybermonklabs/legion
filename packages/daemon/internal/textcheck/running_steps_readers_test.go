@@ -36,7 +36,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}: {calls: 1, tests: []string{
 		"TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole", "TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:  {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
-	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}: {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
+	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}: {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask", "TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry"}},
 	{file: "internal/api/handoff_position.go", fn: "completingTask"}: {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase",
 		"TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
