@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  Dispatch's server logs the size of every table of its database once each UTC day, so an
+  operator can read each table's size, and its growth from one day to the next, in Cloud Logging.
+  One process a day logs a `dispatch_table_size` line for each table of every schema, with its
+  total, heap, index and TOAST bytes and its live and dead rows, and then one
+  `dispatch_database_size` line with the database's total. Each line names the UTC `day` it
+  serves and the `pass` that wrote it. A pass whose list of tables or whose total read fails logs
+  `dispatch_table_census_failed`, and the next hourly tick of the same day makes the pass again.
+  A missing record of a served day, from a failed write or from a process that ends after the
+  total line and before the record, lets a later tick log a second whole set, so a reader takes,
+  for each day, the first pass whose `dispatch_database_size` line exists.
+  This filter reads one day's lines: `resource.type="k8s_container" AND
+  resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"
+  AND jsonPayload.msg=("dispatch_table_size" OR "dispatch_database_size") AND
+  jsonPayload.day="<YYYY-MM-DD>"`. The census takes one more lease connection
+  (`store.LeasePoolSize` 34), so a server opens up to 125 connections to Postgres rather than
+  124. envoy-infra's `dispatchConnectionsPerPod` is 125 to match, the worker image's test
+  Postgres allows 1023 connections rather than 1015, and each CI lane's Postgres service allows
+  1100 rather than 1015. On the default database tier, whose 500 connections less 3 reserved
+  admitted four app pods at 124 connections each, four pods no longer fit (500 of 497): a
+  deployment on that tier with four pods holding connections at once sets a larger tier.
+time: 2026-12-02T11:56:20Z
+custom:
+    Issue: INFRA-7320
