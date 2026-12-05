@@ -77,6 +77,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			crashAwait(t, held, 10*time.Second, "the publish's forward to "+a+" passing its fence and waiting")
 			rig.claim(rig.mux, b, role)
+			rig.idle(rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
 			var first *httptest.ResponseRecorder
