@@ -1088,6 +1088,8 @@ export function createChannelDelivery(input: {
               const target = rendered.delivery
               const { state } = routing
               const key = handledAttemptKey(target.id, target.attempt)
+              // A different event can name a live queued command. At its ordered host slot,
+              // that command will have started; on closure, both frames share the refusal.
               if (state.command(key) !== undefined) {
                 if (entry !== undefined) {
                   waiting.delete(entry)
@@ -1158,6 +1160,8 @@ export function createChannelDelivery(input: {
         if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
         checkRecipient()
+        // A failed write leaves the frame for replay under the same Envoy event id, which the
+        // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
         const outcome =
           write === undefined
             ? await guardWrite(async () => {

@@ -116,25 +116,66 @@ function processIdentity(pid: number) {
   };
 }
 
-function nativeBelow(pid: number): number | undefined {
+/** The file's text, or undefined where it is gone: the process or thread it belongs to ended. */
+function readPresent(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+/** Each process's children, read from every process's parent in its /proc/<n>/stat. */
+function childrenByParent(): Map<number, number[]> {
   const children = new Map<number, number[]>();
-  // /proc/<pid>/task/<pid>/children is absent on some sandbox kernels.
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/u.test(name)) continue;
-    try {
-      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-      const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
-      const siblings = children.get(parent);
-      if (siblings) siblings.push(Number(name));
-      else children.set(parent, [Number(name)]);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const stat = readPresent(`/proc/${name}/stat`);
+    if (stat === undefined) continue;
+    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    const siblings = children.get(parent);
+    if (siblings) siblings.push(Number(name));
+    else children.set(parent, [Number(name)]);
+  }
+  return children;
+}
+
+/**
+ * The children of `pid`, from each of its threads' /proc/<pid>/task/<tid>/children, since a
+ * process forks from whichever thread runs the call. That file is absent on some sandbox kernels
+ * and on a kernel built without CONFIG_PROC_CHILDREN: there alone every process's parent is read
+ * (`everyParent`).
+ */
+function childrenOf(pid: number, everyParent: () => Map<number, number[]>): number[] {
+  if (!existsSync(`/proc/${pid}`)) return [];
+  if (!existsSync(`/proc/${pid}/task/${pid}/children`)) return everyParent().get(pid) ?? [];
+  let threads: string[];
+  try {
+    threads = readdirSync(`/proc/${pid}/task`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return [];
+  }
+  const children = new Set<number>();
+  for (const thread of threads) {
+    for (const word of (readPresent(`/proc/${pid}/task/${thread}/children`) ?? "").split(/\s+/u)) {
+      if (word === "") continue;
+      // A gVisor children file names a child's threads beside the child, so only an id whose
+      // Tgid is its own, a process rather than another thread of one, is kept.
+      const tgid = /^Tgid:\s*(\d+)$/mu.exec(readPresent(`/proc/${word}/status`) ?? "")?.[1];
+      if (tgid === word) children.add(Number(word));
     }
   }
+  return [...children];
+}
+
+function nativeBelow(pid: number): number | undefined {
+  let parents: Map<number, number[]> | undefined;
+  const everyParent = () => (parents ??= childrenByParent());
   const pending = [pid];
   for (const candidate of pending) {
     if (claudeExecutable(candidate)) return candidate;
-    pending.push(...(children.get(candidate) ?? []));
+    pending.push(...childrenOf(candidate, everyParent));
   }
 }
 

@@ -147,7 +147,7 @@ export interface ModSession extends ModStopSession {
    *
    * One echo row per run, claimed inside `COMMAND_ECHO_MS` of the native command's completion:
    * `origin` separates nothing, since both reach `{"kind":"engine"}` (measured on live
-   * Claude Code 2.1.310, INFRA-1026). Every other command row is a person's own.
+   * Claude Code 2.1.310). Every other command row is a person's own.
    */
   runsCommandRow(row: string): boolean
   /**

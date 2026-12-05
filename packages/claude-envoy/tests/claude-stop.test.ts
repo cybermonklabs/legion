@@ -485,7 +485,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
     jest.useRealTimers()
     rig.close()
   }
-}, 10_000)
+})
 
 test("a delivery the bridge withdraws after this server gave up on its stop at 3.5 s is answered on Dispatch with the bridge's reason", async () => {
   const rig = await bridge()

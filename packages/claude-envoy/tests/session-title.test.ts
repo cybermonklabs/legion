@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
@@ -356,12 +355,16 @@ const withoutTmux = skipWithout("tmux")
  *  `<directory>/title-tmux-XXXXXX/tmux.sock` passes it under a `TMPDIR` over 79 bytes. So the
  *  directories go under `/tmp`, whatever `TMPDIR` is, as mod-link.test.ts's socket homes do. */
 const SOCKET_ROOT = "/tmp"
+const titleTmuxDirectory = temporaryDirectories("title-tmux", { root: SOCKET_ROOT })
+const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: SOCKET_ROOT })
+/** The directory of the stand-in tmux that ignores SIGTERM, which serves no socket. */
+const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
 test.skipIf(withoutTmux)(
   "a real tmux server answers a pane it does not have with no answer, and names its own pid",
   async () => {
     // A running server answers a pane it does not have with an empty line and exit status 0.
-    const directory = mkdtempSync(join(SOCKET_ROOT, "title-tmux-"))
+    const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
     execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
     try {
@@ -394,7 +397,6 @@ test.skipIf(withoutTmux)(
       ).toBeUndefined()
     } finally {
       execFileSync("tmux", ["-S", socket, "kill-server"])
-      rmSync(directory, { recursive: true, force: true })
     }
   },
 )
@@ -402,7 +404,7 @@ test.skipIf(withoutTmux)(
 test.skipIf(withoutTmux)(
   "queryTmux keeps the tabs between fields when its process has neither TMUX nor a UTF-8 locale",
   () => {
-    const directory = mkdtempSync(join(SOCKET_ROOT, "title-tmux-"))
+    const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
     execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
     try {
@@ -426,13 +428,12 @@ test.skipIf(withoutTmux)(
       expect(child.stdout.toString()).toBe(JSON.stringify(`probe\t${pid}\n`))
     } finally {
       execFileSync("tmux", ["-S", socket, "kill-server"])
-      rmSync(directory, { recursive: true, force: true })
     }
   },
 )
 
 test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
-  const directory = mkdtempSync(join(tmpdir(), "title-tmux-"))
+  const directory = standInTmuxDirectory()
   const marker = join(directory, "ran")
   writeFileSync(join(directory, "tmux"), `#!/bin/sh\ntrap "" TERM\ntouch ${marker}\nsleep 5\n`, {
     mode: 0o755,
@@ -442,41 +443,37 @@ test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
   // what is bounded is `queryTmux`, not Bun's start-up and this import, which on a loaded machine
   // take longer than the bound itself.
   const source = join(import.meta.dir, "../src/session-title.ts")
-  try {
-    const started = Date.now()
-    const child = Bun.spawnSync(
-      [
-        process.execPath,
-        "-e",
-        `import { queryTmux } from ${JSON.stringify(source)}; const started = Date.now(); const answer = await queryTmux("/nonexistent/tmux.sock", "%0", "x"); process.stdout.write(\`\${String(answer)} \${Date.now() - started}\`)`,
-      ],
-      {
-        env: {
-          PATH: `${directory}:${process.env["PATH"] ?? ""}`,
-          HOME: directory,
-          ...NO_TRANSPILER_CACHE,
-        },
+  const started = Date.now()
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `import { queryTmux } from ${JSON.stringify(source)}; const started = Date.now(); const answer = await queryTmux("/nonexistent/tmux.sock", "%0", "x"); process.stdout.write(\`\${String(answer)} \${Date.now() - started}\`)`,
+    ],
+    {
+      env: {
+        PATH: `${directory}:${process.env["PATH"] ?? ""}`,
+        HOME: directory,
+        ...NO_TRANSPILER_CACHE,
       },
-    )
-    const ran = Date.now() - started
-    const [answer, elapsed] = child.stdout.toString().split(" ")
-    expect(answer).toBe("undefined")
-    expect(existsSync(marker)).toBe(true)
-    // The stub ignores TERM and would sleep five seconds: the call waits out the one-second
-    // timeout, then is killed rather than waited for.
-    expect(Number(elapsed)).toBeGreaterThanOrEqual(1_000)
-    expect(Number(elapsed)).toBeLessThan(3_000)
-    // The killed stub's `sleep` still holds the pipe open; the child exits without waiting for it.
-    expect(ran).toBeLessThan(5_000)
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
+    },
+  )
+  const ran = Date.now() - started
+  const [answer, elapsed] = child.stdout.toString().split(" ")
+  expect(answer).toBe("undefined")
+  expect(existsSync(marker)).toBe(true)
+  // The stub ignores TERM and would sleep five seconds: the call waits out the one-second
+  // timeout, then is killed rather than waited for.
+  expect(Number(elapsed)).toBeGreaterThanOrEqual(1_000)
+  expect(Number(elapsed)).toBeLessThan(3_000)
+  // The killed stub's `sleep` still holds the pipe open; the child exits without waiting for it.
+  expect(ran).toBeLessThan(5_000)
 })
 
 test.skipIf(withoutTmux)(
   "Esc reaches only the verified live foreground pane, never copy mode or another server",
   async () => {
-    const directory = mkdtempSync(join(SOCKET_ROOT, "stop-tmux-"))
+    const directory = stopTmuxDirectory()
     const socket = join(directory, "tmux.sock")
     const ready = join(directory, "ready")
     const bytes = join(directory, "bytes")
@@ -591,7 +588,6 @@ test.skipIf(withoutTmux)(
       expect([...readFileSync(bytes)]).toEqual([0x1b, 0x78])
     } finally {
       tmux("kill-server")
-      rmSync(directory, { recursive: true, force: true })
     }
   },
 )

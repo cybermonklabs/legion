@@ -348,8 +348,8 @@ function createLink(): SessionLink {
 
   /** One event worker, started from session.start. Hooks only wake it: calling host.fetch
    *  from a hook would inherit that turn's cancellation context, even through a saved closure.
-   *  Batches stay FIFO. A failed batch is dropped, as before, and reconnect does not wait for
-   *  the request worker's outstanding poll. */
+   *  Batches stay FIFO. A failed batch is dropped, and reconnect does not wait for the request
+   *  worker's outstanding poll. */
   const flush = async (): Promise<void> => {
     while (!finished) {
       if (!connected && !(await connect())) return

@@ -589,7 +589,7 @@ Hooks queue events and wake the event worker, so HTTP calls do not inherit a can
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
-A failed event batch is dropped, as before, rather than replayed.
+A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
