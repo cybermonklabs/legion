@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,7 +45,8 @@ import (
 // This function reads no environment variable and starts no container, so its failures can name
 // neither.
 // Every connect to adminURL here, and to the URL it returns, waits until the test binary's deadline
-// less testwait.Margin (WithConnectDeadline), whatever connect_timeout adminURL names.
+// less testwait.Margin (WithConnectDeadline), whatever connect_timeout adminURL names. The
+// cleanup's connect and drop end where DropContext's context ends instead.
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	adminURL = WithConnectDeadline(t, adminURL)
@@ -69,7 +71,8 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
 	adminExec(t, adminURL, server.Host, "create database "+name+from+" strategy file_copy")
 	t.Cleanup(func() {
-		ctx := context.Background()
+		ctx, cancel := DropContext(t)
+		defer cancel()
 		conn, err := pgx.Connect(ctx, adminURL)
 		if err != nil {
 			t.Fatalf("connect to the Postgres server at %s to drop database %q: %v", server.Host, name, err)
@@ -83,29 +86,125 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 	return DatabaseURL(*server, name, set...)
 }
 
-// Drop drops name on conn, which must be connected to another database and outside a transaction.
-// A client session can prevent a drop, so Drop ends client sessions first. That way a leaked pool
-// cannot keep a test database on a shared server.
+// Drop drops name on conn, which must be connected to another database and outside a transaction,
+// trying again until the drop succeeds or ctx ends. Each attempt ends the database's client
+// sessions other than conn's own, then drops the database in a statement of its own. A client can
+// connect between the two, as a pool still in use does once its connections were ended: the drop
+// then waits up to 5 s for that session to exit (CountOtherDBBackends) and fails with SQLSTATE
+// 55006 (object_in_use). On that answer Drop pauses dropPause and makes another attempt, whose
+// first statement ends the session that came in late, so such a client does not keep a test
+// database on a shared server. Any other error returns at once, naming the statement. A client
+// that reconnects between the two statements of every attempt keeps the database until ctx ends:
+// Drop then fails naming the database, the attempts that ran, the last 55006 answer and the
+// backends still in the database (holdingBackends). Each caller passes the test binary's bound (a
+// test's cleanup takes DropContext, and a helper that has no test takes testwait.MainGiveUpAt), so
+// such a client fails the drop before go test's alarm rather than holding the binary until it.
 //
-// A forced drop tries to terminate every backend, including autovacuum workers. Postgres refuses
-// to let a login that is neither a superuser nor a member of pg_signal_autovacuum_worker terminate
-// an autovacuum worker ("permission denied to terminate process", SQLSTATE 42501). A plain drop
-// sends each autovacuum worker in the database SIGTERM itself and waits up to 5 s for other
-// backends to exit (CountOtherDBBackends).
+// The drop is not forced. A forced drop tries to terminate every backend, including autovacuum
+// workers. Postgres refuses to let a login that is neither a superuser nor a member of
+// pg_signal_autovacuum_worker terminate an autovacuum worker ("permission denied to terminate
+// process", SQLSTATE 42501). A plain drop sends each autovacuum worker in the database SIGTERM
+// itself and waits up to 5 s for other backends to exit (CountOtherDBBackends).
 //
 // IF EXISTS covers a cleanup that already dropped the database before dropping a role with
 // objects in it, such as internal/dispatch/store's dropRoleAfterTestDatabase.
 func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 	const terminate = "select pg_terminate_backend(pid) from pg_stat_activity" +
 		" where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()"
-	if _, err := conn.Exec(ctx, terminate, name); err != nil {
-		return fmt.Errorf("%s for database %q: %w", terminate, name, err)
-	}
 	statement := "drop database if exists " + pgx.Identifier{name}.Sanitize()
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		return fmt.Errorf("%s: %w", statement, err)
+	// refused is the last drop Postgres answered with objectInUse, backends what the read after it
+	// found still in the database, and attempts the attempts begun: what Drop's error names once
+	// ctx ends.
+	var (
+		refused  error
+		backends = "not read"
+		attempts int
+	)
+	// failed is the error of the statement what, which failed with err: dropGaveUp's where ctx
+	// ended while a refused drop was being tried again, and the statement's own otherwise.
+	failed := func(what string, err error) error {
+		if refused != nil && ctx.Err() != nil {
+			return dropGaveUp(ctx.Err(), refused, attempts, name, backends)
+		}
+		return fmt.Errorf("%s: %w", what, err)
 	}
-	return nil
+	for {
+		attempts++
+		if _, err := conn.Exec(ctx, terminate, name); err != nil {
+			return failed(fmt.Sprintf("%s for database %q", terminate, name), err)
+		}
+		_, err := conn.Exec(ctx, statement)
+		if err == nil {
+			return nil
+		}
+		var postgres *pgconn.PgError
+		if !errors.As(err, &postgres) || postgres.Code != objectInUse {
+			return failed(statement, err)
+		}
+		refused = err
+		if read := holdingBackends(ctx, conn, name); read != "" {
+			backends = read
+		}
+		pause := time.NewTimer(dropPause)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return dropGaveUp(ctx.Err(), refused, attempts, name, backends)
+		case <-pause.C:
+		}
+	}
+}
+
+// objectInUse is Postgres's SQLSTATE 55006 (object_in_use), which a plain drop answers when a
+// session of the database has not exited within the 5 s the drop waits for it.
+const objectInUse = "55006"
+
+// dropPause is how long Drop waits after a drop Postgres answered with objectInUse before its next
+// attempt: the pause of the daemon's testdb.Drop, short beside the 5 s the refused drop has
+// already waited.
+const dropPause = 250 * time.Millisecond
+
+// holdingBackends names the backends still in the database name, other than conn's own, by pid,
+// type, user, state and wait event, for Drop's error once its context ends. It prints no
+// statement's text, which can hold a role's password. It answers "" where the read fails, so Drop
+// keeps what the last read that succeeded found rather than a cut read's error.
+func holdingBackends(ctx context.Context, conn *pgx.Conn, name string) string {
+	var backends string
+	if err := conn.QueryRow(ctx, `select coalesce(string_agg(
+		'pid=' || pid::text || ' type=' || coalesce(backend_type, 'not visible') ||
+		' user=' || coalesce(usename, '') || ' state=' || coalesce(state, '') || ' wait=' ||
+		coalesce(nullif(coalesce(wait_event_type, '') || '/' || coalesce(wait_event, ''), '/'), 'none'),
+		'; ' order by pid), 'none')
+		from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()`, name).Scan(&backends); err != nil {
+		return ""
+	}
+	return backends
+}
+
+// dropGaveUp is Drop's error once ctx ended (cause) while a drop Postgres answered with
+// objectInUse was being tried again: it names the database, the attempts that ran, the last
+// refusal and the backends the last read after a refusal found in the database.
+func dropGaveUp(cause, refused error, attempts int, name, backends string) error {
+	return fmt.Errorf("gave up dropping database %q after %d attempt(s) as its context ended (%w); the last drop answered: %w; backends still in the database: %s",
+		name, attempts, cause, refused, backends)
+}
+
+// DropContext is the context a test's cleanup hands Drop, whose attempts end only with their
+// context. It ends where every wait of t gives up (testwait.GiveUpAt), so a client that never
+// stops reconnecting fails the cleanup, naming its backends, before go test's alarm rather than
+// holding the binary until it. A cleanup that runs after a wait of its test gave up begins past
+// that moment, so the context ends testwait.CleanupShare after the call where that is later, and
+// such a cleanup still makes its drop. Under -timeout 0 it has no deadline. The caller cancels it
+// once its cleanup is done.
+func DropContext(t testing.TB) (context.Context, context.CancelFunc) {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return context.WithCancel(context.Background())
+	}
+	if late := time.Now().Add(testwait.CleanupShare); late.After(end) {
+		end = late
+	}
+	return context.WithDeadline(context.Background(), end)
 }
 
 // WithoutJIT is the statement that turns JIT off for every session that connects to the database
