@@ -132,7 +132,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-shard-job-its-stacks-and-its-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:e91c2fa9438f1898d17215fc1b4854f3f549e14a4a4af7eff85ad0d5dfd7b78f
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:718dff026657de429c20c62ffb35fed7601554a5bd6de695cc54f5a20c750444
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
@@ -403,7 +403,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-alone-job-and-what-it-keeps-the-same-as-the-shard-job
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:e91c2fa9438f1898d17215fc1b4854f3f549e14a4a4af7eff85ad0d5dfd7b78f
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:718dff026657de429c20c62ffb35fed7601554a5bd6de695cc54f5a20c750444
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
