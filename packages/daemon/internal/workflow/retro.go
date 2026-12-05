@@ -71,32 +71,46 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
 
-// retroAgent chooses the claim the close spares and the retro's row records (retroHoldsRole).
-// It keeps the claim already recorded on the current run's step, which the role's row now names
-// (record.PhaseRowOf, record.RowWorkerClaim): the retro stands at no step of the task, so the row
-// is read as it stands rather than at the place the walk stands. Otherwise it reads the last
-// implementation step on the walk of the run that owes the retro, the walk of its task that merges
-// (mergingScope), whose line holds the retro.
-func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, role claim.Role) (claim.Token, error) {
-	if stood.Generation == issue.Generation {
+// retroAgent chooses the claim the close spares and the retro's row records (retroHoldsRole), on
+// rs, the scope of the task that merges (mergingScope) of the run that owes the retro, read on the
+// issue as it stood in that run's retro (retroStood): its line holds the retro. It keeps the claim
+// already recorded for the current run's retro (retroRowOf, record.RowWorkerClaim), read off the
+// row as it stands rather than at the place the walk stands, since the retro stands at no step of
+// the task. Otherwise it reads the last implementation step on rs's walk (stepToken): the claim of
+// that step's agent (record.StepToken: the claim the plan names for it where claims go by task, the
+// role's own otherwise), and the role's own claim where the walk holds no such step, as for a task
+// with no implementation step and a run with no plan rows.
+func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, rs TaskScope, role claim.Role) (claim.Token, error) {
+	if rs.issue.Generation == issue.Generation {
 		rows, err := e.store.Phases(ctx, tx, issue.Key)
 		if err != nil {
 			return "", err
 		}
-		row := record.PhaseRowOf(rows, role)
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return "", err
 		}
-		if token, named, err := record.RowWorkerClaim(project, issue.Key, role, row); named {
+		if token, named, err := record.RowWorkerClaim(project, issue.Key, role, retroRowOf(rows, rs, role)); named {
 			return token, err
 		}
 	}
-	rs, err := e.mergingScope(ctx, tx, stood)
-	if err != nil {
-		return "", err
+	return stepToken(rs.issue, rs.walk, record.TaskPlace{Kind: record.PlaceRetro}, role)
+}
+
+// retroRowOf is the phases row among rows, an issue's, whose claim the retro of its current run
+// keeps (retroAgent), rs being the scope of that run's task that merges. Where claims go by task
+// (record.ClaimsByTask: a plan of several tasks) it is the row of that task's retro
+// (record.StepRowOf at place 0), which its start wrote with its agent's claim, and a row that names
+// no claim where that retro has not started: the role's row now (record.PhaseRowOf) names the claim
+// of the role's latest entry, which can be another task's agent's (`implementer-2`), entered after
+// the merging task's implementer or where the merging task has no implementation step. Otherwise it
+// is the role's row now, as for a plan of one task and a run with no plan rows.
+func retroRowOf(rows []record.PhaseRow, rs TaskScope, role claim.Role) record.PhaseRow {
+	if !record.ClaimsByTask(rs.plan) {
+		return record.PhaseRowOf(rows, role)
 	}
-	return stepToken(stood, rs.walk, record.TaskPlace{Kind: record.PlaceRetro}, role)
+	row, _ := record.StepRowOf(rows, role, rs.Task(), 0)
+	return row
 }
 
 // retroCloseKind is what a close owes the retro of the issue's newest run (retroAtClose).
@@ -162,7 +176,11 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	role := e.retroAgentRole(issue)
 	stood := retroStood(issue, newest.Generation)
-	agent, err := e.retroAgent(ctx, tx, issue, stood, role)
+	rs, err := e.mergingScope(ctx, tx, stood)
+	if err != nil {
+		return retroClosePlan{}, err
+	}
+	agent, err := e.retroAgent(ctx, tx, issue, rs, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -170,10 +188,6 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if !newest.RetroHad() {
 		plan.kind = retroCloseOwed
 		return plan, nil
-	}
-	rs, err := e.mergingScope(ctx, tx, stood)
-	if err != nil {
-		return retroClosePlan{}, err
 	}
 	w := rs.walk
 	plan.retroStart = *newest.RetroStartedAt
