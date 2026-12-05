@@ -7,6 +7,7 @@
 # a job's `if:` may test one changes output only, so without them a change to .codex-pin alone
 # selected no job and this step - the one check that change is about - ran nowhere.
 CODEX_REAL_STEP = "Test the Codex plugin on the pinned Codex CLI"
+BUN_INSTALL_STEP = "Run bun install --frozen-lockfile"
 CODEX_REAL_AT = at("claude-envoy", CODEX_REAL_STEP)
 CODEX_BUILD = (f"{CODEX_REAL_AT}: `packages/claude-envoy/tests/codex-real.test.ts#build` runs scripts/build.ts "
                "--codex-out, which builds the Codex plugin the test installs")
@@ -45,6 +46,6 @@ GATE = gate("codex_real", "claude-envoy", step=CODEX_REAL_STEP, reads=reads(
 ] + envoy_client_dep(f"{CODEX_BUILD}, whose bundles import @legion/envoy-client/* "
                      "(`packages/claude-envoy/src/envoy-channel-server.ts#@legion/envoy-client/transport`)")
   + install_codex("claude-envoy", "whose native binary `packages/claude-envoy/tests/codex-real.test.ts#codex` names")
-  + bun_job("claude-envoy", install_step="Run bun install --frozen-lockfile")
-  + reads((".github/scripts/install-frozen-bun.sh", at("claude-envoy", "Run bun install --frozen-lockfile")))
+  + bun_job("claude-envoy", install_step=BUN_INSTALL_STEP)
+  + reads((".github/scripts/install-frozen-bun.sh", at("claude-envoy", BUN_INSTALL_STEP)))
   + bun_test_run("claude-envoy", CODEX_REAL_STEP))

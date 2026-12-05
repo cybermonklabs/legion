@@ -202,8 +202,9 @@ packages/envoy:
   # packages/envoy/scripts/database-skips.sh, which counts the skips of the broker's packages among
   # a leg's packages; every package of the module but the race lane's, the text checks, the
   # integration suite and envoy-go-build's. The legs are by area, so a change to one area's code
-  # runs that area's legs (legs 1-3 the broker, 1-2 its command, a group of its tests each, 4-5 the
-  # Legion state intake, a group of its tests each, 6 the rest of Dispatch and of the module); each
+  # runs that area's legs (legs 1-3 the broker, 1-2 its command, a group of its tests each, 3 also
+  # Dispatch's command and pmdoc, 4-5 the Legion state intake, a group of its tests each, 6 the
+  # rest of Dispatch and of the module); each
   # leg lists its longest package first. The times beside envoy-go-race's packages are each
   # package's `Elapsed` in a throwaway run, which ran the legs of then, each on an ubuntu-24.04-arm
   # runner of its own with this job's setup, but envoy-go-race's legs 4-6; the comments below name
@@ -229,8 +230,8 @@ packages/envoy:
     # cmd/cipherd's leg until its split. Each time is the package's median `Elapsed` over legs 1 and
     # 2 of the same three runs: 1,824 s in all, 456 s over four cores, where leg 2's 1,561 s
     # of them took 8.5-8.6 minutes as a job. Dispatch's command and pmdoc came here from leg 6, the
-    # two packages of leg 6 that hold most of INFRA-5796's moved tests' time, which took that leg
-    # to 14.02, 12.72 and 11.50 minutes in the every-job runs 47060105763, 47066832585 and
+    # two packages of leg 6 that hold most of the time of the tests INFRA-5796 runs in CI, which took
+    # that leg to 14.02, 12.72 and 11.50 minutes in the every-job runs 47060105763, 47066832585 and
     # 47071138126 (at ac306f8d8674; leg 6 jobs 144095225815, 144116838776 and 144133059670), where
     # this leg took 5.03, 4.98 and 5.08. Their times are the longest `Elapsed` of those runs.
     3:
@@ -328,11 +329,11 @@ packages/envoy:
     # Dispatch's other commands and packages, with everything else: the NATS rig, the migrations
     # both stores apply, the Postgres helpers, the load test and the small packages. Each time is
     # the package's longest `Elapsed` over the legs 3-5 of the same three runs: 1,876 s in all,
-    # 469 s over four cores. Four
-    # packages added since, internal/dispatch/specform, internal/dispatch/asof,
+    # 469 s over four cores, with cmd/dispatch's 326 s and internal/dispatch/pmdoc's 264 s, which
+    # run in leg 3 now (the comment above it says why): 1,286 s, 322 s over four cores, without
+    # them. Four packages added since, internal/dispatch/specform, internal/dispatch/asof,
     # internal/dispatch/mergewindow and internal/dispatch/mergewindow/conflicts, carry the time
-    # beside each, measured elsewhere, and add 133 s. cmd/dispatch and internal/dispatch/pmdoc run
-    # in leg 3 (the comment above it says why).
+    # beside each, measured elsewhere, and add 133 s.
     6:
       - internal/dispatch/cireconcile           # 183 s
       - internal/testnats                       # 142 s

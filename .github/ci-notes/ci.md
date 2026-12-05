@@ -1037,8 +1037,9 @@ that tree whole, with the workspace install the job's Bun step reads and
 .github/actions/install-helm, the helm the cluster suite's render of nats.yaml runs, and
 .github/actions/install-gotestsum with .github/scripts/go-test.sh and go-test.jq, which
 backend-count.test.sh's runs of backend-count.sh go through over its stub go, and
-.github/actions/go-test-events-upload, the step that keeps the test2json events those runs and
-the parity fuzz's run of pmdoc's test binary write. No such step's
+.github/actions/go-test-events-upload, the step that keeps the test2json events those runs write
+(the parity fuzz keeps its run of pmdoc's test binary in untraced-test-events, which the job's
+step "Upload the untraced test events" uploads). No such step's
 `run:` starts a go command, so no go command's closure is on it. The parity fuzz is the
 exception: a Bun script of packages/proof-editor whose run builds pmdoc's test binary with go.
 The job's parity fuzz step has a filter of its own, parity_fuzz, so it runs only when the proof
@@ -3904,8 +3905,8 @@ to one area's code can run that area's legs:
 - envoy-go's unit step, through `packages/envoy/scripts/database-skips.sh --count-table`, in six
   legs: the broker's command cmd/cipherd in two, a group of its tests each
   (`.github/go-legs/packages/envoy/cmd/cipherd.yaml`), the rest of the broker with the writer
-  hold's client and the NATS auth service, the Legion state intake (`internal/dispatch/legion`) in
-  two, a group of its tests each (`.github/go-legs/packages/envoy/internal/dispatch/legion.yaml`),
+  hold's client, the NATS auth service, Dispatch's command and pmdoc, the Legion state intake
+  (`internal/dispatch/legion`) in two, a group of its tests each (`.github/go-legs/packages/envoy/internal/dispatch/legion.yaml`),
   and Dispatch's other packages with the rest of the module. The step kept go test's four `-p` slots: a leg is slot-bound as the
   one step was, so more slots on one runner would add load where more runners add none.
 - envoy-go's other steps, which ran one after another before the unit step and after it, each on a
