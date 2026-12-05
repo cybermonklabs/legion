@@ -509,8 +509,9 @@ test("the shortcut help lists the card's keys under one heading, and the command
   }
 });
 
-// SLOW(>=2s): an approval request, its menu, two keys that must do nothing and a definition.
-test("an approval request's chevron opens Ask back, Hand this question to and Define; r and n do nothing, and d defines", async ({
+// SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
+// definition.
+test("an approval request's chevron opens Ask back, Hand this question to and Define; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
   await seedProject();
@@ -561,6 +562,13 @@ test("an approval request's chevron opens Ask back, Hand this question to and De
     expect(rewrites).toHaveLength(0);
     await expect(page.getByRole("dialog", { name: "Decline to answer" })).toHaveCount(0);
     await expect(badgeOf(card)).toHaveCount(0);
+    // The card offers no Decline, so `n` is the Inbox's: New message. Escape closes it and gives
+    // the focus back to the card.
+    const compose = page.getByRole("dialog", { name: "New message" });
+    await expect(compose, "the n key").toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(compose).toHaveCount(0);
+    await expect(card.locator("[data-ask-option]").first()).toBeFocused();
 
     await selectWords(card.locator("[data-ask-question]"), "Approve");
     await page.keyboard.press("d");

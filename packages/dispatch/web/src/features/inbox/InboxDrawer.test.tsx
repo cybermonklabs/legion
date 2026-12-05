@@ -393,9 +393,9 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   }
 });
 
-// `n` is the key of two actions (dispatch://INFRA-4741/comment/a907cbea-2de9-49df-aa77-d27f033fcc0f): the
-// ask card's Decline to answer and the Inbox's New message. The card in hand keeps it, as the
-// page's scope order gives it the card there, and with no question in hand it writes a message.
+// `n` is the key of two actions: the ask card's Decline to answer and the Inbox's New message.
+// The card in hand keeps it, as the page's scope order gives it the card there, and with no
+// question in hand it writes a message.
 test("in the drawer, n declines the question in hand, and with none in hand writes a new message", async () => {
   const user = userEvent.setup();
   const window_ = window as unknown as {

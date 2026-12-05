@@ -11065,9 +11065,9 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
   }
 });
 
-// R7 of dispatch://INFRA-3231/spec: on every surface but a decision block the card shows no
-// urgency label - its coloured edge keeps the urgency, and a screen reader still reads it - so
-// the phone's reading strip holds none either, and the card keeps the urgency in its name.
+// On every surface but a decision block the ask card shows no urgency label - its coloured edge
+// keeps the urgency, and a screen reader still reads it - so the phone's reading strip holds none
+// either, and the card keeps the urgency in its name.
 test("on a phone the reading strip holds no urgency label, and the question's card names its urgency", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();

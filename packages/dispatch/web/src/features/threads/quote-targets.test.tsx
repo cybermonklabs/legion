@@ -253,11 +253,6 @@ const streamedTurn: AgentStreamFrame = {
   v: 1,
 };
 
-// A session's live view (`agent-view/MountedLiveViews.tsx`, whose transcript
-// `agent-view/AgentThread.tsx` draws) is the reader's conversation with the session, not a
-// thread a reply quotes into: none of its turns registers a quote target, so words selected in
-// it offer no Quote reply, and `q` puts nothing in any box - the view's own, or a reply box of a
-// text elsewhere on the page that does take a quote.
 /** The live views as the shell mounts them (`app.tsx`): the address the router holds opens the
  *  session it names. */
 function LiveViews(): ReactNode {
@@ -276,6 +271,11 @@ function LiveViews(): ReactNode {
   );
 }
 
+// A session's live view (`agent-view/MountedLiveViews.tsx`, whose transcript
+// `agent-view/AgentThread.tsx` draws) is the reader's conversation with the session, not a
+// thread a reply quotes into: none of its turns registers a quote target, so words selected in
+// it offer no Quote reply, and `q` puts nothing in any box - the view's own, or a reply box of a
+// text elsewhere on the page that does take a quote.
 test("a session's live view offers no Quote reply", async () => {
   const user = userEvent.setup();
   const sockets = installFakeLiveSockets();

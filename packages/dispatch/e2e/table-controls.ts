@@ -557,8 +557,8 @@ export async function expectPhoneInboxOneRow(
   await expect(bar).toBeHidden();
   await expectPhoneHeight(strip, `${where}: the reading strip`);
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
-  // R7 of dispatch://INFRA-3231/spec: the card shows no urgency label on any surface but a
-  // decision block, the strip included; its edge and its name keep the urgency.
+  // The ask card shows no urgency label on any surface but a decision block, the strip included;
+  // its edge and its name keep the urgency.
   await expect(strip).not.toContainText("HIGH");
   await expect(card).toHaveAccessibleName("Urgency: High");
   const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
