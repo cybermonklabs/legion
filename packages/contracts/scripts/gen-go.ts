@@ -100,6 +100,12 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
 import {
+  DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+  DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_UPLOAD_SOURCE_FIELD,
+} from "../src/dispatch-api-limits";
+import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
@@ -903,6 +909,14 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// The direct session message header and the v1 session upload field are optional source
+// markers. These are generated from packages/contracts so the dashboard and server use
+// the same field names and values in requests and the server's access log.
+const DispatchMessageSourceHeader = ${JSON.stringify(DISPATCH_MESSAGE_SOURCE_HEADER)}
+const DispatchLiveViewMessageSource = ${JSON.stringify(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)}
+const DispatchUploadSourceField = ${JSON.stringify(DISPATCH_UPLOAD_SOURCE_FIELD)}
+const DispatchFilePickerUploadSource = ${JSON.stringify(DISPATCH_FILE_PICKER_UPLOAD_SOURCE)}
 
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
