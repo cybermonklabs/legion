@@ -1295,8 +1295,8 @@ await connection.close();`,
 
 /**
  * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
- * to make a stream. CI's pi-legion job starts its NATS with JetStream (`-js`, the step "Start the
- * NATS server with JetStream" of .github/workflows/ci-job-pi-legion.yaml), as a pod's
+ * to make a stream. CI's pi-legion job starts its NATS with JetStream: the job's `services:` entry
+ * `nats` in .github/workflows/ci-job-pi-legion.yaml runs it with `command: -js`, as a pod's
  * `nats-server -js` does. Off GitHub Actions the two cases skip without it; on Actions a server
  * without it fails them, naming JetStream (`needJetStream`), since a skip there would hide their
  * only run.

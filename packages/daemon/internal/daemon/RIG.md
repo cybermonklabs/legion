@@ -47,7 +47,8 @@ Each file's header says what it holds.
 
 - `LEGION_E2E_RIG_LEAVE_OUT`, which a negative control sets (below): `listener`, or empty, which runs every part.
 
-The run hands the driver these, and the driver skips its test, naming the variable and the script, only where `LEGION_OMP_PATH`, `LEGION_E2E_ENVOY_LISTENER` or `LEGION_E2E_RIG_GRANTS` is unset, which is a driver run outside its script.
+The run hands the driver these.
+Where `LEGION_OMP_PATH`, `LEGION_E2E_ENVOY_LISTENER` or `LEGION_E2E_RIG_GRANTS` is unset, which is a driver run outside its script, the driver skips its test off GitHub Actions, naming the variable and the script that sets it, and fails the test on GitHub Actions, naming ci.yaml's agent-harness job (`testprereq.Require`).
 Every other input it cannot use fails the test with the reason.
 
 | Variable | Is | The driver |

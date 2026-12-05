@@ -3551,23 +3551,30 @@ the tests boot and the server each Dispatch they start makes a database of its o
 image of internal/testnats, pulled first; git and gh, the runner image's, and jj 0.38 or later
 (.github/actions/install-jj), which the daemon resolves at boot and refuses to start without; Bun
 and the frozen install, for the dispatch CLI five of them run and for
-scripts/e2e/completion-head.ts; and gotestsum. No tmux, no Oh My Pi and no uv: the package's fake
-runtime launches every claim, so no agent and no pane runs.
+scripts/e2e/completion-head.ts; gotestsum; and the pinned bpftrace
+(.github/actions/install-bpftrace), which .github/scripts/go-test.sh runs each test binary under
+for the trace of its reads (#the-trace-of-each-go-test-binary). No tmux, no Oh My Pi and no uv:
+the package's fake runtime launches every claim, so no agent and no pane runs.
 
 Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
 Dispatch server and the Envoy listener internal/testbuild builds among them, and what the ten
 read beyond it, declared on .github/ci-gates/daemon-live.py and keyed on their names: the frozen
 install, packages/envoy-client/bin/dispatch.ts and the sources it loads,
 scripts/e2e/completion-head.ts and the two pi-shared modules it loads,
-scripts/e2e/plan-ratings-read.sh and the scripts/e2e/lib/dispatch-read.sh it sources. They are
-not //ci:reads lines of the test files, which would apply to the daemon-go race step too, since it
-compiles those files: a change to the lockfile or to the CLI would then run the daemon's whole Go
-suite. The contracts modules the two bun entries load are the filter's listed block
+scripts/e2e/plan-ratings-read.sh and the scripts/e2e/lib/dispatch-read.sh it sources. The
+contracts modules the two bun entries load are the filter's listed block
 (.github/scripts/ci_ts_programs.py), and check-ts-filters.sh holds the filter to every file either
 entry's bundle loads. So a change to .bun-version, packages/daemon, packages/envoy (which
 packages/daemon/go.mod requires), packages/envoy-client, packages/cipher-client,
 packages/pi-shared, packages/contracts or one of those three scripts selects it, where the job
-reads the file changed.
+reads the file changed. The install and the CLI are no //ci:reads lines of the test files, which
+would apply to the daemon-go race step too, since it compiles those files: a change to the
+lockfile or to the CLI would then run the daemon's whole Go suite. The two scripts the tests run,
+completion-head.ts and plan-ratings-read.sh, are //ci:reads lines as well, of
+handoff_records_live_test.go and plan_ratings_live_test.go: the reads-check of
+.github/actions/go-test-events-upload holds each read the trace of the package's tests finds to
+the //ci: lines of its test files and to no gate's (ci_filter_coverage.py's package_attribution).
+So a change to either script selects the daemon-go race step too.
 
 It is held to the merge queue as a slow suite is
 (#how-a-slow-suite-is-held-back-on-a-pull-request): `daemon_live` is true in a merge group whose
@@ -3666,16 +3673,20 @@ leg of its own too, as row 9.54 of the test-value list keeps it
 Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
 same under `-tags e2e` for live-rig-smoke.sh's driver, and what the legs read beyond it, declared
 on .github/ci-gates/agent-harness.py: the `legion` build and the two plugin packs of the pane
-drivers and the rig's driver, keyed on their names rather than //ci: lines of their files for
-the reason #daemon-live gives; each script, the files of scripts/e2e/lib it sources, runs or
-starts under bun, and the go builds it starts from this checkout, dev-stack.sh's among them,
-with that script's libraries; what live-rig-smoke.sh reads of the builds it makes from no file
-of this checkout, testenvoy/pinned.go's pins and lib/live-rig-grants.go; the claude-envoy build;
-the frozen install; .agents/plugins/marketplace.json, which the Codex plugin is installed from;
-and the three pins with their install actions. So a change to packages/daemon, packages/envoy, a
-package the plugins are built from (pi-envoy, pi-legion, pi-shared, contracts, envoy-client,
-cipher-client, test-fixtures, claude-envoy), skills, patches, a pin, .bun-version or one of those
-scripts selects it, where the job reads the file changed.
+drivers and the rig's driver, keyed on their names; each script, the files of scripts/e2e/lib it
+sources, runs or starts under bun, and the go builds it starts from this checkout, dev-stack.sh's
+among them, with that script's libraries; what live-rig-smoke.sh reads of the builds it makes
+from no file of this checkout, testenvoy/pinned.go's pins and lib/live-rig-grants.go; the
+claude-envoy build; the frozen install; .agents/plugins/marketplace.json, which the Codex plugin
+is installed from; and the three pins with their install actions. So a change to packages/daemon,
+packages/envoy, a package the plugins are built from (pi-envoy, pi-legion, pi-shared, contracts,
+envoy-client, cipher-client, test-fixtures, claude-envoy), skills, patches, a pin, .bun-version
+or one of those scripts selects it, where the job reads the file changed. The build and the packs
+are no //ci: lines of the pane drivers' files, which would apply to the daemon-go race step too,
+since it compiles those files: a change to the lockfile or to a skill would then run the daemon's
+whole Go suite. scripts/daemon-contract.sh, which the packs run, is a //ci:reads line of
+live_agent_proof_test.go as well as a read of the gate, for the reason #daemon-live gives its two
+scripts, so a change to it selects the daemon-go race step too.
 
 It is held to the merge queue as daemon-live is
 (#how-a-slow-suite-is-held-back-on-a-pull-request): `agent_harness` is true in a merge group

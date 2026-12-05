@@ -1565,11 +1565,16 @@ hold_plugin_pack_tests()
 #     (`packages/daemon/internal/daemon/handoff_records_live_test.go#completionReport`), and
 #     the plan ratings test scripts/e2e/plan-ratings-read.sh, which sources
 #     scripts/e2e/lib/dispatch-read.sh (`packages/daemon/internal/daemon/plan_ratings_live_test.go#readScript`).
-# Those reads - the Bun install, the CLI and the modules it loads, and the scripts - are declared
-# on the daemon-live gate (.github/ci-gates/daemon-live.py), keyed on these names, rather than as
-# //ci:reads lines of the test files: a test file's lines apply to every job that compiles it, and
-# the daemon-go race step compiles these files too, so a change to the lockfile or to the CLI
-# would run the daemon's whole Go suite. Both step texts are built from this one list: the
+# Those reads are declared on the daemon-live gate (.github/ci-gates/daemon-live.py), keyed on
+# these names. The Bun install and the CLI and the modules it loads are no //ci:reads lines of the
+# test files: a test file's lines apply to every job that compiles it, and the daemon-go race step
+# compiles these files too, so a change to the lockfile or to the CLI would run the daemon's whole
+# Go suite. The two scripts the tests run are //ci:reads lines of their files as well,
+# handoff_records_live_test.go's for completion-head.ts and plan_ratings_live_test.go's for
+# plan-ratings-read.sh, since the reads-check of .github/actions/go-test-events-upload
+# (ci_filter_coverage.py's package_attribution) holds each read the trace of the package's tests
+# finds to the //ci: lines of its test files and to no gate's. So a change to either script
+# selects the daemon-go race step too. Both step texts are built from this one list: the
 # daemon-live step is pinned through the composite action that holds it (DAEMON_LIVE_ACTION), the
 # race step whole, so the -skip and the -run cannot come to name different tests.
 DAEMON_LIVE_TESTS = ["TestAQueuedRootUnderALiveTreeJoinsItLive", "TestAConflictKeepsThePhaseAndTakesNoTurnOverLive",
@@ -1645,6 +1650,10 @@ def hold_live_tests(files, list_name, tests, source, job, renamed, reads):
 # on the agent-harness gate, keyed on these names, as the plugin-pack gate keys its reads on
 # PLUGIN_PACK_TESTS; the e2e-tagged step-models chain, which runs the same harness, declares them
 # in the //ci: lines of step_models_live_test.go, which only a build with -tags e2e compiles.
+# pack-plugin.sh also runs scripts/daemon-contract.sh, to write each packed manifest's contract:
+# the agent-harness gate declares it, and it is a //ci:reads line of live_agent_proof_test.go as
+# well, for the reason the daemon-live tests' two scripts are (above). So a change to it selects
+# the daemon-go race step too.
 AGENT_HARNESS_PANE_TESTS = ["TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive",
                             "TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive",
                             "TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive"]

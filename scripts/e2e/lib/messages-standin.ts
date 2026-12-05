@@ -36,11 +36,7 @@
 // model, whether it carried the key, the end of its last user text, and what the stand-in
 // answered, which a proof reads to say what the stand-in served. It runs until it is signalled.
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import {
-  type Block,
-  messageStream,
-  type Request,
-} from "../../../packages/pi-shared/test/omp-harness.ts";
+import { type Block, messageStream } from "../../../packages/pi-shared/test/omp-harness.ts";
 import {
   type ResponsesItem,
   responsesCall,
@@ -62,16 +58,11 @@ export interface TurnMessage {
 
 /** What a reply reads of one request. */
 export interface Turn {
-  readonly api: "anthropic" | "responses";
   readonly model: string;
-  /** The system prompt's text. */
-  readonly system: string;
   /** The conversation, oldest first; the system prompt is not among them. */
   readonly messages: readonly TurnMessage[];
   /** Each tool the request offers, by name, with the names of its input's properties. */
   readonly tools: ReadonlyMap<string, readonly string[]>;
-  /** The request as sent, for omp-harness's helpers that read one (isSelfCheck, isSummarization). */
-  readonly request: Request;
 }
 
 /** What a scripted stand-in answers a turn with, the blocks of one assistant message. */
@@ -155,7 +146,7 @@ function contentText(content: unknown): string {
     .join("\n\n");
 }
 
-function anthropicTurn(body: Record<string, unknown>, request: Request): Turn {
+function anthropicTurn(body: Record<string, unknown>): Turn {
   const messages = (Array.isArray(body.messages) ? body.messages : []).map((raw): TurnMessage => {
     const message = record(raw);
     const blocks = Array.isArray(message.content) ? message.content.map(record) : [];
@@ -177,12 +168,9 @@ function anthropicTurn(body: Record<string, unknown>, request: Request): Turn {
     ])
   );
   return {
-    api: "anthropic",
     model: typeof body.model === "string" ? body.model : "",
-    system: contentText(body.system),
     messages,
     tools,
-    request,
   };
 }
 
@@ -204,13 +192,9 @@ function responsesText(content: unknown): string {
 
 /** A Responses request read as a turn: its `input` items in order, a function call joining the
  *  assistant message before it and an output the user message of results before it, as
- *  Anthropic's request carries them; its `instructions` and system or developer messages are the
- *  system prompt, and an item a reply reads nothing of (reasoning, say) is passed over. */
-function responsesTurn(body: Record<string, unknown>, request: Request): Turn {
-  const system: string[] = [];
-  if (typeof body.instructions === "string" && body.instructions !== "") {
-    system.push(body.instructions);
-  }
+ *  Anthropic's request carries them; a system or developer message, part of the system prompt,
+ *  and an item a reply reads nothing of (reasoning, say) are passed over. */
+function responsesTurn(body: Record<string, unknown>): Turn {
   const messages: TurnMessage[] = [];
   const input =
     typeof body.input === "string"
@@ -247,9 +231,7 @@ function responsesTurn(body: Record<string, unknown>, request: Request): Turn {
         messages.push({ role: "user", text: "", calls: [], results: [result] });
       }
     } else if (item.type === undefined || item.type === "message") {
-      if (item.role === "system" || item.role === "developer") {
-        system.push(responsesText(item.content));
-      } else {
+      if (item.role !== "system" && item.role !== "developer") {
         messages.push({
           role: item.role === "assistant" ? "assistant" : "user",
           text: responsesText(item.content),
@@ -265,12 +247,9 @@ function responsesTurn(body: Record<string, unknown>, request: Request): Turn {
       .map((tool) => [str(tool.name), Object.keys(record(record(tool.parameters).properties))])
   );
   return {
-    api: "responses",
     model: typeof body.model === "string" ? body.model : "",
-    system: system.join("\n\n"),
     messages,
     tools,
-    request,
   };
 }
 
@@ -357,9 +336,7 @@ export function runStandin(reply: TurnReply, listed: readonly string[] = []): vo
         request.headers.get("x-api-key") === key ||
         request.headers.get("authorization") === `Bearer ${key}`;
       const responses = url.pathname.endsWith("/responses");
-      const turn = responses
-        ? responsesTurn(body, { path: url.pathname, body })
-        : anthropicTurn(body, { path: url.pathname, body });
+      const turn = responses ? responsesTurn(body) : anthropicTurn(body);
       const lastUser = turn.messages.findLast((message) => message.role === "user");
       const log = (answer: unknown) =>
         appendFileSync(

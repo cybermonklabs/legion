@@ -24,9 +24,11 @@ description: >-
   which the daemon resolves at
   boot and refuses to start without (git and gh are the runner image's own, and install-jj gives
   the jj the worker image ships); Bun and a frozen install, for the CLI and the completion-head
-  driver; setup-go and the go-daemon cache restore; and gotestsum, which .github/scripts/go-test.sh
-  runs the go test under. No tmux, no Oh My Pi and no uv: every claim of these tests is launched
-  by the package's fake runtime, so no agent and no pane runs.
+  driver; setup-go and the go-daemon cache restore; gotestsum, which .github/scripts/go-test.sh
+  runs the go test under; and the pinned bpftrace (.github/actions/install-bpftrace), which
+  go-test.sh runs each test binary under for the trace of its reads. No tmux, no Oh My Pi and no
+  uv: every claim of these tests is launched by the package's fake runtime, so no agent and no
+  pane runs.
 
   A failed test leaves its logs: each test writes the daemon's own log at debug, and Dispatch's and
   the listener's where it starts them, to a directory named for it under LEGION_TEST_DAEMON_LOG_DIR

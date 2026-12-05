@@ -1373,10 +1373,11 @@ A test that needs the Envoy listener production runs, rather than the checkout's
 `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
 `PinnedBinary` refuses a binary whose Go build information names another commit or a modified
-tree, and skips the test where the script named none. The package's own tests run the
-checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper
-and not a release. `packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the
-rig that starts it.
+tree. Where the script named none, the test skips off GitHub Actions, naming the variable and the
+script that sets it, and on GitHub Actions fails, naming ci.yaml's agent-harness job
+(`testprereq.Require`). The package's own tests run the checkout's listener
+(`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.
+`packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the rig that starts it.
 
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
