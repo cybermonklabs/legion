@@ -242,6 +242,7 @@ type Pool struct {
 	// leaseCallers is the registry Leases hands out, holding the reservations of the lease
 	// pool above: one registry per pool, so every caller's reservation is counted together.
 	leaseCallers *LeaseCallers
+	leaseExit    time.Time
 	outbox       *pgxpool.Pool
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
@@ -594,7 +595,10 @@ func (p *Pool) openLeases() (*pgxpool.Pool, error) {
 // see.
 type LeaseCallers struct {
 	roles roles.Set
-	pool  LeasePool
+	// pool is the handle For returns, which tracks the passes duty.Exclusive runs on it; raw is the
+	// same lease pool as ForAll returns it to the hold and intake callers, untracked.
+	pool LeasePool
+	raw  RawLeasePool
 	// mu guards the reserved names, including reservations from separate goroutines.
 	mu       sync.Mutex
 	reserved []string
@@ -602,12 +606,15 @@ type LeaseCallers struct {
 
 // NewLeaseCallers creates a registry that can reserve names before a database opens.
 func NewLeaseCallers(set roles.Set) *LeaseCallers {
-	return &LeaseCallers{roles: set}
+	c := &LeaseCallers{roles: set}
+	c.raw.leases = &c.pool
+	return c
 }
 
 // For reserves a connection for name and returns the lazy handle used to take
 // it. Each caller that can hold a connection while another does needs its own
-// name, so a repeated reservation is refused.
+// name, so a repeated reservation is refused. The handle tracks callbacks run
+// under duty.Exclusive so serving shutdown can stop waiting for them.
 func (c *LeaseCallers) For(name string) (*LeasePool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -623,7 +630,10 @@ func (c *LeaseCallers) For(name string) (*LeasePool, error) {
 // holder and its renewal goroutine, reserves them here at once. The error of a name For refuses
 // names that caller, and the names before it stay reserved. No name at all is refused too, since
 // a caller reaches the pool only through a reservation.
-func (c *LeaseCallers) ForAll(names ...string) (*LeasePool, error) {
+//
+// These callers use the raw pool (RawLeasePool), which tracks nothing: shutdown joins the intakes
+// and keyword fill before closing the pool, and hold statements are not leased callbacks.
+func (c *LeaseCallers) ForAll(names ...string) (*RawLeasePool, error) {
 	if len(names) == 0 {
 		return nil, errors.New("reserve the lease pool: no caller named")
 	}
@@ -632,7 +642,7 @@ func (c *LeaseCallers) ForAll(names ...string) (*LeasePool, error) {
 			return nil, fmt.Errorf("reserve the lease pool for %s: %w", name, err)
 		}
 	}
-	return &c.pool, nil
+	return &c.raw, nil
 }
 
 // Reserved is the names that have reserved a connection, in the order they took it.
@@ -665,11 +675,21 @@ func (c *LeaseCallers) Complete(declared []string) error {
 		c.roles, len(c.reserved), len(declared), c.reserved, missing, undeclared)
 }
 
-// LeasePool is the shared handle returned by the registry's reservations. It can
-// open the lease pool only once the registry is attached to a Store's Pool.
+// LeasePool is the handle For returns. It opens the lease pool on demand, once the registry is
+// attached to a Store's Pool. SQL runs on an acquired connection; duty.Exclusive registers that
+// connection while running its pass.
 type LeasePool struct {
 	owner  atomic.Pointer[Pool]
 	opened atomic.Pointer[pgxpool.Pool]
+
+	mu         sync.Mutex
+	exitPassed bool
+	active     map[*pgxpool.Conn]leasePass
+}
+
+type leasePass struct {
+	ctx      context.Context
+	detached *pgx.Conn
 }
 
 // Pool opens the underlying lease pool on demand.
@@ -692,42 +712,6 @@ func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return pool.Acquire(ctx)
 }
 
-func (p *LeasePool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	pool, err := p.Pool()
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	return pool.Exec(ctx, sql, args...)
-}
-
-func (p *LeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	pool, err := p.Pool()
-	if err != nil {
-		return errRow{err: err}
-	}
-	return pool.QueryRow(ctx, sql, args...)
-}
-
-func (p *LeasePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	pool, err := p.Pool()
-	if err != nil {
-		return nil, err
-	}
-	return pool.Query(ctx, sql, args...)
-}
-
-func (p *LeasePool) Begin(ctx context.Context) (pgx.Tx, error) {
-	return p.BeginTx(ctx, pgx.TxOptions{})
-}
-
-func (p *LeasePool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	pool, err := p.Pool()
-	if err != nil {
-		return nil, err
-	}
-	return pool.BeginTx(ctx, options)
-}
-
 // Stat returns the lease pool's statistics, or nil if the pool cannot open.
 // Use Pool to read the error in that case.
 func (p *LeasePool) Stat() *pgxpool.Stat {
@@ -736,6 +720,92 @@ func (p *LeasePool) Stat() *pgxpool.Stat {
 		return nil
 	}
 	return pool.Stat()
+}
+
+// StartLeasePass registers the session only for the callback, which does not use conn.
+// A cancelled callback that has not started by the exit deadline must not start one now.
+func (p *LeasePool) StartLeasePass(ctx context.Context, conn *pgxpool.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.exitPassed && ctx.Err() != nil {
+		return false
+	}
+	if p.active == nil {
+		p.active = make(map[*pgxpool.Conn]leasePass)
+	}
+	p.active[conn] = leasePass{ctx: ctx}
+	return true
+}
+
+// FinishLeasePass stops tracking conn before the caller can touch it again. A non-nil return
+// hands the caller the detached session to close instead of recording or unlocking through conn.
+func (p *LeasePool) FinishLeasePass(conn *pgxpool.Conn) *pgx.Conn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pass := p.active[conn]
+	delete(p.active, conn)
+	return pass.detached
+}
+
+func (p *LeasePool) detachStoppedPasses() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.exitPassed = true
+	for conn, pass := range p.active {
+		if pass.ctx.Err() == nil {
+			continue
+		}
+		// Hijack removes the session from pgxpool's close wait without using the socket or
+		// unlocking. Only the callback's return (or process exit) may end the session.
+		pass.detached = conn.Hijack()
+		p.active[conn] = pass
+	}
+}
+
+// RawLeasePool is the handle ForAll returns: the lease pool LeasePool opens on demand, for the
+// hold and intake callers, whose statements run on it directly. It tracks nothing.
+type RawLeasePool struct {
+	leases *LeasePool
+}
+
+func (p *RawLeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	return p.leases.Acquire(ctx)
+}
+
+func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	pool, err := p.leases.Pool()
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return pool.Exec(ctx, sql, args...)
+}
+
+func (p *RawLeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	pool, err := p.leases.Pool()
+	if err != nil {
+		return errRow{err: err}
+	}
+	return pool.QueryRow(ctx, sql, args...)
+}
+
+func (p *RawLeasePool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	pool, err := p.leases.Pool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.Query(ctx, sql, args...)
+}
+
+func (p *RawLeasePool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.BeginTx(ctx, pgx.TxOptions{})
+}
+
+func (p *RawLeasePool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	pool, err := p.leases.Pool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginTx(ctx, options)
 }
 
 // outboxPoolSize bounds the pool the events outbox reads and records events through, and takes
@@ -944,12 +1014,19 @@ func (p *Pool) separateConfig(size int, applicationName string) *pgxpool.Config 
 	return config
 }
 
-// Close releases every connection the pool holds, the separate pools' - the document rooms, their
-// appends, the compaction, the display tree fill, the health probe, the listener, the leases, the
-// outbox and the event horizon - included, and returns once every connection in use has come back. It closes the health
-// probe's pool last, after every other pool has closed: Healthy answers for as long as Close
-// waits, and Use keeps counting the closing pools' connections. No other separate pool opens or is
-// handed out once Close has begun.
+// ArmLeaseExit gives serving shutdown's deadline to Close. It bounds only Close's wait for
+// cancelled callbacks still running under duty.Exclusive, not its wait for database statements.
+func (p *Pool) ArmLeaseExit(deadline time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.leaseExit = deadline
+}
+
+// Close closes the shared pool and its separate pools. It waits for acquired connections to
+// come back, except for cancelled lease callbacks still running at the armed exit deadline.
+// Healthy answers while Close waits, because Close closes the health probe's pool last. Use
+// keeps counting the closing pools' connections. No other separate pool opens or is handed
+// out once Close has begun.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -961,10 +1038,15 @@ func (p *Pool) Close() {
 	}
 	p.closed = true
 	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}
+	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
 	p.leaseCallers = nil
 	p.mu.Unlock()
+	if leaseCallers != nil && !leaseExit.IsZero() {
+		timer := time.AfterFunc(time.Until(leaseExit), leaseCallers.pool.detachStoppedPasses)
+		defer timer.Stop()
+	}
 	for _, separate := range separates {
 		if separate != nil {
 			separate.Close()

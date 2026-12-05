@@ -626,7 +626,7 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 
 // reserveKeywordFillLeases reserves both callers the server declares for the keyword fill
 // and returns their lease pool.
-func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *store.LeasePool {
+func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *store.RawLeasePool {
 	t.Helper()
 	callers, err := pool.Leases()
 	if err != nil {

@@ -137,9 +137,9 @@ const branchCommitsMigration = 20261107234701
 // (intakeHoldName, consumerLease), taken from the test's own pool. Each lease is held on a
 // connection of its own, so a test can hold the lease from one caller while an intake tries for it
 // from another.
-func deliveryTestLeases(t *testing.T, pool *store.Pool) *store.LeasePool {
+func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
-	return storetest.Leases(t, pool)
+	return storetest.RawLeases(t, pool)
 }
 
 // deliveryTestIntakeLeases is the reservation StartIntakes takes in the server, made here on the

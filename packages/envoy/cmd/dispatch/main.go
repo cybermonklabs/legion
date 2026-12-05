@@ -306,7 +306,7 @@ type bootConfig struct {
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
 	// whose request holds the drain waits all of it out; resolveBootConfig refuses one longer than
-	// httpDrainBeforeDocuments (outboxStopBudget).
+	// httpDrainBeforeDocuments, so the document service's budget fits before the exit deadline.
 	HTTPDrain time.Duration
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
 	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
@@ -575,7 +575,7 @@ func main() {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		defer natsClient.Close()
+		defer closeNATSOnExit("publisher", natsClient.Close)
 		runner.recordJob(jobNATSStreamKeeper)
 	}
 
@@ -597,7 +597,7 @@ func main() {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				os.Exit(1)
 			}
-			defer streamConn.Close()
+			defer closeNATSOnExit("agent-stream", streamConn.Close)
 			agentStream = agentstream.NewNATS(streamConn)
 		}
 	}
@@ -1465,14 +1465,17 @@ func main() {
 	// free when the next pass is due. ciInstance is filled in once this process is registered,
 	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
-	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
-	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
-	// Close, so it runs first at the shutdown, while the connection still carries the delete of
-	// its consumer.
+	var exitDeadline time.Time
 	var reconciler *cireconcile.Reconciler
 	if runner.allows(jobCIReconcile) || runner.allows(jobCIVerify) {
+		// The CI reconciler's writers share one verify requests watch for the process's life.
 		ciVerifyWatch := newCIVerifyWatch()
-		defer endCIVerifyWatch(ciVerifyWatch)
+		// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+		// opened. End the watch while its publisher can still delete the consumer, then close the
+		// agent-stream connection, then the publisher.
+		// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
+		// serving path. Passing it as a defer argument would capture zero during boot.
+		defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
 		reconciler, err = ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 		if err != nil {
 			slog.Error("dispatch: open the CI reconcile pass", "error", err)
@@ -1706,7 +1709,7 @@ func main() {
 		} else {
 			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
 				if err := textversions.Run(ctx, textversions.Config{
-					Leases:       leases.jobs[jobKeywordFill],
+					Leases:       leases.keywordFill,
 					Horizon:      background.EventHorizon(),
 					Latency:      answersLatency,
 					Serving:      serving,
@@ -1902,8 +1905,9 @@ func main() {
 		waitShares()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
+	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain)
+	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}

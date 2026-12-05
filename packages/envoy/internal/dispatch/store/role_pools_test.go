@@ -240,13 +240,18 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reserve a caller before opening the database: %v", err)
 	}
+	declared := []string{"parent status fix", "search text versions fill", "search text versions fill hold renewal"}
+	fill, err := callers.ForAll(declared[1:]...)
+	if err != nil {
+		t.Fatalf("reserve API keyword fill callers: %v", err)
+	}
 	beforeOpen, err := leases.Acquire(ctx)
 	if err == nil {
 		beforeOpen.Release()
 		t.Fatal("acquired a lease connection before opening the database")
 	}
 	checkPoolError(t, err, "not attached")
-	if err := leases.QueryRow(ctx, "select 1").Scan(new(int)); err == nil {
+	if err := fill.QueryRow(ctx, "select 1").Scan(new(int)); err == nil {
 		t.Fatal("QueryRow did not propagate the unattached registry error")
 	}
 
@@ -275,10 +280,6 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	leaseConn.Release()
 	if got, want := int(leases.Stat().MaxConns()), LeaseCallersFor(api); got != want {
 		t.Errorf("API lease pool has %d connections, want %d", got, want)
-	}
-	declared := []string{"parent status fix", "search text versions fill", "search text versions fill hold renewal"}
-	if _, err := callers.ForAll(declared[1:]...); err != nil {
-		t.Fatalf("reserve API keyword fill callers: %v", err)
 	}
 	if err := callers.Complete(declared); err != nil {
 		t.Fatalf("the declared API callers were refused: %v", err)

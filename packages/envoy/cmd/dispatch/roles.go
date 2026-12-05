@@ -141,9 +141,13 @@ func leaseCallersOf(set roles.Set) []string {
 	return callers
 }
 
+// bootLeases holds the reservations reserveBootLeases takes. A leased loop runs its passes under
+// duty.Exclusive on the tracked handle (store.LeaseCallers.For); the keyword fill and the
+// intakes run their hold statements on the raw pool (store.LeaseCallers.ForAll).
 type bootLeases struct {
 	jobs            [len(jobs)]*store.LeasePool
 	parentStatusFix *store.LeasePool
+	keywordFill     *store.RawLeasePool
 	deliveryIntakes delivery.IntakeLeases
 	legionIntake    delivery.DurableLeases
 }
@@ -162,12 +166,15 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 			continue
 		}
 		switch jobID(id) {
+		case jobKeywordFill:
+			leases.keywordFill, err = callers.ForAll(job.callers...)
 		case jobDeliveryIntakes:
 			leases.deliveryIntakes, err = delivery.ReserveIntakeLeases(callers)
 		case jobLegionIntake:
 			leases.legionIntake, err = legion.ReserveLeases(callers)
 		default:
-			leases.jobs[id], err = callers.ForAll(job.callers...)
+			// A leased loop is one caller; Complete refuses a row that declares more.
+			leases.jobs[id], err = callers.For(job.callers[0])
 		}
 		if err != nil {
 			return bootLeases{}, fmt.Errorf("reserve lease callers for %s: %w", job.name, err)
