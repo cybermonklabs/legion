@@ -115,7 +115,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
-import { EditorBox } from "./StagedDocument";
+import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { FAILED_READ_RETRY } from "./slots/failed-read-line";
@@ -4900,6 +4900,67 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
       updates.mockRestore();
     }
     expect(changes, "letting go of the hold changed the editor's plugins").toBe(0);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// Two rows of one document share its one editor, and the hold goes with the row being edited.
+// The page makes that editor with its own history (`StagedDocument.tsx`'s `ROW_EDITOR_UNDO`), so
+// Mod+Z is a transaction of the editor's own, which the hold checks (`holdEditsToBlock`): in row B
+// it takes back row B's edit, and not the reader's earlier edit in row A's block. A shared Mod+Z
+// comes back from the room as the collaboration's change, which the hold lets through, and took
+// row A's edit back too.
+test("Mod+Z in a row's editor takes back that row's edit and none an earlier row made", async () => {
+  const room = liveRoom();
+  room.server.getXmlFragment("prosemirror").insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  try {
+    const held = Promise.withResolvers<void>();
+    nodeCaret.holdEditsToBlock(view, () => rowBlock, nodeCaret.loadEditsHold(), held.resolve);
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    typeInRow();
+    const rowA = withWords(before, "r0", "XThe words above the statement.");
+    expect(blocksOf(view), "row A's edit did not go in").toEqual(rowA);
+    rowBlock = "r1";
+    typeInRow();
+    expect(blocksOf(view), "row B's edit did not go in").toEqual(
+      withWords(rowA, "r1", "XA statement of the spec.")
+    );
+
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit alone").toEqual(rowA);
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B took back row A's edit").toEqual(rowA);
   } finally {
     await handle.destroy();
     root.remove();

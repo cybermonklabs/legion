@@ -116,10 +116,11 @@ import { caretAfterTypingPlugin } from './caret-after-typing';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
-  EditorUndoManager,
+  connectWithSharedUndo,
+  releaseSharedUndo,
   sharedUndoBatchPlugin,
-  sharedUndoBeforeInput,
-  sharedUndoKeyDown,
+  startSharedUndo,
+  withSharedUndoKeys,
 } from './shared-undo';
 import {
   editorHighlightsPlugin,
@@ -624,7 +625,6 @@ async function theConstruction(
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? 'background';
   const proofMarks = opts.proofMarks ?? true;
   const sharedUndo = opts.undo === 'shared';
-  let undoManager: EditorUndoManager | undefined;
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -747,23 +747,7 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps({
-    ...brokenAskInputGuards,
-    handleDOMEvents: {
-      ...brokenAskInputGuards.handleDOMEvents,
-      keydown(view, event) {
-        if (sharedUndo && sharedUndoKeyDown(view, event)) {
-          event.preventDefault();
-          return true;
-        }
-        return brokenAskInputGuards.handleDOMEvents?.keydown?.(view, event) ?? false;
-      },
-      beforeinput(view, event) {
-        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
-        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
-      },
-    },
-  });
+  view.setProps(sharedUndo ? withSharedUndoKeys(brokenAskInputGuards) : brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts), and a shared Undo or Redo goes first (./shared-undo.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? 'edit';
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -969,7 +953,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
-      undoManager?.release();
+      if (sharedUndo) releaseSharedUndo(view);
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -1012,24 +996,13 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
-          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
-          if (sharedUndo) {
-            undoManager ??= new EditorUndoManager(view, fragment);
-            collabService.mergeOptions({ yUndoOpts: { undoManager } });
-          }
-          collabService.connect();
-          if (beforeConnect) {
-            // Sync the local edit before plugin views dispatch derived non-history writes.
-            const collabPlugins = view.state.plugins.filter((plugin) => !beforeConnect.includes(plugin));
-            const plugins = [...collabPlugins, ...beforeConnect];
-            editor.ctx.set(prosePluginsCtx, plugins);
-            view.updateState(view.state.reconfigure({ plugins }));
-          }
+          if (sharedUndo) connectWithSharedUndo(view, editor.ctx, collabService, fragment);
+          else collabService.connect();
         },
         betweenBatches: opts.betweenBatches,
         fragment,
         live: () => {
-          if (sharedUndo) undoManager = new EditorUndoManager(view, fragment);
+          if (sharedUndo) startSharedUndo(view, fragment);
           // Only the root's own editor shows it or marks its write path (`rootsEditors`).
           if (holdsRoot(root, claim)) {
             show(root);

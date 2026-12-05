@@ -100,26 +100,13 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
-34. `src/lib.ts` installs the Legion-owned `outliner-folds`, `outliner-actions` and `outliner-controls` plugins after `listTabPlugin`.
-    Its GFM registration uses `outlinerGfm`, which replaces only the preset's task input rule with the access- and creation-gated rule in `outliner-actions`.
-    `src/lib.css` imports `outliner.css` for gutter controls, the drop indicator and the link address box.
-    All structural commands, reader-local folds, link and task actions remain in the new modules.
-    The folds plugin wraps the sync plugin's public view hook to keep fold-only updates from writing pending derived heading IDs.
-    `src/lib.ts` takes the `undo: 'shared' | 'local'` option, with local history as the default.
-    Shared editors use `EditorUndoManager` and `sharedUndoBatchPlugin` from `./shared-undo`.
-    The batch plugin marks no-step transactions as non-history, except its marker for an actual document edit.
-    A selection update after plugin reconfiguration can flush pending derived IDs, but cannot capture them as a reader's undo step.
-    The manager keeps its document observers when a plugin view is replaced, and releases them on editor teardown.
-    The constructor creates it when the first editable batch becomes live, or at adoption for an empty document.
-    The same manager captures progressive writes and remains active when the binding adopts the document.
-    Progressive conversion repairs keep `ySyncPluginKey` as origin without `addToHistory` metadata, matching y-prosemirror's native repairs.
-    The manager ignores those repairs but captures its own native Undo/Redo transactions.
-    Nested derived writes keep the initiating edit's history flag, including false for an explicit non-history reader edit.
-    The constructor puts the collab plugins before other plugin views.
-    Its direct `keydown` and `beforeinput` handlers route shared Undo and Redo without replacing the ask key guard.
-    Shared structural moves use operational history entries in the same manager as native text Undo and Redo.
-    Those entries preserve passed blocks and restore the moved unit's current content.
-    These reuse the shared-undo lifetime and batch conventions from cybermonklabs/legion#7156.
+34. `src/lib.ts` installs `outlinerFoldsPlugin` from `./outliner-folds`, `outlinerActionsPlugin` from `./outliner-actions` and `outlinerControlsPlugin` from `./outliner-controls` after `listTabPlugin`.
+    It uses `outlinerGfm` from `./outliner-actions` in place of `@milkdown/preset-gfm`'s `gfm`, whose import is gone.
+    `src/lib.css` imports `./outliner.css`.
+    `src/lib.ts` takes the `undo` option, `'shared'` or `'local'`, which is `'local'` by default.
+    For `'shared'` alone it installs `sharedUndoBatchPlugin` from `./shared-undo` after `keepUnselectedAskBlocks`, and sets `withSharedUndoKeys(brokenAskInputGuards)` as its direct view props in place of `brokenAskInputGuards`.
+    For `'shared'` alone it calls that module's `startSharedUndo` in the build's `live`, its `connectWithSharedUndo` in place of `collabService.connect()` in the build's `adopt`, and its `releaseSharedUndo` in `destroy`, after the collab service disconnects.
+    `bind` reads the shared document's fragment once, into `fragment`, which it hands to the build and to those calls.
 
 ## The two micromark copies
 

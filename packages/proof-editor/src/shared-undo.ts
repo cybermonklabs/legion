@@ -1,3 +1,5 @@
+import { prosePluginsCtx } from "@milkdown/core";
+import type { Ctx } from "@milkdown/ctx";
 import { closeHistory, isHistoryTransaction } from "@milkdown/kit/prose/history";
 import { Fragment, type Node } from "@milkdown/kit/prose/model";
 import {
@@ -7,8 +9,9 @@ import {
   Selection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorProps, EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import type { CollabService } from "@milkdown/plugin-collab";
 import {
   defaultDeleteFilter,
   defaultProtectedNodes,
@@ -218,7 +221,7 @@ function runSharedUndo(view: EditorView, action: "undo" | "redo"): boolean {
   return true;
 }
 
-export function sharedUndoKeyDown(view: EditorView, event: KeyboardEvent): boolean {
+function sharedUndoKeyDown(view: EditorView, event: KeyboardEvent): boolean {
   if (view.isDestroyed || !view.editable || event.isComposing || view.composing || event.altKey)
     return false;
   const mod = hasMod(event);
@@ -228,7 +231,7 @@ export function sharedUndoKeyDown(view: EditorView, event: KeyboardEvent): boole
   return runSharedUndo(view, event.shiftKey || key === "y" ? "redo" : "undo");
 }
 
-export function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {
+function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {
   if (view.isDestroyed || !view.editable) return false;
   const action =
     event.inputType === "historyUndo" ? "undo" : event.inputType === "historyRedo" ? "redo" : null;
@@ -237,6 +240,29 @@ export function sharedUndoBeforeInput(view: EditorView, event: InputEvent): bool
   if (!runSharedUndo(view, action)) return false;
   event.preventDefault();
   return true;
+}
+
+/** `props` with shared Undo and Redo answered first in its `keydown` and `beforeinput`. What
+ *  either answers goes no further; every other event goes on to `props`' own handler. */
+export function withSharedUndoKeys(props: EditorProps): EditorProps {
+  const handlers = props.handleDOMEvents;
+  return {
+    ...props,
+    handleDOMEvents: {
+      ...handlers,
+      keydown(view, event) {
+        if (sharedUndoKeyDown(view, event)) {
+          event.preventDefault();
+          return true;
+        }
+        return handlers?.keydown?.(view, event) ?? false;
+      },
+      beforeinput(view, event) {
+        if (sharedUndoBeforeInput(view, event)) return true;
+        return handlers?.beforeinput?.(view, event) ?? false;
+      },
+    },
+  };
 }
 
 const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.prototype) as {
@@ -379,6 +405,38 @@ export class EditorUndoManager extends Y.UndoManager {
     liveUndoManagers.delete(this.view);
     super.destroy();
   }
+}
+
+/** `view`'s manager over `fragment`, made at the first ask and the same one at every later ask.
+ *  The editor asks as its first editable batch goes live, so the manager captures the reader's
+ *  edits from then on, while more batches load, and again at the adoption
+ *  (`connectWithSharedUndo`), where it is made for a document that had no batch. */
+export function startSharedUndo(view: EditorView, fragment: Y.XmlFragment): EditorUndoManager {
+  return liveUndoManagers.get(view) ?? new EditorUndoManager(view, fragment);
+}
+
+/** Connects `collabService` with `view`'s manager (`startSharedUndo`) as yUndoPlugin's, then
+ *  puts the collab plugins before every plugin `ctx` held before the connection, the host's
+ *  plugins among them, in the order they had. ySync then writes a local edit to the shared
+ *  document before a plugin view dispatches a derived non-history write after it. */
+export function connectWithSharedUndo(
+  view: EditorView,
+  ctx: Ctx,
+  collabService: CollabService,
+  fragment: Y.XmlFragment
+): void {
+  const beforeConnect = ctx.get(prosePluginsCtx);
+  collabService.mergeOptions({ yUndoOpts: { undoManager: startSharedUndo(view, fragment) } });
+  collabService.connect();
+  const collabPlugins = view.state.plugins.filter((plugin) => !beforeConnect.includes(plugin));
+  const plugins = [...collabPlugins, ...beforeConnect];
+  ctx.set(prosePluginsCtx, plugins);
+  view.updateState(view.state.reconfigure({ plugins }));
+}
+
+/** Releases `view`'s manager, where it has one, as the editor is torn down. */
+export function releaseSharedUndo(view: EditorView): void {
+  liveUndoManagers.get(view)?.release();
 }
 
 /** Close the Yjs typing group without dispatching an editor transaction. */
