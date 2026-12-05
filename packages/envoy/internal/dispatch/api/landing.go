@@ -29,12 +29,15 @@
 // once the issue is read, and the decision changes once its decisions are too; the row the Inbox
 // opens once the inbox and the threads it is picked from are, and each of that row's reads once
 // what names it is (landingInboxOpenedReads); and the rest of a project document's page once its
-// document is. The parts that need nothing of each other start at once, the shell's first and
-// then the page's, so they all share the bound. A part's texts register with the page's display
-// tree reader on the request's goroutine, once the part has answered, because a reader takes its
-// registrations on one goroutine (displayTreeReader); the coverage, whose read registers its texts
-// as it reads, reads over a reader of its own. The landing waits for every part it started before
-// it writes its answer, a cancelled request's included, so no part outlives the response.
+// document is. The parts that need nothing of each other start at once, so they all share the
+// bound, and take their places in the order they started (landingDatabaseParts): first the part a
+// page's longest chain waits on - the issue, the Inbox's threads beside the shell's inbox, a
+// project document - then the shell's, then the rest of the page's (getLanding says why). A part's
+// texts register with the page's display tree reader on the request's goroutine, once the part
+// has answered, because a reader takes its registrations on one goroutine (displayTreeReader); the
+// coverage, whose read registers its texts as it reads, reads over a reader of its own. The
+// landing waits for every part it started before it writes its answer, a cancelled request's
+// included, and again as it returns, a panic's included, so no part outlives the response.
 //
 // The parts a service outside the database answers run beside the database parts too, but
 // outside landingPartsAtOnce and under a bound of their own: the agents and the subscribers,
@@ -729,25 +732,52 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	// roster's bound is paid once, however many parts show a route (startLandingRoster).
 	ctx := s.startLandingRoster(r.Context())
 	services := s.startLandingServices(ctx, caller, read, trees)
-	// The shell's database parts start before the page's, and each page starts every part of its
+	parts := s.newLandingDatabaseParts(ctx)
+	// Joined on the way out as well as before the answer, so a panic on this goroutine, which
+	// net/http recovers, still waits for every part it started.
+	defer parts.join()
+	// The parts take their places in the order they start (landingDatabaseParts), and a page's
+	// longest chain runs through the parts that start only once another part has answered. So the
+	// part that chain waits on starts first, and is among the first landingPartsAtOnce to read,
+	// rather than behind the shell's six parts, whose answers nothing but the response waits on: the
+	// issue page's issue, which its coverage, its project's architecture sources, its documents and
+	// their blocks and its decision changes wait on; the Inbox's threads, which with the shell's
+	// inbox, the shell's first part, the row the Inbox opens and that row's reads wait on; and a
+	// project document's page's document, which every other part of that page waits on. The
+	// shell's parts start next, and then the rest of the page's: each page starts every part of its
 	// own that needs nothing of another before it waits on any, so all of them share
 	// landingPartsAtOnce.
-	parts := newLandingDatabaseParts(ctx)
+	var issue *landingDatabasePart[*issueDetail]
+	var threads landingInboxThreads
+	var document *landingDatabasePart[*model.Artifact]
+	switch read.page {
+	case landingPageIssue:
+		issue = startLandingDatabasePart(parts, "issue.detail", func(ctx context.Context) (*issueDetail, error) {
+			return landingAddressed(s.loadIssueDetail(ctx, caller, read.key, trees))
+		})
+	case landingPageInbox:
+		threads = s.startLandingInboxThreads(parts, caller, read.inbox, trees)
+	case landingPageDocument:
+		document = startLandingDatabasePart(parts, "document.artifact", func(ctx context.Context) (*model.Artifact, error) {
+			target := artifactTarget{Project: read.project}
+			return landingAddressed(s.loadArtifactByDocumentReference(ctx, s.deps.Store.Pool, target, read.slug))
+		})
+	}
 	shell := s.startLandingShell(parts, caller, trees)
 	answer := landingResponse{
 		Viewer: landingViewer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: caller.ID, Origins: s.deps.WhoamiOrigins},
 	}
 	switch read.page {
 	case landingPageIssue:
-		answer.Page.Issue = s.landingIssuePage(parts, caller, read.key, read.tab, kept, trees)
+		answer.Page.Issue = s.landingIssuePage(parts, caller, issue, read.key, read.tab, kept, trees)
 		answer.Page.Issue.Subscribers = services.issueSubscribers.wait()
 		answer.Page.Issue.Results = services.issueResults.wait()
 	case landingPageBoard:
 		answer.Page.Board = s.landingBoardPage(parts, caller, read.project, trees)
 	case landingPageInbox:
-		answer.Page.Inbox = s.landingInboxPage(parts, caller, shell.inbox, read.inbox, kept, trees)
+		answer.Page.Inbox = s.landingInboxPage(parts, caller, shell.inbox, threads, read.inbox, kept, trees)
 	case landingPageDocument:
-		answer.Page.Document = s.landingDocumentPage(parts, caller, read.project, read.slug, kept, trees)
+		answer.Page.Document = s.landingDocumentPage(parts, caller, document, kept, trees)
 	}
 	answer.Shell = shell.wait()
 	answer.Shell.Agents = services.agents.wait()
@@ -806,6 +836,14 @@ func landingPart[T any](ctx context.Context, name string, value T, err error) T 
 	return none
 }
 
+// landingAddressed answers the address of value with err as they came: a part whose field holds a
+// pointer reads through a loader that answers a value, and passes that loader's answer here
+// whole. A failed read's value is the address of its zero value, which landingPart drops for the
+// nil it answers on any error.
+func landingAddressed[T any](value T, err error) (*T, error) {
+	return &value, err
+}
+
 // landingNotFound is whether err is a part's not-found: what the route the part stands in for
 // answers 404, 400 NOT_DOCUMENT or 400 ARTIFACT_REFERENCE_AMBIGUOUS for, which no route logs
 // (writeHandlerError logs an apiError only when it is a 500). The loaders report one in four
@@ -834,26 +872,67 @@ func landingNotFound(err error) bool {
 // once its read has answered (startLandingDatabasePart). request is the landing's context, the
 // request's with the landing's roster read (startLandingRoster): every part's context derives from
 // it, so the request's end ends every part, and a part that shows a route takes that roster read.
+//
+// The places go in the order the parts were started, which getLanding chooses (it says why). Were
+// every part's goroutine to ask for a place as it ran, the parts would take the places in the
+// order the scheduler runs their goroutines, which is no order the start sets: a part started
+// later - one of the shell's - could read before the issue the issue page's longest chain waits
+// on, and hold that chain back by its read. So a part asks for a place only once the part started
+// before it holds one, or has ended without: one part at a time asks, in the order they started,
+// and the request's goroutine, which starts them all, waits on none of it.
 type landingDatabaseParts struct {
 	request context.Context
+	// watch is the server's landingPartWatch, nil outside tests.
+	watch landingPartWatch
 	// places holds one value for each part reading now: a part sends one before its read and
 	// takes it back after, so a part past landingPartsAtOnce waits for a place.
 	places chan struct{}
+	// last closes once the part started last holds its place, or has ended without one, and the
+	// part started next asks for a place only then. The request's goroutine, which starts every
+	// part, is the only one that reads or writes it.
+	last chan struct{}
 	// running counts the parts started and not yet ended, which join waits for.
 	running sync.WaitGroup
 }
 
-// newLandingDatabaseParts is the database parts of the landing whose context is ctx, none started.
-func newLandingDatabaseParts(ctx context.Context) *landingDatabaseParts {
-	return &landingDatabaseParts{request: ctx, places: make(chan struct{}, landingPartsAtOnce)}
+// newLandingDatabaseParts is the database parts of the landing whose context is ctx, none started,
+// each shown to the server's landingPartWatch as it reads.
+func (s *server) newLandingDatabaseParts(ctx context.Context) *landingDatabaseParts {
+	// No part is started before the first, which asks for its place at once.
+	first := make(chan struct{})
+	close(first)
+	return &landingDatabaseParts{
+		request: ctx,
+		watch:   s.landingPartWatch,
+		places:  make(chan struct{}, landingPartsAtOnce),
+		last:    first,
+	}
 }
 
 // join waits until every part started on parts has ended. getLanding calls it before it writes its
-// answer, whether or not its request has ended, so no part's goroutine outlives the response: a
-// part whose request ended stops waiting for its place and reads nothing, and a read under way
-// fails on its ended context.
+// answer, whether or not its request has ended, and defers it too, so a panic on the request's
+// goroutine waits for them as well: no part's goroutine outlives the response. A part whose
+// request ended stops waiting for its place and reads nothing, and a read under way fails on its
+// ended context.
 func (parts *landingDatabaseParts) join() {
 	parts.running.Wait()
+}
+
+// place waits for turn, which closes once the part started before this one holds its place, and
+// then for a place, and answers whether the part holds one: it holds none where ctx, the part's,
+// ended first.
+func (parts *landingDatabaseParts) place(ctx context.Context, turn <-chan struct{}) bool {
+	select {
+	case <-turn:
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case parts.places <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // landingDatabasePart is one database part of a landing, read beside the others
@@ -868,9 +947,10 @@ type landingDatabasePart[T any] struct {
 // startLandingDatabasePart starts read as the part called name, one of parts, and answers the part
 // wait takes its answer from. read runs on a goroutine of its own, on the landing's context with a
 // connection mark of its own (store.ForConcurrentRead), once it holds one of landingPartsAtOnce
-// places, and calls the function its route calls: it reads nothing of another part and registers
-// no text with the page's reader, which its caller does on the request's goroutine once the part
-// has answered (displayTreeReader). Its answer goes through landingPart as it ends, so a read that
+// places, which it asks for once every part started before it holds one (landingDatabaseParts),
+// and calls the function its route calls: it reads nothing of another part and registers no text
+// with the page's reader, which its caller does on the request's goroutine once the part has
+// answered (displayTreeReader). Its answer goes through landingPart as it ends, so a read that
 // failed is logged once, however many wait on it.
 //
 // It is called on the request's goroutine, which holds no pooled connection then: the landing reads
@@ -886,15 +966,26 @@ func startLandingDatabasePart[T any](parts *landingDatabaseParts, name string, r
 		close(part.done)
 		return part
 	}
+	turn, placed := parts.last, make(chan struct{})
+	parts.last = placed
 	parts.running.Go(func() {
 		defer close(part.done)
+		held := parts.place(marked, turn)
+		// The part started next asks for its place now.
+		close(placed)
 		var value T
 		var err error
-		select {
-		case parts.places <- struct{}{}:
-			value, err = readLandingDatabasePart(marked, name, read)
+		if held {
+			// The server's watch, where it has one, is called before the read and what it answers
+			// after, before the part gives its place back.
+			ended := func() {}
+			if parts.watch != nil {
+				ended = parts.watch(marked, name)
+			}
+			value, err = read(marked)
+			ended()
 			<-parts.places
-		case <-marked.Done():
+		} else {
 			// The request ended before the part had a place: it reads nothing, and fails as a read
 			// on the ended context would, which landingPart does not log.
 			err = marked.Err()
@@ -902,15 +993,6 @@ func startLandingDatabasePart[T any](parts *landingDatabaseParts, name string, r
 		part.value = landingPart(parts.request, name, value, err)
 	})
 	return part
-}
-
-// readLandingDatabasePart is read on ctx, the part's own, shown to the landingPartWatch ctx
-// carries where it carries one: that watch is called before the read and what it answers after.
-func readLandingDatabasePart[T any](ctx context.Context, name string, read func(context.Context) (T, error)) (T, error) {
-	if watch, watched := ctx.Value(landingPartWatchKey{}).(landingPartWatch); watched {
-		defer watch(ctx, name)()
-	}
-	return read(ctx)
 }
 
 // wait answers the part once it has ended: what its read answered, or null for a read that failed
@@ -924,18 +1006,14 @@ func (part *landingDatabasePart[T]) wait() T {
 	return part.value
 }
 
-// landingPartWatchKey is the context key a test sets a landingPartWatch under, on the context of
-// the landing request it serves. Nothing in production sets it, so it costs each database part one
-// context lookup that finds nothing.
-type landingPartWatchKey struct{}
-
 // landingPartWatch sees one database part of a landing as it reads: it is called on the part's
 // goroutine once the part holds its place, before the part's read, with the part's context and
 // name, and what it answers is called once that read has answered, before the part gives its place
 // back. A watch that waits before it answers holds the part's read and its place for that long
-// (TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce). It is a value of the request's
-// context rather than a variable of the package because the package's tests run beside each other,
-// and a watch every landing of the process read would hold every other test's landings too.
+// (TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce). The server holds it
+// (server.landingPartWatch), nil but on a test's own server, rather than the package, because the
+// package's tests run beside each other, and a watch every landing of the process read would hold
+// every other test's landings too.
 type landingPartWatch func(ctx context.Context, name string) (ended func())
 
 // landingShellParts is what every page draws from the database, each part on its way
@@ -1010,21 +1088,17 @@ func (shell landingShellParts) wait() landingShell {
 // and its check results, which read GitHub, are read beside it (startLandingServices) and set into
 // it by getLanding.
 //
-// The parts the key alone names start at once: the issue first, since every part read through it
-// waits on it, and the decisions next, since the decision changes wait on them too. The parts read
+// detail is the issue's own read (issue.detail), which getLanding starts before the shell's parts,
+// since every part read through the issue waits on it. The other parts the key alone names start
+// at once, the decisions first, since the decision changes wait on them too. The parts read
 // through the issue start once it has answered, and the decision changes once the decisions have
 // too. The comments, the page's own and the decision changes', are shaped over the page's reader
 // on this goroutine once they have answered, and that reader resolves them once, after the last
 // part has started, so the page reads their stored trees in one query.
-func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Actor, key, tab string, kept, trees bool) *landingIssuePage {
+func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Actor, detail *landingDatabasePart[*issueDetail], key, tab string, kept, trees bool) *landingIssuePage {
 	pool := s.deps.Store.Pool
-	detail := startLandingDatabasePart(parts, "issue.detail", func(ctx context.Context) (*issueDetail, error) {
-		read, err := s.loadIssueDetail(ctx, caller, key, trees)
-		return &read, err
-	})
 	decisions := startLandingDatabasePart(parts, "issue.decisions", func(ctx context.Context) (*issueDecisions, error) {
-		decisions, err := s.loadIssueDecisions(ctx, caller, key, trees)
-		return &decisions, err
+		return landingAddressed(s.loadIssueDecisions(ctx, caller, key, trees))
 	})
 	userState := startLandingDatabasePart(parts, "issue.user_state", func(ctx context.Context) (userState, error) {
 		return s.loadUserState(ctx, caller.ID)
@@ -1064,10 +1138,9 @@ func (s *server) landingIssuePage(parts *landingDatabaseParts, caller model.Acto
 	// As GET /api/v1/me/replies reads ?issue=<key>&state=unread with no ?kind=: the Reply rows of
 	// that one issue, unpaged, each with its subject's tree where the request asked for trees.
 	threads := startLandingDatabasePart(parts, "issue.threads", func(ctx context.Context) (*model.MyRepliesResponse, error) {
-		threads, err := s.readMyReplies(ctx, caller, myRepliesRead{
+		return landingAddressed(s.readMyReplies(ctx, caller, myRepliesRead{
 			reply: true, state: myRepliesStateUnread, issue: key, trees: trees,
-		})
-		return &threads, err
+		}))
 	})
 
 	page := &landingIssuePage{Issue: detail.wait()}
@@ -1207,15 +1280,13 @@ func (s *server) startLandingIssueDocument(parts *landingDatabaseParts, caller m
 		artifact: artifact,
 		// No blocks beside the text: the document's blocks are a part of their own.
 		text: startLandingDatabasePart(parts, name+".text", func(ctx context.Context) (*artifactText, error) {
-			text, err := s.loadArtifactText(ctx, artifact.Artifact, false, kept, trees)
-			return &text, err
+			return landingAddressed(s.loadArtifactText(ctx, artifact.Artifact, false, kept, trees))
 		}),
 		blocks: startLandingDatabasePart(parts, name+".blocks", func(ctx context.Context) ([]model.ArtifactBlock, error) {
 			return s.loadArtifactBlocks(ctx, artifact.Artifact)
 		}),
 		read: startLandingDatabasePart(parts, name+".read", func(ctx context.Context) (*model.DocumentRead, error) {
-			mark, err := s.loadDocumentRead(ctx, caller.ID, artifact.ID)
-			return &mark, err
+			return landingAddressed(s.loadDocumentRead(ctx, caller.ID, artifact.ID))
 		}),
 	}
 }
@@ -1361,33 +1432,45 @@ func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Acto
 	}
 }
 
-// landingInboxPage reads what the Inbox page draws: every thread of its two kinds, unpaged, as
-// the page itself asks for them, each row carrying its subject's tree where the request asked for
-// trees, as the route's rows do; under show=dismissed (unless narrowed to asks alone), the first
-// page of the caller's dismissed threads, read with the same kinds, page size and trees as the
-// page's own first dismissed read; and when narrowing.column is set, the row the Inbox at
-// narrowing opens, picked from inbox (the shell's inbox part, whose answer is nil where it was
-// left out) and those threads once they have answered, together with what the reading column
-// reads of that row, in the form and with the trees the request asked for (kept and trees,
-// getLanding).
-func (s *server) landingInboxPage(parts *landingDatabaseParts, caller model.Actor, inbox *landingDatabasePart[[]inboxAsk], narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
-	threads := startLandingDatabasePart(parts, "inbox.threads", func(ctx context.Context) (*model.MyRepliesResponse, error) {
-		threads, err := s.readMyReplies(ctx, caller, myRepliesRead{
-			reply: true, agent: true, state: myRepliesStateInbox, trees: trees,
-		})
-		return &threads, err
-	})
-	var dismissed *landingDatabasePart[*model.MyRepliesResponse]
+// landingInboxThreads is the Inbox page's threads on their way (startLandingInboxThreads): every
+// thread of its two kinds, and under show=dismissed the first page of the dismissed ones, nil where
+// the page reads none.
+type landingInboxThreads struct {
+	threads, dismissed *landingDatabasePart[*model.MyRepliesResponse]
+}
+
+// startLandingInboxThreads starts the Inbox page's reads of the caller's threads, which getLanding
+// starts before the shell's parts, since the row the Inbox opens is picked from them: every thread
+// of its two kinds, unpaged, as the page itself asks for them, each row carrying its subject's
+// tree where the request asked for trees, as the route's rows do; and under show=dismissed (unless
+// narrowed to asks alone), the first page of the caller's dismissed threads, read with the same
+// kinds, page size and trees as the page's own first dismissed read.
+func (s *server) startLandingInboxThreads(parts *landingDatabaseParts, caller model.Actor, narrowing inboxNarrowing, trees bool) landingInboxThreads {
+	started := landingInboxThreads{
+		threads: startLandingDatabasePart(parts, "inbox.threads", func(ctx context.Context) (*model.MyRepliesResponse, error) {
+			return landingAddressed(s.readMyReplies(ctx, caller, myRepliesRead{
+				reply: true, agent: true, state: myRepliesStateInbox, trees: trees,
+			}))
+		}),
+	}
 	if narrowing.dismissed && !narrowing.asksOnly() {
-		dismissed = startLandingDatabasePart(parts, "inbox.dismissed", func(ctx context.Context) (*model.MyRepliesResponse, error) {
+		started.dismissed = startLandingDatabasePart(parts, "inbox.dismissed", func(ctx context.Context) (*model.MyRepliesResponse, error) {
 			limit := myRepliesDismissedPage
-			dismissed, err := s.readMyReplies(ctx, caller, myRepliesRead{
+			return landingAddressed(s.readMyReplies(ctx, caller, myRepliesRead{
 				reply: true, agent: true, state: myRepliesStateDismissed, limit: &limit, trees: trees,
-			})
-			return &dismissed, err
+			}))
 		})
 	}
-	page := &landingInboxPage{Threads: threads.wait(), Dismissed: dismissed.wait()}
+	return started
+}
+
+// landingInboxPage reads what the Inbox page draws: the caller's threads, which getLanding started
+// (startLandingInboxThreads), and when narrowing.column is set, the row the Inbox at narrowing
+// opens, picked from inbox (the shell's inbox part, whose answer is nil where it was left out) and
+// those threads once they have answered, together with what the reading column reads of that
+// row, in the form and with the trees the request asked for (kept and trees, getLanding).
+func (s *server) landingInboxPage(parts *landingDatabaseParts, caller model.Actor, inbox *landingDatabasePart[[]inboxAsk], started landingInboxThreads, narrowing inboxNarrowing, kept, trees bool) *landingInboxPage {
+	page := &landingInboxPage{Threads: started.threads.wait(), Dismissed: started.dismissed.wait()}
 	if !narrowing.column {
 		return page
 	}
@@ -1476,8 +1559,7 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 	case thread.Kind == "ask":
 		id := thread.ThreadID
 		reads.AskThread = startLandingDatabasePart(parts, "inbox.opened_reads.ask_thread", func(ctx context.Context) (*askRead, error) {
-			read, err := s.loadAskRead(ctx, caller, id, trees)
-			return &read, err
+			return landingAddressed(s.loadAskRead(ctx, caller, id, trees))
 		}).wait()
 		// An ask written as a decision block opens the document holding it, as the question does
 		// (AskThreadPane in ThreadPane.tsx). The column learns that from this read, so a read
@@ -1505,8 +1587,7 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 	if reads.IssueKey != nil {
 		key := *reads.IssueKey
 		issue = startLandingDatabasePart(parts, "inbox.opened_reads.issue", func(ctx context.Context) (*issueDetail, error) {
-			issue, err := s.loadIssueDetail(ctx, caller, key, trees)
-			return &issue, err
+			return landingAddressed(s.loadIssueDetail(ctx, caller, key, trees))
 		})
 	}
 	var asks *landingDatabasePart[[]issueAskRow]
@@ -1534,8 +1615,7 @@ func (s *server) landingInboxOpenedReads(parts *landingDatabaseParts, caller mod
 		// for an ask's thread its unread set, under the id that read answers.
 		target, slug := artifactTarget{Project: thread.Document.Project}, thread.Document.Slug
 		found = startLandingDatabasePart(parts, "inbox.opened_reads.artifact", func(ctx context.Context) (*model.Artifact, error) {
-			artifact, err := s.loadArtifactByDocumentReference(ctx, pool, target, slug)
-			return &artifact, err
+			return landingAddressed(s.loadArtifactByDocumentReference(ctx, pool, target, slug))
 		})
 	}
 	// The owner's whole list, read as everyReader, as the comments routes read it (getLanding
@@ -1602,8 +1682,7 @@ func (s *server) landingInboxOpenedDocument(parts *landingDatabaseParts, reads *
 	}
 	if reads.Artifact == nil {
 		artifact := startLandingDatabasePart(parts, "inbox.opened_reads.artifact", func(ctx context.Context) (*model.Artifact, error) {
-			artifact, err := s.loadArtifact(ctx, s.deps.Store.Pool, id)
-			return &artifact, err
+			return landingAddressed(s.loadArtifact(ctx, s.deps.Store.Pool, id))
 		}).wait()
 		if artifact == nil {
 			return
@@ -1614,8 +1693,7 @@ func (s *server) landingInboxOpenedDocument(parts *landingDatabaseParts, reads *
 	artifact := reads.Artifact.Artifact
 	// No blocks beside the text: the document's blocks are a field of their own.
 	text := startLandingDatabasePart(parts, "inbox.opened_reads.text", func(ctx context.Context) (*artifactText, error) {
-		text, err := s.loadArtifactText(ctx, artifact, false, kept, trees)
-		return &text, err
+		return landingAddressed(s.loadArtifactText(ctx, artifact, false, kept, trees))
 	})
 	blocks := startLandingDatabasePart(parts, "inbox.opened_reads.blocks", func(ctx context.Context) ([]model.ArtifactBlock, error) {
 		return s.loadArtifactBlocks(ctx, artifact)
@@ -1624,10 +1702,11 @@ func (s *server) landingInboxOpenedDocument(parts *landingDatabaseParts, reads *
 	reads.Blocks = blocks.wait()
 }
 
-// landingDocumentPage reads what a project document's page draws. The document is the part every
-// other part names, so a slug that is no document of the project leaves them all null and the
-// page reads the document itself, which is the refusal it already draws; every other part starts
-// together once the document has answered.
+// landingDocumentPage reads what a project document's page draws. The document (document.artifact)
+// is the part every other part names, so getLanding starts it before the shell's parts; a slug
+// that is no document of the project leaves them all null and the page reads the document itself,
+// which is the refusal it already draws; every other part starts together once the document has
+// answered.
 //
 // The document, its asks and its comments are shaped as their own routes shape them, over one
 // reader for the page, so the three are one read of the stored trees. The subscribers, which the
@@ -1643,13 +1722,10 @@ func (s *server) landingInboxOpenedDocument(parts *landingDatabaseParts, reads *
 // names (loadArtifactByDocumentReference reads ref_key `<project>/<slug>`, or a project document
 // by its filename). The read is the references route's own (loadReferences) over a reader of its
 // own, as that route shapes its answer.
-func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.Actor, project, slug string, kept, trees bool) *landingDocumentPage {
+func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.Actor, document *landingDatabasePart[*model.Artifact], kept, trees bool) *landingDocumentPage {
 	pool := s.deps.Store.Pool
 	page := &landingDocumentPage{}
-	found := startLandingDatabasePart(parts, "document.artifact", func(ctx context.Context) (*model.Artifact, error) {
-		artifact, err := s.loadArtifactByDocumentReference(ctx, pool, artifactTarget{Project: project}, slug)
-		return &artifact, err
-	}).wait()
+	found := document.wait()
 	if found == nil {
 		return page
 	}
@@ -1665,8 +1741,7 @@ func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.A
 	}
 	// No blocks beside the text: the page's blocks are a part of their own.
 	text := startLandingDatabasePart(parts, "document.text", func(ctx context.Context) (*artifactText, error) {
-		text, err := s.loadArtifactText(ctx, artifact, false, kept, trees)
-		return &text, err
+		return landingAddressed(s.loadArtifactText(ctx, artifact, false, kept, trees))
 	})
 	blocks := startLandingDatabasePart(parts, "document.blocks", func(ctx context.Context) ([]model.ArtifactBlock, error) {
 		return s.loadArtifactBlocks(ctx, artifact)

@@ -18,8 +18,9 @@ const landingPartsSpecBound = 4
 
 // landingPartHold is how long the test holds each database part of a landing before its read
 // (landingPartWatch): long beside the part's own read on a test database, so the time the landing
-// answers in is the time its holds take, one after another or beside each other.
-const landingPartHold = 150 * time.Millisecond
+// answers in is the time its holds take, one after another or beside each other, and the reads
+// along the landing's longest chain, under -race on a loaded runner, are a small share of it.
+const landingPartHold = 300 * time.Millisecond
 
 // A cold page's landing answers in about the time of its slowest group of database parts rather
 // than in their sum: its parts read beside each other, at most landingPartsAtOnce at once. The issue
@@ -29,20 +30,21 @@ const landingPartHold = 150 * time.Millisecond
 // and leaves none of them null.
 //
 // The landing is read once as it is and once with each of its database parts held for
-// landingPartHold before it reads (landingPartWatchKey on the request's context), and the watch
-// counts the parts reading at every moment. The held landing must answer in under half of what its
-// parts were held in all, which a landing that read them one after another cannot, since it waits
-// out every hold in turn; no moment may have more than landingPartsSpecBound parts reading, which a
-// landing with no bound goes past at once, since it starts together every part that needs nothing
-// of another; and each part must answer, held, what it answers with nothing held, which is what
-// the route it stands in for answers (TestLandingAnswersWhatThePerResourceRoutesAnswer).
+// landingPartHold before it reads (the server's landingPartWatch, set between the two reads), and
+// the watch counts the parts reading at every moment. The held landing must answer in under half
+// of what its parts were held in all, which a landing that read them one after another cannot,
+// since it waits out every hold in turn; no moment may have more than landingPartsSpecBound parts
+// reading, which a landing with no bound goes past at once, since it starts together every part
+// that needs nothing of another; and each part must answer, held, what it answers with nothing
+// held, which is what the route it stands in for answers
+// (TestLandingAnswersWhatThePerResourceRoutesAnswer).
 func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.T) {
 	// Not parallel: it holds the landing to a wall-clock bound, `took < inAll/2`, which the load of
 	// the package's parallel tests could make it miss: half the time its parts were held in all.
 	listenerURL, _ := newFakeListener(t,
 		map[string][]string{"ses-1": {"notifications.dispatch.>"}},
 		[]map[string]any{{"session_id": "ses-1", "title": "planner", "machine_id": "box-1", "last_seen": 100}})
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
 	createTestProject(t, handler, "LAND")
 	addArchitectureSource(t, database, "LAND", "legion/land")
 	issue := createSpecIssue(t, handler, "LAND", "# Spec\n\nThe landing reads this document.\n\n"+twoRequirements)
@@ -114,8 +116,9 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 			watched.Unlock()
 		}
 	})
+	served.landingPartWatch = watch
 	started := time.Now()
-	response := serveLanding(context.WithValue(t.Context(), landingPartWatchKey{}, watch), handler, target)
+	response := serveLanding(t.Context(), handler, target)
 	took := time.Since(started)
 	held := landingFrom(t, target, response)
 

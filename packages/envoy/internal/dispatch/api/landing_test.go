@@ -792,9 +792,10 @@ func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 
 // A caller that asks for the display trees (`Dispatch-Trees: 1`, which the dashboard sends on
 // every read) gets them in the coverage part as the coverage route gives them: each requirement
-// registers its text with the issue page's reader, which the page resolves after the coverage
-// read (landingIssuePage). A landing that read the coverage with no reader would answer every
-// requirement with no text_tree, and the dashboard would draw it from its own parse.
+// registers its text with a reader of the coverage part's own, which the part resolves before it
+// answers (landingIssuePage), as the route's reader does. A landing that read the coverage with no
+// reader would answer every requirement with no text_tree, and the dashboard would draw it from
+// its own parse.
 func TestLandingCoverageCarriesTheTreesTheCoverageRouteAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
