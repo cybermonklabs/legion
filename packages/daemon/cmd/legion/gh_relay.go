@@ -58,6 +58,10 @@ type ghRelays struct {
 	// A nil response means no answer, not an HTTP failure status. Calls may be concurrent.
 	// Install it before making the first child.
 	observe func(ghCallKind, *http.Request, *http.Response, error)
+	// Local events never call observe: a refusal sent no request and a cache error is not an
+	// upstream outcome. Install these with observe before making the first child.
+	refuse     func(ghCallKind, *http.Request)
+	cacheError func()
 }
 
 type ghRelay struct {

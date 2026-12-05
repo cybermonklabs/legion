@@ -286,6 +286,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := newGhRelays(ctx, stderr)
+	relays.countWith(call)
 	defer relays.close()
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
@@ -355,11 +356,12 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 		guard := leakguard.New(leakguard.Options{
 			OnVisibility: call.guardAnswered,
+			BeforeCurl:   call.curlRead(ghKindGuardRead),
 			OnStep:       steps.write,
 			OnTLSTimeout: guardTLS.told,
 			Curl:         leakguardCurl,
 			RoleState:    ghRoleStateBase,
-			GhRead:       ghGuardRead(env, relays),
+			GhRead:       ghGuardRead(env, relays, call),
 			Env:          ghRoutedEnviron(guardEnv),
 		})
 		// The guard bounds its wait for a near rate-limit reset by its context's deadline
@@ -662,9 +664,7 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 	status := 0
 	var exited *exec.ExitError
 	switch {
-	case err == nil, errors.Is(err, exec.ErrWaitDelay):
-		// exec answers ErrWaitDelay only for a gh that exited 0 while something it started still
-		// held its standard error WaitDelay later: gh's own status is 0.
+	case err == nil:
 	case !errors.As(err, &exited):
 		ghroute.PrintRefusal(stderr, fmt.Errorf("run %s: %w", gh, err))
 		return 1

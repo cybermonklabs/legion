@@ -133,10 +133,10 @@ func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Reposit
 // itself, and no `legion gh` before it, whose start would cost a loaded pod about 0.6 s before its
 // real gh started.
 //
-// Each read has its own record and hands its counts to the enclosing call, or reports its own
-// line where no counts file is named. Its relay uses the guard route kind and writes no
-// upstream-failure diagnostic into the output the guard parses.
-func ghGuardRead(env map[string]string, relays *ghRelays) func(slug string, environ []string) (leakguard.GhReadChild, error) {
+// The enclosing record counts these reads directly. The shared check's read and pre-push each
+// own one record for their whole guard, so curl fallbacks and public-parent reads stay with it.
+// Guard-route upstream failures never write into the output the guard parses.
+func ghGuardRead(env map[string]string, relays *ghRelays, call *ghCallRecord) func(slug string, environ []string) (leakguard.GhReadChild, error) {
 	if env["LEGION_GH_PATH"] == "" {
 		return nil
 	}
@@ -164,11 +164,11 @@ func ghGuardRead(env map[string]string, relays *ghRelays) func(slug string, envi
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		read.Output = func(stderr io.Writer) (io.Writer, func(status int)) {
-			record := newGhCallRecord(readEnv)
-			record.guardReads(repo, read.Env)
-			record.startReporting()
-			return stderr, record.end
+		if call.stop == nil && (call.kind == ghKindGuardRead || call.kind == ghKindPrePush) {
+			call.guardRepository(repo, read.Env)
+			if call.kind == ghKindGuardRead {
+				call.startReporting()
+			}
 		}
 		return read, nil
 	}
@@ -184,6 +184,11 @@ func ghGuardRead(env map[string]string, relays *ghRelays) func(slug string, envi
 // lines never part.
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.kind, c.command = ghKindGuardRead, "api"
+	c.guardRepository(repo, childEnv)
+}
+
+// guardRepository attributes a standalone guard to the repository and token of its actual read.
+func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string) {
 	if ghroute.CallerToken(c.env) != "" {
 		return
 	}
@@ -217,7 +222,7 @@ func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 // check prints its own refusal. A signal that reached this command before or during the reads
 // ends it with 128+<signal>, as it ends a call gh was never started for (runGhChild,
 // endedBySignal).
-func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrepo.Repository, stdout, stderr io.Writer) int {
+func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrepo.Repository, stdout, stderr io.Writer) (status int) {
 	if err := ghRelayPlatformStart(); err != nil {
 		ghroute.PrintRefusal(stderr, err)
 		return 2
@@ -227,10 +232,16 @@ func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrep
 	}
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
 	defer cancel()
+	environ := ghRoutedEnviron(os.Environ())
+	call := newGhCallRecord(env)
+	call.guardReads(repo, environ)
+	defer func() { call.end(status) }()
 	relays := newGhRelays(ctx, stderr)
+	relays.countWith(call)
 	defer relays.close()
 	visibility, err := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, GhRead: ghGuardRead(env, relays), Env: ghRoutedEnviron(os.Environ()),
+		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindGuardRead),
+		GhRead: ghGuardRead(env, relays, call), Env: environ,
 	}).FreshVisibility(bounded, repo.String())
 	if status, ok := signalled(ctx); ok {
 		return status

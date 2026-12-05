@@ -75,7 +75,11 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 		return "", "", err
 	}
 	ghNoteForkRead(ctx, repo)
-	response, err := leakguard.New(leakguard.Options{Curl: leakguardCurl}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
+	var beforeCurl func(context.Context, string) (func(leakguard.CurlResponse, error), error)
+	if call, ok := ctx.Value(ghForkReadKey{}).(*ghCallRecord); ok {
+		beforeCurl = call.curlRead(ghKindCredential)
+	}
+	response, err := leakguard.New(leakguard.Options{Curl: leakguardCurl, BeforeCurl: beforeCurl}).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {
 		return "", "", fmt.Errorf("the helper could not read %s from GitHub: %w", repo, err)
 	}

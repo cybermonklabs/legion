@@ -151,8 +151,12 @@ func ghRelayStandInProgram(t *testing.T) string {
 
 func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	t.Helper()
-	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	proxy := startCaptureProxy(t)
+	env, proxy := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
+	// Counts tests add unconditional replies for their output stand-in. Inventory cases start
+	// with only their own replies, so those defaults cannot answer an unplanned request.
+	proxy.mu.Lock()
+	clear(proxy.relayAnswers)
+	proxy.mu.Unlock()
 	env["LEGION_GH_PATH"] = ghRelayStandInProgram(t)
 	env["HOME"] = t.TempDir()
 	env["XDG_CACHE_HOME"] = t.TempDir()
