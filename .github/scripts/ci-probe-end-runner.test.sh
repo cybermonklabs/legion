@@ -22,7 +22,18 @@
 # bash runs the traps of the signals pending in a shell in the order of their numbers, TERM (15)
 # before WINCH (28), so a stand-in the script signalled records TERM, and one it did not records
 # WINCH, with no clock and no race. GH_RETRY_SECONDS is 0, so the ladder makes its three attempts
-# with no wait between them, and every run is bounded by `timeout`.
+# with no wait between them.
+#
+# Once it has signalled, the script must not return: a step that ends lets the worker start the next
+# one before the listener's shutdown reaches it, as F-q's capture of a probe that exited 0 at once
+# showed. Its own process becomes `sleep infinity`, which only a signal ends. So each run starts the
+# script in the background, its fd 3 the write end of a fifo the harness reads, and a stand-in
+# `sleep` first on PATH writes its pid and its arguments there and then becomes the real sleep with
+# those arguments, in the same process. A line with the script's pid says the script now waits; the
+# end of the fifo says every process that held it has ended, the script among them, so it returned.
+# Each comes with no clock and no race, and each read is bounded by `read -t`. The harness sends
+# SIGTERM to the script's owned process group, so a child left by a broken script also ends.
+# Exit status 143 shows that the script still waited until that signal.
 #
 # Run from anywhere: .github/scripts/ci-probe-end-runner.test.sh
 # CI runs it in the test job of .github/workflows/ci-job-test.yaml.
@@ -37,6 +48,7 @@ source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
 stand_ins=()
+probe=''
 # end_stand_ins: ends every stand-in process with SIGWINCH and waits for it, so the record of each
 # holds the first of SIGTERM and SIGWINCH it took.
 end_stand_ins() {
@@ -47,7 +59,19 @@ end_stand_ins() {
   done
   stand_ins=()
 }
-trap 'end_stand_ins; rm -rf "$work"' EXIT
+# signal_probe: ends the owned process group, including a child left by a broken probe.
+# Before setsid starts, only the child pid can exist.
+signal_probe() {
+  kill -s TERM -- "-$probe" 2> /dev/null || kill -s TERM "$probe" 2> /dev/null || true
+}
+# end_probe: ends the owned group and waits for the script process.
+end_probe() {
+  [ -n "$probe" ] || return 0
+  signal_probe
+  wait "$probe" 2> /dev/null || true
+  probe=''
+}
+trap 'end_probe; end_stand_ins; rm -rf "$work"' EXIT
 
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<'GH'
@@ -117,8 +141,19 @@ trap 'echo WINCH > "$1/$$"; kill "$child"; exit 0' WINCH
 echo ready > "$2"
 wait "$child"
 STAND_IN
-chmod +x "$work/bin/gh" "$work/bin/stand-in"
-mkfifo "$work/ready"
+# The stand-in sleep: sleep <arguments>. It writes its pid and its arguments, one line, to its fd 3,
+# the fifo run_probe reads, and then becomes the real sleep with the same arguments, in the same
+# process. A line with a pid other than the script's is a pause of gh-read.sh's ladder, in a child.
+real_sleep=$(type -P sleep)
+{
+  printf '#!/usr/bin/env bash\nreal_sleep=%q\n' "$real_sleep"
+  cat <<'SLEEP'
+printf '%s %s\n' "$$" "$*" >&3
+exec "$real_sleep" "$@"
+SLEEP
+} > "$work/bin/sleep"
+chmod +x "$work/bin/gh" "$work/bin/stand-in" "$work/bin/sleep"
+mkfifo "$work/ready" "$work/sleeps"
 
 base=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435
 head=6b1d4e8f0a2c4e6a8c0e2f4a6c8e0a2c4e6f8a0b
@@ -163,16 +198,36 @@ stand_in() {
 # took <pid>: the signal that ended that stand-in, once end_stand_ins has run: TERM where the script
 # sent it one, WINCH where it did not.
 took() { cat "$work/signals/$1" 2> /dev/null || echo none; }
-# run_probe [<NAME=value>...]: the script, with those settings over the case's defaults, its stdout
-# and stderr together in `out` (the job log holds both) and its exit status in `status`. PROBE_PROC is
-# always the scratch tree. Every stand-in is ended once it has run.
+# run_probe [<NAME=value>...]: the script, with those settings over the case's defaults, started in
+# its own process group as the harness's child, pid `probe`, with stdout and stderr together in
+# `out` (the job log holds both). PROBE_PROC is always the scratch tree. It reads the fifo on the
+# script's fd 3 until a line of the stand-in sleep with the script's own pid, where `waited` gets that
+# sleep's arguments and the harness ends the owned group with SIGTERM, or until the fifo's end,
+# where the script returned and `waited` stays empty. `status` is the script's exit status: 143 where
+# the harness's SIGTERM ended it. Every stand-in is ended once it has run.
 run_probe() {
-  set +e
-  out=$(env PATH="$work/bin:$PATH" STAND_IN="$work" NOT_FOUND="$fixtures/contents-ci-probe-f3f6e061.answer" \
+  local sleeps line read_status=0
+  setsid env PATH="$work/bin:$PATH" STAND_IN="$work" NOT_FOUND="$fixtures/contents-ci-probe-f3f6e061.answer" \
     GH_TOKEN=t GITHUB_REPOSITORY=o/r PROBE_BASE="$base" PROBE_HEAD="$head" GH_RETRY_SECONDS=0 "$@" \
-    PROBE_PROC="$work/proc" timeout 60 "$script_dir/ci-probe-end-runner.sh" 2>&1)
-  status=$?
-  set -e
+    PROBE_PROC="$work/proc" "$script_dir/ci-probe-end-runner.sh" > "$work/out" 2>&1 3> "$work/sleeps" &
+  probe=$!
+  waited=''
+  exec {sleeps}< "$work/sleeps"
+  while :; do
+    IFS= read -r -t 60 line <&"$sleeps" || { read_status=$?; break; }
+    [ "${line%% *}" != "$probe" ] || { waited=${line#* }; break; }
+  done
+  exec {sleeps}<&-
+  if [ -n "$waited" ]; then
+    signal_probe
+  elif [ "$read_status" -gt 128 ]; then
+    echo "  the script neither returned nor waited in a sleep: the harness read nothing for 60 s, and ends it"
+    signal_probe
+  fi
+  status=0
+  wait "$probe" || status=$?
+  probe=''
+  out=$(cat "$work/out")
   end_stand_ins
 }
 # reads <sha>: how many reads of .github/ci-probe at that commit the script made.
@@ -189,9 +244,12 @@ listener=$pid
 stand_in Runner.Worker
 worker=$pid
 run_probe
-check "the script exits 0" "$(is "$status" 0)"
 check "the listener got SIGTERM" "$(is "$(took "$listener")" TERM)"
 check "the second process got nothing and lived until the harness ended it" "$(is "$(took "$worker")" WINCH)"
+# The race F-q's capture caught: a probe that exited 0 right after its signal let the worker start the
+# next step 7 ms later, before the listener's shutdown reached it. A step that has not ended starts none.
+check "the script does not return once it has signalled: its own process becomes sleep infinity" "$(is "$waited" infinity)"
+check "so no later step can start: it still waited when the harness's SIGTERM to its pid ended it" "$(is "$status" 143)"
 check "the log names the listener's pid" "$(contains "$out" "SIGTERM to Runner.Listener, pid $listener\.")"
 check "the log says what each commit holds" \
   "$(contains "$out" "^The group adds the line '# ci-probe: end-runner' to .github/ci-probe: its head $head holds 1 and its base $base holds 0\.$")"
@@ -319,8 +377,8 @@ listener=$pid
 stand_in Runner.Worker
 worker=$pid
 run_probe
-check "the script exits 0" "$(is "$status" 0)"
 check "the listener got SIGTERM" "$(is "$(took "$listener")" TERM)"
+check "the script does not return: it waited in sleep infinity until the harness's SIGTERM ended it" "$(is "$waited $status" "infinity 143")"
 check "the second process got nothing" "$(is "$(took "$worker")" WINCH)"
 check "the base's read was answered with gh's 404" "$(contains "$out" '^gh: Not Found (HTTP 404)$')"
 check "the log counts no line at the base" "$(contains "$out" "its head $head holds 1 and its base $base holds 0\.$")"
@@ -368,8 +426,8 @@ worker=$pid
 run_probe
 check "the compare the stand-in would serve lists 300 files, none of them .github/ci-probe" \
   "$(is "$(jq -r '"\(.files | length) \(.files | map(select(.filename == ".github/ci-probe")) | length)"' "$work/compare.json")" "300 0")"
-check "the script exits 0" "$(is "$status" 0)"
 check "the listener got SIGTERM" "$(is "$(took "$listener")" TERM)"
+check "the script does not return: it waited in sleep infinity until the harness's SIGTERM ended it" "$(is "$waited $status" "infinity 143")"
 check "the second process got nothing" "$(is "$(took "$worker")" WINCH)"
 check "its calls are the two contents reads and nothing else" \
   "$(is "$(sed 's/?ref=.*//' "$work/calls" | sort | uniq -c | tr -s ' ')" " 2 api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/ci-probe")"

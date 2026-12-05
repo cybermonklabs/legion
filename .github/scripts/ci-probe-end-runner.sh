@@ -5,9 +5,9 @@
 # it right after the checkout that holds it, on a merge group alone (the step's `if:`). When the
 # group's diff against its base adds the line `# ci-probe: end-runner` to .github/ci-probe, it ends
 # its own runner as a shutdown of the machine does: it sends SIGTERM to the runner's listener
-# process, so every later step of the job is left undone. A probe pull request that adds only that
-# line gives the live check a merge group whose test job loses its runner; once it merges, the line
-# is on main, so no later group adds it again.
+# process and then waits for the runner to cancel this step, so every later step of the job is left
+# undone. A probe pull request that adds only that line gives the live check a merge group whose
+# test job loses its runner; once it merges, the line is on main, so no later group adds it again.
 #
 # What it reads. The file .github/ci-probe itself, through the contents API with the raw media type
 # (`gh api -H 'Accept: application/vnd.github.raw' 'repos/<repo>/contents/.github/ci-probe?ref=<sha>'`),
@@ -23,7 +23,14 @@
 #
 # What it ends. The one process whose comm is Runner.Listener, found by reading <root>/<pid>/comm for
 # each <pid> under PROBE_PROC (/proc when unset), and no other process. With no such process, or with
-# more than one, it sends nothing, fails and names them.
+# more than one, it sends nothing, fails and names them. Once it has sent the signal it never returns:
+# the listener passes the shutdown on to the worker a moment later, and a step that ends before it
+# arrives lets the worker start the next step. On a hosted runner, a probe that exited 0 right after
+# its signal let the next step start 7 ms after the line that names the signal and print its own line
+# before the worker logged the shutdown, 25 ms after that line (F-q's capture,
+# testdata/ci-ok-replace/f-q-job-145794028067.log, lines 196-202). So its own process becomes
+# `sleep infinity`, which only a signal ends: the runner's cancel of this step, once the shutdown
+# reaches the worker.
 #
 # It reads no event: the event guard is the step's `if:` alone and the diff guard this script alone, so
 # each can be taken out by itself to show what it decides (the negative controls of c-probe-step).
@@ -39,8 +46,9 @@
 # With GH_TOKEN, PROBE_BASE or PROBE_HEAD empty it reads nothing, sends nothing, names each one that is
 # empty and fails.
 #
-# Exit status: 0 when it sent the signal, when the group does not add the line, and when GitHub refused
-# a read at every attempt; 1 when an input is empty, and when it found no listener or more than one.
+# Exit status: none once it has sent the signal, since it waits until a signal ends it; 0 when the
+# group does not add the line, and when GitHub refused a read at every attempt; 1 when an input is
+# empty, when it found no listener or more than one, and when the signal could not be sent.
 #
 # Run from anywhere: GH_TOKEN=... PROBE_BASE=<sha> PROBE_HEAD=<sha> GITHUB_REPOSITORY=<owner>/<repo> \
 #   .github/scripts/ci-probe-end-runner.sh
@@ -122,3 +130,5 @@ if ! kill -s TERM "${listeners[0]}"; then
   echo "::error::ci-probe-end-runner.sh could not send SIGTERM to Runner.Listener, pid ${listeners[0]}"
   exit 1
 fi
+# The step must not end before the shutdown reaches the worker (see "What it ends" above).
+exec sleep infinity
