@@ -214,8 +214,8 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 				assertLiveApproval(t, pool, work, binding)
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{
 					Repo: "acme/widgets", Number: 42, HeadSHA: "head-42", MergeSHA: "merge-42"})
-				standsIn(t, pool, work, phase.Done, "GitHub merged the member's pull request")
-				assertEndedApproval(t, pool, work, "the member's merge closed it")
+				standsIn(t, pool, work, phase.Verifying, "GitHub merged the member's pull request, and its close waits for its checks")
+				assertEndedApproval(t, pool, work, "the member's merge moved it out of merging")
 				takesSlot(t, pool)
 			})
 		}
