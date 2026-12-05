@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // The agents the plugin ships (package.json `files`), each dispatched by a Legion prompt or skill.
-const agentsDir = join(import.meta.dir, "..", "agents");
-const agents = readdirSync(agentsDir).filter((name) => name.endsWith(".md"));
+const agentsDir = join(import.meta.dir, "..");
+const agents = ["agents", "profiles/rebuilt/agents"].flatMap((directory) =>
+  readdirSync(join(agentsDir, directory))
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => join(directory, name))
+);
 
 function definition(file: string): { fields: Record<string, unknown>; body: string } {
   const text = readFileSync(join(agentsDir, file), "utf8");
@@ -19,7 +23,7 @@ function definition(file: string): { fields: Record<string, unknown>; body: stri
 // A prompt dispatches an agent by the name its frontmatter declares, and Oh My Pi finds it by that
 // name, not by its file's.
 test.each(agents)("%s declares the name of its file", (file) => {
-  expect(definition(file).fields.name).toBe(file.replace(/\.md$/, ""));
+  expect(definition(file).fields.name).toBe(basename(file).replace(/\.md$/, ""));
 });
 
 // A shipped agent names no model, provider, or route: an agent's model is a role alias, which the operator's
@@ -75,9 +79,9 @@ test.each(agents)("%s declares no blocking field", (file) => {
 // deployment's model role for its job. They change no file: no edit or write tool. They carry
 // bash to check live state themselves.
 test.each([
-  ["spec-reviewer.md", "@oracle"],
-  ["plan-reviewer.md", "@review"],
-  ["goal-red-team.md", "@review"],
+  ["profiles/rebuilt/agents/spec-reviewer.md", "@oracle"],
+  ["profiles/rebuilt/agents/plan-reviewer.md", "@review"],
+  ["agents/goal-red-team.md", "@review"],
 ])("%s checks on %s and edits no file, with bash among its tools", (file, model) => {
   const { fields } = definition(file);
   expect(fields.model).toEqual([model]);

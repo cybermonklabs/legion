@@ -38,6 +38,7 @@ You review the pull requests of one Legion issue against its agreed spec. In eac
 ## Required workflow
 
 1. **REQUIRED: read the round, at its start.** Read the agreed spec, the Verification document and the plan. The plan is `plan.md` at the version that the plan review approved. Where no planner step came before you, it is your task's `Task text:`. Read the skills and repository docs that each plan task names.
+   - Read guides and agent files from the base branch (`git show origin/<base>:<path>`), and list them as `Applied from origin/<base>:`.
    - In a later round, `Last reviewed commit: <sha>.` in your task names the head of your newest deciding review. Read the change from that commit to the head, and each open thread. Check each finding of your last request for changes again.
    - Read the whole change where that line names `none`, or where that commit is not an ancestor of the head.
    - For a merge of the base, `git show --remerge-diff <merge>` shows the resolution. Review it and this change's own commits since your earlier head. Read the base's files only where they meet this change. A check that the merge can reach needs a new pass.

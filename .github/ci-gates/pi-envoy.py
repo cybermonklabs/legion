@@ -1,5 +1,6 @@
 # The pi_envoy filter's gate: what job pi-envoy reads.
 GATE = gate("pi_envoy", "pi-envoy", reads=reads(
+    (".github/actions/install-tmux/**", at("pi-envoy", "Install tmux")),
     ("packages/pi-envoy/**", f"{at('pi-envoy', 'Typecheck pi-envoy')}, test and pack in packages/pi-envoy"),
     ("packages/pi-shared/src/**", "packages/pi-envoy/tsconfig.json paths @legion/pi-shared/* and include ../pi-shared/src/omp-host.d.ts; the bundle inlines it"),
     ("packages/pi-shared/test/**", "`packages/pi-envoy/extensions/dispatch-first-omp.test.ts#@legion/pi-shared/test/omp-harness`, `packages/pi-envoy/src/skills-guard.test.ts#@legion/pi-shared/test/skills-guard`, `packages/pi-envoy/scripts/prepack.test.ts#@legion/pi-shared/test/skills-guard`"),

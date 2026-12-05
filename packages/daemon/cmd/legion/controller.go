@@ -220,8 +220,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// controller hears a project's mentions, and an inherited list is no project's word for this
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
-	// Oh My Pi would otherwise move a held session to a new id. A machine that holds its Dispatch
-	// credential at the broker drops the operator's own Dispatch bearer and pointer as well: either
+	// Oh My Pi would otherwise move a held session to a new id.
+	// A session REST budget inherited from a role is dropped too: an operator-run controller
+	// takes the built-in default, not that role's daemon setting.
+	// A machine that holds its Dispatch credential at the broker drops the operator's own
+	// Dispatch bearer and pointer as well: either
 	// would be presented in place of the traded token as a bearer Dispatch refuses
 	// (controllerDispatchBroker). The drop is not the whole of it — the
 	// operator's HOME is the controller's, and the envoy.json there holds that person's
@@ -245,6 +248,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
+	delete(env, ghconfig.SessionRESTBudgetVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -275,6 +279,19 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
+	profile := config.RoleProfile(answer.RoleProfile)
+	if profile != "" && profile != config.RoleProfileLegacy && profile != config.RoleProfileRebuilt {
+		return 0, fmt.Errorf("controller secret answered an unsupported role profile")
+	}
+	env[config.RoleProfileVariable] = profile.Word()
+	env["LEGION_CONTROLLER_START_MESSAGE"] = daemon.ControllerStartForProfile(profile)
+	agentCatalog, err := omplaunch.InstalledAgentCatalog(env, controllerDir, profile.Word())
+	if err != nil {
+		return 0, fmt.Errorf("select the controller's agent catalog: %w", err)
+	}
+	if agentCatalog != "" {
+		invocation += " --extension " + shellprefix.Word(agentCatalog)
+	}
 	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
@@ -286,7 +303,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if defaultOwner != "" {
 		env["GH_CONFIG_DIR"] = ghconfig.Dir(controllerGHDir(stateDir), defaultOwner)
 	}
-	composer, err := prompts.New(stateDir)
+	composer, err := prompts.New(stateDir, profile)
 	if err != nil {
 		return 0, fmt.Errorf("snapshot controller role prompts: %w", err)
 	}
@@ -409,6 +426,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 	env := [][2]string{
 		{"LEGION_CONTROLLER", "1"},
 		{"LEGION_ROLE", "controller"},
+		{config.RoleProfileVariable, config.RoleProfileLegacy.Word()},
 		{"LEGION_DAEMON_URL", cfg.DaemonURL},
 		{"LEGION_PROJECT", cfg.Project},
 		{"LEGION_STATE_DIR", stateDir},

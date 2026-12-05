@@ -10,5 +10,6 @@
 export function daemonLaunchedRole(env: NodeJS.ProcessEnv): boolean {
   const set = (key: string): boolean => (env[key] ?? "") !== "";
   const booted = set("LEGION_BOOT_TOKEN_FILE") || set("LEGION_BOOT_TOKEN");
-  return booted && (set("LEGION_ROLE") || env.LEGION_CONTROLLER === "1");
+  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access
+  return booted && (set("LEGION_ROLE") || env["LEGION_CONTROLLER"] === "1");
 }

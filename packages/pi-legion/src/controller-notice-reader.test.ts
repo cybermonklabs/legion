@@ -27,6 +27,7 @@ const { createControllerSession } = await import("./controller-session");
 
 restoreEnvironment([
   "LEGION_CONTROLLER",
+  "LEGION_ROLE_PROFILE",
   "LEGION_TREE",
   "LEGION_BOOT_TOKEN",
   "LEGION_BOOT_TOKEN_FILE",
@@ -151,16 +152,39 @@ test("the reader answers the notice the daemon published under the key, read wit
   expect(daemon.asked.filter((route) => route === "/healthz")).toHaveLength(1);
 });
 
-// A daemon that states a contract below this build's, or none, may predate the read-back: it
-// marks none of its notices, and the reader says so without asking it for a grant or a notice. A
-// daemon at the build's contract that answers the route with its catch-all is one too. The
-// control is the row above, a daemon at the build's contract that serves the route.
+// A daemon that states a contract below this build's, or none, may still serve the read-back: a
+// lower number says only that some later change is missing, not this one. So the route decides.
+// A daemon below the build's contract that serves the route answers the notice, a key it holds no
+// notice under as none, and a frame that names no key as none once the route answered its probe.
+// The negative control is the same daemon with no handler for the route: unsupported, and asked
+// for no notice again once its catch-all answered.
 for (const [name, options] of [
   ["states a contract below this build's", { stated: CONTRACT - 1 }],
   ["states no contract", {}],
 ] as const) {
-  test(`the reader of a daemon that ${name} answers unsupported and asks for no notice`, async () => {
+  test(`the reader of a daemon that ${name} and serves the read-back reads notices back`, async () => {
     const daemon = standInDaemon(options);
+    const read = controllerNoticeReader({
+      daemon: daemon.client,
+      grant: daemon.grant,
+      pluginContract: CONTRACT,
+    });
+
+    await expect(read(undefined)).resolves.toEqual({ kind: "none" });
+    await expect(read(PUBLISHED_KEY)).resolves.toEqual({
+      kind: "notice",
+      notice: PUBLISHED,
+      issue: "LEGION",
+    });
+    await expect(read("legion-outbox:999")).resolves.toEqual({ kind: "none" });
+    await expect(read(undefined)).resolves.toEqual({ kind: "none" });
+    // One probe, for the first frame that named no key; every later answer comes from the route.
+    expect(daemon.reads).toHaveLength(3);
+    expect(daemon.asked.filter((route) => route === "/healthz")).toHaveLength(1);
+  });
+
+  test(`the reader of a daemon that ${name} and has no handler for the read-back answers unsupported`, async () => {
+    const daemon = standInDaemon({ ...options, noRoute: true });
     const read = controllerNoticeReader({
       daemon: daemon.client,
       grant: daemon.grant,
@@ -169,7 +193,8 @@ for (const [name, options] of [
 
     await expect(read(PUBLISHED_KEY)).resolves.toEqual({ kind: "unsupported" });
     await expect(read(undefined)).resolves.toEqual({ kind: "unsupported" });
-    expect(daemon.asked).toEqual(["/healthz"]);
+    await expect(read(PUBLISHED_KEY)).resolves.toEqual({ kind: "unsupported" });
+    expect(daemon.reads).toHaveLength(1);
   });
 }
 
@@ -211,6 +236,7 @@ test("a read that cannot reach the daemon fails, and the next read asks the daem
  * would be: what that read answered is `readAtClaim`.
  */
 function controllerOfForm(form: "daemon" | "operator") {
+  process.env.LEGION_ROLE_PROFILE = "rebuilt";
   process.env.LEGION_CONTROLLER = "1";
   process.env.LEGION_PROJECT = "legion";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";

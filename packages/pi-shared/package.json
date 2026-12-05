@@ -137,13 +137,9 @@
       "types": "./src/role-skills.ts",
       "bun": "./src/role-skills.ts"
     },
-    "./fallback-cooldown": {
-      "types": "./src/fallback-cooldown.ts",
-      "bun": "./src/fallback-cooldown.ts"
-    },
-    "./fallback-chain": {
-      "types": "./src/fallback-chain.ts",
-      "bun": "./src/fallback-chain.ts"
+    "./role-profile": {
+      "types": "./src/role-profile.ts",
+      "bun": "./src/role-profile.ts"
     },
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",

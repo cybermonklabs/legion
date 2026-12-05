@@ -12,6 +12,7 @@ import path from "node:path";
 import {
   COMMUNITY_PACKAGES,
   everyRowSkills,
+  LEGACY_LEGION_SKILLS,
   ROLE_SKILL_ROWS,
   roleSkills,
 } from "@legion/pi-shared/role-skills";
@@ -23,25 +24,49 @@ const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const work = temporaryDirectory("pi-legion-role-skills");
 
 test("each kind of session takes its role's row, and a session that is no role takes Legion's own skills alone", () => {
-  expect(sessionSkills({ kind: "controller" })).toEqual({
+  expect(sessionSkills({ kind: "controller" }, "rebuilt")).toEqual({
     key: "controller",
     skills: roleSkills("controller"),
   });
-  expect(sessionSkills({ kind: "root-architect", tree: "ACME-1" })).toEqual({
+  expect(sessionSkills({ kind: "root-architect", tree: "ACME-1" }, "rebuilt")).toEqual({
     key: "architect",
     skills: roleSkills("architect"),
   });
   // A sub-architect is a phase worker on the architect role.
   expect(
-    sessionSkills({ kind: "phase-worker", role: "architect", tree: "ACME-1", issue: "ACME-2" })
+    sessionSkills(
+      { kind: "phase-worker", role: "architect", tree: "ACME-1", issue: "ACME-2" },
+      "rebuilt"
+    )
   ).toEqual({ key: "architect", skills: roleSkills("architect") });
   expect(
-    sessionSkills({ kind: "phase-worker", role: "tester", tree: "ACME-1", issue: "ACME-1" })
+    sessionSkills(
+      { kind: "phase-worker", role: "tester", tree: "ACME-1", issue: "ACME-1" },
+      "rebuilt"
+    )
   ).toEqual({ key: "tester", skills: roleSkills("tester") });
-  const plain = sessionSkills({ kind: "not-legion" });
+  const plain = sessionSkills({ kind: "not-legion" }, "rebuilt");
   expect(plain.key).toBe("session");
   expect(plain.skills.legion).toEqual(everyRowSkills().legion);
   for (const pkg of COMMUNITY_PACKAGES) expect(plain.skills[pkg]).toEqual([]);
+});
+
+test("legacy skill collections remain complete and separate across profile switches", () => {
+  const collections = new SkillCollections(PACKAGE_ROOT, path.join(work, "profiles"));
+  const kind = { kind: "phase-worker", role: "tester", tree: "ACME-1", issue: "ACME-1" } as const;
+  try {
+    const legacy = sessionSkills(kind, "legacy");
+    const oldPath = collections.collection(legacy.key, legacy.skills);
+    const rebuilt = sessionSkills(kind, "rebuilt");
+    const newPath = collections.collection(rebuilt.key, rebuilt.skills);
+    expect(oldPath).not.toBe(newPath);
+    expect(readdirSync(oldPath).sort()).toEqual([...LEGACY_LEGION_SKILLS]);
+    expect(readdirSync(newPath).sort()).toEqual(Object.values(roleSkills("tester")).flat().sort());
+    expect(collections.collection(sessionSkills(kind, "legacy").key, legacy.skills)).toBe(oldPath);
+    for (const source of COMMUNITY_PACKAGES) expect(legacy.skills[source]).toEqual([]);
+  } finally {
+    collections.dispose();
+  }
 });
 
 test("in a checkout, Legion's skills come from the repository's skills/ and each package's from its installed release", () => {

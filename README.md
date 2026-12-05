@@ -185,6 +185,15 @@ in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deploym
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
+In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
+of `$LEGION_TEST_PG_DSN`, the pod's own server.
+The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
+Give each run its own database.
+Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
+in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
+run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
+container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
 `test:harness`. A bare `--parallel` starts one worker per CPU. On a 180-CPU machine whose user may
@@ -214,8 +223,11 @@ environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the 
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
-the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row
+(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
+`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
+on ports no other role of the pod holds. That server's JetStream store must be on this host,
+writable by the user running the tests, and named by an absolute path
+(`nats-server -js -sd /abs/path`): one `testnats` row
 plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
 an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My

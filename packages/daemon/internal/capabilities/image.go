@@ -328,9 +328,9 @@ const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plu
 // worker's one MCP server, and the manifest of each generated plugin of each of Legion's roles,
 // which makes that plugin's directory one Claude Code loads (claudelaunch.RolePluginDirs).
 func ClaudePluginFiles() []string {
-	files := []string{"dist/envoy-channel.js"}
+	files := []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
 	for _, role := range claim.Roles {
-		for _, dir := range claudelaunch.RolePluginDirs("", role) {
+		for _, dir := range claudelaunch.RolePluginDirs("", role, "rebuilt") {
 			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
 		}
 	}

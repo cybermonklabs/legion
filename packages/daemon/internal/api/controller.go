@@ -57,6 +57,8 @@ type ControllerSecretResponse struct {
 	// WatchedWorkflows is the project's list, never nil, as DesignGateSteps is: a project that
 	// watches none answers `[]`.
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
+	// RoleProfile is authoritative for operator launches. Absence on an older daemon means legacy.
+	RoleProfile string `json:"roleProfile,omitempty"`
 }
 
 // WatchedWorkflow is one entry of the project's `watched_workflows` (config.WatchedWorkflow) as
@@ -211,7 +213,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows, RoleProfile: s.roleProfile.Word()})
 }
 
 // revokeReplacedControllers is a controller mint's commit hook: it ends every controller grant of

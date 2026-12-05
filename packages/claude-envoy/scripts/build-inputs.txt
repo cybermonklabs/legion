@@ -69,6 +69,7 @@ packages/cipher-client
 
 # build.ts buildLegionPlugins converts these into each role's legion/roles/<role>/legion/agents.
 packages/pi-legion/agents
+packages/pi-legion/profiles
 
 # build.ts buildLegionPlugins copies each role's Legion skills from skills/ into
 # legion/roles/<role>/legion/skills, and its community skills, with each package's plugin manifest

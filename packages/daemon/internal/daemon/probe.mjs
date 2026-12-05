@@ -45,9 +45,14 @@ export default async function probeLegionPluginLoaded(pi) {
       }
     : undefined;
   const cwd = process.cwd();
+  // Probe both shipped catalogs, without changing the roots an actual role launch selects.
+  const agentRoots = {
+    ...(roots ?? { mode: "merge" }),
+    explicit: [...(loaded?.agentCatalogs ?? []), ...(roots?.explicit ?? [])],
+  };
   const agents = await resolve("LEGION_PROMPT_AGENTS", async () => {
     const { discoverAgents } = await import("@oh-my-pi/pi-coding-agent/task/discovery");
-    return (await discoverAgents(cwd, undefined, roots)).agents;
+    return (await discoverAgents(cwd, undefined, agentRoots)).agents;
   });
   // Each of those agents' models, resolved once the session's model registry exists: Oh My Pi hands
   // it to extensions only in an event, and `omp models` emits session_shutdown.

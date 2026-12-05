@@ -1,6 +1,7 @@
 package prompts
 
 //ci:reads packages/pi-legion/agents/*.md TestEveryTaskAgentARolePromptDispatchesIsShipped stats agents/<name>.md for each task agent
+//ci:reads packages/pi-legion/profiles/** TestEveryTaskAgentARolePromptDispatchesIsShipped resolves both selected agent catalogs
 
 import (
 	"os"
@@ -30,8 +31,15 @@ func TestEveryTaskAgentARolePromptDispatchesIsShipped(t *testing.T) {
 		t.Fatal("RoleReferences reads no task agent in the role prompts, so no agent is checked")
 	}
 	for agent, files := range agents {
-		if _, err := os.Stat(filepath.Join("..", "..", "..", "pi-legion", "agents", agent+".md")); err != nil {
-			t.Errorf("task agent %s, dispatched by %q, is not shipped in the plugin's agents/: %v", agent, files, err)
+		found := false
+		for _, catalog := range []string{"agents", "profiles/rebuilt/agents"} {
+			if _, err := os.Stat(filepath.Join("..", "..", "..", "pi-legion", catalog, agent+".md")); err == nil {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("task agent %s, dispatched by %q, is not shipped in either plugin catalog", agent, files)
 		}
 	}
 }

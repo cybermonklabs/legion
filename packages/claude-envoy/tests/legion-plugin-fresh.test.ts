@@ -2,7 +2,12 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { exists, lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
-import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
+import {
+  LEGACY_LEGION_SKILLS,
+  ROLE_SKILL_ROWS,
+  roleSkills,
+  SKILL_SOURCES,
+} from "@legion/pi-shared/role-skills"
 import { buildLegionPlugins, claudeAgent } from "../scripts/build"
 
 // The daemon's boot requires legion/roles/<role>/<plugin>/.claude-plugin/plugin.json under
@@ -22,6 +27,20 @@ beforeAll(async () => {
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 120_000)
+
+test("legacy and rebuilt generated plugins expose only their selected catalogs", async () => {
+  expect((await readdir(join(scratch, "skills"))).sort()).toEqual([...LEGACY_LEGION_SKILLS])
+  const legacyAgents = await readdir(join(scratch, "agents"))
+  expect(legacyAgents).toContain("plan-gap-analyst.md")
+  expect(legacyAgents).not.toContain("spec-reviewer.md")
+  for (const row of ROLE_SKILL_ROWS) {
+    const rebuiltAgents = await readdir(join(scratch, "roles", row, "legion", "agents"))
+    expect(rebuiltAgents).toContain("spec-reviewer.md")
+    expect(rebuiltAgents).not.toContain("plan-gap-analyst.md")
+    const skills = roleSkills(row).legion
+    expect(skills.some((name) => LEGACY_LEGION_SKILLS.includes(name))).toBe(false)
+  }
+})
 
 test("each role gets one plugin per skill source, named as that source, holding the skills of its row and nothing of a community package but its skills and LICENSE", async () => {
   expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())

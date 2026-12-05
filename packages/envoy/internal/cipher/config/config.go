@@ -404,9 +404,10 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it.
 	AirlockTestGitHubAPIBase string
-	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host the proxy may put the App's JSON Web Token
-	// into calls to, in place of api.github.com. It is a lower-case host name with no wildcard
-	// or port. For the broker's local stack alone: a production start refuses this setting.
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host for conditional GET caching and calls
+	// that carry the App's JSON Web Token, in place of api.github.com. It is a lower-case
+	// host name with no wildcard or port. For the broker's local stack alone: a production
+	// start refuses this setting.
 	AirlockTestGitHubAPIHost string
 	// BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL: the token endpoint a google-login secret is
 	// refreshed at, in place of https://oauth2.googleapis.com/token, so a release of one mints

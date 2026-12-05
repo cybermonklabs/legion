@@ -18,7 +18,17 @@
  * Every skill a session finds from another source (pi-envoy's, the repository's, the
  * deployment's) stays visible beside its row.
  */
+
+import legacySkills from "./legacy-skills.json" with { type: "json" };
 import table from "./role-skills.json" with { type: "json" };
+
+/** Main's complete Legion catalog, selected when a project names no rebuilt profile. */
+export const LEGACY_LEGION_SKILLS: readonly string[] = legacySkills;
+
+/** Both catalogs ship, but a session discovers only its selected catalog. */
+export function shippedLegionSkills(): readonly string[] {
+  return [...new Set([...LEGACY_LEGION_SKILLS, ...everyRowSkills().legion])].sort();
+}
 
 /** The community packages Legion pins and bundles, each the name of its npm package. */
 export const COMMUNITY_PACKAGES = ["superpowers", "compound-engineering"] as const;
@@ -114,9 +124,8 @@ export function roleSkills(row: RoleSkillRow): RoleSkills {
   return ROWS[row];
 }
 
-/** Every skill some row names, by source: what `@sjawhar/pi-legion` ships of Legion's own
- *  skills, what a session that is no Legion role gets of them, and what the daemon's boot gate
- *  resolves. */
+/** Every rebuilt row's skills, by source. shippedLegionSkills adds the legacy catalog for
+ *  packaging and the boot probe; ordinary sessions select the legacy catalog instead. */
 export function everyRowSkills(): RoleSkills {
   const every = {} as Record<SkillSource, readonly string[]>;
   for (const source of SKILL_SOURCES) {

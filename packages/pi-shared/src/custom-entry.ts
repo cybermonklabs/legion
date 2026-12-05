@@ -1,9 +1,8 @@
 /**
- * The custom transcript entries a plugin reads back. Each plugin state a worker keeps across a
+ * The custom transcript entries a plugin reads back. A plugin state a worker keeps across a
  * `--resume` relaunch rides a `pi.appendEntry` custom entry of its own type
- * (`./phase-stall`'s `legion-phase-stall`, `./fallback-cooldown`'s `legion-model-fallback`), and
- * each of them is restored the same way: newest first, and a record this build cannot read is
- * passed over rather than read in part.
+ * (`./phase-stall`'s `legion-phase-stall`), and is restored this way: newest first, and a record
+ * this build cannot read is passed over rather than read in part.
  */
 
 /** The data of every `customType` entry among a session's entries (`sessionManager.getBranch` or

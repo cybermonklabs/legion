@@ -36,7 +36,7 @@ Start at step 1 on each wake. Take the first matching case. If none fits or a re
    - Any other state: go to step 2.
 2. **REQUIRED: call `handoff_complete` before each merge or enqueue.** Name the PR, head and any step 5 review. It moves nothing. `HANDOFF_ALREADY_RECORDED` keeps the first answer; follow any other refusal.
 3. **REQUIRED: pin the merge or enqueue to the head you read.**
-   - Queue: use `enqueuePullRequest` with `expectedHeadOid`. If `squash_merge_commit_message` is `COMMIT_MESSAGES`, tell the architect and do not enqueue: it would publish internal trailers.
+   - Queue: use `enqueuePullRequest` with `expectedHeadOid`, whatever `squash_merge_commit_message` is. With `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the PR title and number as subject and an empty body. If you must squash to a non-default base, tell the architect which PRs depend on it.
 
    Pass: GitHub merges or queues the head. After a merge, go to step 12. If GitHub refuses, go to step 8.

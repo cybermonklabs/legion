@@ -35,7 +35,10 @@ type roleRouteListener struct {
 	// silent answers every role lookup and every successor read 503, as a listener whose bus does
 	// not answer does.
 	silent bool
-	server *httptest.Server
+	// pending answers every successor read 200 with no successor and read_pending, as a listener
+	// whose known-session store cannot answer yet does.
+	pending bool
+	server  *httptest.Server
 }
 
 func newRoleRouteListener(t *testing.T) *roleRouteListener {
@@ -76,6 +79,20 @@ func (l *roleRouteListener) silence() {
 	l.silent = true
 }
 
+// hold makes the listener answer every successor read as still pending.
+func (l *roleRouteListener) hold() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending = true
+}
+
+// release makes the listener answer successor reads from its records again.
+func (l *roleRouteListener) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending = false
+}
+
 func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -92,6 +109,8 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 	case (readsSuccessors || r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/")) && l.silent:
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"envoy: the message bus did not answer: timeout"}`))
+	case readsSuccessors && l.pending:
+		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "successors": []string{}, "read_pending": true})
 	case readsSuccessors:
 		successors := append([]string{}, l.successors[successorsOf]...)
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": successorsOf, "principal": l.principals[successorsOf], "successors": successors})
@@ -529,6 +548,34 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 		}
 		if answered := rig.replyMessage(t, message, replaced, map[string]any{"body": "Warm, says A."}, false); answered.Code != http.StatusCreated {
 			t.Fatalf("the attempt's own session's reply with the read unanswered: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+		}
+	})
+
+	t.Run("(d) a successor read the listener answers as pending is asked again", func(t *testing.T) {
+		rig := newRoleRouteReplies(t)
+		message := rig.direct(t, replaced, "Is the index rebuilt?")
+		rig.listener.replace(replaced, successor)
+		rig.listener.hold()
+
+		read := func() *httptest.ResponseRecorder {
+			return bearerRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+message.ID+"?session="+successor, nil)
+		}
+		for what, response := range map[string]*httptest.ResponseRecorder{
+			"the successor's reply to the direct message": rig.replyMessage(t, message, successor, map[string]any{"body": "Rebuilt."}, false),
+			"the successor's read of the direct thread":   read(),
+		} {
+			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
+				t.Fatalf("%s with the successor read pending: status=%d body=%s, want 503 ENVOY_UNAVAILABLE, never a refusal", what, response.Code, response.Body.String())
+			}
+		}
+		if _, state, replyID := rig.messageAttempt(t, message); state != "sent" || replyID != nil {
+			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)
+		}
+
+		// The control: once the listener answers, the same read names the replaced recipient.
+		rig.listener.release()
+		if response := read(); response.Code != http.StatusOK {
+			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
 	})
 }

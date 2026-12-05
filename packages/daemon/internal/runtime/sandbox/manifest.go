@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -99,7 +101,8 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
 		"DISPATCH_URL": true, "GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
+		ghconfig.SessionRESTBudgetVariable: true,
+		"PATH":                             true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
@@ -674,7 +677,11 @@ func (l launch) agentArgv(agent []string) []string {
 		slot := l.slot()
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	argv := slices.Clone(agent)
+	if catalog := omplaunch.AgentCatalogRoot(legion, l.spec.Env["LEGION_ROLE_PROFILE"]); catalog != "" {
+		argv = append(argv, "--extension", catalog)
+	}
+	argv = append(argv, "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -699,12 +706,13 @@ func (l launch) claudeArgv() []string {
 	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	return claudelaunch.Argv(paths, claudelaunch.Args{
-		Role:       l.spec.Role,
-		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
-		Session:    l.claude.session,
-		Resume:     l.claude.resume,
-		PromptFile: systemPromptPath(l.spec.Generation),
-		Model:      l.spec.Model,
+		Role:        l.spec.Role,
+		RoleProfile: l.spec.Env["LEGION_ROLE_PROFILE"],
+		MCPConfig:   generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session:     l.claude.session,
+		Resume:      l.claude.resume,
+		PromptFile:  systemPromptPath(l.spec.Generation),
+		Model:       l.spec.Model,
 	})
 }
 
@@ -1339,6 +1347,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add("LEGION_DAEMON_URL", r.daemonURL)
 	}
 	add("LEGION_STATE_DIR", StateDir)
+	add(ghconfig.SessionRESTBudgetVariable, strconv.Itoa(cmp.Or(r.gitHubSessionRESTBudget, ghconfig.DefaultSessionRESTBudget)))
 	if len(r.natsURLs) > 0 {
 		add("ENVOY_NATS_URL", strings.Join(r.natsURLs, ","))
 	}

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
-import { everyRowSkills } from "@legion/pi-shared/role-skills";
+import { shippedLegionSkills } from "@legion/pi-shared/role-skills";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -51,8 +51,8 @@ describe("the skills this plugin ships and the prepack manifest contract", () =>
       if (staged !== "") rmSync(path.dirname(staged), { recursive: true, force: true });
     });
 
-    test("are every Legion skill the role table names, and nothing else", () => {
-      expect(readdirSync(staged).sort()).toEqual([...everyRowSkills().legion]);
+    test("are both complete Legion catalogs and no unrelated skills", () => {
+      expect(readdirSync(staged).sort()).toEqual([...shippedLegionSkills()]);
     });
   });
 });
@@ -93,6 +93,13 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       stderr: "",
     });
     expect(listing.stdout.toString().split("\n")).toContain("package/preload/not-dumpable.ts");
+    expect(listing.stdout.toString().split("\n")).toContain(
+      "package/profiles/rebuilt/package.json"
+    );
+    expect(listing.stdout.toString().split("\n")).toContain(
+      "package/profiles/rebuilt/agents/spec-reviewer.md"
+    );
+    expect(listing.stdout.toString().split("\n")).toContain("package/agents/plan-gap-analyst.md");
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
   }, 120_000);
 });

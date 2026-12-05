@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Select built-in role prompts, skills, task agents and controller input per project with
+  role_profile: legacy or rebuilt. Omission retains the legacy roles. The daemon supplies the
+  same selection to tmux, Kubernetes, Claude Code and operator-started controllers.
+time: 2026-12-05T19:46:54Z
+custom:
+  Issue: role-profile

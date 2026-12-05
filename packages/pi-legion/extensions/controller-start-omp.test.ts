@@ -766,6 +766,7 @@ async function startDaemonController(
     readonly slackChannels?: readonly string[];
     readonly heartbeatMs?: number;
     readonly stuckToolDeadlineMs?: number;
+    readonly profile?: "legacy" | "rebuilt";
     /** Extensions loaded after both plugins. */
     readonly extensions?: readonly string[];
     /** Environment of the launch beside its own, made once the stand-in at `base` serves. */
@@ -810,6 +811,7 @@ async function startDaemonController(
         sessions,
         env: {
           LEGION_CONTROLLER: "1",
+          LEGION_ROLE_PROFILE: launch.profile ?? "legacy",
           LEGION_ROLE: "controller",
           LEGION_BOOT_TOKEN_FILE: bootFile,
           LEGION_SLACK_CHANNELS: (launch.slackChannels ?? []).join(","),
@@ -2057,7 +2059,10 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(25_000);
     const ready = newHold();
-    const session = await startDaemonController({ ready }, { stuckToolDeadlineMs: 100 });
+    const session = await startDaemonController(
+      { ready },
+      { profile: "rebuilt", stuckToolDeadlineMs: 100 }
+    );
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
     ready.release();
     await session.state();
@@ -2686,6 +2691,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
             name: "Legion request list",
           });
           return {
+            LEGION_ROLE_PROFILE: "rebuilt",
             DISPATCH_URL: running().url,
             DISPATCH_TOKEN: running().token,
             LEGION_TEST_UNRESTORED_FROM: unrestoredFrom,
@@ -3060,6 +3066,7 @@ async function startRequestListController(
           name: "Legion request list",
         });
         return {
+          LEGION_ROLE_PROFILE: "rebuilt",
           DISPATCH_URL:
             options.dispatchURL === undefined
               ? running().url

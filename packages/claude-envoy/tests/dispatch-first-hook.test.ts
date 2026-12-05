@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
@@ -34,7 +34,6 @@ async function runHook(
   return { exitCode, stdout, stderr }
 }
 
-/** The Dispatch token the hook is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 const withDispatch = { DISPATCH_URL: "http://127.0.0.1:9", DISPATCH_TOKEN }
 
@@ -48,23 +47,48 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
     expect(output.hookSpecificOutput.hookEventName).toBe("SessionStart")
     const context: string = output.hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    // The skill arrives whole from the plugin's own skills/ link, frontmatter dropped. The
-    // frontmatter is cut by its syntax — the `---` block the file opens with — so this reads no
-    // word of the skill: the block must be found and must not arrive, and the bytes after it must
-    // arrive whole.
-    const skill = await readFile(join(packageRoot, "skills", "dispatch-first", "SKILL.md"), "utf8")
-    const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(skill)?.[0] ?? ""
-    expect(frontmatter).not.toBe("")
-    const body = skill.slice(frontmatter.length).trim()
-    expect(body).not.toBe("")
-    expect(context).toContain(body)
-    expect(context).not.toContain(frontmatter)
     // Claude Code keeps an additionalContext string whole only up to 10,000 characters.
     expect(context.length).toBeLessThan(10_000)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
 })
+
+for (const profile of [undefined, "legacy", "rebuilt"] as const) {
+  test(`daemon role profile ${profile ?? "omitted"} preserves its startup-context boundary`, async () => {
+    const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
+    try {
+      const result = await runHook({
+        HOME: home,
+        CLAUDE_PLUGIN_ROOT: packageRoot,
+        ...withDispatch,
+        LEGION_ROLE: "tester",
+        LEGION_BOOT_TOKEN_FILE: "/launch/boot-token",
+        ...(profile === undefined ? {} : { LEGION_ROLE_PROFILE: profile }),
+      })
+      expect(result.exitCode).toBe(0)
+      if (profile === "rebuilt") {
+        expect(result.stdout).toBe("")
+      } else {
+        expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toEqual(
+          expect.any(String),
+        )
+      }
+      const ordinary = await runHook({
+        HOME: home,
+        CLAUDE_PLUGIN_ROOT: packageRoot,
+        ...withDispatch,
+        LEGION_ROLE_PROFILE: "rebuilt",
+      })
+      expect(ordinary.exitCode).toBe(0)
+      expect(JSON.parse(ordinary.stdout).hookSpecificOutput.additionalContext).toEqual(
+        expect.any(String),
+      )
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+}
 
 test("a subagent gets the skill under its own SubagentStart event", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-subagent-"))

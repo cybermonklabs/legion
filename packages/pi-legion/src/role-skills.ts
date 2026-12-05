@@ -16,8 +16,11 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isLegionRole } from "@legion/contracts";
+import { type RoleProfile, roleProfile } from "@legion/pi-shared/role-profile";
 import {
   everyRowSkills,
+  LEGACY_LEGION_SKILLS,
   type RoleSkills,
   roleSkills,
   SKILL_SOURCES,
@@ -32,21 +35,37 @@ export interface SessionSkills {
 }
 
 /**
- * The skills a session of `kind` takes: the controller's row for the controller of either launch,
- * the architect's for a root architect and a sub-architect, and each phase worker's own role's,
- * a retro's being the implementer's claim. A session that is no Legion role (a person's own, with
- * this plugin installed) takes every Legion skill a row names, which is what this plugin's
- * manifest gave every session before the skills moved into rows, and no community skill: Legion
- * ships those to its roles alone.
+ * Legacy sessions get the complete legacy Legion catalog and no community skills. Rebuilt
+ * sessions get their role's row: the controller's in either launch form, the architect's for
+ * either architect, and each phase worker's own role's. A deployment-defined role gets the generic
+ * step's Legion skills and no community row. Other rebuilt sessions get rebuilt Legion skills only.
  */
-export function sessionSkills(kind: LegionSessionKind): SessionSkills {
+export function sessionSkills(
+  kind: LegionSessionKind,
+  profile: RoleProfile = roleProfile()
+): SessionSkills {
+  if (profile === "legacy") {
+    return {
+      key: "legacy",
+      skills: { legion: LEGACY_LEGION_SKILLS, superpowers: [], "compound-engineering": [] },
+    };
+  }
   switch (kind.kind) {
     case "controller":
       return { key: "controller", skills: roleSkills("controller") };
     case "root-architect":
       return { key: "architect", skills: roleSkills("architect") };
     case "phase-worker":
-      return { key: kind.role, skills: roleSkills(kind.role) };
+      if (isLegionRole(kind.role)) return { key: kind.role, skills: roleSkills(kind.role) };
+      // A deployment-defined role has no community row. Match Claude's generic step plugin.
+      return {
+        key: "deployment",
+        skills: {
+          legion: roleSkills("implementer").legion,
+          superpowers: [],
+          "compound-engineering": [],
+        },
+      };
     case "not-legion":
       return {
         key: "session",

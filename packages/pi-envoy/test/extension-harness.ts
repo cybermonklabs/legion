@@ -212,6 +212,7 @@ function setUpRow(): void {
   delete process.env.DISPATCH_TOKEN;
   delete process.env.DISPATCH_TOKEN_FILE;
   delete process.env.ENVOY_MACHINE_ID;
+  delete process.env.LEGION_ROLE_PROFILE;
   // The role a session pod's launch names and the session it names it for, which every pass of
   // an instance created under them claims for that session: a suite run inside a session pod must
   // not claim that pod's role for a fixture. The line a process logs once when a session it
@@ -323,6 +324,7 @@ export function useExtensionHarness(): void {
   // that sets one must not decide a later row's timings or identity — and the next file in this
   // bun process must read what its caller set, never what a row here left.
   restoreEnvironment([
+    "LEGION_ROLE_PROFILE",
     "ENVOY_RESUBSCRIBE_DELAY_MS",
     "ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS",
     "ENVOY_MACHINE_ID",
@@ -396,6 +398,15 @@ export function sessionContext(
       getEditorText: () => "",
     },
   };
+}
+
+/** The real host exposes `abort` on the context's prototype, not among its own keys. */
+export function withSessionAbort(
+  context: SessionContext,
+  abort: SessionContext["abort"]
+): SessionContext {
+  if (abort !== undefined) Object.setPrototypeOf(context, { abort });
+  return context;
 }
 
 // The role arbiter forwards an envelope under its original key behind the forward mark, and a

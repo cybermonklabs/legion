@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import * as path from "node:path";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
+import {
+  everyRowSkills,
+  LEGACY_LEGION_SKILLS,
+  roleSkills,
+  shippedLegionSkills,
+} from "@legion/pi-shared/role-skills";
 import {
   type Cleanup,
   type LegionPane,
@@ -96,6 +101,14 @@ function toolNames(request: Request): string[] {
   return tools.map((tool) => stringField(tool, "name"));
 }
 
+function taskCatalog(request: Request): string {
+  const tools = request.body.tools;
+  if (!Array.isArray(tools)) throw new Error("the request offers no tools");
+  const task = tools.find((tool) => stringField(tool, "name") === "task");
+  if (task === undefined) throw new Error("the request offers no task tool");
+  return stringField(task, "description");
+}
+
 /** Runs one pane for a single turn and returns it: a role the daemon launched, with the daemon's
  *  environment and boot token (`runLegionPane`'s default), or a person's own session. */
 async function pane(
@@ -116,7 +129,10 @@ async function pane(
       dispatch: true,
       skills: true,
       legion: !person,
-      ...(person ? { extensions: [SUPERPOWERS_EXTENSION] } : {}),
+      env: { LEGION_ROLE_PROFILE: person ? "legacy" : "rebuilt" },
+      extensions: person
+        ? [SUPERPOWERS_EXTENSION]
+        : [path.resolve(import.meta.dir, "..", "profiles", "rebuilt")],
       prompt: "Your task.",
     },
     cleanup
@@ -129,7 +145,7 @@ test.skipIf(guard.skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
-    const ours = new Set(Object.values(every).flat());
+    const ours = new Set([...Object.values(every).flat(), ...shippedLegionSkills()]);
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
     // The control first: the person's session shows each thing the role's request must not.
@@ -137,9 +153,13 @@ test.skipIf(guard.skip)(
     const personBody = JSON.stringify(person.body);
     expect(personBody).toContain(SUPERPOWERS_START_MARKER);
     expect(personBody).toContain(DISPATCH_FIRST_MARKER);
-    expect(listedSkills(person).filter((name) => ours.has(name))).toEqual([...every.legion]);
+    expect(listedSkills(person).filter((name) => ours.has(name))).toEqual([
+      ...LEGACY_LEGION_SKILLS,
+    ]);
     // Not vacuous: the other source lists skills of its own.
     expect(theirs(person)).toContain("dispatch-first");
+    expect(taskCatalog(person)).toContain("plan-gap-analyst");
+    expect(taskCatalog(person)).not.toContain("spec-reviewer");
 
     for (const role of ["architect", "tester"] as const) {
       const turn = firstTurn(await pane(binary, nats, role));
@@ -155,6 +175,8 @@ test.skipIf(guard.skip)(
       expect(body, role).not.toContain(SUPERPOWERS_START_MARKER);
       expect(body, role).not.toContain(DISPATCH_FIRST_MARKER);
       expect(toolNames(turn), role).not.toContain("ask");
+      expect(taskCatalog(turn), role).toContain("spec-reviewer");
+      expect(taskCatalog(turn), role).not.toContain("plan-gap-analyst");
     }
   },
   COLD_PANE_GUARD_MS

@@ -100,6 +100,20 @@ export type LegionRoleClaimBridge = {
    */
   slackRoleOwned: boolean;
   /**
+   * Whether this process is a Legion controller, of either launch form, whose watched workflows'
+   * default-branch topics (`isGithubDefaultBranchWorkflowSubject` of `@legion/contracts`) belong
+   * to the controller role: the Legion entry's factory sets it from its environment, in that
+   * process alone, so it is the same in every instance; false in any other process. While it is
+   * true, the Envoy entry restores a resumed session's registered interests after unsubscribing
+   * every such topic among them from the listener and dropping it, in the same removal as the
+   * Slack topics `slackRoleOwned` drops: an edge listener judges the GitHub topics of the
+   * session's stored row at each registration, so a restored one would refuse the role claim and
+   * every other topic while the edge cannot read the project's repositories, and the controller
+   * hears its watched workflows only through the subscriptions its role owns, which it never
+   * registers. `controllerProcess` drops every GitHub topic, these among them.
+   */
+  watchedWorkflowsRoleOwned: boolean;
+  /**
    * Whether this process is a Legion controller, of either launch form: the Legion entry's
    * factory sets it from its environment, in that process alone, so it is the same in every
    * instance; false in any other process. A `task` subagent registers no Envoy session, so every

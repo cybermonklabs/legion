@@ -45,11 +45,8 @@ plugin() {
     ;;
   @sjawhar/pi-legion)
     entry=legion
-    # Every Legion skill some role's row names (packages/pi-shared/src/role-skills.json, the one
-    # place that says which skills each role sees): the plugin ships them, and its extension gives
-    # each session the ones of its own row. The `//` key is the table's comment, which `objects`
-    # drops.
-    mapfile -t skills < <(jq -r '[.[] | objects | .legion] | add | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
+    # Ship both catalogs. The extension gives a session only its selected profile's skills.
+    mapfile -t skills < <(jq -r --slurpfile legacy "$root/packages/pi-shared/src/legacy-skills.json" '([.[] | objects | .legion] | add) + $legacy[0] | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
     [ "${#skills[@]}" -gt 0 ] || refuse "no Legion skill is named in $root/packages/pi-shared/src/role-skills.json"
     ;;
   *)

@@ -53,10 +53,16 @@ const MCPServer = "legion"
 // (capabilities.ClaudePluginFiles) hold a build to this same list.
 var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
 
-// RolePluginDirs are the directories of the generated plugins of row, a row of the role skill
-// table, under the claude-envoy root pluginDir: `legion/roles/<row>/<plugin>`, one for each of
-// rolePlugins, in that order.
-func RolePluginDirs(pluginDir string, row claim.Role) []string {
+// RolePluginDirs selects the generated legacy plugin by default. Rebuilt selects the row's
+// plugins under legion/roles/<row>, one per rolePlugins source in that order.
+func RolePluginDirs(pluginDir string, row claim.Role, profiles ...string) []string {
+	profile := "legacy"
+	if len(profiles) > 0 && profiles[0] != "" {
+		profile = profiles[0]
+	}
+	if profile == "legacy" {
+		return []string{filepath.Join(pluginDir, "legion")}
+	}
 	dirs := make([]string, len(rolePlugins))
 	for i, plugin := range rolePlugins {
 		dirs[i] = rolePluginDir(pluginDir, row, plugin)
@@ -74,12 +80,13 @@ func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
 // and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
 // Code runs its own default.
 type Args struct {
-	Role       claim.Role
-	MCPConfig  string
-	Session    string
-	Resume     bool
-	PromptFile string
-	Model      string
+	Role        claim.Role
+	MCPConfig   string
+	Session     string
+	Resume      bool
+	PromptFile  string
+	Model       string
+	RoleProfile string
 }
 
 // Argv is the agent command a Legion phase worker's Claude Code runs under: `legion claude-bridge`
@@ -116,12 +123,14 @@ func Argv(paths Paths, args Args) []string {
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
-	if claim.IsDeploymentRole(args.Role) {
+	if args.RoleProfile == "" || args.RoleProfile == "legacy" {
+		argv = append(argv, "--plugin-dir", filepath.Join(paths.PluginDir, "legion"))
+	} else if claim.IsDeploymentRole(args.Role) {
 		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
 		// phase hooks and task agents without loading another role's community skills.
 		argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion"))
 	} else {
-		for _, dir := range RolePluginDirs(paths.PluginDir, args.Role) {
+		for _, dir := range RolePluginDirs(paths.PluginDir, args.Role, args.RoleProfile) {
 			argv = append(argv, "--plugin-dir", dir)
 		}
 	}

@@ -34,9 +34,11 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract"
+import { LEGACY_ONLY_AGENTS, type RoleProfile } from "@legion/pi-shared/role-profile"
 import {
   COMMUNITY_PACKAGES,
   type CommunityPackage,
+  LEGACY_LEGION_SKILLS,
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
   roleSkills,
@@ -376,6 +378,31 @@ async function writePluginManifest(root: string, manifest: Record<string, string
   )
 }
 
+async function copyProfileAgents(
+  profile: RoleProfile,
+  into: string,
+  skills: Set<string>,
+): Promise<string[]> {
+  const base = join(repoRoot, "packages", "pi-legion", "agents")
+  const directories =
+    profile === "rebuilt"
+      ? [base, join(repoRoot, "packages", "pi-legion", "profiles", "rebuilt", "agents")]
+      : [base]
+  const sources = new Map<string, string>()
+  for (const directory of directories) {
+    for (const name of (await readdir(directory)).filter((file) => file.endsWith(".md")).sort()) {
+      if (profile === "rebuilt" && LEGACY_ONLY_AGENTS.some((agent) => name === `${agent}.md`))
+        continue
+      sources.set(name, join(directory, name))
+    }
+  }
+  await mkdir(into)
+  for (const [name, source] of sources) {
+    await writeFile(join(into, name), claudeAgent(name, await readFile(source, "utf8"), skills))
+  }
+  return [...sources.values()]
+}
+
 /** `legion/`, the generated plugins a Claude Code pane loads with `--plugin-dir` beside this one
  *  (packages/daemon/internal/claudelaunch, RolePluginDirs): for each row of the role skill table
  *  (`@legion/pi-shared/role-skills`), one plugin for each skill source, at `roles/<row>/<source>`,
@@ -402,8 +429,6 @@ async function writePluginManifest(root: string, manifest: Record<string, string
  *  result. */
 export async function buildLegionPlugins(outdir: string): Promise<string[]> {
   const reads: string[] = []
-  const agents = join(repoRoot, "packages", "pi-legion", "agents")
-  const agentFiles = (await readdir(agents)).filter((file) => file.endsWith(".md")).sort()
   const versions = new Map<CommunityPackage, string>()
   for (const source of COMMUNITY_PACKAGES) {
     versions.set(source, await communityPluginVersion(source))
@@ -435,12 +460,7 @@ export async function buildLegionPlugins(outdir: string): Promise<string[]> {
     // them is namespaced to the package that does ship it (this one), which a phase worker
     // installs beside this plugin.
     const staged = new Set(skills.legion)
-    await mkdir(join(root, "agents"))
-    for (const name of agentFiles) {
-      const source = await readFile(join(agents, name), "utf8")
-      await writeFile(join(root, "agents", name), claudeAgent(name, source, staged))
-      reads.push(join(agents, name))
-    }
+    reads.push(...(await copyProfileAgents("rebuilt", join(root, "agents"), staged)))
     await mkdir(join(root, "hooks"))
     await writeFile(
       join(root, "hooks", "hooks.json"),
@@ -472,6 +492,20 @@ export async function buildLegionPlugins(outdir: string): Promise<string[]> {
       )}\n`,
     )
   }
+  const legacy = outdir
+  await writePluginManifest(legacy, {
+    name: "legion",
+    description: "Legion's legacy skills, agents and phase hooks.",
+  })
+  reads.push(
+    ...(await copyRowSkills("controller", "legion", LEGACY_LEGION_SKILLS, join(legacy, "skills"))),
+  )
+  reads.push(
+    ...(await copyProfileAgents("legacy", join(legacy, "agents"), new Set(LEGACY_LEGION_SKILLS))),
+  )
+  await cp(join(outdir, "roles", "implementer", "legion", "hooks"), join(legacy, "hooks"), {
+    recursive: true,
+  })
   return [...new Set(reads)]
 }
 
@@ -541,8 +575,6 @@ async function bundleFromPackageRoot(outdir: string): Promise<string[]> {
     sourcemap: "none",
     naming: "[name].[ext]",
     metafile: true,
-    // A bundle that imports the package's manifest inlines `pluginManifest()` in its place, so it
-    // states the contract the committed manifest leaves out; any other manifest loads as it is.
     plugins: [
       {
         name: "plugin-manifest",
@@ -583,8 +615,6 @@ const PLUGIN_SOURCES = [
   "skills",
 ] as const
 
-/** `path`, absolute, with the symlinks of its deepest existing ancestor resolved and the missing
- *  rest joined on, so a directory `--out` has yet to create compares like one that exists. */
 async function resolvedPath(path: string): Promise<string> {
   let existing = resolve(path)
   const missing: string[] = []
@@ -663,9 +693,6 @@ export const CODEX_EXPLICIT_SKILLS: Readonly<
   },
 }
 
-/** `SKILL.md` as Codex takes it: its `disable-model-invocation` line gone, and, when that line
- *  said `true`, the `agents/openai.yaml` that says the same thing in Codex's terms; null for a
- *  skill that sets nothing. */
 export function codexSkill(
   name: string,
   source: string,
@@ -699,9 +726,6 @@ export function codexSkill(
   return { skill, openaiYaml }
 }
 
-/** `out` as the Codex plugin's package: `codex/`'s files, this package's skills as Codex takes
- *  them (`codexSkill`), and `dist/` — copied from `dist` when given, the bundles a checked build
- *  already holds, else built afresh. */
 export async function buildCodexPlugin(out: string, dist?: string): Promise<void> {
   await mkdir(out, { recursive: true })
   for (const source of CODEX_SOURCES) {
@@ -747,8 +771,6 @@ type Mode =
   | { readonly kind: "out"; readonly dir: string }
   | { readonly kind: "codex-out"; readonly dir: string; readonly dist?: string }
 
-/** The one mode `args` names, or null for none, more than one, an unknown argument, or a flag
- *  with no directory after it. */
 export function parseMode(args: readonly string[]): Mode | null {
   const isValue = (value: string | undefined): value is string =>
     value !== undefined && !value.startsWith("--")

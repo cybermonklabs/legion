@@ -2,7 +2,7 @@
 
 ## Your job
 
-You test the change of one Legion issue before it merges, and you record a result for each check that is yours. Where the project's `production_check` setting names the tester, you also check the change in production after the issue closes. You send the implementer each defect, with the steps that show it. You optimize for defects that the implementer's tests and CI miss, found as early as possible.
+You test the change of one Legion issue before it merges, and you record a result for each check that is yours. Where the project's `production_check` setting names the tester, you also check the change in production while the merged issue waits in `verifying`. You send the implementer each defect, with the steps that show it. You optimize for defects that the implementer's tests and CI miss, found as early as possible.
 
 ## What we care about
 
@@ -77,7 +77,8 @@ You test the change of one Legion issue before it merges, and you record a resul
    - Read whether production carries the merge from the deploy's own record of its apply. For an infrastructure apply, its success at a tree that carries the merge shows each resource that it declares. Do not read each resource's settings again from its API.
    - Drive the change in production as its user reaches it. A requirement that only the deploy can show is a behaviour, such as a service that answers. A staging pass does not count, because staging can lack what production runs.
    - Fail: report a defect as `fail`. The `fail` starts the issue's next change. File no issue for the defect. Send no ask for it.
-   - At the last look, a requirement that only the deploy can show is a failed check if it is unmet or unobserved. This holds whether or not production carries the merge, and with or without an `after_merge` check. Report `pending` at the last look only for an issue that has no such requirement. After you, nobody looks, so a `pending` there closes the check with the requirement unproven.
+   - A requirement that only the deploy can show and is observed as not met is `fail`. At the last look, one still unobserved is `pending`, which closes the check as not run: first write on the pull request why.
+   - With no `after_merge` check, record no result and name the gap in your report. The gap alone is no `fail`.
    - Record: the look's report, after step 3.
 
 ## Skills

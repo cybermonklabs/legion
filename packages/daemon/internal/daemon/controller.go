@@ -25,7 +25,17 @@ import (
 // subscription a wake could arrive on). The daemon delivers it to its own controller
 // (`controller: daemon`) as an RPC prompt each time that controller reports ready, after its
 // claims.
-const ControllerStartMessage = "Legion controller start: read your request list and the live state, as step 1 of your role's Required workflow says. Then end the turn."
+const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
+
+const rebuiltControllerStartMessage = "Legion controller start: read your request list and the live state, as step 1 of your role's Required workflow says. Then end the turn."
+
+// ControllerStartForProfile starts the procedure of the selected controller prompt catalog.
+func ControllerStartForProfile(profile config.RoleProfile) string {
+	if profile == config.RoleProfileRebuilt {
+		return rebuiltControllerStartMessage
+	}
+	return ControllerStartMessage
+}
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
@@ -62,7 +72,8 @@ const (
 type controllerKeeper struct {
 	supervisor *supervisor
 	// project is the project token the claim is filed under.
-	project string
+	project     string
+	roleProfile config.RoleProfile
 	// ctx bounds each decision the keeper hands a machine: supervision's lifetime, as a machine's
 	// own work is bounded. It carries no hold mark: the keeper is reached from its own loop (keep)
 	// and from the ready route (ready), so each call that reaches the pool takes a fresh one.
@@ -272,7 +283,7 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 	}
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
-	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
+	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartForProfile(k.roleProfile), ResumesNothing: true})
 	var refused *supervise.RefusedError
 	switch {
 	case err == nil:

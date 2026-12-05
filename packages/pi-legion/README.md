@@ -39,29 +39,27 @@ controller, installs both the same way.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (`legion-merge-forward` and `legion-required-checks`),
-the two community skill packages it bundles whole under `node_modules/` (`superpowers` and
-`compound-engineering`, each at the release tag its `dependencies` pin), and `agents/`,
-the task agents Legion's prompts and skills dispatch (`oracle`; the reviewer's pair
-`thermonuclear-deep-review` and `thermonuclear-code-quality`; `deep-worker`; the architect's
-`design-outsider`, which reads no file of the repository, and `goal-red-team`, which judges a
-change against its issue's goal and requirements; `spec-reviewer` for a spec and `plan-reviewer`
-for a plan), each
-declaring its model as a role the operator maps (`docs/kubernetes.md`, "Model roles"). The Dispatch
+`dist/skills` (both the legacy catalog and the rebuilt `legion-merge-forward` and
+`legion-required-checks` skills), the pinned community packages under `node_modules/`, and
+the task agents under `agents/` (legacy) and `profiles/rebuilt/agents/`. The root `agents/`
+preserves ordinary installs. Rebuilt launches add the rebuilt agent-only extension root first,
+so its same-name definitions win, and hide legacy-only names with the native
+`task.disabledAgents` runtime setting. Existing disabled names remain disabled. Agents
+declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles"). The Dispatch
 and Envoy skills, the text skills and the secrets broker's client (`agent-secrets`, `asd-ste100`,
 `dispatch`, `dispatch-first`, `dispatch-writing-specs`, `envoy`, `outside-message` and
 `plain-words`) ship in `@sjawhar/pi-envoy`; a link from a Legion skill into one of them is written
 `skill://dispatch/...`, which resolves by name once both are installed.
 
 The manifest names no `omp.skills`, because Oh My Pi gives every session each skill such a
-directory holds. The extension's `resources_discover` hook gives each session the skills of its
-own row instead (`src/role-skills.ts`, from the table in `packages/pi-shared/src/role-skills.json`):
-a role the daemon launched gets its row, so only the architect sees `brainstorming`, and a person's
-own session gets Legion's own skills and no community skill. The hook adds a directory of links to
-the bundled skill directories. It imports and runs nothing of a community package, so neither
-package's extension nor its start text reaches a session. Every skill a session gets from another
-source (pi-envoy, the repository, the deployment) stays. `legion.skills: ["dist/skills"]` tells the
-daemon's boot gate where the shipped Legion skills are.
+directory holds. The extension's `resources_discover` hook selects from `LEGION_ROLE_PROFILE`:
+omission or `legacy` gives the complete legacy Legion catalog and no community skills;
+`rebuilt` gives the role's row from `packages/pi-shared/src/role-skills.json`.
+The daemon resolves the project setting and sends it at launch. Its operator-controller API
+does the same for `legion controller start`. Ordinary installs retain the legacy agents and skills.
+The hook adds links to selected skill directories and runs no community extension or start text.
+Skills from pi-envoy, the repository and the deployment remain visible.
+`legion.skills: ["dist/skills"]` tells the boot gate where both catalogs ship.
 
 The tarball also ships `preload/not-dumpable.ts`, which a microVM pod's `legion worker-shim` names
 in its agent's `BUN_OPTIONS` (`--preload=/opt/legion/pi-legion/preload/not-dumpable.ts`) beside
