@@ -476,14 +476,16 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
 // route named (fact.Task); for a fact that names none, the task of the step the claim's agent runs
-// now (record.Issue.StepOfAgent), else the task of the latest phases row that names the claim (a
-// completion of a step the task has left), else the held or stopped task whose step at its place is
-// the role's (heldOrStoppedOf: the report of the run a stop ended), the claim and its agent read as
-// factClaim and factAgent read them. A completion of the role's own claim (claim.NewToken) that
-// none of them reaches is of the plan's merging task: the claim of a row raised before the plan, or
-// of a step a later version took off the task's line. A keyed agent's claim that none of them
-// reaches runs no step of the plan, and ok is false: the completion is of no step, and moves no
-// task. A run with no plan rows is its issue.
+// now (record.Issue.StepOfAgent), else the task of the latest phases row that names the claim, by
+// the moment its entry was raised and then by its entry (record.PhaseRow.RaisedAfter, the order
+// record.LatestStepTask reads the completion route's task by: a completion of a step the task has
+// left), else the held or stopped task whose step at its place is the role's (heldOrStoppedOf: the
+// report of the run a stop ended), the claim and its agent read as factClaim and factAgent read
+// them. A completion of the role's own claim (claim.NewToken) that none of them reaches is of the
+// plan's merging task: the claim of a row raised before the plan, or of a step a later version took
+// off the task's line. A keyed agent's claim that none of them reaches runs no step of the plan,
+// and ok is false: the completion is of no step, and moves no task. A run with no plan rows is its
+// issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -502,13 +504,20 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 			return TaskScope{}, false, err
 		}
 		// A row names the claim its completion carried (handoff writes it) or the claim its entry
-		// wrote (enter), so either reading of the fact's claim finds its row.
-		var latest int64
-		for _, row := range rows {
+		// wrote (enter), so either reading of the fact's claim finds its row; of those, a row that
+		// names a step and whose entry was raised (Entry above 0) is read. One claim's rows can be of
+		// two roles, a key's agent on a step of each, whose entries each role numbers apart, so the
+		// latest is the row raised last, not the row of the highest entry.
+		var latest *record.PhaseRow
+		for at := range rows {
+			row := &rows[at]
 			named := row.Claim == token || fact.Claim != "" && row.Claim == fact.Claim
-			if named && row.StepTask != "" && row.Entry > latest {
-				task, latest = row.StepTask, row.Entry
+			if named && row.StepTask != "" && row.Entry > 0 && (latest == nil || row.RaisedAfter(*latest)) {
+				latest = row
 			}
+		}
+		if latest != nil {
+			task = latest.StepTask
 		}
 	}
 	if task == "" && token != "" {

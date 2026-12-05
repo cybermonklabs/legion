@@ -99,18 +99,17 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 }
 
 // LatestStepTask is the task of the step the latest row of rows that names token runs
-// (PhaseRow.StepTask), by the moment its entry was raised and then by its entry: "" where no row
-// names token, and where the latest one names no step, as a row raised before the plan does.
-// Where claims go by task each agent runs in a claim of its own (PlanAgentClaim), so it is the
-// task of the step that agent ran last: the task of a completion that arrives after its step ended
-// (api's completingTask), and the task whose pull request a reviewer that runs no reviewer step
-// reviews (the daemon's reviewHead).
+// (PhaseRow.StepTask), by the moment its entry was raised and then by its entry (RaisedAfter): ""
+// where no row names token, and where the latest one names no step, as a row raised before the
+// plan does. Where claims go by task each agent runs in a claim of its own (PlanAgentClaim), so it
+// is the task of the step that agent ran last: the task of a completion that arrives after its
+// step ended (api's completingTask), and the task whose pull request a reviewer that runs no
+// reviewer step reviews (the daemon's reviewHead).
 func LatestStepTask(rows []PhaseRow, token claim.Token) string {
 	var latest *PhaseRow
 	for at := range rows {
 		row := &rows[at]
-		if row.Claim == token && (latest == nil || row.EntryRaisedAt.After(latest.EntryRaisedAt) ||
-			row.EntryRaisedAt.Equal(latest.EntryRaisedAt) && row.Entry > latest.Entry) {
+		if row.Claim == token && (latest == nil || row.RaisedAfter(*latest)) {
 			latest = row
 		}
 	}
@@ -118,6 +117,15 @@ func LatestStepTask(rows []PhaseRow, token claim.Token) string {
 		return ""
 	}
 	return latest.StepTask
+}
+
+// RaisedAfter says whether p's entry was raised after other's: by the moment each was raised
+// (EntryRaisedAt), and at one moment by the entry. It is the one order of the rows of one claim
+// (LatestStepTask, the workflow's completionScope): a key's agent works a step of each of two roles
+// in one claim, and each role numbers its entries apart, so the entries of two roles do not order
+// the claim's rows.
+func (p PhaseRow) RaisedAfter(other PhaseRow) bool {
+	return p.EntryRaisedAt.After(other.EntryRaisedAt) || p.EntryRaisedAt.Equal(other.EntryRaisedAt) && p.Entry > other.Entry
 }
 
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
