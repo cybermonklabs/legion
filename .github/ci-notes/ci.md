@@ -2850,22 +2850,26 @@ The root's first override turns the linter off for the copied files of packages/
 A test file that keeps a sleep is on the Bun list, .github/biome/bun-sleep-allowlist.json, with one of two categories, a wait for an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
 The plugin override of its configuration leaves it out with one `!` entry.
 Biome refuses a comment in biome.json, so the reason is in the list, and the check holds the list and the `!` entries equal.
+The list holds only paths of its initial seed, the 24 test files of `.github/scripts/check-biome-tree-sleeps.ts#SEED`, which the table "Initial Bun seed" of the spec of dispatch://INFRA-7832 fixed from the sleeps of main at d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd.
+The seed is a constant of the check: no run derives it from the list, from a scan or from that commit, and no flag turns it off.
+So a test file outside the seed, a new or a renamed one too, converts its sleeps rather than joining the list.
 
 After the Biome run, whatever its status, the whole-tree check runs .github/scripts/check-biome-tree-sleeps.ts, which fails the step where something would keep the rule from a test file or let the list grow.
-It exits 2, never clean, when it cannot read the policy: the matcher or the list missing or not JSON, a base it cannot read, or a Biome output it cannot parse.
+It exits 2, never clean, when it cannot read the policy: the matcher or the list missing or not JSON, a base it cannot read, a list at the base that is not JSON, or a Biome output it cannot parse.
 It exits 1 for each of these:
 
 - packages/dispatch/biome/fixed-waits.json is missing, so the two paths this rule leaves out would have no rule;
-- an entry of the list is out of order, names no tracked test file in scope, or has no category of the two or no reason of eight words;
+- an entry of the list is out of order, names no tracked test file in scope, has no category of the two or no reason of eight words, or names a path outside the initial seed;
 - Biome does not read a test file in scope: a verbose lint run over them must list each one under `Files processed:`, so a `files.includes` force-ignore, a .gitignore line or a linter turned off fails by the file's name;
 - no plugin override of a test file's configuration includes it, or the linter is off for it, or a plugin override leaves out a directory or a glob other than the root's four scope paths, or the `!` entries and the list's keys differ;
 - a real comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` with `lint`, `lint/plugin` or `lint/plugin/no-test-sleep`, read with TypeScript's parser so that a string holds none (on Biome 2.5.15 a range that starts with `lint` leaves the plugin's diagnostic standing, and the check refuses it all the same);
 - a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
-- a key of the list that the list at the base does not hold, since the list only gets shorter.
+- where the base holds a list, a key of the list that the list at the base does not hold, since the list only gets shorter: a seed path that left the list cannot come back.
 
 The base is `BIOME_SLEEP_BASE` where it is set, on a pull request the merge base of its head with origin/main (found as `packages/dispatch/e2e/tools/census/base.ts#mergeBaseWithMain` finds it, so a one-commit-deep checkout becomes no partial clone), and on a merge group the commit the queue built the group on.
-Any other run compares with no base, and says so.
-A clean run prints `check-biome-tree: sleep policy clean:`, with the count of test files in scope, the count listed and what it compared with.
+Any other run compares with no base: it holds the list to the seed alone, which proves no shrink-only result, and says so.
+Where the base holds no list, as the base of the first list does, the seed is the limit too: the list may hold the seed less the files whose sleeps were converted or removed, since the stale check refuses a listed file with no sleep left and the entry check a listed path that is no tracked file.
+The run's last line says what it compared the list with, the seed alone or the seed and the list at the base: a clean run prints `check-biome-tree: sleep policy clean:`, with the count of test files in scope and the count listed, and a failing run prints the count of problems.
 
 ## Why Biome is pinned
 

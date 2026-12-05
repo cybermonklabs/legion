@@ -7,7 +7,8 @@
 //    packages/dispatch/biome/fixed-waits.json, the configuration of the fixed-wait rule that holds
 //    the two paths this rule leaves out;
 // 2. the list parses, its keys are sorted, and each entry names a tracked test file in scope, with
-//    one of the two categories and a reason of at least eight words;
+//    one of the two categories and a reason of at least eight words; on every run, each key is one
+//    of the 24 paths of the initial seed (SEED below);
 // 3. Biome reads every tracked test file in scope: a verbose lint run over them lists each one
 //    under "Files processed:", so no files.includes entry, .gitignore or linter turned off leaves
 //    one out;
@@ -18,16 +19,20 @@
 //    leaves out any other directory or glob, and the per-file "!" entries are the list's keys;
 // 5. no comment of a test file in scope suppresses the rule;
 // 6. the rule, alone in a configuration of its own, still reports a sleep in each listed file;
-// 7. the list holds no key that the list at the base lacks. The base is BIOME_SLEEP_BASE where it
-//    is set; on a pull request, the merge base of its head with origin/main; on a merge group, the
-//    commit the queue built the group on; on any other event, none.
+// 7. where the base holds a list, the list holds no key that the list at the base lacks. The base
+//    is BIOME_SLEEP_BASE where it is set; on a pull request, the merge base of its head with
+//    origin/main; on a merge group, the commit the queue built the group on; on any other event,
+//    none. With no base, or a base that holds no list, the seed of item 2 is the only limit: such
+//    a run validates the list against the seed alone, and proves no shrink-only result.
 //
 // A test file in scope is a tracked *.test.ts, *.test.tsx or *.e2e.ts file outside
 // packages/dispatch/e2e and packages/dispatch/web/src, which the fixed-wait rule holds.
 //
-// Prints each problem as "check-biome-tree: <where>: <what>". Exits 0 when the policy holds, 1 when
-// it breaks a rule, naming each, and 2 when it cannot read the policy: a file missing or not JSON, a
-// base it cannot read, or a Biome output it cannot parse.
+// Prints each problem as "check-biome-tree: <where>: <what>", and then one line with the count of
+// problems, or that the policy is clean, and what the list was compared with: the seed alone, or
+// the seed and the list at the base. Exits 0 when the policy holds, 1 when it breaks a rule, naming
+// each, and 2 when it cannot read the policy: a file missing or not JSON, a base it cannot read, a
+// list at the base that is not JSON, or a Biome output it cannot parse.
 //
 // Run from anywhere, after `bun install`: bun .github/scripts/check-biome-tree-sleeps.ts
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -52,6 +57,39 @@ const SCOPE_EXCLUSIONS = [
 ];
 const CATEGORIES = ["outside-process-or-server", "timing-as-subject"];
 const LEAST_REASON_WORDS = 8;
+// The initial seed: the 24 test files the Bun list may hold, each the seed path of a row of the
+// table "Initial Bun seed" in the spec of dispatch://INFRA-7832, whose evidence is main at
+// d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd. It is fixed here: no run reads it from the list, from a
+// scan or from that commit, and no flag turns it off. Every run refuses a key outside it, so a test
+// file that is not here, a new or a renamed one too, converts its sleeps rather than joining the
+// list. A file that leaves the list stays here: the list at the base keeps it from coming back.
+const SEED: ReadonlySet<string> = new Set([
+  "packages/claude-envoy/tests/answers-hook.test.ts",
+  "packages/claude-envoy/tests/channel-fatal-exit.test.ts",
+  "packages/claude-envoy/tests/codex-real.test.ts",
+  "packages/claude-envoy/tests/codex-reopen.test.ts",
+  "packages/claude-envoy/tests/codex-session.test.ts",
+  "packages/claude-envoy/tests/envoy-channel-reopen.test.ts",
+  "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts",
+  "packages/claude-envoy/tests/open-asks-hook.test.ts",
+  "packages/claude-envoy/tests/process-exit.test.ts",
+  "packages/envoy-client/src/__tests__/ci-results.live.test.ts",
+  "packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts",
+  "packages/envoy-client/src/__tests__/dispatch-proxy.test.ts",
+  "packages/envoy-client/src/__tests__/dispatch-token-files.test.ts",
+  "packages/envoy-client/src/__tests__/envoy-config.test.ts",
+  "packages/envoy-client/src/__tests__/nats-credential.test.ts",
+  "packages/envoy-client/src/__tests__/nats-redial.test.ts",
+  "packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
+  "packages/pi-envoy/extensions/envoy.test.ts",
+  "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
+  "packages/pi-legion/scripts/skill-scenarios/rig.test.ts",
+  "packages/test-fixtures/src/process-end.test.ts",
+  "scripts/e2e/lib/dispatch-thread-pages.test.ts",
+  "scripts/e2e/lib/install-model-gateway.test.ts",
+  "scripts/sessions/__tests__/message-wait.test.ts",
+]);
+const SEEDED = `the initial seed of ${SEED.size} paths`;
 // The nine comments that would silence the rule: a biome-ignore, biome-ignore-all or
 // a biome-ignore-start comment with the category lint, lint/plugin or lint/plugin/no-test-sleep.
 // Biome 2.5.15 silences the rule with eight of them (a range that starts with the category lint
@@ -158,7 +196,8 @@ function readList(text: string, where: string): Json {
   return entries;
 }
 
-/** Each entry's problems; returns the keys that name a test file in scope. */
+/** Each entry's problems, a key outside the initial seed among them; returns the keys that name a
+ *  test file in scope. */
 function checkEntries(entries: Json, tracked: ReadonlySet<string>, scope: ReadonlySet<string>) {
   const keys = Object.keys(entries);
   const listed: string[] = [];
@@ -178,6 +217,9 @@ function checkEntries(entries: Json, tracked: ReadonlySet<string>, scope: Readon
         LIST,
         `${key}: under packages/dispatch/e2e or packages/dispatch/web/src, which the fixed-wait rule holds and this rule leaves out`
       );
+    }
+    if (!SEED.has(key)) {
+      problem(LIST, `${key}: outside ${SEEDED}, so the list cannot hold it; convert its sleeps`);
     }
     const entry = entries[key];
     if (!isObject(entry)) {
@@ -732,15 +774,20 @@ function resolveBase(): Base | undefined {
   }
 }
 
-/** Each key of the list that the list at the base lacks; returns what it compared with. */
+/** Each key of the list that the list at the base lacks, where the base holds a list; returns what
+ *  the list was compared with. checkEntries holds every key to the seed on every run, so with no
+ *  base, or a base that holds no list, the seed is the only limit, and the run proves no
+ *  shrink-only result. */
 function checkBase(entries: Json): string {
   const base = resolveBase();
   if (base === undefined) {
-    return "compared with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group)";
+    return `seed-bound validation only: compared with ${SEEDED}, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result`;
   }
   const at = `commit ${base.sha} (${base.label})`;
   const held = git(["ls-tree", "-z", "--name-only", base.sha, "--", LIST], `read ${LIST} at ${at}`);
-  if (held === "") return `${at} holds no list, so this list is its first`;
+  if (held === "") {
+    return `compared with ${SEEDED} alone: ${at} holds no list, so the seed is the limit`;
+  }
   const shown = run(["git", "show", `${base.sha}:${LIST}`]);
   if (shown.exitCode !== 0) throw new Unreadable(`could not read ${LIST} at ${at}: ${said(shown)}`);
   const before = readList(shown.stdout, `${LIST} at ${at}`);
@@ -749,7 +796,7 @@ function checkBase(entries: Json): string {
       problem(LIST, `${key}: not on the list at ${at}; the list only gets shorter`);
     }
   }
-  return `no entry is new against the list at ${at}`;
+  return `compared with ${SEEDED} and with the list at ${at}`;
 }
 
 function printProblems(): void {
@@ -788,7 +835,9 @@ function main(): number {
   const compared = checkBase(entries);
   printProblems();
   if (problems.length > 0) {
-    console.log(`check-biome-tree: the sleep policy found ${problems.length} problem(s)`);
+    console.log(
+      `check-biome-tree: the sleep policy found ${problems.length} problem(s); ${compared}`
+    );
     return 1;
   }
   console.log(

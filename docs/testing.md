@@ -462,8 +462,13 @@ itself, whose tests import its sources by relative path.
   wait for a fact to `until` or `settled`, or, in a row on the fake clock where those refuse to
   start, to `turnsUntil` (`@legion/test-fixtures/fake-clock`), or to the promise of the fact
   itself. A file whose sleep waits on another process, a server or the kernel, or whose subject is
-  a span of real time, is on `.github/biome/bun-sleep-allowlist.json` with that reason, and the
-  list only gets shorter: the check refuses an entry that the list at the base does not hold.
+  a span of real time, is on `.github/biome/bun-sleep-allowlist.json` with that reason. The list
+  holds only files of its initial seed, 24 paths fixed in the check
+  (`.github/scripts/check-biome-tree-sleeps.ts#SEED`), so a new or renamed test file converts its
+  sleeps rather than joining the list. The list only gets shorter: where the base holds a list,
+  the check also refuses an entry that the list at the base does not hold, so a converted file
+  cannot come back. A run with no base, as a local run, holds the list to the seed alone and
+  proves no shrink-only result.
 
 - A command whose rows wait through it loads the row-deadline preload,
   `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script
