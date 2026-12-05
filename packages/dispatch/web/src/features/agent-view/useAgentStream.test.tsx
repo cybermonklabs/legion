@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { nextFrame } from "../../__tests__/frames";
 import {
   errorFrame,
@@ -160,6 +161,7 @@ test("only a new valid reply in the front live view gives a display mark", async
     const { result } = renderStream(PLANNER);
     const socket = sockets.latest();
     act(() => socket.open());
+    socket.receive({ round_trip_ms: 2, type: "heartbeat" });
     const snapshot = (id: string, seq: number, text = "Output"): AgentStreamFrame => ({
       kind: "message",
       message: {
@@ -247,6 +249,224 @@ test("only a new valid reply in the front live view gives a display mark", async
     reset.mockRestore();
     mark.mockRestore();
     tracking.mockRestore();
+  }
+});
+
+/** Real socket and hook, with only the two browser draw samples on a controlled clock. */
+function timedLiveReply() {
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const front = document.createElement("section");
+  front.dataset.front = "true";
+  front.dataset.sessionId = PLANNER;
+  const turn = document.createElement("div");
+  turn.dataset.agentTurn = "assistant";
+  const text = document.createElement("p");
+  text.setAttribute("elementtiming", "agent-live-content");
+  text.textContent = "Reply";
+  text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+  turn.append(text);
+  front.append(turn);
+  main.append(front);
+  const screen = mockFirstScreen(main, text, 0);
+  browserTimings.identifyBrowserUser(undefined);
+  const path = `/agents/${PLANNER}/live`;
+  history.replaceState(null, "", path);
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  browserTimings.startBrowserVisit(path, AGENT_LIVE_PATH, "live", undefined);
+  const hook = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  let receivedAt = 0;
+  return {
+    mark: screen.mark,
+    now: screen.now,
+    front,
+    hook,
+    socket,
+    reply(id = "early", connection = socket) {
+      turn.dataset.messageId = id;
+      const received = (event: Event) => {
+        receivedAt = event.timeStamp;
+      };
+      connection.addEventListener("message", received);
+      act(() =>
+        connection.receive({
+          type: "agent",
+          sub: subscription(connection, PLANNER),
+          event: "frame",
+          data: {
+            kind: "message",
+            message: {
+              at: 1,
+              id,
+              parts: [{ text: "Reply", type: "text" }],
+              role: "assistant",
+              streaming: false,
+            },
+            publishedAt: 1_800_000_000_000,
+            relayedAt: 1_800_000_000_003,
+            seq: 1,
+            v: 1,
+          },
+        })
+      );
+      connection.removeEventListener("message", received);
+    },
+    draw() {
+      screen.runFrame(receivedAt + 10);
+      screen.runFrame(receivedAt + 22);
+    },
+    restore() {
+      hook.unmount();
+      browserTimings.identifyBrowserUser(undefined);
+      liveSocketFor(queryClient).close();
+      screen.restore();
+    },
+  };
+}
+
+test.each(["before the frame", "before the draw", "after the draw"] as const)(
+  "a reply uses its socket RTT and original draw interval when the RTT arrives %s",
+  (when) => {
+    const view = timedLiveReply();
+    try {
+      if (when === "before the frame") view.socket.receive({ round_trip_ms: 2, type: "heartbeat" });
+      view.reply();
+      if (when === "before the draw") {
+        view.socket.receive({ round_trip_ms: 2, type: "heartbeat" });
+        view.socket.receive({ round_trip_ms: 4, type: "heartbeat" });
+      }
+      expect(view.mark).not.toHaveBeenCalled();
+      view.draw();
+      if (when === "after the draw") {
+        expect(view.mark).not.toHaveBeenCalled();
+        view.now.mockReturnValue(16_000);
+        view.socket.receive({ round_trip_ms: 2, type: "heartbeat" });
+      }
+      expect(view.mark).toHaveBeenCalledTimes(1);
+      expect(view.mark).toHaveBeenLastCalledWith("dispatch.display", {
+        arrival_to_draw_ms: 22,
+        duration_ms: 26,
+        published_at_ms: 1_800_000_000_000,
+        relayed_at_ms: 1_800_000_000_003,
+        render_bound_ms: 12,
+        render_source: "frame_bound",
+        round_trip_ms: 2,
+      });
+      view.socket.receive({ round_trip_ms: 4, type: "heartbeat" });
+      expect(view.mark).toHaveBeenCalledTimes(1);
+    } finally {
+      view.restore();
+    }
+  }
+);
+
+test.each([
+  "socket close",
+  "socket error",
+  "hidden",
+  "pagehide",
+  "unsubscribe",
+  "replay",
+  "view release",
+  "navigation",
+  "eviction",
+] as const)("a drawn reply awaiting its first RTT gives missing_rtt on %s", (end) => {
+  const view = timedLiveReply();
+  try {
+    view.reply();
+    view.draw();
+    expect(view.mark).not.toHaveBeenCalled();
+    switch (end) {
+      case "socket close":
+        act(() => view.socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+        break;
+      case "socket error":
+        act(() => view.socket.fail());
+        break;
+      case "hidden":
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        break;
+      case "pagehide":
+        window.dispatchEvent(new Event("pagehide"));
+        break;
+      case "unsubscribe":
+        view.hook.unmount();
+        break;
+      case "replay":
+        replay(view.socket, PLANNER);
+        break;
+      case "view release":
+        view.front.dataset.front = "false";
+        view.socket.receive({ round_trip_ms: 2, type: "heartbeat" });
+        break;
+      case "navigation":
+        history.replaceState(null, "", INBOX_PATH);
+        browserTimings.startBrowserVisit(INBOX_PATH, INBOX_PATH, undefined, undefined);
+        break;
+      case "eviction":
+        for (let index = 0; index < 16; index++) view.reply(`pending-${index}`);
+        break;
+    }
+    expect(view.mark).toHaveBeenCalledTimes(1);
+    expect(view.mark).toHaveBeenLastCalledWith("dispatch.display-missing", {
+      count: 1,
+      reason: "missing_rtt",
+    });
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    view.socket.receive({ round_trip_ms: 4, type: "heartbeat" });
+    expect(view.mark).toHaveBeenCalledTimes(1);
+  } finally {
+    view.restore();
+  }
+});
+
+test("an undrawn reply stays silent when its socket ends before the first RTT", () => {
+  const view = timedLiveReply();
+  try {
+    view.reply();
+    act(() => view.socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    view.draw();
+    expect(view.mark).not.toHaveBeenCalled();
+  } finally {
+    view.restore();
+  }
+});
+
+test("an old socket heartbeat cannot complete a new socket's held reply", () => {
+  const view = timedLiveReply();
+  try {
+    act(() => view.socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const next = sockets.latest();
+    act(() => next.open());
+    view.reply("new-socket", next);
+    view.draw();
+    expect(view.mark).not.toHaveBeenCalled();
+    view.socket.receive({ round_trip_ms: 9, type: "heartbeat" });
+    expect(view.mark).not.toHaveBeenCalled();
+    next.receive({ round_trip_ms: 2, type: "heartbeat" });
+    expect(view.mark).toHaveBeenCalledTimes(1);
+    expect(view.mark).toHaveBeenLastCalledWith(
+      "dispatch.display",
+      expect.objectContaining({ arrival_to_draw_ms: 22, round_trip_ms: 2 })
+    );
+  } finally {
+    view.restore();
+  }
+});
+
+test("an undrawn reply times out silently and releases its first RTT wait", () => {
+  const view = timedLiveReply();
+  try {
+    view.reply();
+    act(() => jest.advanceTimersByTime(15_000));
+    view.socket.receive({ round_trip_ms: 2, type: "heartbeat" });
+    view.draw();
+    expect(view.mark).not.toHaveBeenCalled();
+  } finally {
+    view.restore();
   }
 });
 

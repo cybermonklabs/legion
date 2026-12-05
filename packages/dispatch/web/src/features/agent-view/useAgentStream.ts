@@ -128,9 +128,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           replays: previous.replays + 1,
         }));
       },
-      onFrame: (frame, receivedAt, roundTripMs) => {
+      onFrame: (frame, receivedAt, roundTrip) => {
         const renderable = isRenderableFrame(frame) ? frame : undefined;
-        if (renderable !== undefined) timing?.observe(renderable, receivedAt, roundTripMs);
+        if (renderable !== undefined) timing?.observe(renderable, receivedAt, roundTrip);
         setHeard((previous) => ({
           ...previous,
           answered: true,
@@ -142,7 +142,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           responding: true,
         }));
       },
-      onUnavailable: () => setHeard((previous) => ({ ...previous, refused: true })),
+      onUnavailable: () => {
+        timing?.cancelDraws();
+        setHeard((previous) => ({ ...previous, refused: true }));
+      },
     });
     return () => {
       unsubscribe();

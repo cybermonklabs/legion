@@ -895,6 +895,12 @@ test.each([
     const messageId = "00000000-0000-4000-8000-000000000041";
     const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
     const tracker = trackLiveDisplay(session);
+    const roundTrip = {
+      latest: () => 2,
+      waitForFirst: () => {
+        throw new Error("A known round trip must not wait");
+      },
+    };
     try {
       history.replaceState(null, "", path);
       startBrowserVisit(path, pattern, "live", undefined);
@@ -959,7 +965,7 @@ test.each([
       };
       // Native message IDs are local to a session. The other visible pane already shows this ID.
       draw(other, renderedId, "assistant");
-      tracker.observe(reply, performance.now() - 1, 2);
+      tracker.observe(reply, performance.now() - 1, roundTrip);
       await frames();
       expect(mark).not.toHaveBeenCalled();
       draw(root, renderedId, "assistant");
@@ -980,7 +986,7 @@ test.each([
       }
 
       const pending = { ...reply, message: { ...reply.message, id: "pending:reply" }, seq: 2 };
-      tracker.observe(pending, performance.now() - 1, 2);
+      tracker.observe(pending, performance.now() - 1, roundTrip);
       root.dataset.front = "false";
       root.setAttribute("aria-hidden", "true");
       draw(root, pending.message.id, "assistant");
@@ -988,7 +994,7 @@ test.each([
       expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
       root.dataset.front = "true";
       root.removeAttribute("aria-hidden");
-      tracker.observe(pending, performance.now() - 1, 2);
+      tracker.observe(pending, performance.now() - 1, roundTrip);
       await frames();
       expect(mark).toHaveBeenCalledTimes(shown ? 1 : 0);
     } finally {

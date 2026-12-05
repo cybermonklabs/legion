@@ -1169,6 +1169,10 @@ Current reports use `Timing report format: 4.` in the same Markdown table.
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
 Add half the socket's `round_trip_ms` and the time from arrival to draw.
+Without a round trip, the sample holds its original arrival and draw times until that socket's first measurement.
+A drawn sample gives `missing_rtt` if the socket ends, the page is hidden or left, or its live view is released before then.
+Replay, unsubscribe and the pending-sample bound also release held samples.
+A later heartbeat gives no second mark.
 For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
 The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
 

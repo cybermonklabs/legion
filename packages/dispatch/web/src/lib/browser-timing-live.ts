@@ -1,9 +1,15 @@
 import type { AgentStreamFrame } from "@legion/contracts";
 
-import type { BrowserDraws } from "./browser-timing-draws";
+import type { SocketRoundTrip } from "../api/live-socket";
+import type { BrowserDraws, Draw } from "./browser-timing-draws";
 import { streamId } from "./dispatch-turn-id";
 import { rumMark, rumTracking } from "./rum";
-import { displayTiming, isSavedWriteId, type LiveOutput, TIMING_MARK } from "./timing-contract";
+import {
+  DISPLAY_MISSING_REASON,
+  displayTiming,
+  isSavedWriteId,
+  TIMING_MARK,
+} from "./timing-contract";
 
 export const LIVE_FRONT = "[data-front=true]";
 export const LIVE_TURN_CONTENT = "[elementtiming=agent-live-content]";
@@ -105,7 +111,7 @@ export function createLiveTimings(
           }
         };
       },
-      observe(frame: AgentStreamFrame, receivedAt: number, roundTripMs?: number) {
+      observe(frame: AgentStreamFrame, receivedAt: number, roundTrip: SocketRoundTrip) {
         if (frame.kind !== "message" || !rumTracking() || !hasReplyOutput(frame)) return;
         const { id } = frame.message;
         if (seen?.has(id)) return;
@@ -118,27 +124,76 @@ export function createLiveTimings(
         // If someone is reading earlier turns, don't accumulate observers for unseen new output.
         if (liveDraws.size === LIVE_DRAW_LIMIT) liveDraws.values().next().value?.cancel();
         const selector = `${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"] [data-agent-turn=assistant][data-message-id="${CSS.escape(streamId(id))}"] ${LIVE_TURN_CONTENT}`;
-        const output: LiveOutput = {
-          publishedAt: frame.publishedAt,
-          receivedAt,
-          relayedAt: frame.relayedAt,
-          roundTripMs,
+        let roundTripMs = roundTrip.latest();
+        let draw: Draw | undefined;
+        let finished = false;
+        let cancelRoundTrip: (() => void) | undefined;
+        const release = () => {
+          liveDraws.delete(watcher);
+          cancelRoundTrip?.();
+          cancelRoundTrip = undefined;
+          document.removeEventListener("visibilitychange", onVisibility);
+          window.removeEventListener("pagehide", cancel);
         };
-        const cancel = draws.waitForDraw(
+        const finish = (missingRtt = false) => {
+          if (finished) return;
+          finished = true;
+          release();
+          cancelDraw();
+          if (draw === undefined) return;
+          const timing = missingRtt
+            ? { reason: DISPLAY_MISSING_REASON.roundTrip }
+            : displayTiming(
+                {
+                  publishedAt: frame.publishedAt,
+                  receivedAt,
+                  relayedAt: frame.relayedAt,
+                  roundTripMs,
+                },
+                draw.at
+              );
+          if ("reason" in timing)
+            rumMark(TIMING_MARK.displayMissing, { count: 1, reason: timing.reason });
+          else rumMark(TIMING_MARK.display, { ...timing, ...draw.context });
+        };
+        const cancel = () => finish(true);
+        const onVisibility = () => {
+          if (document.hidden) cancel();
+        };
+        const waitForRoundTrip = () => {
+          document.addEventListener("visibilitychange", onVisibility);
+          window.addEventListener("pagehide", cancel);
+          const stop = roundTrip.waitForFirst((measured) => {
+            if (finished) return;
+            if (measured === undefined || currentLiveVisit(sessionId) !== visit) {
+              cancel();
+              return;
+            }
+            roundTripMs = measured;
+            if (draw !== undefined) finish();
+          });
+          // An already ended source can finish synchronously.
+          if (finished) stop();
+          else cancelRoundTrip = stop;
+        };
+        const cancelDraw = draws.waitForDraw(
           () => currentLiveVisit(sessionId) === visit,
           receivedAt,
           main,
           selector,
-          (draw) => {
-            const timing = displayTiming(output, draw.at);
-            if ("reason" in timing)
-              rumMark(TIMING_MARK.displayMissing, { count: 1, reason: timing.reason });
-            else rumMark(TIMING_MARK.display, { ...timing, ...draw.context });
+          (drawn) => {
+            draw = drawn;
+            // The draw watch releases before this callback. A held draw keeps its slot and owner
+            // until its RTT arrives, so LIVE_DRAW_LIMIT also bounds the socket's pending waits.
+            liveDraws.add(watcher);
+            if (roundTripMs === undefined) waitForRoundTrip();
+            else finish();
           },
-          { stopped: () => liveDraws.delete(watcher) }
+          { stopped: release }
         );
         const watcher = { cancel, owner };
         liveDraws.add(watcher);
+        if (roundTripMs === undefined) waitForRoundTrip();
       },
     };
   }
