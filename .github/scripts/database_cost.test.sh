@@ -801,6 +801,7 @@ check "check passes the coherent run's report" "$(is "$code" 0)"
 
 echo "the detail file: report --detail moves the listings out, and check --detail reads both"
 report_of "$work/coherent" "$users" "$work/split.md" --detail "$work/split-detail.txt"
+# shellcheck disable=SC2016 # the backticks are the document's own text, not a substitution
 check "the document names the detail file in place of the binaries' table" \
   "$(contains "$(cat "$work/split.md")" '^The table "Each binary" is in `split-detail.txt`, beside this document\.$')"
 check "... and holds no listing of each binary" \
@@ -1516,11 +1517,12 @@ check "... which takes no cost: less what #6073 carries it is within 480 s" \
 check "... #6073 carries the part of its API migrations on Open's template and not the corpus template's" \
   "$(is "$(tools cell "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" packages/envoy/internal/dispatch/api migrations template)|$(tools cell "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" packages/envoy/internal/dispatch/api migrations "corpus template")" \
     "carried part|no cost needed")"
-parts=$(for part in template "corpus template" "test database"; do
-  tools cell "$work/m5ak.md" "Database costs on $impossible" seconds packages/envoy/internal/dispatch/api migrations "$part"
-done) || true
+parts=()
+for part in template "corpus template" "test database"; do
+  parts+=("$(tools cell "$work/m5ak.md" "Database costs on $impossible" seconds packages/envoy/internal/dispatch/api migrations "$part" || true)")
+done
 check "... the three parts of its API migrations summing to the 22.21 s the document gave them whole before the parts" \
-  "$(is "$(python3 -c "import sys; print(f'{sum(float(x) for x in sys.argv[1:]):.2f}')" $parts)" 22.21)"
+  "$(is "$(python3 -c "import sys; print(f'{sum(float(x) for x in sys.argv[1:]):.2f}')" "${parts[@]}")" 22.21)"
 leg3="daemon-go / daemon-go (leg 3)"
 check "$leg3 is a job that database work decides, its time 564 s from attempt 2" \
   "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$leg3") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3")" "database work decides 564.00")"
