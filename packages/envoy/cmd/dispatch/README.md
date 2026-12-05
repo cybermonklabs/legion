@@ -2180,6 +2180,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **SQL.**
   Expand-then-contract across two releases (Database migrations, below), unchanged.
 
+- **The keyword table's narrowed issue versions.**
+  Each process registers how it reads the keyword table's issue versions in `server_processes.keyword_spec_vectors` (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`, and a build before it reads the column's default 0 and reads that stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.
+  So while a row at 0 is in the fleet (`processes.EarlierKeywordSpecVectors`, the window of "An earlier build in the fleet", below), the keyword fill's pass narrows no version, and no process of this build narrows again until none is.
+  Before a rollback to a build before this release, run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0` (Database migrations, below).
+  A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
+
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
@@ -2219,7 +2225,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs two of them as Jobs from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and neither writes an owner's row.
   `census` runs before the server's Deployment moves to that image, and runs again only when the Job's template changes, a new image among them, or after a run that failed (`declareCensusJob`): so a roll forward runs the later build's census beside the earlier server, and a rollback the earlier build's census beside the later server.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -2375,7 +2381,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.
   A read that moved the schema the process serves first writes the numbers it serves now into its registry row (`processes.Registration.RefreshSchema`), then closes every document socket it holds (`docs.Service.CloseDocumentSockets`); the browser connects again presenting the schema its own build compiled, and that admission decides against the schema installed now.
   The subcommands that parse or write documents (`backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`) install the store's schema too, after their migration run, so they hold documents to the store's types and not to the file this binary embeds.
-  `backfill-files` moves file bytes and parses no document, so it installs no schema.
+  `backfill-files` moves file bytes and `keyword-versions-restore` writes keyword versions' vectors, and neither parses a document, so neither installs a schema.
   Each type change is a migration of its own, which Database migrations lists (The type migrations of the block schema, below).
 
 - The record of GitHub reads, which `/healthz` answers as `github` (Routes, below), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
@@ -2512,7 +2518,7 @@ The read takes ACCESS SHARE on its table and holds it until its transaction roll
 Row writes go on beside it, but a `TRUNCATE` or another statement that wants ACCESS EXCLUSIVE waits behind it for that long.
 A read that fails, a timeout included, gives `unknown` and the error in `search_text_versions_rows_error` or `search_text_versions_fill_rows_error`, and the boot goes on.
 So the boot log alone, with no read of the database, shows whether a process started with the fill off found both tables empty.
-No route reads the table yet (Search, below), so search answers alike with the fill off, and a later boot with it `on` or unset starts the fill from the cursor where it stands.
+A search at a past time reads the table only at a cut the fill has reached ("A search at a past time reads the keyword table", below), so with the fill off it answers each cut up to the reach the fill stored and refuses a later one, the present search answers alike, and a later boot with it `on` or unset starts the fill from the cursor where it stands.
 `on` and unset start the fill; any other value refuses the boot, naming the variable.
 
 - The hold has the values of the delivery intakes' holds.
@@ -2539,7 +2545,7 @@ No route reads the table yet (Search, below), so search answers alike with the f
   The fill creates the row when it finds none.
   A new holder, in this process or in another, continues from the cursor, so no event gets its rows twice and no event is missed.
   Each batch checks the log against the cursor (`events.EventLogWasReset`).
-  When the log was reset, the batch deletes the rows of both tables and writes the cursor row again at event 0 with no reach, in one transaction, and the fill starts again from the first event.
+  When the log was reset, the batch deletes the rows of both tables and the spec vector pass's marks and writes the cursor row again at event 0 with no reach and a new token, in one transaction, and the fill starts again from the first event.
   An event whose payload the rules cannot read stops the fill at that event.
   The fill then tries the pass again after 1 s, doubling to a minute, and logs the error each time.
 
@@ -2557,10 +2563,27 @@ No route reads the table yet (Search, below), so search answers alike with the f
   `idle_in_transaction_session_timeout` is 10 s, which ends the transaction of a holder frozen inside a batch and frees the cursor row.
   After each batch the holder rests for as long as the batch ran, so the fill takes at most half of the time of one backend.
 
+- After each fill pass that ends without an error, the holder runs the spec vector pass, which narrows each issue version that a later version of the same issue replaced, so its row stores its spec's vector once (`textversions`' `specvectors.go`; migration `20261202072449_search_text_versions_spec`, Database migrations, below).
+  Its work is the first sweep of each hold, which walks the issue rows by the primary key from a cursor in memory, and once that sweep has ended the issues whose versions the fill's batches wrote since, which the fill keeps in memory.
+  A new hold starts its first sweep from the first issue row, since the sweep's cursor is the hold's own, so a process that restarts or loses the hold starts again there; the issue keys the fill kept stay in its memory until the first batch of the next hold's first sweep clears them, the one place the pass forgets them, since that sweep reads every row they name.
+  A batch takes at most 200 replaced rows with no mark and at most 2 MB of their vectors and their spec versions' vectors, and a batch of a first sweep reads at most 5,000 keys, in pages of 201, and no page past the one where a bound cut it.
+  A batch over the issues the fill wrote takes no row whose spec version has markdown and no vector, which the pass cannot compare and leaves for the next first sweep, so a round over those issues ends once it has marked every row it can.
+  A batch is one transaction, with a `lock_timeout` of 1 s and the fill's `statement_timeout` for the bytes it reads: it locks the cursor row as a fill batch does, and writes nothing where `duty_holds` no longer names this holder, where the log was reset under the cursor, or while a process of an earlier build is in the fleet ("Two builds at once", above).
+  It narrows its rows and writes the mark of each row it decides in one statement, each mark with the token of the cursor row it locked.
+  Before any batch of a first sweep takes a row, its first batches delete the marks of another token, which a fill of an earlier build leaves where it empties the table for a reset log (Database migrations, below): at most 5,000 a batch, by their primary key, one statement a batch, a batch that deletes that many taking no row, until one deletes fewer and goes on to take its rows.
+  Before each batch the pass waits out the pause above, and after each it rests for as long as the batch ran.
+  It gives way to a fill pass once an event's commit wakes the fill during a rest, or once the fill's read of the horizon again is due.
+  With the first sweep ended and no issue kept, it arms no timer and sends no statement, so a fill that is caught up still sends none but its hold's renewal.
+  A batch that fails rests as long as it ran, as every batch does, and is logged, and the pass tries again after the next fill pass; it never stops the fill.
+
 - The fill logs when it takes, loses or releases its hold, when it pauses and continues, when it finds a reset log, and when it keeps a cut body.
   While it catches up, it logs a progress line at most every 30 s.
   When it is caught up, a pass logs at most once a minute the reach, the lag of the reach behind `now()`, and how many events the cursor is behind the newest event.
-  It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads, and `search text versions fill hold renewal`.
+  The spec vector pass logs each batch at debug level, a progress line at most every 30 s while a first sweep works, and `dispatch: the keyword spec vectors swept` at the end of each first sweep, with the rows it examined, narrowed, kept whole and left, the narrowed rows' vector bytes before and after, and the marks of another token it deleted (`stale`).
+  A first sweep that deleted any such mark logs `dispatch: the keyword spec vector sweep deleted the marks of a keyword table a reset emptied` once none is left, with how many it deleted, so a reset by an earlier build's fill shows in the log.
+  It logs `dispatch: the keyword spec vector pass writes nothing while a process of a build that reads no narrowed keyword version serves` once while that lasts.
+  At ERROR, each first sweep logs `dispatch: a keyword version names a spec vector that changed`, with the count and the first ten of the rows marked `'version'` whose spec vector is gone or changed size since the pass compared them.
+  It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads and the spec vector pass's batches, and `search text versions fill hold renewal`.
 
 **One shared listener per process.**
 Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the store's listener pool and LISTENs on every loop's channel beside the room-sync channels.
@@ -4130,15 +4153,19 @@ This release also writes both again for every unpublished event a batch reads no
 Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill writes (Background loops, above) and a search at a past time reads (Search, below).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask.
 Its key is `(kind, id, event_seq)`, and a new version is a new row.
-A row is updated in one case alone: the fill's re-read, below, writes again the rows a fill of a lower rules version decided otherwise than this build's rules.
-`search_text_versions_fill` holds the fill's one cursor row, with the reach the fill stored, the holder that wrote the last batch, and the version of the event rules that wrote the rows up to the cursor.
+A row is updated in three cases alone: the fill's re-read, below, writes again the rows a fill of a lower rules version decided otherwise than this build's rules;
+the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (migration `20261202072449_search_text_versions_spec`, below);
+and `envoy-dispatch keyword-versions-restore` writes such a row whole again.
+`search_text_versions_fill` holds the fill's one cursor row, with the reach the fill stored, the holder that wrote the last batch, the version of the event rules that wrote the rows up to the cursor, and, from migration `20261202072449_search_text_versions_spec` on, the token the spec vector pass's marks carry (below).
 `search_text_versions_item_start` on `(kind, id, started_at)` serves the relation's test for a later version of the same item.
 `search_text_versions_search` is a GIN index on the vector with `fastupdate = off`, so a search never scans a pending list and an insert never empties one.
 Neither table has a foreign key: a key locks the table it names, and a version is history that a later change to its item must not follow or refuse.
 It is a new-table migration: it holds only `create table` and `create index` on the two new tables, the release before it neither reads nor writes them, and its census answers `0`.
-No migration writes a row of either table.
-At production's counts the table and its indexes take about 2 GB (1.9 GB measured on real text, 2,134 MB on the keyed copy) and grow by 30 to 40 MB a day, which is above the census's 1 GiB limit.
-So once the table is filled, the census refuses a later migration that names it unless the census admits every statement of that migration.
+No migration writes a row of either table, except migration `20261202072449_search_text_versions_spec`: the volatile default of its `token` column makes Postgres rewrite the one cursor row of `search_text_versions_fill` to give it a token.
+The migration estimated the table and its indexes at about 2 GB, growing by 30 to 40 MB a day, from production's counts at the time.
+A read of production's `pg_total_relation_size` at 2026-12-02T06:59:16Z gave 3,673,063,424 bytes, and the total grew by about 160 MB a day between that read and one 11.8 hours before it.
+With the spec vector pass, the growth is predicted, not measured, to fall to about 134 MB a day at 2026-12-01's versions, once new rows have used the space the pass's first sweep frees.
+A filled table of that size is far above the census's 1 GiB limit, so the census refuses a later migration that names it unless the census admits every statement of that migration.
 A change to its shape is a new table that the fill writes again.
 The cursor row's `rules` holds the lowest version of the event rules that wrote the rows up to the cursor: each batch keeps the lower of its own version and the one stored, so a newer build that takes the hold after an older one does not hide the older one's events.
 Version 2 reads, besides version 1's, `message.edited`, `comment.deleted` and `message.deleted`, and takes a cut post body from the post's body history (`post_body_history`).
@@ -4153,6 +4180,40 @@ Its read takes the events of the types that change a post's text through `events
 Migration `20261121160853_events_post_text_changes` creates `events_post_text_changes` on `events (id)` where the type is `comment.deleted`, `comment.edited`, `message.deleted` or `message.edited`: the events the keyword fill's re-read reads, in id order, which it took from a scan of the whole log before, 7.4 s of an 8.0 s re-read at 900,000 events.
 The re-read's statement names the same list as text, not as a bound argument, so a generic plan proves the predicate too (`textversions`' `rereadLogTypes`, held to the migration and to the plan by `TestTheReReadsLogReadUsesItsIndex`).
 It is built `concurrently` and non-transactional, as `20261111002444_events_person_words_with_declines` is, so it holds off no write to `events`; its census answers `0`.
+
+Migration `20261202072449_search_text_versions_spec` lets an issue version that a later version of the same issue replaced store its spec's vector once, since the spec version's own vector is already stored in its `artifact_versions.search`.
+The fill still writes every version whole and marks none, so an issue's latest version is always whole.
+The fill's spec vector pass (Background loops, above) narrows a replaced issue version whose vector equals `ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C')` byte for byte:
+it stores `ts_filter(search, '{a}') || strip(artifact_versions.search)` in its place, the key and the title with their positions and the spec's lexemes without them, which the GIN index still holds.
+A narrowed vector holds the same lexemes as its whole vector, so a search at a past time matches it through the GIN index by the query's words alone, unless its querytree is T, which it tests on `search` with no index read, and keeps and ranks the versions whose whole vector the query matches (A search at a past time reads the keyword table, below).
+The migration creates `search_text_versions_spec`, the pass's marks: one row for each issue version the pass examined, keyed `(id, event_seq)` with no foreign key, `'version'` for a narrowed row with the bytes of the spec vector it was compared with (`spec_vector_bytes`), and `'row'` for a row the pass keeps whole, each with `fill_token`, the token of the fill's cursor row the pass wrote it under.
+It adds `server_processes.keyword_spec_vectors`, `integer not null default 0`, which this build registers as 1 ("Two builds at once", above).
+It adds `search_text_versions_fill.token`, `uuid not null default gen_random_uuid()`, which each new cursor row takes: the one a fill writes where it finds none, and the one it writes again where it finds the log reset, a fill of the release before this one included, whose insert names its columns and not `token`.
+A mark counts only while its `fill_token` is the cursor row's `token`.
+A fill of the release before this one knows no mark: where it finds the log reset, it deletes the keyword table's rows and its cursor row, writes the cursor row again, fills the table again and leaves the marks, each keyed by a row of the table it emptied, and a row of the new table under such a key may not recompose from its spec version.
+`store.TextVersions` reads a row whose mark carries another token as an unmarked one, its stored vector as its `search`, reading the cursor row's token once in each statement; the first batches of each first sweep of this build's pass, so at the start of each hold, delete such marks, at most 5,000 a batch, before any batch marks a row, and log how many; and `envoy-dispatch keyword-versions-restore` deletes such a mark, writes no row, and counts it as `stale`.
+A reset of this build's fill deletes every mark itself.
+It adds no column to `search_text_versions`, since an added column takes `ACCESS EXCLUSIVE` on that table for the catalog write: the marks are a table of their own, and no statement of the migration names the keyword table.
+The new table holds no row, and the constant default of `keyword_spec_vectors` rewrites no row of `server_processes`; the volatile default of `token` makes Postgres rewrite `search_text_versions_fill`, one row at most, under `ACCESS EXCLUSIVE` until the migration commits, so a fill batch and a read of the cursor row wait only for the migration's last statements; no value a row holds changes, so its census answers `0`.
+The release before it names neither the new table nor the two columns.
+
+Before rolling back past migration `20261202072449_search_text_versions_spec` to a build before it, run `envoy-dispatch keyword-versions-restore`, and roll back only once it reports none left:
+the keyword fill's pass of this build stores a replaced issue version's spec vector once (`search_text_versions_spec` marks such a row `'version'`), and a build before the migration reads that stored vector as the version's whole one ("Two builds at once", above).
+The command writes each such row whole again, `ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C')`, which is what this build reads it as, and deletes its mark in the same statement, so no read sees a narrowed row without its mark.
+A `'version'` mark whose `fill_token` is not the cursor row's, which a fill of the release before this one leaves where it empties the table for a reset log, it deletes and writes no row, as `store.TextVersions` reads that row whole as it stands.
+It works in batches of at most 200 rows and 2 MB of vectors, each one transaction with the pass's `lock_timeout` of 1 s and statement bound, resting as long as each batch ran, and then deletes every `'row'` mark, those of another token among them.
+A row whose spec version's vector is gone (`artifact_versions.search` null), or whose rebuilt whole vector's parts reach the pass's 1,000,000-byte size guard (`pg_column_size(head) + pg_column_size(spec) >= 1000000`, which only a change of the spec version's stored vector since the pass compared it makes: an update of its `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger), keeps its narrowed vector and its mark, and the command names the first ten such rows in `failed_rows` and exits 1.
+Each batch first locks the fill's cursor row, as a batch of the pass does, so it waits for a batch of the pass under way, which may have read the fleet just before a process of an earlier build started, and then reads the marks that batch wrote; a batch that waits longer than 1 s fails, and the command can be run again.
+Each batch then reads the fleet and writes nothing while a live process of this build serves and no process of an earlier build is in the fleet, since that process's pass would narrow again what the batch writes:
+start a process of the build you roll back to first, whose row at 0 holds every pass of this build ("Two builds at once", above), or stop every process, then run the command.
+A run stopped anywhere leaves each row whole and unmarked or narrowed and marked, so it can be run again at any time.
+
+```bash
+envoy-dispatch keyword-versions-restore   # the rollback: write every narrowed issue version whole again; exit 1 naming any it could not
+```
+
+It needs `DATABASE_URL`, which it opens and migrates as `backfill-files` does, and prints `keyword-versions-restore: written=<n> failed=<n> stale=<n>`, with `failed_rows=` naming the first ten rows it left; where it refuses or stops, it prints a second line that says why (`refused:` or `stopped:`).
+`stale` counts the marks of another token than the cursor row's, of both kinds, that it deleted and wrote no row for, which a reset by a fill of the release before this one leaves, and is 0 where none did.
 
 Migration `20261102122300_pull_request_heads` creates `pull_request_heads`, the newest head Dispatch holds of every pull request it has seen an event for, so a recorded result can say whether it ran at the commit the work stands at.
 This is not `delivery_pull_requests`, which keeps the merged pull requests of the delivery population and no head commit:
@@ -5362,6 +5423,9 @@ The functions that make the item's own `search` column make the vector of each v
 The keyword fill writes the rows from the event log while Dispatch serves (Background loops, above); after a fill of an earlier rules version wrote during a roll, it reads again what that version passed over or decided otherwise (Database migrations, above).
 `store.TextVersionsAt(ctx, cut)` answers `store.TextVersions`, the relation of the version of each item that held at the cut.
 A statement joins it as `from <SQL()> v` and matches, ranks and cuts snippets in itself, as the arms of the present search do over the items' own tables.
+The fill writes every version whole, and its spec vector pass then narrows each issue version that a later version of the same issue replaced: such a row stores its spec's lexemes without positions, where its whole vector recomposes from its spec version's `artifact_versions.search`, and `search_text_versions_spec` marks it (migration `20261202072449`, Database migrations above).
+The relation answers each version's whole vector as its `search`, recomposed for a narrowed row, and the vector the row stores, which the GIN index holds, as its `match_search`.
+So a search at a cut matches `match_search` through the index by its query's words alone (lexemes, `&` and `|`, which a stored vector answers as its whole vector does, since the two hold the same lexemes), unless its querytree is T, which it tests on `search` with no index read, then keeps and ranks the versions whose `search` the query matches, and answers as it would over whole rows.
 `TextVersionsAt` refuses a cut that the fill has not reached with `*store.TextVersionsNotReachedError`, which names the reach (`internal/dispatch/store/README.md`).
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message, at every cut, so a reader gives no deleted post's words, and a search at a cut finds no post deleted after the cut.
 `GET /api/v1/search` and `GET /api/v1/search/results` search at a past time through the relation (Reads at a past time, below).
