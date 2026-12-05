@@ -1038,17 +1038,6 @@ func (w *issueReadsWriter) writeSummaries(ctx context.Context) error {
 	return nil
 }
 
-// reviewHashStatement hashes each review of the documents $1 that holds no hash, through the update
-// trigger artifact_review_content_sha256_update (migration 20261105084017): an update naming
-// content_sha256 of a review whose hash is null hashes the Markdown of the version it names (source
-// backfill), and leaves it null where that version holds none. It answers how many it hashed.
-const reviewHashStatement = `
-	with hashed as (
-		update public.artifact_reviews set content_sha256 = null
-		where artifact_id = any($1::uuid[]) and content_sha256 is null
-		returning content_sha256)
-	select count(*) from hashed where content_sha256 is not null`
-
 // unhashedLatestReviewStatement is each document of $1 whose latest review (docs.ReviewOrder, the
 // one every read answers as its approval) holds no hash.
 const unhashedLatestReviewStatement = `
@@ -1057,15 +1046,17 @@ const unhashedLatestReviewStatement = `
 		where artifact_id = any($1::uuid[]) order by artifact_id, ` + docs.ReviewOrder + `) latest
 	where content_sha256 is null`
 
-// writeReviewHashes gives each review of a document whose latest review production hashed
-// (facts.approval.latest.sha256) the hash of the version it names, after every upload. The seed
-// writes a document's reviews after its versions, and the insert trigger
-// (artifact_review_content_sha256_insert) hashes the Markdown of the version a review names; but
-// the seed leaves a text target's newest version, and a coverage target's spec's, to an upload of
-// the writes, so a review of that version found no row and holds no hash. The update trigger
-// hashes it now, in one statement over all those documents (reviewHashStatement), each review it
-// hashed counted; the skeleton keeps content_sha256_source as a string, so backfill stands for
-// production's insert. A document whose latest review still holds no hash fails the step, named:
+// writeReviewHashes gives each review the hash of the version it names, where that version now
+// holds text, after every upload, through the fill every Dispatch boot runs
+// (docs.FillReviewContentHashes, the one writer of a review's hash beside docs.QueueReview that
+// api's TestOnlyQueueReviewWritesReviews allows). The seed writes a document's reviews after its
+// versions, and the insert trigger (artifact_review_content_sha256_insert) hashes the Markdown of
+// the version a review names; but the seed leaves a text target's newest version, and a coverage
+// target's spec's, to an upload of the writes, so a review of that version found no row and holds
+// no hash. The fill hashes it now (source backfill; the skeleton keeps content_sha256_source as a
+// string, so backfill stands for production's insert), as a stack boot would within its 30 s bound,
+// and production's boots have. A document whose latest review production hashed
+// (facts.approval.latest.sha256) and whose latest review still holds no hash fails the step, named:
 // the version that review names was not written.
 func (w *issueReadsWriter) writeReviewHashes(ctx context.Context) error {
 	refs := map[string]artifactRef{}
@@ -1083,11 +1074,11 @@ func (w *issueReadsWriter) writeReviewHashes(ctx context.Context) error {
 		return nil
 	}
 	ids := slices.Collect(maps.Keys(refs))
-	var hashed int
-	if err := w.pool.QueryRow(ctx, reviewHashStatement, ids).Scan(&hashed); err != nil {
-		return fmt.Errorf("hash the reviews of %d documents: %w", len(ids), err)
+	fill, err := docs.FillReviewContentHashes(ctx, w.pool)
+	if err != nil {
+		return err
 	}
-	w.counts["reviews given the hash of the version they name (backfill)"] += hashed
+	w.counts["reviews given the hash of the version they name (backfill)"] += fill.Filled
 	rows, err := w.pool.Query(ctx, unhashedLatestReviewStatement, ids)
 	if err != nil {
 		return err
