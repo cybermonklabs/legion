@@ -26,15 +26,63 @@
 # example-org/deployment run 42466562410, job `services (legion)` 128687417206, on 2026-11-08
 # (dispatch://INFRA-49/comment/4083a833-8bb4-4dba-9d61-8f20757ca82c). A job is form 1 when its
 # failure annotations hold `has received a shutdown signal` and `exit code 143`, and every step
-# of it that concluded `failure` is one the shutdown ended: in the job's log, cut into steps
-# (runner_shutdown_log_segments), the segments tied to that step (runner_shutdown_step_segments)
-# hold `Process completed with exit code 143.` and no `##[error]` line but form 1's two. The
-# shutdown message may stand in that step's segment or after it. So a job whose step failed of
-# itself before the shutdown ended a later one stays a failure: every job of ci.yaml runs its
-# ci-ok-report step under `if: always()`, so a failed job keeps running after its fault, and the
-# shutdown can end that later step. So does a job with a step that failed on an error naming no
-# exit code, such as an action's own failure: no exit-code line closes a segment of that step,
-# so none is tied to it.
+# of it that concluded `failure` is one the shutdown ended. That is read off the job's log, each
+# `##[error]` line by its own time and not by the segment the cutter below puts it in: the error
+# lines in the step's seconds (tied to it as a segment is, below) are form 1's two and no other,
+# and one of them is `Process completed with exit code 143.` that no other step that could have
+# written it holds in its seconds: no other step that failed, and no step after it that ran (any
+# conclusion but `skipped`), where a step after it that ran with no time of its start or end
+# counts as holding it. No `##[group]Run …` line, which the runner writes at the start of every
+# action and script step and of each nested part of a composite step, follows that line inside
+# the step's seconds. And between that line and a shutdown message, in either order, stands no
+# line that starts a step: such a `##[group]Run …` line, or `Post job cleanup.`, which the runner
+# writes at the start of every action's post step (actions/runner v2.338.2,
+# src/Runner.Worker/Handlers/Handler.cs, PrintActionDetails, and ScriptHandler.cs). A line with
+# no time counts as in the seconds of every step. So a job whose step failed of itself before the
+# shutdown ended a later one stays a failure: every job of ci.yaml runs its ci-ok-report step
+# under `if: always()`, so a failed job keeps running after its fault, and the shutdown can end
+# that later step. So does a job with a step that failed on an error naming no exit code, such as
+# an action's own failure, whose line no exit-code line closes and the cutter keeps in no
+# segment, inside a composite step too. And so does a job whose one exit-143 line lies in the
+# seconds of two steps that failed, or of the failed step and a step after it that ran: the
+# shutdown ended one step's shell, and nothing says which. And so does a job where a step or part
+# started after the exit-143 line within the failed step's seconds, whether the shutdown message
+# stands before that start or after it: the exit may be an earlier step's own, and a step that
+# failed after the signal, with no line of its own, is not shown to have failed of the signal.
+# `Post job cleanup.` is no such start: post steps start in the last second of the step before
+# them, as on job 131016374047, whose post steps started in the second its step 99 ended.
+#
+# Of the steps after it, the post steps without a shell `run:` and "Complete job" cannot have
+# written the line through actions/runner v2.338.2's ScriptHandler.cs. Their numbers distinguish
+# them in that runner implementation: it numbers every normal step 1 to N as it sets
+# the job up, each post step from 2N down (src/Runner.Worker/ExecutionContext.cs,
+# CreatePostChild), and "Complete job" 2N+1. So where the numbers are unique and run 1 to N, then
+# exactly 2N-P+1 to 2N for P post steps, then 2N+1 for "Complete job", the post steps named
+# `Post <action>` (an action's post, not a shell `run:`), "Stop containers" or "Create custom
+# image", and "Complete job", count as steps that could not have written it through ScriptHandler.
+# When the numbers prove less, every later step that ran counts. "Complete runner", the
+# job-completed hook, always counts: it runs a shell script (src/Runner.Worker/JobHookProvider.cs).
+#
+# Whole seconds are all GitHub gives of a step's times, and the steps of one second share them, so
+# a line in a failed step's first or last second can be another step's. This reading counts it
+# against the failed step, and the cost is known: a step allowed to fail whose exit-code line
+# falls in the first second of the step the shutdown then ended leaves the job a failure. One
+# composite step whose nested part failed before the shutdown ended its next nested part writes
+# the same lines in the same seconds, and nothing in the record or the log tells the two apart, so
+# reading the first as a lost runner would read the second as one too. No exception for it is
+# made here.
+#
+# What this reading cannot see is a failure that leaves no mark of its own. A JavaScript action
+# whose process exits nonzero with no error command writes no `##[error]` line: actions/runner
+# v2.338.2 (src/Runner.Worker/Handlers/NodeScriptActionHandler.cs, RunAsync) marks the step failed
+# and writes a debug line alone. Such a step's conclusion is all that shows it failed, and the
+# reading rests on the exit-143 line, the shutdown message beside it and the step record. It reads
+# the line as the failed step's own where none of the steps and lines above stands against it, so
+# what they cannot show is not seen: a failed step that starts with another line than
+# `##[group]Run …` (an action's post step, "Set up job", "Initialize containers", "Stop
+# containers", "Complete job"), a step the runner runs in the background beside others, or a step
+# GitHub does not list. That is an open limit of form 1, and no claim is made that every failure
+# with no line of its own is seen.
 #
 # This reads the steps that failed, where the reading before it read every annotation's exit
 # code and refused any but 143, and that reading's limit is closed. A step allowed to fail leaves
@@ -131,7 +179,10 @@
 # runner_shutdown_form <job>: given one job object of the jobs route (its `id`, `status`,
 #   `conclusion` and `steps`), prints `1`, `2` or `3` when its failure was its runner's loss in
 #   that form and nothing when it was not, and returns 0. A job that completed with a conclusion
-#   other than `failure` did not fail, and is answered with nothing and no read.
+#   other than `failure` did not fail, and is answered with nothing and no read. It returns 1,
+#   having warned, also when jq could not read the job's steps and log as form 1 needs (a status
+#   other than 1, its answer that the job is not form 1): a reading that did not happen decides
+#   nothing.
 # runner_shutdown_annotations <job id>: prints one JSON array of the messages of the job's failure
 #   annotations, in GitHub's order, and returns 0.
 # runner_shutdown_log <job id>: prints the job's log and returns 0, or prints nothing and returns 2
@@ -152,8 +203,8 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
 # The jq definitions the cutter and the tie are made of, put in front of each program that uses
-# them: a log line's time and text, a time in whole seconds, and whether a segment is tied to a
-# step.
+# them: a log line's time and text, a time in whole seconds, and whether a segment or a log line
+# is tied to a step by its time.
 _runner_shutdown_jq='
 def runner_shutdown_line:
   ltrimstr("\ufeff") | rtrimstr("\r")
@@ -311,7 +362,7 @@ _runner_shutdown_log() {
 
 # _runner_shutdown_form <job>: runner_shutdown_form, the cache set.
 _runner_shutdown_form() {
-  local job=$1 facts id open_form status=0 log segments
+  local job=$1 facts id open_form status=0 log lines
   if ! facts=$(jq -c '{
       id: .id,
       failure: (.status == "completed" and .conclusion == "failure"),
@@ -356,21 +407,83 @@ _runner_shutdown_form() {
     fi
     return 0
   fi
-  segments=$RUNNER_SHUTDOWN_CACHE/$id.segments
-  if ! runner_shutdown_log_segments "$log" > "$segments"; then
-    echo "::warning::runner-shutdown.sh could not cut the log of job $id into steps, so its failure cannot be read as a lost runner; it stands as a failure" >&2
+  # The log's `##[error]` lines, each with its own time, and the lines that start a step (a
+  # `##[group]Run ` line, start "run", or `Post job cleanup.`, start "post"), each with its number,
+  # read line by line as the cutter reads the log.
+  lines=$RUNNER_SHUTDOWN_CACHE/$id.lines
+  if ! jq -R -n -c "$_runner_shutdown_jq"'
+    foreach (inputs | runner_shutdown_line) as $line (0; . + 1;
+      if ($line.text | startswith("##[error]")) then
+        {line: ., time: $line.time, text: ($line.text | ltrimstr("##[error]"))}
+      elif ($line.text | startswith("##[group]Run ")) then {line: ., time: $line.time, start: "run"}
+      elif $line.text == "Post job cleanup." then {line: ., time: $line.time, start: "post"}
+      else empty end)' "$log" > "$lines"; then
+    echo "::warning::runner-shutdown.sh could not read the error lines of the log of job $id, so its failure cannot be read as a lost runner; it stands as a failure" >&2
     return 1
   fi
-  # Every step that failed: the error lines of the segments tied to it are form 1's two, the
-  # exit-code line of 143 among them.
-  if jq -e --slurpfile segments "$segments" "$_runner_shutdown_jq"'
-    all((.steps // [])[] | select(.conclusion == "failure"); . as $step
-      | [$segments[] | select(runner_shutdown_tied($step)) | .errors[].text] as $errors
-      | any($errors[]; . == "Process completed with exit code 143.")
-        and all($errors[]; . == "Process completed with exit code 143."
-          or . == "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."))' <<<"$job" > /dev/null; then
-    echo 1
-  fi
+  # Every step that failed: the error lines in its seconds, each tied by its own time, are form 1's
+  # two, and one is an exit-143 line that no other step that could have written it holds in its
+  # seconds: no other failed step, and no step after it that ran, but for the post steps that run
+  # no script and "Complete job", where the runner's numbering proves which they are; a step after
+  # it that ran with no time of its start or end may hold it. No `##[group]Run ` line follows that
+  # line inside the step's seconds, and that line and a shutdown message have no line that starts
+  # a step between them (the header says why). jq -e answers 1 for a job that is not form 1, and
+  # any other failing status is a reading that did not happen.
+  status=0
+  jq -e --slurpfile lines "$lines" "$_runner_shutdown_jq"'
+    # The numbers of post steps without a shell `run:` and of "Complete job", given every step of
+    # the job, when the numbers prove them: unique, normal steps 1 to N, post steps 2N-P+1 to 2N,
+    # and "Complete job" 2N+1. Else none, and every later step that ran counts.
+    def runner_shutdown_cleanup:
+      [.[].number] as $numbers
+      | ($numbers | sort) as $sorted
+      | if (all($numbers[]; type == "number" and . >= 1 and floor == .) | not)
+          or ($sorted | unique | length) != ($sorted | length) then []
+        else
+          ([range(0; $sorted | length) as $i | select($sorted[$i] == $i + 1)] | length) as $n
+          | ([.[] | select(.number > $n)] | sort_by(.number)) as $tail
+          | (($tail | length) - 1) as $p
+          | if $p >= 1 and $tail[-1].name == "Complete job" and $tail[-1].number == 2 * $n + 1
+              and [$tail[:-1][].number] == [range(2 * $n - $p + 1; 2 * $n + 1)]
+            then [$tail[:-1][] | select(((.name // "") | startswith("Post "))
+                or .name == "Stop containers" or .name == "Create custom image") | .number]
+              + [$tail[-1].number]
+            else [] end
+        end;
+    # Whether a step comes after the given one, as a step without a number may.
+    def runner_shutdown_after($step):
+      (.number | type) != "number" or ($step.number | type) != "number" or .number > $step.number;
+    "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled." as $shutdown
+    | [$lines[] | select(.start | not)] as $errors
+    | [$lines[] | select(.start)] as $starts
+    | (.steps // []) as $steps
+    | ($steps | runner_shutdown_cleanup) as $cleanup
+    | [$steps[] | select(.conclusion == "failure"
+        or (.conclusion != "skipped" and (.number as $number | any($cleanup[]; . == $number) | not)))
+      ] as $writers
+    | [$steps[] | select(.conclusion == "failure")] as $failed
+    | all($failed[]; . as $step
+      | [$errors[] | select(.time == null or runner_shutdown_tied($step))] as $own
+      | all($own[]; .text == "Process completed with exit code 143." or .text == $shutdown)
+        and any($own[]; .time != null and .text == "Process completed with exit code 143."
+          and (. as $line
+            | ([$writers[] | select(.conclusion == "failure" or runner_shutdown_after($step))
+                | select(. as $other | .started_at == null or .completed_at == null
+                    or ($line | runner_shutdown_tied($other)))]
+              | length == 1)
+            and all($starts[]; .start != "run" or .line < $line.line
+              or (.time != null and (runner_shutdown_tied($step) | not)))
+            and any($errors[]; .text == $shutdown
+              and (. as $message | all($starts[]; .line < ([$message.line, $line.line] | min)
+                or .line > ([$message.line, $line.line] | max)))))))' <<<"$job" > /dev/null || status=$?
+  case $status in
+    0) echo 1 ;;
+    1) ;;
+    *)
+      echo "::warning::runner-shutdown.sh could not read the steps and log of job $id as form 1 needs (jq exited $status), so its failure cannot be read as a lost runner; it stands as a failure" >&2
+      return 1
+      ;;
+  esac
   return 0
 }
 

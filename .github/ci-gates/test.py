@@ -18,6 +18,10 @@ GATE = gate("test", "test", runs=[
     (".github/scripts/harness_line_times.py",
      f"{at('test', HARNESS_POOL_WAIT_STEP)}: .github/scripts/harness-pool.sh starts it beside each harness it runs, on that harness's log"),
     (".github/actions/harness-times-upload/**", at("test", "Upload the harness case times")),
+    # The probe reads its file at the merge group's base and head, so a diff of that file alone
+    # must start this job.
+    (".github/ci-probe", f"{at('test', 'End this runner when the group adds the probe line')}: "
+                         ".github/scripts/ci-probe-end-runner.sh reads it at the group's base and head"),
     ("scripts/third-party-notices.test.ts", at("test", "Test third-party notices")),
     ("packages/dispatch/web/src/fonts/inter/**",
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "

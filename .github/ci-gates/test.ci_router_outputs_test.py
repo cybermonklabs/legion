@@ -1,6 +1,8 @@
 # The ci_router_outputs_test filter's gate: what job test reads.
 GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms", f"{SCRIPTS}/ci-router-outputs.test.sh", [
     (f"{SCRIPTS}/ci_router_outputs.py", "the script under test"),
+    (".github/workflows/*.yaml", "the concurrency inventory reads every workflow ci.yaml calls, and the probe rows "
+                                "read the called test job's steps"),
     (f"{SCRIPTS}/lane-verdicts.py", "the harness runs it over the env ci.yaml's statement step evaluates to and holds its "
                                     "decisions to the outputs"),
     (f"{SCRIPTS}/ci_ok_classes.py", "lane-verdicts.py reads each output's jobs through it, and the harness copies it "
@@ -23,7 +25,8 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
     (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules check-ci-filters.sh imports"),
     (f"{SCRIPTS}/ci_report_rule.py", "the report rule check-ci-filters.sh imports"),
-    (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports"),
+    (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports, and PathsFilter matches the probe path "
+                                     "against the generated filters in the harness"),
     (f"{SCRIPTS}/go_build_tags.py", "the build-tag reader the engine imports"),
     (f"{SCRIPTS}/ci_ts_listing.py", "check-ci-filters.sh's generate mode imports it and starts the listings"),
     (f"{SCRIPTS}/ci_ts_programs.py", "ci_ts_listing.start() reads the pairs it lists"),

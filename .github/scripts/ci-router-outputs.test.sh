@@ -47,6 +47,9 @@
 # copy_with, which stops the harness, naming the text, when the text it is to change is not in the
 # file exactly once.
 #
+# Replacement titles and keys, the cancel step, the changes-output record and the probe's place
+# are read through the same evaluator. Scratch copies hold the sibling request-title expression
+# and broken token placements; none of these cases reaches GitHub.
 # Run from anywhere: .github/scripts/ci-router-outputs.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -71,6 +74,67 @@ if [ -z "$filters" ]; then
   fi
 fi
 
+# token_reach <workflow>: every fault in the token row, empty when it holds. Ordering and the
+# checkout's credential rule are part of the same boundary: the step's env is not the job's env.
+token_reach() {
+  python3 - "$1" <<'PY'
+import re, sys, yaml
+workflow = sys.argv[1]
+job = yaml.safe_load(open(workflow))["jobs"]["changes"]
+token = re.compile(r"\b(?:github\s*\.\s*token|secrets\s*\.\s*GITHUB_TOKEN)\b", re.I)
+def names_token(value):
+    if isinstance(value, dict):
+        return any(names_token(v) for v in value.values())
+    if isinstance(value, list):
+        return any(names_token(v) for v in value)
+    return bool(token.search(str(value)))
+if names_token(job.get("env", {})):
+    print("changes names the token in its job env")
+steps = job.get("steps") or []
+installs = [i for i, s in enumerate(steps) if s.get("name") in (
+    "Install the Go packages/daemon/go.mod names", "Setup Bun", "Install dependencies")]
+if not installs:
+    print("changes has no install step to bound the token's placement")
+for i, step in enumerate(steps):
+    uses = str(step.get("uses", ""))
+    if uses.startswith("actions/checkout@") and (step.get("with") or {}).get("persist-credentials") is not False:
+        print("the checkout keeps a credential")
+    if not any(names_token(step.get(field, {})) for field in ("env", "with", "run")):
+        continue
+    name = str(step.get("name") or step.get("uses") or f"step {i + 1}")
+    if re.search(r"@[0-9a-fA-F]{40}$", uses):
+        continue
+    if installs and i >= min(installs):
+        print(f"{name}: names the token at or after the first install step")
+PY
+}
+# The negative controls run exactly the token row on a scratch workflow, not an easier copy of
+# its predicate. This mode also makes those red rows reproducible without rerunning the suite.
+if [ "${CI_ROUTER_TOKEN_ONLY:-}" = 1 ]; then
+  echo "case: ci.yaml: each step of changes that names the token is a pinned action or precedes the first install step"
+  faults=$(token_reach "${CI_YAML:-$repo/.github/workflows/ci.yaml}")
+  [ -z "$faults" ] || printf '%s\n' "$faults"
+  check "the token's reach is bounded" "$(is "$faults" "")"
+  summary "the token's reach in changes"
+  exit
+fi
+if [ "${CI_ROUTER_PROBE_ONLY:-}" = 1 ]; then
+  probe='End this runner when the group adds the probe line'
+  for event in pull_request workflow_dispatch; do
+    if [ "$event" = pull_request ]; then
+      echo "case: probe: a pull request skips the step"
+      args=()
+    else
+      echo "case: probe: a replacement run skips the step"
+      args=(--ref refs/heads/gh-readonly-queue/main/pr-1-head --input replaces-run=42 --input job=test --input attempt=1)
+    fi
+    got=$("$script_dir/ci_router_outputs.py" "${CI_YAML:-$repo/.github/workflows/ci.yaml}" --filters "$filters" \
+      --event "$event" --caller test --step-if "$probe" "${args[@]}")
+    check "$event skips the probe" "$(is "$got" false)"
+  done
+  summary "the probe's event guard"
+  exit
+fi
 # outputs_of <workflow> <argument>...: every output as `name=value`, sorted, for one event and set
 # of labels, the filter names read from the computed filters; outputs <argument>... reads this
 # repository's own ci.yaml.
@@ -724,7 +788,7 @@ for ref in refs/tags/legion-envoy-v1.2.3 refs/heads/feature; do
 done
 check "a dispatch of main that names a previous build, which the scope step refuses, is a group of its own at its commit, never cancelled" \
   "$(is "$(concurrency_of "$ci" --event workflow_dispatch --ref refs/heads/main --sha "$old" --input two-builds-previous="$new")" "group=ci-$old-$new cancel-in-progress=false ")"
-broken=$(copy_with "$work/concurrency-no-previous" ci.yaml "}}\${{ inputs.two-builds-previous && '-' || '' }}\${{ inputs.two-builds-previous }}" '}}')
+broken=$(copy_with "$work/concurrency-no-previous" ci.yaml "}}\${{ !fromJSON(toJSON(github.event.inputs)).job && inputs.two-builds-previous && '-' || '' }}\${{ !fromJSON(toJSON(github.event.inputs)).job && inputs.two-builds-previous || '' }}" '}}')
 check "a group that reads no previous build fails it: a tag's two-build run and one beside another release then share the tag's group" \
   "$(is "$(concurrency_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$new")" "group=ci-refs/tags/legion-envoy-v1.2.3 cancel-in-progress=true ")"
 
@@ -1222,5 +1286,268 @@ check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
 check "  the race suite's line says its filter was widened" \
   "$(contains "$said" '^envoy-go-race: does not run on this head: its filter was widened to every path')"
 check "  and the other $((${#held[@]} - 1)) say their paths matched" "$(is "$(lines_with ': does not run on this head: its paths matched')" "$((${#held[@]} - 1))")"
+
+# The sibling's expression is copied from the read-only head of pull request #7207, not fetched
+# by the harness. The replacement branch precedes it, including when all its proof inputs exist.
+proof_title="github.event_name == 'workflow_dispatch' && inputs.job && format('CI request job={0} pull-request={1} head-sha={2} issue={3} check={4}', inputs.job, inputs.pull-request, inputs.head-sha, inputs.issue, inputs.check) || ''"
+extra_inputs=$'      replaces-run:\n        type: string\n      job:\n        type: string\n'
+declared=$(copy_with "$work/replacement-inputs" ci.yaml '      attempt:' "${extra_inputs}      attempt:")
+proof_inputs="$extra_inputs"
+for input in pull-request head-sha issue check; do
+  proof_inputs+="      $input:"$'\n        type: string\n'
+done
+proof=$(copy_with "$work/request-title" ci.yaml '      attempt:' "${proof_inputs}      attempt:" \
+  "github.sha) || '' }}\"" "github.sha) || $proof_title }}\"")
+replacement=(--event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old"
+  --sha "$old" --input replaces-run=47251097814 --input job=test --input attempt=1)
+proof_args=(--input pull-request=123 --input head-sha="$old" --input issue=ACME-1 --input check=c-proof)
+run_name_of() {
+  local workflow=$1
+  shift
+  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --run-name "$@"
+}
+step_if_of() {
+  local workflow=$1 name=$2
+  shift 2
+  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --step-if "$name" "$@"
+}
+probe='End this runner when the group adds the probe line'
+title="CI replacement: run 47251097814, work test, attempt 1, head $old"
+echo "case: title: a replacement run's title is the replacement title whatever else the dispatch names"
+check "the tree's expression reads the event inputs" "$(is "$(run_name_of "$ci" "${replacement[@]}")" "$title")"
+check "the replacement branch precedes the sibling's request title" \
+  "$(is "$(run_name_of "$proof" "${replacement[@]}" "${proof_args[@]}")" "$title")"
+echo "case: title: a dispatch with no replaces-run keeps the tree's own run name"
+check "none at this head" "$(is "$(run_name_of "$ci" --event workflow_dispatch --input job=test)" "")"
+check "the sibling's title on that copy" \
+  "$(is "$(run_name_of "$proof" --event workflow_dispatch --input job=test "${proof_args[@]}")" \
+    "CI request job=test pull-request=123 head-sha=$old issue=ACME-1 check=c-proof")"
+echo "case: title: a pull request keeps no run name"
+for workflow in "$ci" "$proof"; do
+  check "$workflow" "$(is "$(run_name_of "$workflow" --event pull_request)" "")"
+done
+
+echo "case: replacement: two attempts of one work have two keys"
+first=$(concurrency_of "$declared" "${replacement[@]}" --run-id 100)
+second=$(concurrency_of "$declared" "${replacement[@]}" --input attempt=2 --run-id 101)
+check "attempt 1 uses its run id" "$(contains "$first" '^group=ci-run-100 ')"
+check "attempt 2 uses its run id" "$(contains "$second" '^group=ci-run-101 ')"
+echo "case: replacement: two works of one run have two keys"
+check "the second work uses its own run id" \
+  "$(contains "$(concurrency_of "$declared" "${replacement[@]}" --input job=daemon-go --run-id 102)" '^group=ci-run-102 ')"
+echo "case: replacement: two dispatches with the same inputs have two keys"
+check "identical inputs never share a key" \
+  "$(contains "$(concurrency_of "$declared" "${replacement[@]}" --run-id 103)" '^group=ci-run-103 ')"
+echo "case: replacement: a dispatch that names job and two-builds-previous is keyed on its run id alone"
+check "no previous-build suffix" \
+  "$(contains "$(concurrency_of "$declared" "${replacement[@]}" --input two-builds-previous="$new" --run-id 104)" '^group=ci-run-104 cancel-in-progress=')"
+echo "case: replacement: no key is the merge group's"
+check "the merge group uses its head" \
+  "$(is "$(concurrency_of "$declared" --event merge_group --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
+check "and the replacement does not" "$(is "$([ "$first" != "$(concurrency_of "$declared" --event merge_group --sha "$old")" ] && echo true)" true)"
+echo "case: replacement: the run name names the run, the work, the attempt and the head"
+check "attempt 2 and another work and head are written whole" \
+  "$(is "$(run_name_of "$declared" "${replacement[@]}" --input replaces-run=42 --input job=daemon-go --input attempt=2 --sha "$new")" \
+    "CI replacement: run 42, work daemon-go, attempt 2, head $new")"
+echo "case: replacement: a run that names no job keeps today's key"
+for event in pull_request push schedule workflow_dispatch; do
+  check "$event" "$(is "$(concurrency_of "$declared" --event "$event" --sha "$old" --run-id 105)" \
+    "$(concurrency_of "$ci" --event "$event" --sha "$old" --run-id 105)")"
+done
+check "a previous build keeps its suffix" \
+  "$(is "$(concurrency_of "$declared" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$new")" \
+    "group=ci-refs/heads/feature-$new cancel-in-progress=true ")"
+check "an ordinary branch dispatch keeps its group" \
+  "$(is "$(concurrency_of "$declared" --event workflow_dispatch --ref refs/heads/feature)" \
+    "group=ci-refs/heads/feature cancel-in-progress=true ")"
+echo "case: replacement: a run that names no replaced run keeps today's run name"
+for event in pull_request push schedule workflow_dispatch; do
+  check "$event keeps no run name" "$(is "$(run_name_of "$declared" --event "$event")" "")"
+done
+check "a previous build keeps no run name" \
+  "$(is "$(run_name_of "$declared" --event workflow_dispatch --input two-builds-previous="$old")" "")"
+check "a request keeps the sibling's title" \
+  "$(is "$(run_name_of "$proof" --event workflow_dispatch --input job=test "${proof_args[@]}")" \
+    "CI request job=test pull-request=123 head-sha=$old issue=ACME-1 check=c-proof")"
+
+echo "case: cancel: the cancel step runs on merge groups and replacements, and skips a pull request, review, schedule or ordinary dispatch"
+for event in merge_group schedule workflow_dispatch pull_request pull_request_review; do
+  want=false
+  [ "$event" != merge_group ] || want=true
+  check "$event" "$(is "$(step_if_of "$ci" 'Cancel replaced runs' --event "$event")" "$want")"
+done
+check "an ordinary queue dispatch with no attempt skips the step" \
+  "$(is "$(step_if_of "$ci" 'Cancel replaced runs' --event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old")" false)"
+check "attempt alone on a queue branch skips the step" \
+  "$(is "$(step_if_of "$ci" 'Cancel replaced runs' --event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old" --input attempt=1)" false)"
+check "replaces-run alone on a queue branch skips the step" \
+  "$(is "$(step_if_of "$ci" 'Cancel replaced runs' --event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old" --input replaces-run=42)" false)"
+check "a replacement run" "$(is "$(step_if_of "$ci" 'Cancel replaced runs' "${replacement[@]}")" true)"
+echo "case: cancel: a replacement run runs the cancel step and skips the probe"
+check "the cancel step runs" "$(is "$(step_if_of "$declared" 'Cancel replaced runs' "${replacement[@]}")" true)"
+check "the probe does not" "$(is "$(step_if_of "$declared" "$probe" --caller test "${replacement[@]}")" false)"
+echo "case: cancel: evaluating the cancel step calls nothing"
+mkdir -p "$work/no-gh"
+cat > "$work/no-gh/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_CALLS"
+exit 0
+SH
+chmod +x "$work/no-gh/gh"
+GH_CALLS="$work/gh.calls" PATH="$work/no-gh:$PATH" gh witness
+check "the stand-in records a call" "$(is "$(cat "$work/gh.calls")" witness)"
+: > "$work/gh.calls"
+GH_CALLS="$work/gh.calls" PATH="$work/no-gh:$PATH" outputs --event merge_group > "$work/no-gh-outputs"
+check "changes evaluated without running the cancel script" "$(is "$(cat "$work/gh.calls")" "")"
+
+echo "case: probe: the step is the second step of test, after the checkout"
+check "its index and the preceding checkout" "$(is "$(python3 - "$repo/.github/workflows/ci-job-test.yaml" "$probe" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["test"]["steps"]
+print(next(i for i, s in enumerate(steps) if s.get("name") == sys.argv[2]) == 1
+      and steps[0]["uses"].startswith("actions/checkout@"))
+PY
+)" True)"
+echo "case: probe: the step gives the script the token and the merge group's base and head"
+probe_env=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event merge_group --sha "$old" --base "$new" \
+  --caller test --step-env "$probe")
+check "exactly the token, base and head; never PROBE_PROC" \
+  "$(is "$(jq -Sc . <<<"$probe_env")" "$(jq -Scn --arg old "$old" --arg new "$new" \
+    '{GH_TOKEN:"<github.token>", PROBE_BASE:$new, PROBE_HEAD:$old}')")"
+echo "case: probe: a merge group runs the step"
+check "merge_group" "$(is "$(step_if_of "$ci" "$probe" --caller test --event merge_group)" true)"
+echo "case: probe: a pull request skips the step"
+check "pull_request" "$(is "$(step_if_of "$ci" "$probe" --caller test --event pull_request)" false)"
+echo "case: probe: a replacement run skips the step"
+check "workflow_dispatch" "$(is "$(step_if_of "$declared" "$probe" --caller test "${replacement[@]}")" false)"
+echo "case: probe: the step's condition reads the merge-group event alone"
+check "one event term" "$(is "$(yq -r '.jobs.test.steps[] | select(.name == "End this runner when the group adds the probe line").if' \
+  "$repo/.github/workflows/ci-job-test.yaml")" "github.event_name == 'merge_group'")"
+echo "case: probe: a diff of .github/ci-probe alone selects test"
+mapfile -t probe_verdicts < <(PYTHONPATH="$script_dir" python3 - "$filters" <<'PY'
+import sys, yaml
+from workflow_paths import PathsFilter
+for name, patterns in yaml.safe_load(open(sys.argv[1])).items():
+    print(f"{name}={'true' if PathsFilter(patterns, 'some-with-excludes').covers('.github/ci-probe') else 'false'}")
+PY
+)
+args=()
+for verdict in "${probe_verdicts[@]}"; do args+=(--verdict "$verdict"); done
+check "computed filters select test from that path" "$(is "$(value "$(outputs --event merge_group "${args[@]}")" test)" true)"
+echo "case: probe: removing the event guard makes a pull request and a replacement run the step"
+broken=$(copy_with "$work/probe-no-guard" ci-job-test.yaml \
+  "        if: github.event_name == 'merge_group'" "")
+status=0
+red=$(CI_ROUTER_PROBE_ONLY=1 CI_YAML="$broken" CI_FILTERS_FILE="$filters" bash "$0") || status=$?
+printf '%s\n' "$red"
+check "the unchanged skip rows are red" "$(is "$status" 1)"
+
+echo "case: changes-outputs: the record step's env equals the job's outputs"
+for variant in ordinary fall-open empty; do
+  args=(--event merge_group)
+  case $variant in
+    fall-open) args+=(--step-outputs generate="$work/fallback.out") ;;
+    empty) args+=(--verdict typecheck=) ;;
+  esac
+  expected=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" "${args[@]}")
+  recorded=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" "${args[@]}" \
+    --step-env ./.github/actions/changes-outputs)
+  rendered=$(python3 -c 'import json,sys; print("\n".join(k+"="+v for k,v in json.loads(sys.argv[1]).items()))' "$recorded")
+  check "$variant: every key and value, empty strings included" "$(is "$rendered" "$expected")"
+done
+
+echo "case: ci.yaml: each step of changes that names the token is a pinned action or precedes the first install step"
+check "the job, checkout, placement and each token-naming step" "$(is "$(token_reach "${CI_YAML:-$ci}")" "")"
+echo "case: ci.yaml: changes keeps its approved 40-minute ceiling without shortening the cancel"
+check "the job limit and its gh-read budget, the cancel limit and its gh-read budget, and the record limit" \
+  "$(is "$(python3 - "$ci" <<'PY'
+import sys, yaml
+job = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]
+step = next(s for s in job["steps"] if s.get("name") == "Cancel replaced runs")
+record = next(s for s in job["steps"] if s.get("uses") == "./.github/actions/changes-outputs")
+print(job["timeout-minutes"], job["env"]["JOB_TIMEOUT_MINUTES"], step["timeout-minutes"],
+      step["env"]["STEP_TIMEOUT_MINUTES"], record["timeout-minutes"])
+PY
+)" "40 40 2 2 1")"
+echo "case: cancel: without its replaces-run term, a queue dispatch that names attempt alone runs the cancel step"
+# The guard the attempt-only case above holds: taken out of a copy, that dispatch runs the step.
+broken=$(copy_with "$work/queue-attempt-guard" ci.yaml \
+  " && fromJSON(toJSON(github.event.inputs))['replaces-run'] != ''" "")
+check "attempt alone on a queue branch then runs it" \
+  "$(is "$(step_if_of "$broken" 'Cancel replaced runs' --event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old" --input attempt=1)" true)"
+echo "case: evaluator: the payload JSON round trip preserves missing and declared replacement inputs"
+check "both property spellings retain values and missing properties remain null" \
+  "$(is "$(PYTHONPATH="$script_dir" python3 - <<'PY'
+from ci_router_outputs import Evaluator
+for payload in (None, {}, {"job": "test", "replaces-run": "42", "attempt": "2"}):
+    evaluator = Evaluator({"github": {"event": {"inputs": payload}}})
+    for name in ("job", "replaces-run", "attempt", "missing"):
+        expected = (payload or {}).get(name)
+        assert evaluator.evaluate(f"fromJSON(toJSON(github.event.inputs))['{name}']") == expected
+        assert evaluator.evaluate(f"fromJSON(toJSON(github.event.inputs)).{name}") == expected
+print("true")
+PY
+)" true)"
+echo "case: evaluator: startsWith is modelled"
+check "case insensitive, casts scalar values, and keeps null equal to an empty payload input" \
+  "$(is "$(PYTHONPATH="$script_dir" python3 - <<'PY'
+from ci_router_outputs import Evaluator
+e = Evaluator({})
+print([e.evaluate(s) for s in ("startsWith('PULL_REQUEST_review', 'pull_request')",
+      "startsWith('merge_group', 'pull_request')", "startsWith(123, '12')", "null == ''")])
+PY
+)" '[True, False, True, True]')"
+echo "case: inventory: the job-level concurrency groups of ci.yaml's called workflows are the two that this reading names"
+inventory=$(python3 - "$ci" "$repo" <<'PY'
+from pathlib import Path
+import sys, yaml
+ci, root = sys.argv[1:]
+document = yaml.safe_load(open(ci))
+paths = {j["uses"][2:] for j in document["jobs"].values() if str(j.get("uses", "")).startswith("./")}
+for path in sorted(paths):
+    for job_id, job in (yaml.safe_load((Path(root) / path).read_text()).get("jobs") or {}).items():
+        if "concurrency" in job:
+            print(f"{Path(path).name} {job_id}")
+PY
+)
+check "no other job-level group was added" "$(is "$inventory" $'browser-image.yaml build\nworker-image.yaml build')"
+
+# c-reset-cancel hygiene controls: before-install references are allowed by the approved rule;
+# after-install references, job-level tokens and persisted credentials make that same row red.
+cancel_text=$(python3 - "$ci" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+start = text.index("      - name: Cancel replaced runs\n")
+end = text.index("\n      # why:", start)
+print(text[start:end])
+PY
+)
+late=$(copy_with "$work/token-late" ci.yaml "$cancel_text"$'\n' "" \
+  "$generate_run" "$generate_run"$'\n'"$cancel_text")
+job_token=$(copy_with "$work/token-job" ci.yaml $'      JOB_TIMEOUT_MINUTES: 40\n' \
+  $'      JOB_TIMEOUT_MINUTES: 40\n      GH_TOKEN: ${{ github.token }}\n' \
+  $'          GH_TOKEN: ${{ github.token }}\n          STEP_TIMEOUT_MINUTES: 2' '          STEP_TIMEOUT_MINUTES: 2')
+token_step=$'      - name: Read a token\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: echo token\n'
+dependency_run='        run: bun install --frozen-lockfile'
+read_token=$(copy_with "$work/token-run" ci.yaml "$dependency_run" "$dependency_run"$'\n'"$token_step")
+before_token=$(copy_with "$work/token-before-install" ci.yaml '      - name: Install the Go packages/daemon/go.mod names' \
+  "${token_step}      - name: Install the Go packages/daemon/go.mod names")
+secret_step=${token_step/github.token/secrets.GITHUB_TOKEN}
+read_secret=$(copy_with "$work/token-secret" ci.yaml "$dependency_run" "$dependency_run"$'\n'"$secret_step")
+before_secret=$(copy_with "$work/secret-before-install" ci.yaml '      - name: Install the Go packages/daemon/go.mod names' \
+  "${secret_step}      - name: Install the Go packages/daemon/go.mod names")
+echo "case: ci.yaml: a token reference before the first install is allowed without a pull-request guard"
+check "github.token before install" "$(is "$(token_reach "$before_token")" "")"
+check "secrets.GITHUB_TOKEN before install" "$(is "$(token_reach "$before_secret")" "")"
+checkout_text=$'        with:\n          persist-credentials: false\n      # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top'
+kept=$(copy_with "$work/token-credential" ci.yaml "$checkout_text" \
+  '      # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top')
+for pair in "late:$late" "job-env:$job_token" "github.token:$read_token" "secrets.GITHUB_TOKEN:$read_secret" "credential:$kept"; do
+  echo "case: c-reset-cancel negative control ${pair%%:*}: the token row is red"
+  status=0
+  red=$(CI_ROUTER_TOKEN_ONLY=1 CI_YAML="${pair#*:}" CI_FILTERS_FILE="$filters" bash "$0") || status=$?
+  printf '%s\n' "$red"
+  check "the unchanged token row exits 1" "$(is "$status" 1)"
+done
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"

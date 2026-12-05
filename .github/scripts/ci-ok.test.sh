@@ -622,9 +622,9 @@ check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutd
 echo "case: a form-1 shutdown beside a step that failed on its own error stays a failure"
 # A step failed on an error that names no exit code, an action's own failure, and the shutdown
 # then ended a later step of the job: the check run carries the action's error beside form 1's
-# two annotations, and both steps concluded `failure`. The later step's segment of the log holds
-# form 1's two lines; the first step's error line closes no segment, so no segment is that
-# step's, the shutdown did not end it, and the job stays a failure.
+# two annotations, and both steps concluded `failure`. The later step's seconds hold form 1's two
+# lines; the first step's seconds hold its own error line, which no exit-code line closes, and no
+# exit-143 line, so the shutdown did not end it, and the job stays a failure.
 jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
 annotations typecheck 'No files were found with the provided path: dist/. No artifacts will be uploaded.' \
   "${shutdown_lines[@]}"
@@ -657,6 +657,314 @@ run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=ski
 check "with that step allowed to fail, it reads as cancelled (control)" \
   "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
 
+# The cases below put a step that failed of itself and the step the shutdown ended in one second,
+# where GitHub's whole-second step times cannot say which step wrote a line. runner-shutdown.sh
+# reads each `##[error]` line by its own time, counts a line of a shared second against every
+# failed step whose seconds hold it, and takes one exit-143 line as the end of one step alone:
+# never of a failed step when another failed step, or a step after it that ran, holds the line in
+# its seconds too, nor when a step starts after the line within the failed step's seconds.
+failed_typecheck=$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)
+# kept_a_failure [<record>]: the checks that ci-ok read typecheck as a failure of its own and not
+# as a runner shutdown, each description ending with the record where a case reads two.
+kept_a_failure() {
+  check "keeps it a failure${1:+ $1}" \
+    "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+  check "says nothing of a runner shutdown${1:+ $1}" "$(is "$(contains "$out" 'runner shutdown')" false)"
+}
+
+echo "case: a form-1 shutdown in the last second of an earlier failed step stays a failure"
+# The shape of job 145045733165's steps 2 and 3, where checkout ran from 12:45:13 to 12:45:15 and
+# the next step ran within 12:45:15: here checkout failed on its own error, which names no exit
+# code of the step, and the shutdown then ended the step after it, in the second checkout ended
+# in. Both concluded `failure`, and the one exit-143 line lies in the seconds of both. The
+# checkout's error line counts against it by its own time, though no exit-code line closes it.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+checkout_error="The process '/usr/bin/git' failed with exit code 128"
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' failure 01 03),$(step 3 'Report ci-ok when this job decides a merge-group run' failure 03 03),$(step 4 'Complete job' success 08 09)]"
+annotations typecheck "$checkout_error" "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-04T10:00:01.0100500Z with:
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:02.5000000Z ##[error]$checkout_error
+2026-12-04T10:00:03.2000000Z ##[group]Run ./.github/actions/ci-ok-report
+2026-12-04T10:00:03.2000500Z ##[endgroup]
+2026-12-04T10:00:03.2100000Z ##[group]Run "\$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"
+2026-12-04T10:00:03.2101500Z ##[endgroup]
+2026-12-04T10:00:03.5000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:03.5007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+# Stated mutation: the checkout's error line taken out of the log and off the check run. The
+# exit-143 line still lies in the seconds of both failed steps, and one shutdown ends one step's
+# shell, so that line cannot show that the shutdown ended both: still a failure.
+grep -v -F -- "$checkout_error" "$work/log.$(id_of typecheck)" > "$work/log.next"
+mv "$work/log.next" "$work/log.$(id_of typecheck)"
+annotations typecheck "${shutdown_lines[@]}"
+run_ci_ok "$failed_typecheck"
+kept_a_failure "with the checkout's error line taken out"
+
+echo "case: an action's own failure, then the shutdown of an allowed step in the same second, stays a failure"
+# The upload step failed on the action's own error, which names no exit code, and the next step,
+# allowed to fail, so that GitHub concludes it `success`, started in the same second, and the
+# shutdown ended it there. The exit-143 line lies in the seconds of the one step that failed, and
+# so does that step's own error line, which no exit-code line closes: it keeps the job a failure.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+upload_error='No files were found with the provided path: dist/. No artifacts will be uploaded.'
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' failure 01 01),$(step 3 'Report ci-ok when this job decides a merge-group run' success 01 01),$(step 4 'Complete job' success 08 09)]"
+annotations typecheck "$upload_error" "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.0100500Z with:
+2026-12-04T10:00:01.0101000Z   path: dist/
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:01.3000000Z ##[error]$upload_error
+2026-12-04T10:00:01.4000000Z ##[group]Run ./.github/actions/ci-ok-report
+2026-12-04T10:00:01.4000500Z ##[endgroup]
+2026-12-04T10:00:01.4100000Z ##[group]Run "\$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"
+2026-12-04T10:00:01.4101500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+
+echo "case: a failure of the change, then the shutdown of an allowed step in the same second, stays a failure"
+# The same second, with a test step that failed on its exit code before the allowed step the
+# shutdown ended: its exit-code line lies in its seconds and counts against it.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run the tests' failure 01 01),$(step 3 'Report ci-ok when this job decides a merge-group run' success 01 01),$(step 4 'Complete job' success 08 09)]"
+annotations typecheck 'Process completed with exit code 1.' "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run bun test
+2026-12-04T10:00:01.0100500Z bun test
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:01.1000000Z (fail) the first case
+2026-12-04T10:00:01.2000000Z ##[error]Process completed with exit code 1.
+2026-12-04T10:00:01.3000000Z ##[group]Run ./.github/actions/ci-ok-report
+2026-12-04T10:00:01.3000500Z ##[endgroup]
+2026-12-04T10:00:01.3100000Z ##[group]Run "\$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"
+2026-12-04T10:00:01.3101500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+
+echo "case: an action that failed with no error line, then the shutdown of an allowed step in the same second, stays a failure"
+# A JavaScript action whose process exits nonzero with no error command fails with no `##[error]`
+# line: actions/runner v2.338.2 (src/Runner.Worker/Handlers/NodeScriptActionHandler.cs,
+# RunAsync) marks the step failed and writes a debug line alone. The next step, a script allowed
+# to fail, so that GitHub concludes it `success`, started in the same second, and the shutdown
+# ended it there. The record says the action failed, and its seconds hold the exit-143 line that
+# the later step, which ran, wrote: that line cannot show that the shutdown ended the action, and
+# the job stays a failure.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' failure 01 01),$(step 3 'Run ./report-outcome.sh' success 01 01),$(step 4 'Complete job' success 08 09)]"
+annotations typecheck "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.0100500Z with:
+2026-12-04T10:00:01.0101000Z   path: dist/
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:01.4000000Z ##[group]Run ./report-outcome.sh
+2026-12-04T10:00:01.4000500Z ./report-outcome.sh
+2026-12-04T10:00:01.4001000Z shell: /usr/bin/bash -e {0}
+2026-12-04T10:00:01.4001500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+# Control: the failed step a script, and the later step `skipped`, as GitHub concludes a step
+# that never started, its lines out of the log. No step that ran after the failed one holds the
+# exit-143 line in its seconds, so the line is the failed step's own, and the job reads as
+# cancelled.
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run bun test' failure 01 01),$(step 3 'Run ./report-outcome.sh' skipped 01 01),$(step 4 'Complete job' success 08 09)]"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run bun test
+2026-12-04T10:00:01.0100500Z bun test
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+check "with the later step skipped and the failed step a script, it reads as cancelled (control)" \
+  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
+
+# The record of the next two cases: an allowed step, then an action that failed with no error
+# line, in one second, after which the post step of the checkout ran. Its numbers prove the post
+# steps (normal steps 1 to 4, post step 8, "Complete job" 9).
+silent_steps="[$(step 1 'Set up job' success 00 00),$(step 2 'Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' success 00 01),$(step 3 'Run ./tool.sh' success 01 01),$(step 4 'Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' failure 01 01),$(step 8 'Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' success 01 01),$(step 9 'Complete job' success 01 01)]"
+
+echo "case: an allowed step's own exit 143, then an action that failed with no error line, then the shutdown, stays a failure"
+# The allowed step ended on exit code 143 of its own, a TERM its own command sent, say, and GitHub
+# concluded it `success`; the action after it failed with no `##[error]` line (the runner's
+# RunAsync, as above); and the shutdown came during cleanup, after the post step started. The
+# exit-143 line lies in the seconds of the failed action and of no other failed or later step,
+# but the action's `##[group]Run` line follows it there, and step starts stand between it and the
+# shutdown message: nothing shows that the shutdown came before the action failed.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "$silent_steps"
+annotations typecheck "${shutdown_lines[1]}" "${shutdown_lines[0]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:00.5000000Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-04T10:00:00.5000500Z ##[endgroup]
+2026-12-04T10:00:01.1000000Z ##[group]Run ./tool.sh
+2026-12-04T10:00:01.1000500Z ##[endgroup]
+2026-12-04T10:00:01.2000000Z ##[error]${shutdown_lines[1]}
+2026-12-04T10:00:01.3000000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.3000500Z with:
+2026-12-04T10:00:01.3001000Z   path: dist/
+2026-12-04T10:00:01.3001500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z Post job cleanup.
+2026-12-04T10:00:01.7000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.8000000Z Cleaning up orphan processes
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+
+echo "case: a shutdown message beside an allowed step's exit 143, then an action that failed with no error line, stays a failure"
+# The same record, the shutdown message now just before the allowed step's exit-143 line, so the
+# signal came before the action started. The action failed after the signal with no line of its
+# own, and nothing shows that it failed of the signal: its `##[group]Run` line follows the
+# exit-143 line within its seconds.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "$silent_steps"
+annotations typecheck "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:00.5000000Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-04T10:00:00.5000500Z ##[endgroup]
+2026-12-04T10:00:01.1000000Z ##[group]Run ./tool.sh
+2026-12-04T10:00:01.1000500Z ##[endgroup]
+2026-12-04T10:00:01.1500000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.2000000Z ##[error]${shutdown_lines[1]}
+2026-12-04T10:00:01.3000000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.3000500Z with:
+2026-12-04T10:00:01.3001000Z   path: dist/
+2026-12-04T10:00:01.3001500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z Post job cleanup.
+2026-12-04T10:00:01.8000000Z Cleaning up orphan processes
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+
+echo "case: an action that failed with no error line, then a later step with no end time, stays a failure"
+# The record lists the step after the failed action `in_progress`, with no `completed_at`, as
+# GitHub lists a step it never heard end, and that step's lines hold form 1's two. A step with no
+# time of its end is no evidence that it did not write the exit-143 line, so it counts as holding
+# it, and the job stays a failure.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 00),$(step 2 'Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' failure 01 01),$(step 3 'Run ./report-outcome.sh' success 01 01 | jq -c '.status = "in_progress" | .conclusion = null | .completed_at = null')]"
+annotations typecheck "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.0100500Z with:
+2026-12-04T10:00:01.0101000Z   path: dist/
+2026-12-04T10:00:01.0101500Z ##[endgroup]
+2026-12-04T10:00:01.4000000Z ##[group]Run ./report-outcome.sh
+2026-12-04T10:00:01.4001500Z ##[endgroup]
+2026-12-04T10:00:01.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+
+echo "case: a composite step whose own action failed before the shutdown ended its next part stays a failure"
+# One step of the record, a composite action, ran an upload that failed on the action's own error
+# and then, under `if: always()`, a script the shutdown ended. GitHub records one step, concluded
+# `failure`, and its log holds a `##[group]Run` line for the composite and one for each nested
+# part, as the ci-ok-report action's log does above. The upload's error line, which no exit-code
+# line closes, lies in the step's seconds and keeps the job a failure.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run ./.github/actions/upload-and-report' failure 01 03),$(step 3 'Complete job' success 08 09)]"
+annotations typecheck "$upload_error" "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.0100000Z ##[group]Run ./.github/actions/upload-and-report
+2026-12-04T10:00:01.0100500Z ##[endgroup]
+2026-12-04T10:00:01.0200000Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-12-04T10:00:01.0200500Z with:
+2026-12-04T10:00:01.0201000Z   path: dist/
+2026-12-04T10:00:01.0201500Z ##[endgroup]
+2026-12-04T10:00:01.9000000Z ##[error]$upload_error
+2026-12-04T10:00:02.1000000Z ##[group]Run "\$GITHUB_ACTION_PATH/report.sh"
+2026-12-04T10:00:02.1001500Z ##[endgroup]
+2026-12-04T10:00:02.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:02.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+
+echo "case: an allowed step's exit code in the one second of the step the shutdown ended stays a failure"
+# A step allowed to fail ended on exit code 1, so that GitHub concludes it `success`, and the next
+# step started in the same second, and the shutdown ended it there: both steps' times are that
+# one second. The exit-code line lies in the seconds of the step that failed and counts against
+# it, so the job stays a failure, though here the shutdown alone failed it. A step that wrote no
+# error line, then one composite step whose nested part failed on exit code 1 before the shutdown
+# ended its next part, gives the same record and the same lines in the same seconds, and is a
+# failure of the change. Whole seconds cannot tell the two apart, so the reading keeps both
+# failures (runner-shutdown.sh's header says this cost) and recovers neither as a lost runner.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Install from a corrupted payload' success 01 01),$(step 3 'Run the tests' failure 01 01),$(step 4 'Complete job' success 08 09)]"
+annotations typecheck 'Process completed with exit code 1.' "${shutdown_lines[@]}"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.2000000Z Current runner version: '2.338.2'
+2026-12-04T10:00:01.1000000Z ##[group]Run ./install.sh --payload corrupted
+2026-12-04T10:00:01.1000500Z ##[endgroup]
+2026-12-04T10:00:01.2000000Z ##[error]Process completed with exit code 1.
+2026-12-04T10:00:01.3000000Z ##[group]Run bun test
+2026-12-04T10:00:01.3000500Z ##[endgroup]
+2026-12-04T10:00:01.4000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.5000000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+# Control, the genuine failure: the same lines at the same times, with step 2 concluded `failure`.
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Install from a corrupted payload' failure 01 01),$(step 3 'Run the tests' failure 01 01),$(step 4 'Complete job' success 08 09)]"
+run_ci_ok "$failed_typecheck"
+kept_a_failure "with the earlier step concluded failure (control)"
+# Control, the allowed failure clearly earlier: as a stated mutation of its times, step 2 ran in
+# the second before, its two lines at 10:00:00.1 and 10:00:00.2. The failed step's second holds
+# form 1's two lines alone, and the job reads as cancelled.
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Install from a corrupted payload' success 00 00),$(step 3 'Run the tests' failure 01 01),$(step 4 'Complete job' success 08 09)]"
+cat > "$work/log.$(id_of typecheck)" <<LOG
+2026-12-04T10:00:00.0500000Z Current runner version: '2.338.2'
+2026-12-04T10:00:00.1000000Z ##[group]Run ./install.sh --payload corrupted
+2026-12-04T10:00:00.1000500Z ##[endgroup]
+2026-12-04T10:00:00.2000000Z ##[error]Process completed with exit code 1.
+2026-12-04T10:00:01.3000000Z ##[group]Run bun test
+2026-12-04T10:00:01.3000500Z ##[endgroup]
+2026-12-04T10:00:01.4000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:01.5000000Z ##[error]${shutdown_lines[1]}
+LOG
+run_ci_ok "$failed_typecheck"
+check "with the allowed failure a second earlier, it reads as cancelled (control)" \
+  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
+
+echo "case: a step time jq cannot read leaves the failure standing, with a warning"
+# A record GitHub does not give, as a stated mutation: the shut-down job of the first form-1 case
+# above, its failed step's completed_at carrying a fraction of a second, which jq's
+# fromdateiso8601 refuses. jq -e answers 1 for a job that is not form 1 and fails with another
+# status on a record it cannot read: a reading that did not happen decides nothing, and says so.
+jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
+steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(step 2 'Run the tests' failure 01 05.5),$(step 3 'Complete job' success 08 09)]"
+annotations typecheck "${shutdown_lines[@]}"
+shutdown_log typecheck
+run_ci_ok "$failed_typecheck"
+kept_a_failure
+check "warns that it could not read the job as form 1 needs" \
+  "$(contains "$out" "::warning::runner-shutdown.sh could not read the steps and log of job $(id_of typecheck) as form 1 needs")"
+
 echo "case: a job whose continue-on-error steps failed on purpose, then the shutdown"
 # The limit that reading the annotations' exit codes had, which reading the failed steps closes.
 # The tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) drives tool installs
@@ -686,6 +994,13 @@ check "reads it as cancelled" \
   "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
 check "and does not send the author to the job's log" \
   "$(is "$(contains "$out" 'this one failed: its log says what broke')" false)"
+# Stated mutation: the record without its step 199, "Complete job". The step numbers then prove
+# no step after step 99 to be a post step, so post steps 193 to 197, which ran in 06:35:04, the
+# second of the exit-143 line, count as steps that could have written it: still a failure.
+jq 'map(.steps |= map(select(.number != 199)))' "$work/jobs" > "$work/jobs.next"
+mv "$work/jobs.next" "$work/jobs"
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+kept_a_failure "with step 199 out of the record"
 
 echo "case: an earlier attempt's job of the same name carries the shutdown"
 # The jobs route lists the latest attempt's jobs (filter=latest), so a typecheck of an earlier

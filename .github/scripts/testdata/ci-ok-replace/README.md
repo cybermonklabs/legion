@@ -82,3 +82,17 @@ The raw annotations still identify a whole-run cancellation; the CL7 cases remov
 | | `f-w-job-145810107177.json`, `f-w-job-145810107466.json` | `gh api repos/cybermonklabs/legion/actions/jobs/<job id>` for each job |
 | | `f-w-annotations-145810107177.json`, `f-w-annotations-145810107466.json` | `gh api --paginate repos/cybermonklabs/legion/check-runs/<job id>/annotations` for each job |
 | | `f-w-job-145810107177.log`, `f-w-job-145810107466.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job id>/logs` for each job |
+
+The additional F-q capture tests an explicit `always()` step after the same fixed probe.
+Run `47570396746`, job `145831658362`, records the probe as cancelled, the following default step 4 and `always()` step 5 as skipped, checkout post step 10 as skipped, and `Complete job` 11 as successful.
+The workflow at `b15caba496d59cb096a0bb1d8e10b151ce4806a4` gives step 5 `if: always()`.
+The log records the listener's SIGTERM and the runner shutdown message, with no output from step 5.
+The one failure annotation is `The operation was canceled.`, so the capture matches lost-runner form 2.
+The always step attempted no self-read because it did not run.
+
+| Fixture | Files | Command |
+| --- | --- | --- |
+| F-q, explicit always step | `f-q-always-run-47570396746.json` | `gh api repos/cybermonklabs/legion/actions/runs/47570396746` |
+| | `f-q-always-job-145831658362.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47570396746/jobs?per_page=100'`; the response's `.jobs[0]`, kept whole |
+| | `f-q-always-annotations-145831658362.json` | `gh api --paginate 'repos/cybermonklabs/legion/check-runs/145831658362/annotations?per_page=100' --jq '.[]'`, joined as one JSON array |
+| | `f-q-always-job-145831658362.log` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/145831658362/logs` |

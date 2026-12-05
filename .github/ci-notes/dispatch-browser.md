@@ -1635,7 +1635,7 @@ failed row", names both as it names the rest.
 
 ## Why the merge job runs on arm64
 
-arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
+arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64
 gives (INFRA-4222). This job
 runs JavaScript actions, `bunx playwright merge-reports` and two scripts over gh and jq, with
 the runner image's own node, python3, gh and jq. The one toolchain it installs is Bun, from

@@ -1,0 +1,66 @@
+name: Wait for the replacement runs of this merge group's lost jobs
+description: >-
+  The step of ci.yaml's ci-ok job between "Read ci-ok's classes off each job's condition" and the
+  verdict, "Judge every job of this run", on a merge group's first attempt, until
+  the in-place verdict replaces that job there. A job of the run that was cancelled from
+  outside its run, or whose runner was lost, has no result: .github/scripts/ci-ok-replace.sh
+  classes each job, dispatches one replacement run of each such job's work on the group's branch,
+  and waits for it
+  (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
+  Its first step is that script's `wait`. When it asks for the group's record to be uploaded
+  (the output `upload`, the record's directory), the second step uploads that directory as the
+  artifact `merge-group-work`, with `continue-on-error: true`, so a failed upload never skips the
+  verdict step and its hold, and the third step is the same `wait` again, told the upload's
+  outcome (MERGE_GROUP_WORK_UPLOAD), which dispatches only after an upload that succeeded. The
+  script's last `wait` writes the lines of its last read to the file
+  `$RUNNER_TEMP/ci-ok-replace/replacements`, and the result and outputs of a replaced changes job
+  to `$RUNNER_TEMP/ci-ok-replace/replaced-changes.json`, which the verdict step reads, and gives
+  the lines as the output `lines`. The wait ends at the group's age that ends the hold step,
+  CI_OK_HOLD_AGE_SECONDS from the run's creation (CI_OK_HOLD_RUN_SECONDS less when that cannot be
+  read), so the two share one bound; ci-ok-report.test.sh holds both numbers to the hold step's.
+  The action reads the job's own token, which dispatches with the job's `actions: write`, and the
+  merge group's base, head and branch off the event; GITHUB_REPOSITORY, GITHUB_SERVER_URL and
+  GITHUB_RUN_ID are the runner's own. The calling step sets STEP_TIMEOUT_MINUTES to its
+  timeout-minutes, for gh-read.sh's wait.
+
+runs:
+  using: composite
+  steps:
+    - name: Read this run's jobs and wait while a replacement runs
+      id: wait
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        CI_OK_REPLACE_STATE: ${{ runner.temp }}/ci-ok-replace-state
+        CI_OK_HOLD_AGE_SECONDS: 10200
+        CI_OK_HOLD_RUN_SECONDS: 3330
+        MERGE_GROUP_WORK_UPLOAD: ''
+      run: '"$GITHUB_ACTION_PATH/../../scripts/ci-ok-replace.sh" wait'
+    # WK5: upload the record before a wait can dispatch; WK6: pass a failed upload to the next wait.
+    - name: Upload the record of this group's work
+      id: upload
+      if: steps.wait.outputs.upload != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: merge-group-work
+        path: ${{ steps.wait.outputs.upload }}
+        if-no-files-found: error
+        retention-days: 1
+    - name: Dispatch the replacement runs once the record is uploaded, and wait for them
+      id: again
+      if: steps.upload.outcome == 'success' || steps.upload.outcome == 'failure'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        CI_OK_REPLACE_STATE: ${{ runner.temp }}/ci-ok-replace-state
+        CI_OK_HOLD_AGE_SECONDS: 10200
+        CI_OK_HOLD_RUN_SECONDS: 3330
+        MERGE_GROUP_WORK_UPLOAD: ${{ steps.upload.outcome }}
+      run: '"$GITHUB_ACTION_PATH/../../scripts/ci-ok-replace.sh" wait'

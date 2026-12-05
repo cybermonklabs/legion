@@ -1682,17 +1682,18 @@ that other work shares.
 
 ## A CI job that failed with no log at all
 
-A job that stored no log did not hang: it lost its runner, and the one artifact that outlives the log says so.
+A missing log alone does not establish runner loss.
+Read the job record and the service's annotations before you infer the cause.
 
-GitHub stores a job's log when the runner finalises it.
-A runner the service stops hearing from never finalises, so the logs endpoint answers `HTTP 404` with `<Code>BlobNotFound</Code>`, where a job that was cancelled, that failed and that passed each answers its log.
-The check run's annotation is written by the service and not by the runner, so it is still there:
+A runner can lose communication before GitHub receives its log.
+The log endpoint can then answer `HTTP 404` with `<Code>BlobNotFound</Code>`.
+The service's annotations can remain available without the log:
 
 ```sh
 gh api repos/<owner>/<repo>/check-runs/<job id>/annotations
 ```
 
-It answers one annotation at `annotation_level: failure`, in these words:
+The lost-runner case has exactly one annotation at `annotation_level: failure`, in these words:
 "The hosted runner lost communication with the server.
 Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."
 

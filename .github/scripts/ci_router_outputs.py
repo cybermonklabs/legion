@@ -27,34 +27,45 @@ instead of running: the `filter` step's outputs are the verdicts given and the l
 `base` step's `sha` is the --base given, since that step fetches main's history to find it; and
 the `generate` step writes nothing, as ci-filters-generate.sh writes to its outputs only when it
 falls open (--step-outputs gives what it wrote then). One reader, runs(), decides whether each
-job and step runs, here and under --steps. It evaluates the subset of GitHub's expression
-language those use:
+job and step runs, here, under --steps and under --step-if. It evaluates the subset of GitHub's
+expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
-`github.sha`, `github.run_id`, `github.event.pull_request.number`,
+`github.sha`, `github.run_id`, `github.token` (a placeholder string, since no evaluation here
+holds a token), `github.event.pull_request.number`,
 `github.event.pull_request.labels.*.name`, `github.event.pull_request.base.sha`,
-`github.event.merge_group.base_sha`, `runner.temp` (the
+`github.event.merge_group.base_sha` and `github.event.merge_group.head_sha` (a merge group's
+--base and --sha), `github.event.inputs.<name>` and `github.event.inputs['<name>']` (the inputs a
+workflow_dispatch event's payload carries, each as text: the --input values over the declared
+defaults; null for a name the payload does not hold, and on every other event), `runner.temp` (the
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
 workflow_dispatch input this workflow declares, and under --steps an input of the called
 workflow), `steps.<id>.outputs.<name>` and `steps.<id>.outputs`, and under --steps
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`; `!`, `==`, `!=`, `&&`,
-`||` and parentheses; and the functions `contains`, `toJSON` and `format`. `&&` and `||` yield
-an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare
-strings without regard to case, `contains` of an array asks whether an element equals the item,
-and `contains` of a string whether it holds the item, without regard to case. `format` is
+`||` and parentheses; and the functions `contains`, `startsWith`, `toJSON`, `fromJSON` and `format`. `&&` and
+`||` yield an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=`
+compare strings without regard to case and two values of different types as numbers, as GitHub
+coerces them (null, false and '' are 0, a string is its JSON number or NaN, which equals nothing,
+so a payload input the event does not hold equals ''), `contains` of an array asks whether an
+element equals the item, and `contains` of a string whether it holds the item, without regard to
+case, as `startsWith` asks whether its first argument starts with its second. `format` is
 GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}` the one
 after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past the
-arguments given, is refused. The paths-filter
-step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
+arguments given, is refused.
+`fromJSON` reads JSON back into an expression value, whose object properties may be read by a dot
+or a literal string index. The whole `github.event.inputs` object is modelled for that round trip:
+it preserves payload values while letting a workflow read inputs that a later selector declares.
+The paths-filter step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
 filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
 An output a step of the changes job did not write is empty, as GitHub reads one. Anything else, an
-unknown function or a context it does not model, is refused by name with exit 2, never read as
-false.
+unknown function, an index of an unmodelled context, or a context it does not model,
+is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
   [--run-id <id>] [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
-  [--filter-step | --generate-step | --concurrency | --step-env <step name>
+  [--filter-step | --generate-step | --concurrency | --run-name
+   | [--caller <job>] (--step-env <step> | --step-if <step>)
    | --steps <job> [--changes-result <result>]]
        ci_router_outputs.py <workflow> --held-back
 Prints `<output>=<value>` for each output of the `changes` job, in the file's order. --filters is
@@ -75,8 +86,15 @@ writes every_filter=true there when it falls open). --filter-step prints whether
 runs and the `base`, `ref` and `filters` it is handed when it starts; --generate-step prints the
 CI_FILTERS_BASE the filter generation step is handed when it starts, its whole `env:` evaluated
 there; --step-env prints, as one JSON object, the whole `env:` of the changes job's step of that
-name, evaluated when it starts, and refuses a step that is skipped; --concurrency prints the workflow's concurrency `group` and
-`cancel-in-progress`. --steps <job> prints instead, for the workflow that job of <workflow>
+name or that `uses:`, evaluated when it starts, and refuses a step that is skipped; --step-if
+prints whether that one step runs, `true` or `false`, through runs(), whatever its `if:` reads.
+With --caller <job>, a job of <workflow> that calls a workflow of this repository, both read the
+step of that name or `uses:` among the jobs of the called file that the caller runs, with the
+caller's `with:` evaluated over the changes job's outputs and result as the called file's inputs,
+as --steps reads that file; the step reads the caller's `github` context, and a read of its own
+job's steps is refused. --concurrency prints the workflow's concurrency `group` and
+`cancel-in-progress`; --run-name prints its `run-name:` evaluated, an empty line where it has
+none; both read --run-id. --steps <job> prints instead, for the workflow that job of <workflow>
 calls, `<step>=<true|false>` for each step whose `if:` reads an input the job fills from the
 changes job, with that job's `with:` evaluated over those outputs and needs.changes.result
 (default success). --held-back prints, one per line, the outputs a pull request holds back without
@@ -85,6 +103,7 @@ evaluating it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -100,25 +119,36 @@ from ci_ok_classes import classes  # noqa: E402
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
   | (?P<number>-?\d+(?:\.\d+)?)
-  | (?P<op>==|!=|&&|\|\||!|\(|\)|,)
-  | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
+  | (?P<op>==|!=|&&|\|\||!|\(|\)|,|\.|\[|\])
+  | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*)|\['[^']*'\])*)
 )""", re.X)
+# An index of a context by a quoted name, which reads as the property of that name, and the one
+# context an index may read here: an input of a workflow_dispatch event's payload.
+INDEX = re.compile(r"\['([^']*)'\]")
+PAYLOAD_INPUT = re.compile(r"github\.event\.inputs\.[A-Za-z0-9_-]+", re.I)
+# What `github.token` reads as: no evaluation here holds a token, and a reader of a step's env
+# compares this text, never a secret.
+TOKEN_PLACEHOLDER = "<github.token>"
+# A JSON number, which a string must spell whole to equal a number (or null, or a boolean).
+JSON_NUMBER = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
 
 class Refused(Exception):
     pass
 
 
-# The contexts an expression may read, whole: the event's name, the run's ref, commit and id, the
-# pull request's number, label names and base commit, the merge group's base commit, the runner's
-# temporary directory, an input, and a
+# The contexts an expression may read, whole: the event's name, the run's ref, commit, id and
+# token, the pull request's number, label names and base commit, the merge group's base and head
+# commits, an input of a workflow_dispatch event's payload, the runner's temporary directory, an
+# input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused, so an output can read the labels only through that explicit
 # path, the one held_back looks for in its text.
-MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id"
+MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.token"
                       r"|github\.event\.pull_request\.number|github\.event\.pull_request\.labels\.\*\.name"
-                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.(?:base|head)_sha"
+                      r"|github\.event\.inputs(?:\.[A-Za-z0-9_-]+)?"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?"
                       r"|needs\.changes(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
@@ -152,10 +182,44 @@ def truthy(value):
     return value not in (False, None, "", 0) and value == value
 
 
+def kind(value):
+    """The type of an expression's value, as GitHub names its types."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return "array" if isinstance(value, list) else "object"
+
+
+def number(value):
+    """A value as GitHub coerces it to a number to compare it with a value of another type: null
+    0, a boolean 1 or 0, a string its JSON number (an empty one 0, any other NaN), and an array or
+    an object NaN."""
+    what = kind(value)
+    if what in ("null", "boolean", "number"):
+        return float(value or 0)
+    if what == "string":
+        text = value.strip()
+        if not text:
+            return 0.0
+        return float(text) if JSON_NUMBER.fullmatch(text) else math.nan
+    return math.nan
+
+
 def equal(a, b):
-    if isinstance(a, str) and isinstance(b, str):
+    """`==` as GitHub's expressions read it: two strings without regard to case, two values of
+    one other type as they are (an array or an object only as the same one), and two values of
+    different types as numbers, so null equals '' and false, and NaN equals nothing."""
+    a_kind, b_kind = kind(a), kind(b)
+    if a_kind == b_kind == "string":
         return a.lower() == b.lower()
-    return a == b
+    if a_kind == b_kind:
+        return a is b if a_kind in ("array", "object") else a == b
+    return number(a) == number(b)
 
 
 class Evaluator:
@@ -224,12 +288,42 @@ class Evaluator:
                 return value == "true"
             if value == "null":
                 return None
+            if "[" in value:
+                # `github.event.inputs['replaces-run']` is `github.event.inputs.replaces-run`; an
+                # input's name holds no dot, so the read keeps one path.
+                indexed, value = value, INDEX.sub(lambda m: "." + m.group(1), value)
+                if not PAYLOAD_INPUT.fullmatch(value):
+                    raise Refused(f"{indexed} indexes a context, which only github.event.inputs['<name>'] does here")
             if self.peek() == "(":
-                return self.call(value)
+                return self.members(self.call(value))
             if not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
             return self.lookup(value)
         raise Refused(f"cannot read {value!r} here")
+
+    def members(self, value):
+        """Object properties of a function's result, used by the payload's JSON round trip.
+        Missing properties read as null; arrays and computed indexes are not modelled."""
+        while self.peek() in (".", "["):
+            operator = self.take()[1]
+            token_kind, name = self.take()
+            if operator == "[":
+                if token_kind != "string":
+                    raise Refused("an object index must be a literal string")
+                self.take("]")
+                parts = [name[1:-1].replace("''", "'")]
+            else:
+                if token_kind != "name" or "[" in name:
+                    raise Refused(f"{name!r} is no object property name")
+                parts = name.split(".")
+            for part in parts:
+                if value is None:
+                    continue
+                if not isinstance(value, dict):
+                    raise Refused(f"property {part!r} of {kind(value)} is not modelled")
+                key = next((key for key in value if str(key).lower() == part.lower()), None)
+                value = value[key] if key is not None else None
+        return value
 
     def call(self, function):
         self.take("(")
@@ -246,8 +340,18 @@ class Evaluator:
             return str(item).lower() in str(search).lower()
         if function == "tojson" and len(args) == 1:
             return json.dumps(args[0], indent=2)
+        if function == "fromjson" and len(args) == 1:
+            try:
+                return json.loads(text_of(args[0]))
+            except json.JSONDecodeError as error:
+                raise Refused(f"fromJSON could not read its argument: {error.msg}") from error
         if function == "format":
             return formatted(args[0], args[1:])
+        if function == "startswith" and len(args) == 2:
+            # Each argument written as text, as GitHub casts them, and compared without regard to case.
+            if any(kind(arg) in ("array", "object") for arg in args):
+                raise Refused(f"startsWith of an {' and an '.join(kind(arg) for arg in args)} is not modelled")
+            return text_of(args[0]).lower().startswith(text_of(args[1]).lower())
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
 
     def lookup(self, path):
@@ -267,6 +371,10 @@ class Evaluator:
                 # An output a step of the job never wrote reads as empty, as GitHub reads one.
                 if at == 3 and len(parts) == 4 and parts[0].lower() == "steps" and parts[2].lower() == "outputs":
                     return ""
+                # An input the event's payload does not carry reads as null, as GitHub reads a
+                # property an object does not hold: every input on an event that is no dispatch.
+                if at == 3 and len(parts) == 4 and [part.lower() for part in parts[:3]] == ["github", "event", "inputs"]:
+                    return None
                 raise Refused(f"context {path} is outside the modelled contexts")
             value = value[key]
         return value
@@ -420,6 +528,8 @@ def step_env(started, chosen, what):
 
 
 def dispatch_inputs(document, event, given):
+    """The `inputs` context of a run: each declared workflow_dispatch input, its default overlaid
+    by `given`, the --input (name, value) pairs, a bare name giving an empty value."""
     triggers = document.get("on", document.get(True)) or {}
     declared = ((triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None) or {}).get("inputs") or {}
     inputs = {}
@@ -428,16 +538,17 @@ def dispatch_inputs(document, event, given):
         boolean = spec.get("type") == "boolean"
         default = spec.get("default", False if boolean else "")
         inputs[name] = default if event == "workflow_dispatch" else None
-    for pair in given:
-        name, _, value = pair.partition("=")
-        if name not in declared:
-            raise Refused(f"--input {pair} names no workflow_dispatch input this workflow declares")
-        if event == "workflow_dispatch":
+    for name, value in given:
+        # An undeclared name is available through the event's payload alone. This models the
+        # expression, not whether GitHub would accept a dispatch of this tree with that input.
+        if name in declared and event == "workflow_dispatch":
             inputs[name] = value == "true" if (declared[name] or {}).get("type") == "boolean" else value
     return inputs
 
 
-def steps_of(workflow, document, job_id, outputs, context, result):
+def called_jobs(workflow, document, job_id, outputs, context, result):
+    """The called file, its passed inputs and the jobs this caller runs, shared by --steps and
+    the single-step readers."""
     caller = (document.get("jobs") or {}).get(job_id)
     if not isinstance(caller, dict) or not str(caller.get("uses", "")).startswith("./"):
         raise Refused(f"job {job_id} of {workflow} calls no workflow of this repository")
@@ -452,14 +563,21 @@ def steps_of(workflow, document, job_id, outputs, context, result):
         if NAMES_CHANGES.search(str(value)):
             from_changes.add(str(name))
     evaluator = Evaluator(dict(context, inputs=passed))
-    out = []
+    jobs = []
     for called_id, job in (called.get("jobs") or {}).items():
         job = job or {}
         # A file two jobs of ci.yaml call holds one job per caller, each `if: inputs.job == '<id>'`
-        # (.github/ci-notes/ci.md#two-jobs-that-call-one-file): a job this caller does not run
-        # runs none of its steps.
-        if not runs(job, evaluator, f"job {called_id} of {called_path.name}"):
-            continue
+        # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+        if runs(job, evaluator, f"job {called_id} of {called_path.name}"):
+            jobs.append((called_id, job))
+    return called_path, evaluator, from_changes, jobs
+
+
+def steps_of(workflow, document, job_id, outputs, context, result):
+    called_path, evaluator, from_changes, jobs = called_jobs(
+        workflow, document, job_id, outputs, context, result)
+    out = []
+    for called_id, job in jobs:
         for index, step in enumerate(job.get("steps") or []):
             step = step or {}
             condition = str(step.get("if", ""))
@@ -468,6 +586,23 @@ def steps_of(workflow, document, job_id, outputs, context, result):
             name = str(step.get("name") or step.get("id") or step.get("run", "")).strip()
             out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}")))
     return out
+
+
+def matches_step(step, name):
+    return step.get("name") == name or step.get("uses") == name
+
+
+def called_step(workflow, document, job_id, outputs, context, result, name):
+    called_path, evaluator, _, jobs = called_jobs(workflow, document, job_id, outputs, context, result)
+    found = [(step, f"step {index + 1} of job {called_id} of {called_path.name}")
+             for called_id, job in jobs for index, step in enumerate(job.get("steps") or [])
+             if matches_step(step, name)]
+    if len(found) != 1:
+        raise Refused(f"caller {job_id} runs {len(found)} steps named or using {name!r}, not one")
+    # A called job has no access to the changes job's steps or needs.
+    evaluator = Evaluator({key: value for key, value in evaluator.context.items() if key not in ("steps", "needs")})
+    step, where = found[0]
+    return step, evaluator, runs(step, evaluator, where)
 
 
 def held_back(document, read):
@@ -498,6 +633,7 @@ def main():
     parser.add_argument("--filter-step", action="store_true")
     parser.add_argument("--generate-step", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
+    parser.add_argument("--run-name", action="store_true")
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--verdict", action="append", default=[])
     parser.add_argument("--verdicts", default="true", choices=["true", "false"])
@@ -505,7 +641,13 @@ def main():
     parser.add_argument("--changes-result", default="success")
     parser.add_argument("--step-outputs", action="append", default=[])
     parser.add_argument("--step-env")
+    parser.add_argument("--step-if")
+    parser.add_argument("--caller")
     args = parser.parse_args()
+    if args.caller and not (args.step_env or args.step_if):
+        parser.error("--caller requires --step-env or --step-if")
+    if args.step_env and args.step_if:
+        parser.error("give only one of --step-env and --step-if")
     document = yaml.safe_load(Path(args.workflow).read_text())
     outputs = document["jobs"]["changes"]["outputs"]
     if args.held_back:
@@ -550,17 +692,32 @@ def main():
     ref = args.ref or ("refs/pull/1/merge" if pull_request else
                        {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
     try:
+        # Each --input once, as `<name>=<value>` or a bare `<name>` with an empty value.
+        input_pairs = [pair.partition("=")[::2] for pair in args.input]
+        inputs = dispatch_inputs(document, args.event, input_pairs)
+        # The payload holds each declared input as text, as GitHub writes one there, and each other
+        # name given as it was given.
+        payload = None
+        if args.event == "workflow_dispatch":
+            payload = dict(input_pairs)
+            payload.update((name, text_of(value)) for name, value in inputs.items())
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
             "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
+                       "token": TOKEN_PLACEHOLDER,
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
                                                   "base": {"sha": (args.pull_base or args.base) if pull_request else None}},
-                                 "merge_group": {"base_sha": args.base if args.event == "merge_group" else None}}},
-            "inputs": dispatch_inputs(document, args.event, args.input),
+                                 "merge_group": {"base_sha": args.base if args.event == "merge_group" else None,
+                                                 "head_sha": args.sha if args.event == "merge_group" else None},
+                                 "inputs": payload}},
+            "inputs": inputs,
             "steps": {step_id: {"outputs": {}} for step_id in ids},
         }
         evaluator = Evaluator(context)
+        if args.run_name:
+            print(text_of(interpolate(document.get("run-name", ""), evaluator)))
+            return 0
         if args.concurrency:
             concurrency = document.get("concurrency") or {}
             print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
@@ -579,8 +736,14 @@ def main():
                            "step that runs ci-filters-generate.sh")
             print(f"filters-base={env.get('CI_FILTERS_BASE', '')}")
             return 0
-        if args.step_env:
-            print(json.dumps(step_env(started, lambda s: s.get("name") == args.step_env, f"step named {args.step_env!r}")))
+        if (args.step_env or args.step_if) and not args.caller:
+            name = args.step_env or args.step_if
+            chosen = lambda step: matches_step(step, name)
+            what = f"step named or using {name!r}"
+            if args.step_if:
+                print(text_of(started_step(started, chosen, what)[2]))
+            else:
+                print(json.dumps(step_env(started, chosen, what)))
             return 0
     except Refused as refusal:
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)
@@ -596,6 +759,20 @@ def main():
         except Refused as refusal:
             print(f"ci_router_outputs: output {name}: {refusal}", file=sys.stderr)
             return 2
+    if args.caller:
+        try:
+            step, evaluator, ran = called_step(args.workflow, document, args.caller, values, context,
+                                               args.changes_result, args.step_env or args.step_if)
+            if args.step_if:
+                print(text_of(ran))
+            elif not ran:
+                raise Refused(f"step {args.step_env!r} is skipped, so it is handed no env")
+            else:
+                print(json.dumps(evaluated_env(step, evaluator)))
+        except Refused as refusal:
+            print(f"ci_router_outputs: --caller {args.caller}: {refusal}", file=sys.stderr)
+            return 2
+        return 0
     if args.steps:
         try:
             for name, runs in steps_of(args.workflow, document, args.steps, values, context, args.changes_result):

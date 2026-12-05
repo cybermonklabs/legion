@@ -58,10 +58,37 @@
 # what it saw and exits 0: the ci-ok job posts that run's verdict. A pull request needs no early
 # post, since no queue holds it and its run is cancelled by the next push.
 #
-# A failure caused only by a lost runner decides nothing about the change (CL8).
-# runner-shutdown.sh reads the shared three forms from the job's steps, annotations and log.
-# This script posts nothing for such a job and leaves the group to the rest of the run.
-# A refused read leaves the failure a failure and the post is made.
+# A failure caused only by a lost runner decides nothing about the change (CL8), and
+# ci-ok-replace.sh reads it off an ended job's steps, annotations and log through
+# runner-shutdown.sh's shared three forms. So a lost `changes`, a lost producer and the merge
+# job's lost legs post nothing (below). This job's own failure is never read so: while this step
+# runs its annotations and log are not final, nothing here reads them, and a failure of this job
+# posts whatever a job beside it shows. A refused read leaves a failure a failure and the post is
+# made.
+#
+# Nor does a job cancelled from outside its run decide anything, nor one that ended only because
+# of such a job, since the verdict runs its work again in a replacement run of ci.yaml.
+# So four more cases post nothing, each printing why, and each leaves the group to the ci-ok job,
+# whose verdict reads the replacement and fails the group on any failure:
+#   - this job ended `cancelled` before its own limit, and no step of it concluded `failure`
+#     before the cancel. The job's own log is not final while this step runs, so it is never read
+#     here: the verdict reads it once the job has ended (CL6c, CL7). A cancel at or past the limit
+#     is its own limit (CL6), and a job whose limit is unknown is no outside cancel (CL6b): both
+#     post as today.
+#   - `changes` ended `failure` or `cancelled`, and ci-ok-replace.sh classes it `outside` (CL7,
+#     CL8). This is read only when this job's own result decided nothing, so a job that failed on
+#     its own beside a lost `changes` posts at once, as today.
+#   - this job ended `failure`, or `cancelled` after that step failed, on its wait's marker: the
+#     action's input `upstream` names the producer the wait ended on, ci-ok-replace.sh classes
+#     that producer `outside`, and the one step of the job that failed is, by its definition in
+#     the workflow files, a wait for that producer (CL9).
+#   - this job is one that runs after a failed need (CL9b, dispatch-browser.yaml's merge), it
+#     ended `failure`, its only failed steps are the three that a lost leg makes fail, its merged
+#     report ($RUNNER_TEMP/report.json) holds no failed row or does not exist, and every job it
+#     needs that ended neither `success` nor `skipped` is classed `outside`, one at least.
+# ci-ok-replace.sh's helpers give this job's limit, its cancel moment, its run time and its
+# definition, read from the same workflow files as its classes. Every read it cannot make, and
+# every job it cannot class, leaves the post as today, so this gives no job a pass.
 #
 # A decided run is read once before the post, so the check's summary names every job's result: the
 # run's jobs route (the latest attempt's, as GitHub lists them), where a job GitHub shows
@@ -106,10 +133,19 @@
 #                      (`github.event.merge_group.base_sha` and `.base_ref`); a merge_group run
 #                      needs both, and every other run reads neither.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, as Actions sets them.
+#   RUNNER_NAME        as Actions sets it: the runner this job runs on, by which the script finds
+#                      this job among the run's jobs, the one job on that runner that has not
+#                      completed. Read only on a merge-group run this job's result would decide.
+#   RUNNER_TEMP        as Actions sets it: where dispatch-browser.yaml's merge job wrote its merged
+#                      report.json. Read only for that job.
+#   UPSTREAM           optional, the action's input `upstream`: the producer, as the run's jobs
+#                      name it, whose outside cancel this job's wait step ended on. The wait gives
+#                      it as a step output when it writes its marker, and it is empty otherwise.
 #   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script
 #                      by default (the copy of the commit the run checked out). ci-ok-classes.sh
 #                      reads each job's class off its `if:` there, and the classes are handed to
-#                      ci-ok.sh, which judges a job by the class its name is in.
+#                      ci-ok.sh, which judges a job by the class its name is in. ci-ok-replace.sh
+#                      reads the limits and definitions of the jobs there and in the files it calls.
 #
 # Run from anywhere: JOB=... JOB_STATUS=... CHANGES=... EVENT=... HEAD_SHA=... \
 #   BASE_SHA=... BASE_REF=... .github/scripts/ci-ok-report.sh
@@ -121,8 +157,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 workflow=${CI_OK_WORKFLOW:-$script_dir/../workflows/ci.yaml}
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
-# shellcheck source=.github/scripts/runner-shutdown.sh
-source "$script_dir/runner-shutdown.sh"
+# shellcheck source=.github/scripts/ci-ok-replace.sh
+source "$script_dir/ci-ok-replace.sh"
 for input in GH_TOKEN JOB JOB_STATUS CHANGES EVENT HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_SERVER_URL; do
   if [ -z "${!input:-}" ]; then
     echo "::error::ci-ok-report.sh needs $input in its environment"
@@ -141,6 +177,11 @@ if ! jq -e 'type == "object" and (.result | type == "string")' <<<"$CHANGES" >/d
   echo "::error::CHANGES is not toJSON(needs.changes): $CHANGES"
   exit 1
 fi
+# This run's own files: the jobs read, the check's summary, and ci-ok-replace.sh's scratch
+# (replace_scratch), where its helpers keep what they read of the workflow files.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+replace_scratch=$scratch
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
 # group's base, so no group stands in front of it, and when GitHub refuses that read three times,
@@ -170,23 +211,19 @@ fi
 # decided it. A job's own result is read from JOB_STATUS rather than from the jobs route, which
 # shows this job `in_progress` while this step runs.
 #
-# A failure a runner shutdown caused is the one that decides nothing: the platform took the
-# machine away under the job, so the group is left to the rest of the run and to the ci-ok job's
-# verdict, which reads that job as cancelled. The job whose own runner was shut down rarely
-# reaches this step at all — the steps after the kill are skipped, as the `Apply` step of the
-# job in runner-shutdown.sh's header was — so the case that reaches it is `changes`, whose
-# result the reporting job is handed; both are read the same way all the same.
-# Keep the full jobs record for the shared lost-runner reading and the later verdict.
-# A successful read is made once; a refused read leaves both readers without evidence.
-jobs_file=
+# This job's own annotations and log are never read here, by this script or by the verdict it
+# runs: they are not final while this step runs, so a lost runner's form, or an annotation still on
+# its way, would read wrong. Its record in the jobs route (its status, steps and runner) is read,
+# and a failure of it is a failure. The jobs record is kept for ci-ok-replace.sh's classes of the
+# jobs that have ended and for the later verdict. A successful read is made once; a refused read
+# leaves every reader without evidence, so each of them leaves the result as it ended.
+jobs_file=$scratch/jobs.json
 jobs_read=
 read_jobs() {
   case $jobs_read in
     success) return 0 ;;
     refused) return 1 ;;
   esac
-  jobs_file=$(mktemp) || return 1
-  trap 'rm -f "$jobs_file"' EXIT
   local answer
   jobs_read=refused
   if ! answer=$(gh_read gh api --paginate \
@@ -197,49 +234,213 @@ read_jobs() {
   jobs_read=success
 }
 
-shutdown_killed() { # shutdown_killed <job>: true when that job's failure was a runner shutdown
-  local kills
-  # A refused read is not a kill, so the failure stands.
+# classify <job>: prints the class ci-ok-replace.sh's classify mode gives that job of this run
+# (`success`, `outside` or `failure`, by its rows CL1 to CL10) and returns 0. It returns 1, having
+# warned, when it gives none: the jobs read or one of its own reads refused at every attempt, a
+# name it does not know, or a job that has not ended.
+classify() {
+  local line
   if ! read_jobs; then
-    echo "::warning::GitHub refused the jobs of run $GITHUB_RUN_ID at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
+    echo "::warning::GitHub refused the jobs of run $GITHUB_RUN_ID at every attempt gh-read.sh made, so $1 cannot be classed; it stands as it ended" >&2
     return 1
   fi
-  kills=$(RUNNER_SHUTDOWN_JOBS=$jobs_file runner_shutdown_kills "$1") || return 1
-  [ -n "$kills" ]
+  if ! line=$("$script_dir/ci-ok-replace.sh" classify "$jobs_file" "$1") || [ "${line%%$'\t'*}" != "$1" ]; then
+    echo "::warning::ci-ok-replace.sh gave no class for $1, so it stands as it ended" >&2
+    return 1
+  fi
+  printf '%s\n' "${line#*$'\t'}"
 }
+
+# own_job: sets own to this job's record in the run's jobs: the one job on this job's runner
+# (RUNNER_NAME) that has not completed, since a runner runs one job at a time and this one is in
+# its report step. Returns 1, having warned once, when that record cannot be read.
+own=
+own_tried=
+own_job() {
+  [ -z "$own" ] || return 0
+  [ -z "$own_tried" ] || return 1
+  own_tried=true
+  if ! read_jobs; then
+    echo "::warning::GitHub refused the jobs of run $GITHUB_RUN_ID at every attempt gh-read.sh made, so this job's own steps cannot be read; its result stands as it ended" >&2
+    return 1
+  fi
+  if [ -z "${RUNNER_NAME:-}" ]; then
+    echo "::warning::ci-ok-report.sh has no RUNNER_NAME, so it cannot find this job among the run's jobs; its result stands as it ended" >&2
+    return 1
+  fi
+  own=$(jq -c --arg runner "$RUNNER_NAME" \
+    '[.[] | select(.runner_name == $runner and .status != "completed")] | if length == 1 then .[0] else empty end' "$jobs_file")
+  if [ -z "$own" ]; then
+    echo "::warning::run $GITHUB_RUN_ID lists no one unfinished job on runner $RUNNER_NAME, so this job's own steps cannot be read; its result stands as it ended" >&2
+    return 1
+  fi
+}
+
+# own_cancelled_outside: true when this cancelled job was cancelled from outside its run, as far
+# as its steps tell while its log is not final: no step of it concluded `failure` before the
+# cancel moment (CL6c), its limit is known (CL6b), and its run time to the cancel moment is under
+# that limit (CL6). The moment is the end of its first step that concluded `cancelled`, or now
+# while no step has. ci-ok-replace.sh's helpers read all three, as its classes do. It prints why
+# it holds or does not.
+own_cancelled_outside() {
+  local name now limit seconds
+  own_job || return 1
+  name=$(jq -r .name <<<"$own")
+  now=$(date -u +%s)
+  if [ "$(replace_failed_before_cancel "$own" "$now")" != false ]; then
+    echo "$name concluded a step failure before its cancel, a failure of the entry (CL6c), so its cancel is no cancel from outside its run"
+    return 1
+  fi
+  if ! limit=$(replace_limit "$name"); then
+    echo "::warning::ci-ok-replace.sh could not read the limit of $name off $workflow, so its cancel cannot be read as one from outside its run" >&2
+    return 1
+  fi
+  if [ -z "$limit" ]; then
+    echo "$name has no limit the workflow files give one job of that name, so its cancel is no cancel from outside its run (CL6b)"
+    return 1
+  fi
+  seconds=$(replace_run_seconds "$own" "$now")
+  if [ -z "$seconds" ] || [ "$seconds" -ge $((limit * 60)) ]; then
+    echo "$name ran ${seconds:-an unknown number of} s to its cancel, against a limit of $limit minutes: its own limit (CL6), no cancel from outside its run"
+    return 1
+  fi
+  echo "$name was cancelled $seconds s after it started, before its limit of $limit minutes, and no step of it concluded failure before the cancel: a cancel from outside its run (CL7), which decides nothing of the change. Nothing is posted from here, since its log is not final while this step runs; the ci-ok job's verdict reads that log once the job has ended and runs its work again"
+}
+
+# consumer_outside: true when this job ended on its wait's marker (CL9): UPSTREAM names the
+# producer the wait ended on, one step of this job concluded `failure` (in a cancelled job, before
+# the cancel), ci-ok-replace.sh reads that step's definition as a wait for the producer
+# (replace_waits_for), and it classes the producer `outside`. A failed step that is no such wait
+# is a failure of the change, whatever UPSTREAM says. It prints why it holds or does not.
+consumer_outside() {
+  local name failed step waits class
+  [ -n "${UPSTREAM:-}" ] || return 1
+  own_job || return 1
+  name=$(jq -r .name <<<"$own")
+  failed=$(jq '[(.steps // [])[] | select(.conclusion == "failure")] | length' <<<"$own")
+  if [ "$failed" != 1 ]; then
+    echo "$name ended on its wait's marker for $UPSTREAM, but $failed of its steps concluded failure, where the wait alone may (CL9), so it is no consumer cancelled from outside, upstream"
+    return 1
+  fi
+  step=$(jq -r '[(.steps // [])[] | select(.conclusion == "failure")][0].name' <<<"$own")
+  if ! waits=$(replace_waits_for "$name" "$step" "$UPSTREAM"); then
+    echo "::warning::ci-ok-replace.sh could not read the definition of $name off $workflow, so its failed step \"$step\" cannot be read as its wait for $UPSTREAM" >&2
+    return 1
+  fi
+  if [ "$waits" != true ]; then
+    echo "$name ended on its wait's marker for $UPSTREAM, but its failed step \"$step\" is no wait for it (CL9), so it is no consumer cancelled from outside, upstream"
+    return 1
+  fi
+  if [ "$JOB_STATUS" = cancelled ] && [ "$(replace_failed_before_cancel "$own" "$(date -u +%s)")" != true ]; then
+    echo "$name ended on its wait's marker for $UPSTREAM, but its failed step came after its cancel, so it is no consumer cancelled from outside, upstream (CL9)"
+    return 1
+  fi
+  if ! class=$(classify "$UPSTREAM"); then
+    echo "$name ended on its wait's marker for $UPSTREAM, which ci-ok-replace.sh could not class, so it is no consumer cancelled from outside, upstream"
+    return 1
+  fi
+  if [ "$class" != outside ]; then
+    echo "$name ended on its wait's marker for $UPSTREAM, which ci-ok-replace.sh classes $class, not cancelled from outside its run, so it is no consumer cancelled from outside, upstream (CL9)"
+    return 1
+  fi
+  echo "$name ended $JOB_STATUS on its wait's marker for $UPSTREAM, which ci-ok-replace.sh classes cancelled from outside its run: this job is cancelled from outside, upstream (CL9), which decides nothing of the change. Nothing is posted from here, and the ci-ok job's verdict runs the producer's work, this job's among it, again"
+}
+
+# The steps that a lost leg makes fail in the job that runs after a failed need (CL9b):
+# dispatch-browser.yaml's merge job, whose merge of the legs' blob reports, reading one and verdict
+# step name a leg that sent no report or a need that did not succeed.
+lost_leg_steps='["Merge the legs'\'' blob reports into one report", "Reading one, the rows", "Fail when a leg failed or the merged report holds a failed row"]'
+
+# merge_outside: true when this job runs after a failed need (ci-ok-replace.sh's definition of it
+# says so) and its failure follows only from lost legs (CL9b): its only failed steps are among
+# lost_leg_steps, its merged report ($RUNNER_TEMP/report.json) holds no failed row or does not
+# exist, and each job it needs that ended neither `success` nor `skipped` is classed `outside`,
+# one at least. Its own log and annotations are not final while this step runs, so it reads
+# neither: the verdict reads its whole log once it has ended. It prints why it holds or does not.
+merge_outside() {
+  local name def caller needs leaves leaf leaf_def class lost=0
+  own_job || return 1
+  name=$(jq -r .name <<<"$own")
+  if ! def=$(replace_def "$name"); then
+    echo "::warning::ci-ok-replace.sh could not read the definition of $name off $workflow, so its failure cannot be read as one that follows only from lost legs" >&2
+    return 1
+  fi
+  [ "$(jq -r 'if . == null then false else .after_failed_need == true and .caller != null end' <<<"${def:-null}")" = true ] || return 1
+  caller=$(jq -r .caller <<<"$def")
+  needs=$(jq -c '.needs // []' <<<"$def")
+  if ! jq -e --argjson allowed "$lost_leg_steps" \
+    '[(.steps // [])[] | select(.conclusion == "failure") | .name] | length > 0 and all(.[]; IN($allowed[]))' <<<"$own" > /dev/null; then
+    echo "$name runs after a failed need, but it has a failed step that no lost leg makes fail, so its failure does not follow only from lost legs (CL9b)"
+    return 1
+  fi
+  if [ -z "${RUNNER_TEMP:-}" ] || { [ -e "$RUNNER_TEMP/report.json" ] &&
+    ! jq -e '.stats.unexpected == 0' "$RUNNER_TEMP/report.json" > /dev/null 2>&1; }; then
+    echo "$name's merged report ${RUNNER_TEMP:-<no RUNNER_TEMP>}/report.json holds a failed row, or cannot be read, so its failure does not follow only from lost legs (CL9b)"
+    return 1
+  fi
+  leaves=$(jq -r --arg caller "$caller" --argjson own "$(jq .id <<<"$own")" \
+    '.[] | select(.id != $own and (.name | startswith($caller + " / ")) and .conclusion != "success" and .conclusion != "skipped") | .name' "$jobs_file")
+  while IFS= read -r leaf; do
+    [ -n "$leaf" ] || continue
+    if ! leaf_def=$(replace_def "$leaf") || [ -z "$leaf_def" ]; then
+      echo "$name runs after $leaf, which ci-ok-replace.sh finds no one definition of, so its failure cannot be read as one that follows only from lost legs"
+      return 1
+    fi
+    jq -e --argjson needs "$needs" '.id as $id | any($needs[]; . == $id)' <<<"$leaf_def" > /dev/null || continue
+    if ! class=$(classify "$leaf") || [ "$class" != outside ]; then
+      echo "$name needs $leaf, which ci-ok-replace.sh classes ${class:-with no class}, not cancelled from outside its run, so its failure does not follow only from lost legs (CL9b)"
+      return 1
+    fi
+    lost=$((lost + 1))
+  done <<<"$leaves"
+  if [ "$lost" -eq 0 ]; then
+    echo "$name runs after a failed need, but no job it needs ended other than success or skipped, so its failure does not follow only from lost legs (CL9b)"
+    return 1
+  fi
+  echo "$name ended failure only on the steps a lost leg makes fail, with no failed row in its merged report, and each of the $lost jobs it needs that did not succeed is classed cancelled from outside its run: its failure follows only from lost legs (CL9b), which decides nothing of the change. Nothing is posted from here; the ci-ok job's verdict reads this job's whole log once it has ended and runs its caller's work again"
+}
+
 decided_job=$JOB
 decided_by=
-shutdown_job=
+held=
 if [ "$EVENT" = merge_group ]; then
   case $JOB_STATUS in
     failure)
-      if shutdown_killed "$JOB"; then
-        shutdown_job=$JOB
+      if consumer_outside || merge_outside; then
+        held=true
       else
         decided_by="whose failure decides this merge-group run, posted from this job rather than from the ci-ok job at the end of the run"
       fi
       ;;
-    cancelled) decided_by="whose cancellation decides this merge-group run, posted from this job rather than from the ci-ok job at the end of the run" ;;
+    cancelled)
+      if own_cancelled_outside || consumer_outside; then
+        held=true
+      else
+        decided_by="whose cancellation decides this merge-group run, posted from this job rather than from the ci-ok job at the end of the run"
+      fi
+      ;;
   esac
-  if [ -z "$decided_by" ] && [ -z "$shutdown_job" ]; then
-    case $(jq -r .result <<<"$CHANGES") in
-      failure)
-        if shutdown_killed changes; then
-          shutdown_job=changes
-        else
+  # changes is read only when this job's own result decided nothing, so a job that failed on its
+  # own beside a lost changes posts at once.
+  changes_result=$(jq -r .result <<<"$CHANGES")
+  if [ -z "$decided_by" ] && [ -z "$held" ]; then
+    case $changes_result in
+      failure | cancelled)
+        if class=$(classify changes) && [ "$class" = outside ]; then
+          echo "changes ended $changes_result on this merge-group run, and ci-ok-replace.sh classes it cancelled from outside its run or lost with its runner (CL7, CL8), not a failure of the change. Nothing is posted from here, and the ci-ok job's verdict runs the group's whole work again"
+          held=true
+        elif [ "$changes_result" = failure ]; then
           decided_job=changes
           decided_by="reporting after changes failed, which decides this merge-group run: the verdict goes up from this job rather than from the ci-ok job at the end of the run"
+        else
+          decided_job=changes
+          decided_by="reporting after changes was cancelled, which decides this merge-group run: the verdict goes up from this job rather than from the ci-ok job at the end of the run"
         fi
-        ;;
-      cancelled)
-        decided_job=changes
-        decided_by="reporting after changes was cancelled, which decides this merge-group run: the verdict goes up from this job rather than from the ci-ok job at the end of the run"
         ;;
     esac
   fi
 fi
-if [ -n "$shutdown_job" ]; then
-  echo "$shutdown_job ended failure on this merge-group run only because GitHub recorded a lost runner, not a failure of the change. Nothing is posted from here, and the ci-ok job posts this run's verdict at the end of the run, where that job reads as cancelled"
+if [ -n "$held" ]; then
   exit 0
 fi
 if [ -z "$decided_by" ]; then
@@ -256,24 +457,22 @@ selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
+# A job's result is its caller's result over every job the route lists under its name, taken by
+# ci-ok.jq's `ended` as ci-ok.sh takes a replaced job's, once every one of them has completed.
 read -r -d '' program <<'JQ' || true
+include "ci-ok";
 def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " / ")))];
-def ended($job):
+def completed($job):
   mine($job) as $mine
-  | if ($mine | length) > 0 and all($mine[]; .status == "completed") then
-      [$mine[].conclusion]
-      | if any(. == "success" or . == "skipped" or . == "cancelled" | not) then "failure"
-        elif any(. == "cancelled") then "cancelled"
-        elif any(. == "success") then "success"
-        else "skipped" end
+  | if ($mine | length) > 0 and all($mine[]; .status == "completed") then [$mine[].conclusion] | ended
     else null end;
 def live($job): [mine($job)[] | select(.status != "completed") | .status] | first // "unlisted";
 {changes: $changes}
-+ ([$always[] | select(. != "changes") | {key: ., value: {result: (ended(.) // live(.))}}] | from_entries)
-+ ([$map | keys_unsorted[] | {key: ., value: {result: (ended(.) // live(.))}}] | from_entries)
++ ([$always[] | select(. != "changes") | {key: ., value: {result: (completed(.) // live(.))}}] | from_entries)
++ ([$map | keys_unsorted[] | {key: ., value: {result: (completed(.) // live(.))}}] | from_entries)
 JQ
 if read_jobs; then
-  needs=$(jq -n --argjson jobs "$(jq -c '[.[] | {name, status, conclusion}]' "$jobs_file")" --argjson changes "$CHANGES" \
+  needs=$(jq -n -L "$script_dir" --argjson jobs "$(jq -c '[.[] | {name, status, conclusion}]' "$jobs_file")" --argjson changes "$CHANGES" \
     --argjson map "$selected_by" --argjson always "$always_run" "$program")
 else
   echo "::warning::GitHub refused this run's job list at every attempt gh-read.sh made, and this merge-group run is already decided: every other job is read as unread, because this run's verdict is failing whatever those jobs go on to do and a group with no ci-ok at all holds the queue for 180 minutes"
@@ -285,11 +484,21 @@ fi
 # This job's own result, which the jobs route cannot give while this step is running.
 needs=$(jq --arg job "$JOB" --arg status "$JOB_STATUS" '.[$job].result = $status' <<<"$needs")
 
-summary=$(mktemp)
-trap 'rm -f "$summary"; [ -z "$jobs_file" ] || rm -f "$jobs_file"' EXIT
+summary=$scratch/summary.md
+# The verdict judges JOB by this job's job.status above, which is this job's own result alone, and
+# its lost-runner reading (ci-ok.sh asks runner-shutdown.sh about each failed job) is handed the
+# run's jobs without the jobs listed under JOB. This job's own annotations and log are not final
+# while this step runs, and a job beside it that lost its runner says nothing of this job's
+# failure, so no record of JOB is read there and JOB's failure stands. With no jobs read, the file
+# it is handed holds nothing, so runner-shutdown.sh leaves every failure standing and reads nothing.
+lost_runner_jobs=$scratch/lost-runner-jobs.json
+if [ "$jobs_read" = success ]; then
+  jq -c --arg job "$JOB" 'map(select(.name != $job and (.name | startswith($job + " / ") | not)))' \
+    "$jobs_file" > "$lost_runner_jobs"
+fi
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only RUNNER_SHUTDOWN_JOBS=${jobs_read:+$jobs_file} "$script_dir/ci-ok.sh" 2>&1) || status=$?
+  PULL_REQUEST_ONLY=$pull_request_only RUNNER_SHUTDOWN_JOBS=$lost_runner_jobs "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then
   conclusion=success

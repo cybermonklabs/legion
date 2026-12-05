@@ -11,8 +11,8 @@ name: CI job test
 # The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
 # these steps selects these two jobs alone, where a change to ci.yaml selects every job.
 #
-# The two are the halves of what was one job, and no step of either reads the event or a label:
-# each step runs wherever its job runs, but those gated on their own filter below.
+# The two are the halves of what was one job. The runner-loss probe alone reads the event:
+# only a merge group runs it. Other steps run wherever their job runs, but for their filters.
 # tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
 # its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
 # script directories that are no workspace. Those are build, lint and typecheck checks, which run
@@ -109,6 +109,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      - name: End this runner when the group adds the probe line
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_BASE: ${{ github.event.merge_group.base_sha }}
+          PROBE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: .github/scripts/ci-probe-end-runner.sh
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -337,6 +346,10 @@ jobs:
       - name: Test ci-ok's verdict
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok.test.sh .github/scripts/ci-ok.test.sh
+
+      - name: Test the class of an ended job (a stand-in gh)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_replace_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-replace.test.sh .github/scripts/ci-ok-replace.test.sh
 
       - name: Test ci-ok's report and the check-run post (a stand-in gh)
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_report_test"')
