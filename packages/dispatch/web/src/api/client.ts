@@ -1224,13 +1224,19 @@ export class DispatchApiClient {
     );
   }
 
+  /** Timed POSTs take this wrapper too, so an immediate refusal settles at the same async step. */
   private async post<P extends PathsOf<"post">>(
     pattern: P,
     params: PathParams<Op<P, "post">>,
     body: RequestBody<Op<P, "post">> | FormBody<Op<P, "post">>,
-    bounds: WriteBounds
+    bounds: WriteBounds,
+    timingRoute?: WritePressRoute
   ): Promise<Answer<Op<P, "post">>> {
-    return this.send<Answer<Op<P, "post">>>(writeRequest("post", pattern, params, body), bounds);
+    return this.send<Answer<Op<P, "post">>>(
+      writeRequest("post", pattern, params, body),
+      bounds,
+      timingRoute
+    );
   }
 
   private async put<P extends PathsOf<"put">>(
@@ -1626,7 +1632,7 @@ export class DispatchApiClient {
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
     const route = DISPATCH_TIMING_POST_ROUTES.askAnswer;
-    return this.send(writeRequest("post", route, { id }, input), bounds, route);
+    return this.post(route, { id }, input, bounds, route);
   }
 
   /** `POST /api/v1/asks/{id}/decline`: close an open question with no answer, keeping the
@@ -1729,7 +1735,7 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     const route = DISPATCH_TIMING_POST_ROUTES.issueComments;
-    return this.send(writeRequest("post", route, { key }, input), bounds, route);
+    return this.post(route, { key }, input, bounds, route);
   }
 
   getComment(id: string) {
