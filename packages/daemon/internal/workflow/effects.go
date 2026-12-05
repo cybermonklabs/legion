@@ -1938,20 +1938,30 @@ func PhaseAssignment(issue record.Issue, at Standing, handoff record.PhaseRow, p
 	case move.Restarted != "":
 		task.Restarted, task.PlanVersion, task.StoppedTasks = move.Restarted, move.PlanVersion, move.StoppedTasks
 	}
-	task.CarriedDefects, task.ChangeReasons = changeReasonsOf(move.Carried), changeReasonsOf(move.Changing)
+	bound := reasonsBound(reasonsWithText(move.Carried) + reasonsWithText(move.Changing))
+	task.CarriedDefects, task.ChangeReasons = changeReasonsOf(move.Carried, bound), changeReasonsOf(move.Changing, bound)
 	return task
 }
 
 // changeReasonsOf is each of reasons as a phase assignment names it (texts.ChangeReason), its text
-// by its author at the time it was reported (reasonAuthor); nil for none.
-func changeReasonsOf(reasons []record.Defect) []texts.ChangeReason {
+// by its author at the time it was reported (reasonAuthor), cut at bound (reasonsBound) with the
+// count of the rest; nil for none.
+func changeReasonsOf(reasons []record.Defect, bound int) []texts.ChangeReason {
 	if len(reasons) == 0 {
 		return nil
 	}
 	named := make([]texts.ChangeReason, 0, len(reasons))
 	for _, reason := range reasons {
-		named = append(named, texts.ChangeReason{ID: reason.ID, Kind: string(reason.Kind), Check: reason.Check,
-			Text: wordsOf(reason.Text, reasonAuthor(reason), reason.ReportedAt)})
+		item := texts.ChangeReason{ID: reason.ID, Kind: string(reason.Kind), Check: reason.Check}
+		if reason.Text != "" {
+			words := texts.Carry(reason.Text, bound, false)
+			words.By, words.At = reasonAuthor(reason), reason.ReportedAt
+			if !words.At.IsZero() {
+				words.At = words.At.UTC()
+			}
+			item.Text = &words
+		}
+		named = append(named, item)
 	}
 	return named
 }
@@ -1964,6 +1974,28 @@ func reasonAuthor(reason record.Defect) string {
 		return texts.ByDaemon
 	}
 	return string(reason.Role)
+}
+
+// reasonsBound is the bound, in UTF-16 units, of the text of each reason that a text carries
+// (dispatch://INFRA-3686/spec R1), where withText of its reasons have a text: texts.OneAct for
+// one, and texts.EachOfSeveral each for several. A cut text is whole in the issue's close-wait.md
+// (record.CloseWaitDocumentName), under the reason's kind and id.
+func reasonsBound(withText int) int {
+	if withText > 1 {
+		return texts.EachOfSeveral
+	}
+	return texts.OneAct
+}
+
+// reasonsWithText counts the reasons that have a text.
+func reasonsWithText(reasons []record.Defect) int {
+	n := 0
+	for _, reason := range reasons {
+		if reason.Text != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // wordsOf is text as a block carries another author's words whole, by by at at, where the task's

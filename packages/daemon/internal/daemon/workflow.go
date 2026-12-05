@@ -3822,10 +3822,12 @@ func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 // StartAtRefusedNotice is the owning architect's notice of a start the shim refused
 // (texts.NextChangeWorkspaceRecord, texts.WorkspaceStartRefused): which role's task waits, its
 // phase, the branch, and the shim's words as the daemon keeps a far side's text
-// (storetext.FarSideError), in a field of their own.
+// (storetext.FarSideError), quoted (strconv.Quote) in a field of their own, as readError quotes a
+// failed workspace read's, so no line of them can leave that field.
 func StartAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) texts.NextChangeWorkspaceRecord {
 	return texts.NextChangeWorkspaceRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChangeWorkspace, Issue: c.Issue},
-		Role: c.Role, Phase: d.Phase, Cause: texts.WorkspaceStartRefused, Branch: d.StartAt.Bookmark, ShimAnswer: storetext.FarSideError(reason)}
+		Role: c.Role, Phase: d.Phase, Cause: texts.WorkspaceStartRefused, Branch: d.StartAt.Bookmark,
+		ShimAnswer: strconv.Quote(storetext.FarSideError(reason))}
 }
 
 // branchStarted reads whether the issue's mark that a start of its working copy at its branch

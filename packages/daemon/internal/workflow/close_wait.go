@@ -1039,8 +1039,9 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 // each term of stored, the issue's stored wait, that holds its close, with its cause and since when
 // it stands (D11): the read that does not count, the checks changed without approval, each issue
 // beneath and each open child, each check without a pass, the production check where it holds the
-// close, each reason (its text by its author, reasonAuthor), and, where a reason waits, that the
-// tree does not run (lingers). It answers false where no term holds the close.
+// close, each reason (its text by its author, reasonAuthor, cut at reasonsBound with the count of
+// the rest), and, where a reason waits, that the tree does not run (lingers). It answers false
+// where no term holds the close.
 func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers bool) (texts.CloseWaitStandingRecord, bool) {
 	notice := texts.CloseWaitStandingRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaitStanding, Issue: issue},
 		TreeLingers: lingers && len(stored.Defects) > 0}
@@ -1061,19 +1062,27 @@ func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers boo
 			notice.Production.NextLookAt = production.NextLookAt.UTC()
 		}
 	}
+	withText := 0
+	for _, reason := range stored.Defects {
+		if reason.Text != "" {
+			withText++
+		}
+	}
+	bound := reasonsBound(withText)
 	if len(stored.Defects) > 0 {
 		notice.Reasons = make([]texts.NoticeReason, 0, len(stored.Defects))
 	}
 	for i, reason := range stored.Defects {
+		text, rest := texts.Bound(reason.Text, bound)
 		notice.Reasons = append(notice.Reasons, texts.NoticeReason{ID: reason.ID, Kind: string(reason.Kind),
-			Text: reason.Text, Check: reason.Check, Since: reason.Since.UTC()})
+			Text: text, Check: reason.Check, Since: reason.Since.UTC()})
 		if reason.Text == "" {
 			continue
 		}
 		if notice.Words == nil {
 			notice.Words = map[string]texts.WordsMeta{}
 		}
-		meta := texts.WordsMeta{By: reasonAuthor(record.Defect{Role: reason.Role})}
+		meta := texts.WordsMeta{By: reasonAuthor(record.Defect{Role: reason.Role}), Rest: rest}
 		if !reason.Since.IsZero() {
 			meta.At = reason.Since.UTC()
 		}

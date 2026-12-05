@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -7323,10 +7324,11 @@ func BranchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 // (finishRefused, texts.BranchRefusedRecord): the branch, whether the row created or moved it, the
 // refusal's kind and the row's error, and, for a create, that the issue's next branch row tries
 // the create again (Retried). The row's error carries GitHub's answer, which GitHub wrote, bounded
-// as the row kept it (storetext.FarSideError), in a field of its own as the far side gave it.
+// as the row kept it (storetext.FarSideError) and quoted (strconv.Quote) in a field of its own, as
+// readError quotes a failed workspace read's, so no line of it can leave that field.
 func BranchRefusedNotice(refusal record.BranchRefusal) texts.BranchRefusedRecord {
 	notice := texts.BranchRefusedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BranchRefused, Issue: refusal.Issue},
-		Branch: workspace.Bookmark(refusal.Issue), Write: texts.BranchWriteCreate, Refusal: string(refusal.Kind), Error: refusal.Reason,
+		Branch: workspace.Bookmark(refusal.Issue), Write: texts.BranchWriteCreate, Refusal: string(refusal.Kind), Error: strconv.Quote(refusal.Reason),
 		Retried: true}
 	if refusal.Write == record.BranchWriteMove {
 		notice.Write, notice.Retried = texts.BranchWriteMove, false

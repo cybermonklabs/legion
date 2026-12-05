@@ -394,18 +394,29 @@ type listBuilt struct {
 // listRules is the R3 rule of every list field of every kind on the list. A comment gives the
 // reason where the field's name does not make the rule plain.
 var listRules = []listRule{
+	// Each defect a return carries, and each reason a next change carries, is work the task does:
+	// the worker acts on every one.
 	{kind: texts.PhaseAssignment, path: "carried_defects", rule: listWhole},
 	{kind: texts.PhaseAssignment, path: "change_reasons", rule: listWhole},
+	// Each check the look reads is one the checking role records a result of.
 	{kind: texts.CheckLook, path: "checks", rule: listWhole},
+	// Each issue beneath that the close waits for, by its key, which the architect reads in state.
 	{kind: texts.CloseWaits, path: "waiting_for", rule: listKeys},
+	// Each check with no pass holds the close: an agent runs it and records its result.
 	{kind: texts.CloseWaitNoResult, path: "no_pass", rule: listWhole},
+	// Each check a person approves before the issue closes, by its block id.
 	{kind: texts.ChecksUnapproved, path: "checks", rule: listKeys},
 	{kind: texts.CloseWaitStanding, path: "unapproved.checks", rule: listKeys},
+	// Each term that still holds the close is one the architect moves or waits out: an issue
+	// beneath in the workflow, an open child, a check with no pass, a reason a next change carries.
 	{kind: texts.CloseWaitStanding, path: "beneath", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "open_children", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "no_pass", rule: listWhole},
 	{kind: texts.CloseWaitStanding, path: "reasons", rule: listWhole},
+	// Each reason the change carries is work its steps take.
 	{kind: texts.NextChange, path: "reasons", rule: listWhole},
+	// The reasons the change that reached the count carries, which the architect weighs to stop the
+	// work, and each pull request of the issue's generations, by its key.
 	{kind: texts.NextChangeCount, path: "reasons", rule: listWhole},
 	{kind: texts.NextChangeCount, path: "pull_requests", rule: listKeys},
 	{kind: texts.PhaseAssignment, path: "steps", rule: listWhole},

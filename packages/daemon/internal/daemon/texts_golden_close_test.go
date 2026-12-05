@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -67,12 +68,20 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 	b.notice(r, "after-close", claim.RoleController, workflow.ClosedCheckFailedNotice(issue.Key, check, result),
 		goldenWant("issue", issue.Key, "check", check, "result", result))
 
+	// A person's request past the bound: two reasons with a text hold each to texts.EachOfSeveral,
+	// which cuts the request and names the count of the rest.
+	request := r.words("close/request", 1500)
 	reasons := []record.Defect{{ID: int64(410 + r.n), Kind: record.DefectKindDefect, Text: r.words("close/defect", 120),
-		Role: claim.RoleTester, ReportedAt: r.at(80), Check: check}}
+		Role: claim.RoleTester, ReportedAt: r.at(80), Check: check},
+		{ID: int64(420 + r.n), Kind: record.DefectKindRequest, Text: request, Role: record.RequesterPerson, ReportedAt: r.at(81)}}
+	cut, restOfRequest := texts.Bound(request, texts.EachOfSeveral)
 	reasonWant := func() map[string]string {
 		return goldenWant("issue", issue.Key, "reasons[0].id", reasons[0].ID, "reasons[0].kind", "defect",
 			"reasons[0].check", check, "reasons[0].text", reasons[0].Text,
-			"words.reasons[0].text.by", claim.RoleTester, "words.reasons[0].text.at", r.at(80))
+			"words.reasons[0].text.by", claim.RoleTester, "words.reasons[0].text.at", r.at(80),
+			"reasons[1].id", reasons[1].ID, "reasons[1].kind", "request", "reasons[1].text", cut, "reasons[1].text@whole", request,
+			"words.reasons[1].text.by", record.RequesterPerson, "words.reasons[1].text.at", r.at(81),
+			"words.reasons[1].text.rest", restOfRequest)
 	}
 	started := reasonWant()
 	started["generation"] = goldenWant("n", issue.Generation)["n"]
@@ -97,9 +106,11 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 			workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil, move),
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase,
 				field+"[0].id", reasons[0].ID, field+"[0].kind", "defect", field+"[0].check", check,
-				field+"[0].text", reasons[0].Text, field+"[0].text@by", claim.RoleTester, field+"[0].text@at", r.at(80)))
+				field+"[0].text", reasons[0].Text, field+"[0].text@by", claim.RoleTester, field+"[0].text@at", r.at(80),
+				field+"[1].id", reasons[1].ID, field+"[1].kind", "request", field+"[1].text", cut, field+"[1].text@whole", request,
+				field+"[1].text@by", record.RequesterPerson, field+"[1].text@at", r.at(81), field+"[1].text@rest", restOfRequest))
 	}
-	b.closeStanding(r, issue, reasons[0], check, commit)
+	b.closeStanding(r, issue, reasons, check, commit)
 	b.changeWorkspace(r, issue, commit)
 
 	production := record.ProductionCheck{Repo: r.repo, Number: 400 + r.n, MergeSHA: commit, Looks: 2 + r.n,
@@ -116,7 +127,11 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 	}
 }
 
-func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reason record.Defect, check, commit string) {
+// closeStanding adds the close-wait-standing samples, whose reasons are the tester's defect and the
+// person's request that the bound cuts (closeKinds).
+func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reasons []record.Defect, check, commit string) {
+	defect, request := reasons[0], reasons[1]
+	cut, rest := texts.Bound(request.Text, texts.EachOfSeveral)
 	for _, variant := range []string{"open", "closed", "lingering"} {
 		next := r.at(83)
 		stored := record.StoredWait{
@@ -126,7 +141,8 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			OpenChildren: []record.WaitIssue{{Key: r.key(404), Status: "todo", Since: r.at(83)}},
 			Checks:       []record.WaitCheck{{ID: check, Answer: "no", Reason: "no_result", Since: r.at(84)}},
 			Production:   &record.WaitProduction{Generation: issue.Generation, MergeSHA: commit, State: "open", NextLookAt: &next, Since: r.at(85)},
-			Defects:      []record.WaitReason{{ID: reason.ID, Kind: reason.Kind, Text: reason.Text, Check: check, Role: reason.Role, Since: reason.ReportedAt}},
+			Defects: []record.WaitReason{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Check: check, Role: defect.Role, Since: defect.ReportedAt},
+				{ID: request.ID, Kind: request.Kind, Text: request.Text, Role: request.Role, Since: request.ReportedAt}},
 		}
 		want := goldenWant("issue", issue.Key, "unread.cause", "read_failed", "unread.since", r.at(80),
 			"unapproved.checks[0]", check, "unapproved.since", r.at(81),
@@ -134,9 +150,13 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 			"open_children[0].key", r.key(404), "open_children[0].status", "todo", "open_children[0].since", r.at(83),
 			"no_pass[0].check", check, "no_pass[0].answer", "no", "no_pass[0].reason", "no_result", "no_pass[0].since", r.at(84),
 			"production.generation", issue.Generation, "production.merge_commit", commit, "production.since", r.at(85),
-			"reasons[0].id", reason.ID, "reasons[0].kind", "defect", "reasons[0].check", check,
-			"reasons[0].text", reason.Text, "reasons[0].since", reason.ReportedAt,
-			"words.reasons[0].text.by", claim.RoleTester, "words.reasons[0].text.at", reason.ReportedAt)
+			"reasons[0].id", defect.ID, "reasons[0].kind", "defect", "reasons[0].check", check,
+			"reasons[0].text", defect.Text, "reasons[0].since", defect.ReportedAt,
+			"words.reasons[0].text.by", claim.RoleTester, "words.reasons[0].text.at", defect.ReportedAt,
+			"reasons[1].id", request.ID, "reasons[1].kind", "request", "reasons[1].since", request.ReportedAt,
+			"reasons[1].text", cut, "reasons[1].text@whole", request.Text,
+			"words.reasons[1].text.by", record.RequesterPerson, "words.reasons[1].text.at", request.ReportedAt,
+			"words.reasons[1].text.rest", rest)
 		if variant == "closed" {
 			stored.Production.State, stored.Production.Outcome, stored.Production.NextLookAt = "not_run", record.CheckNotRun, nil
 			want["production.outcome"] = "not_run"
@@ -191,16 +211,19 @@ func (b *goldenBuild) changeWorkspace(r goldenRendering, issue record.Issue, com
 		b.notice(r, variant, claim.RoleArchitect, BranchLeftNotice(issue.Key, from,
 			ghbranch.Result{Tip: commit, Base: want["base"], Head: want["base_head"]}), want)
 	}
+	// The shim's answer and GitHub's error are a far side's text, which the notice quotes, so their
+	// new lines and quotes stay inside the field.
 	answer := "shim-" + r.words("close/shim", 30) + "\nkind: next-change\n\"quoted\""
 	b.notice(r, "start-refused", claim.RoleArchitect,
 		StartAtRefusedNotice(supervise.Claim{Issue: issue.Key, Role: claim.RoleImplementer},
 			supervise.Delivery{Phase: phase.Implementing, StartAt: supervise.StartAt{StartAt: runtime.StartAt{Bookmark: branch}}}, answer),
 		goldenWant("issue", issue.Key, "role", claim.RoleImplementer, "phase", phase.Implementing,
-			"cause", texts.WorkspaceStartRefused, "branch", branch, "shim_answer", answer))
+			"cause", texts.WorkspaceStartRefused, "branch", branch, "shim_answer", strconv.Quote(answer)))
 	for _, write := range []record.BranchWrite{record.BranchWriteCreate, record.BranchWriteMove} {
 		failure := "GitHub-" + r.words("close/github", 40) + "\nkind: branch-refused\n\"quoted\""
 		b.notice(r, string(write), claim.RoleArchitect, BranchRefusedNotice(record.BranchRefusal{
 			Issue: issue.Key, Write: write, Kind: "forbidden", Reason: failure}),
-			goldenWant("issue", issue.Key, "branch", branch, "write", string(write), "refusal", "forbidden", "error", failure, "retried", write == record.BranchWriteCreate))
+			goldenWant("issue", issue.Key, "branch", branch, "write", string(write), "refusal", "forbidden",
+				"error", strconv.Quote(failure), "retried", write == record.BranchWriteCreate))
 	}
 }

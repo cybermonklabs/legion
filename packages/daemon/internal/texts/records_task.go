@@ -178,14 +178,15 @@ type PhaseAssignmentRecord struct {
 
 // ChangeReason is one reason of a next change, or one defect a return carried, as a phase
 // assignment names it (PhaseAssignmentRecord.CarriedDefects, ChangeReasons): its id, its kind (a
-// record.DefectKind word: check, production, defect or request), the check it is about where it
-// names one, and what it says in the text block (Text), by its author at the time it was reported:
-// the role that reported a defect, who asked for a request, and the daemon for a check's or a
-// production check's fail. The block names its path, such as change_reasons[1].text.
+// record.DefectKind word: check, production, defect or request), the check it is about (empty
+// where it names none, so every row of the list has the same keys, as a list of records must),
+// and what it says in the text block (Text), by its author at the time it was reported: the role
+// that reported a defect, who asked for a request, and the daemon for a check's or a production
+// check's fail. The block names its path, such as change_reasons[1].text.
 type ChangeReason struct {
 	ID    int64  `json:"id"`
 	Kind  string `json:"kind"`
-	Check string `json:"check,omitempty"`
+	Check string `json:"check"`
 	Text  *Words `json:"text"`
 }
 

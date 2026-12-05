@@ -69,23 +69,25 @@ var goldenRoleAgents = claim.Roles
 // or a field added to a record, fails TestEveryKindWithAnotherAuthorsWordsNamesTheirAct until it
 // has a row here, and every sample of the golden file is held to its row (goldenWordsProblems).
 var goldenWords = []goldenWordsOf{
+	// A reason's text is cut at R1's bound, and the issue's close-wait.md holds it whole under the
+	// reason's kind and id (record's writeWaitReason).
 	{kind: texts.CloseWaitStanding, fields: []goldenWordsField{
 		{path: "reasons[].text", act: "each stored reason of a next change, by its reporting role, requester or the daemon",
-			why: "the reason is the stored report, carried whole as main's notice carried it; the report route bounds its input"},
+			bound: texts.OneAct, several: true, ref: []string{"reasons[].id"}},
 	}},
 	{kind: texts.NextChange, fields: []goldenWordsField{
 		{path: "reasons[].text", act: "each reason the started or open next change carries, by its reporting role, requester or the daemon",
-			why: "the reason is the stored report, carried whole as main's notice carried it; the report route bounds its input"},
+			bound: texts.OneAct, several: true, ref: []string{"reasons[].id"}},
 	}},
 	{kind: texts.NextChangeCount, fields: []goldenWordsField{
 		{path: "reasons[].text", act: "each reason this next change carries, by its reporting role, requester or the daemon",
-			why: "the reason is the stored report, carried whole as main's notice carried it; the report route bounds its input"},
+			bound: texts.OneAct, several: true, ref: []string{"reasons[].id"}},
 	}},
 	{kind: texts.PhaseAssignment, fields: []goldenWordsField{
 		{path: "carried_defects[].text", act: "the defects a return carries, by the reporting role",
-			why: "the task gives the role the stored report whole, as main's task did; the report route bounds its input"},
+			bound: texts.OneAct, several: true, ref: []string{"carried_defects[].id"}},
 		{path: "change_reasons[].text", act: "the reasons a next change carries, by the reporting role, requester or the daemon",
-			why: "the task gives the role the stored report whole, as main's task did; the report route bounds its input"},
+			bound: texts.OneAct, several: true, ref: []string{"change_reasons[].id"}},
 		{path: "held_words", act: "the words behind the cause of a held testing, reviewing or accepting that a wait for open children held, " +
 			"which the task the return builds for it carries: the reason of an agent's own move back, by its role, the architect's among them, " +
 			"or the architect's words of its retry (workflow's heldCause, retryHeldCause)",

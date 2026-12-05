@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -24,12 +25,12 @@ const startAtRefusal = "Bookmark legion/LEGION-208 is conflicted. The working co
 
 // The owning architect's notice of a start the shim refused (supervise's Deps.StartAtRefused) is a
 // row the outbox takes, of the kind an architect reads for a next change's workspace, and carries
-// the shim's words.
+// the shim's words in quotes, so no line of them leaves the field.
 func TestAStartAtBranchRefusalIsANoticeTheOutboxTakes(t *testing.T) {
 	t.Parallel()
 	notice := StartAtRefusedNotice(startAtRefusedClaim, startAtRefusedTask, startAtRefusal)
-	if notice.Kind != "next-change-workspace" || notice.Role != claim.RoleImplementer || notice.ShimAnswer != startAtRefusal {
-		t.Fatalf("the notice = %+v, want a next-change-workspace notice of the implementer carrying the shim's words", notice)
+	if notice.Kind != "next-change-workspace" || notice.Role != claim.RoleImplementer || notice.ShimAnswer != strconv.Quote(startAtRefusal) {
+		t.Fatalf("the notice = %+v, want a next-change-workspace notice of the implementer carrying the shim's words in quotes", notice)
 	}
 	payload, err := record.NoticeOf(notice)
 	if err != nil {

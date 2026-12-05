@@ -225,8 +225,8 @@ const (
 // StartRefusedNotice): why (Cause, a Workspace word), the branch, and for each cause what the
 // daemon read. A left branch names its tip, the merged head where the daemon knows it (MergedHead),
 // the base and the head of the base the tip does not hold (BaseHead). A refused start names the
-// role whose task waits, its phase, and the shim's answer (ShimAnswer, the far side's text as it
-// came).
+// role whose task waits, its phase, and the shim's answer (ShimAnswer, the far side's text,
+// bounded and quoted, so no line of it leaves the field).
 type NextChangeWorkspaceRecord struct {
 	NoticeHead
 	Role       claim.Role  `json:"role,omitempty"`
@@ -250,10 +250,11 @@ const (
 // private-name rules, refused in a way a retry meets again, so the row ended rather than retried
 // (the daemon's branchRefusedNotice): the branch, the write (Write: create, or move to the head of
 // its base for a next change), the refusal's kind (Refusal, a ghbranch.RefusalKind word), and the
-// write's error as the far side gave it (Error). A refused create is tried again by the issue's
-// next branch row, its first phase's start or a re-admission, and until one passes a role's first
-// push creates the branch (Retried). A person fixes the refusal. It is told once for each
-// generation of the issue (record.Store.RefuseBranch).
+// write's error (Error, the far side's text, bounded and quoted, so no line of it leaves the
+// field). A refused create is tried again by the issue's next branch row, its first phase's start
+// or a re-admission, and until one passes a role's first push creates the branch (Retried). A
+// person fixes the refusal. It is told once for each generation of the issue
+// (record.Store.RefuseBranch).
 type BranchRefusedRecord struct {
 	NoticeHead
 	Branch  string `json:"branch"`

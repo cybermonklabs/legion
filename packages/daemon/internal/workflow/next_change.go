@@ -160,17 +160,20 @@ func NextChangeJoined(issue record.Issue, reasons []record.Defect) texts.NextCha
 
 // changeNoticeReasons is each reason of a change as a notice names it (texts.NoticeReason): its id, its
 // kind, the check it is about, since when it waits where since is asked for (the stored wait's
-// reasons name it), and what it says, whose author and time go in the words object, keyed by its
-// path (reasons[i].text): the role that reported it, who asked for it, or the daemon for a check's
-// or a production check's fail (reasonAuthor). A reason with no text names no words.
+// reasons name it), and what it says, cut at reasonsBound, whose author, time and the count of the
+// rest go in the words object, keyed by its path (reasons[i].text): the role that reported it, who
+// asked for it, or the daemon for a check's or a production check's fail (reasonAuthor). A reason
+// with no text names no words.
 func changeNoticeReasons(reasons []record.Defect, since bool) ([]texts.NoticeReason, map[string]texts.WordsMeta) {
 	if len(reasons) == 0 {
 		return nil, nil
 	}
+	bound := reasonsBound(reasonsWithText(reasons))
 	named := make([]texts.NoticeReason, 0, len(reasons))
 	var words map[string]texts.WordsMeta
 	for i, reason := range reasons {
-		item := texts.NoticeReason{ID: reason.ID, Kind: string(reason.Kind), Check: reason.Check, Text: reason.Text}
+		text, rest := texts.Bound(reason.Text, bound)
+		item := texts.NoticeReason{ID: reason.ID, Kind: string(reason.Kind), Check: reason.Check, Text: text}
 		if since {
 			item.Since = reason.ReportedAt.UTC()
 		}
@@ -181,7 +184,7 @@ func changeNoticeReasons(reasons []record.Defect, since bool) ([]texts.NoticeRea
 		if words == nil {
 			words = map[string]texts.WordsMeta{}
 		}
-		meta := texts.WordsMeta{By: reasonAuthor(reason)}
+		meta := texts.WordsMeta{By: reasonAuthor(reason), Rest: rest}
 		if !reason.ReportedAt.IsZero() {
 			meta.At = reason.ReportedAt.UTC()
 		}

@@ -8,13 +8,19 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1400",
-      "text": "kind: phase-assignment\nissue: ALPHA-1400\ntitle: yekpdr uvtkluq ysbnvelb yzcgfq\nphase: implementing\nbranch: legion/ALPHA-1400\ncarried_defects[1]{id,kind,check}:\n  411,defect,c-282f9133-f224-dd4a-1c36-74839b2e5c18\n<text by=\"tester\" at=\"2026-11-18T10:50:00Z\" field=\"carried_defects[0].text\">\nebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y\n</text>",
+      "text": "kind: phase-assignment\nissue: ALPHA-1400\ntitle: yekpdr uvtkluq ysbnvelb yzcgfq\nphase: implementing\nbranch: legion/ALPHA-1400\ncarried_defects[2]{id,kind,check}:\n  411,defect,c-282f9133-f224-dd4a-1c36-74839b2e5c18\n  421,request,\"\"\n<text by=\"tester\" at=\"2026-11-18T10:50:00Z\" field=\"carried_defects[0].text\">\nebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y\n</text>\n<text-1 by=\"person\" at=\"2026-11-18T10:51:00Z\" field=\"carried_defects[1].text\" rest=\"500\">\nmcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh \n</text-1>",
       "spans": [
         {
           "part": "block",
           "name": "text",
-          "start": 212,
-          "end": 417
+          "start": 229,
+          "end": 434
+        },
+        {
+          "part": "block",
+          "name": "text-1",
+          "start": 435,
+          "end": 1535
         }
       ]
     },
@@ -26,13 +32,19 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2400",
-      "text": "kind: phase-assignment\nissue: BRAVO-2400\ntitle: \"ikoiwyokm asthed yetzlo fzjif \"\nphase: implementing\nbranch: legion/BRAVO-2400\ncarried_defects[1]{id,kind,check}:\n  412,defect,c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\n<text by=\"tester\" at=\"2027-04-07T18:05:00Z\" field=\"carried_defects[0].text\">\nbtaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn\n</text>",
+      "text": "kind: phase-assignment\nissue: BRAVO-2400\ntitle: \"ikoiwyokm asthed yetzlo fzjif \"\nphase: implementing\nbranch: legion/BRAVO-2400\ncarried_defects[2]{id,kind,check}:\n  412,defect,c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\n  422,request,\"\"\n<text by=\"tester\" at=\"2027-04-07T18:05:00Z\" field=\"carried_defects[0].text\">\nbtaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn\n</text>\n<text-1 by=\"person\" at=\"2027-04-07T18:06:00Z\" field=\"carried_defects[1].text\" rest=\"500\">\nnrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb\n</text-1>",
       "spans": [
         {
           "part": "block",
           "name": "text",
-          "start": 214,
-          "end": 419
+          "start": 231,
+          "end": 436
+        },
+        {
+          "part": "block",
+          "name": "text-1",
+          "start": 437,
+          "end": 1537
         }
       ]
     },
@@ -44,13 +56,19 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1400",
-      "text": "kind: phase-assignment\nissue: ALPHA-1400\ntitle: yekpdr uvtkluq ysbnvelb yzcgfq\nphase: implementing\nbranch: legion/ALPHA-1400\nchange_reasons[1]{id,kind,check}:\n  411,defect,c-282f9133-f224-dd4a-1c36-74839b2e5c18\n<text by=\"tester\" at=\"2026-11-18T10:50:00Z\" field=\"change_reasons[0].text\">\nebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y\n</text>",
+      "text": "kind: phase-assignment\nissue: ALPHA-1400\ntitle: yekpdr uvtkluq ysbnvelb yzcgfq\nphase: implementing\nbranch: legion/ALPHA-1400\nchange_reasons[2]{id,kind,check}:\n  411,defect,c-282f9133-f224-dd4a-1c36-74839b2e5c18\n  421,request,\"\"\n<text by=\"tester\" at=\"2026-11-18T10:50:00Z\" field=\"change_reasons[0].text\">\nebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y\n</text>\n<text-1 by=\"person\" at=\"2026-11-18T10:51:00Z\" field=\"change_reasons[1].text\" rest=\"500\">\nmcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh \n</text-1>",
       "spans": [
         {
           "part": "block",
           "name": "text",
-          "start": 211,
-          "end": 415
+          "start": 228,
+          "end": 432
+        },
+        {
+          "part": "block",
+          "name": "text-1",
+          "start": 433,
+          "end": 1532
         }
       ]
     },
@@ -62,13 +80,19 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2400",
-      "text": "kind: phase-assignment\nissue: BRAVO-2400\ntitle: \"ikoiwyokm asthed yetzlo fzjif \"\nphase: implementing\nbranch: legion/BRAVO-2400\nchange_reasons[1]{id,kind,check}:\n  412,defect,c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\n<text by=\"tester\" at=\"2027-04-07T18:05:00Z\" field=\"change_reasons[0].text\">\nbtaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn\n</text>",
+      "text": "kind: phase-assignment\nissue: BRAVO-2400\ntitle: \"ikoiwyokm asthed yetzlo fzjif \"\nphase: implementing\nbranch: legion/BRAVO-2400\nchange_reasons[2]{id,kind,check}:\n  412,defect,c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5\n  422,request,\"\"\n<text by=\"tester\" at=\"2027-04-07T18:05:00Z\" field=\"change_reasons[0].text\">\nbtaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn\n</text>\n<text-1 by=\"person\" at=\"2027-04-07T18:06:00Z\" field=\"change_reasons[1].text\" rest=\"500\">\nnrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb\n</text-1>",
       "spans": [
         {
           "part": "block",
           "name": "text",
-          "start": 213,
-          "end": 417
+          "start": 230,
+          "end": 434
+        },
+        {
+          "part": "block",
+          "name": "text-1",
+          "start": 435,
+          "end": 1534
         }
       ]
     },
@@ -11039,6 +11063,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "no_pass": [
@@ -11087,6 +11116,12 @@
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "since": "2026-11-18T10:50:00Z",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "since": "2026-11-18T10:51:00Z",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ]
       }
@@ -11107,6 +11142,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "no_pass": [
@@ -11155,6 +11195,12 @@
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "since": "2027-04-07T18:05:00Z",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "since": "2027-04-07T18:06:00Z",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ]
       }
@@ -11175,6 +11221,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "no_pass": [
@@ -11223,6 +11274,12 @@
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "since": "2026-11-18T10:50:00Z",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "since": "2026-11-18T10:51:00Z",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ],
         "tree_lingers": true
@@ -11244,6 +11301,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "no_pass": [
@@ -11292,6 +11354,12 @@
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "since": "2027-04-07T18:05:00Z",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "since": "2027-04-07T18:06:00Z",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ],
         "tree_lingers": true
@@ -11313,6 +11381,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "no_pass": [
@@ -11361,6 +11434,12 @@
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "since": "2026-11-18T10:50:00Z",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "since": "2026-11-18T10:51:00Z",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ]
       }
@@ -11381,6 +11460,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "no_pass": [
@@ -11429,6 +11513,12 @@
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "since": "2027-04-07T18:05:00Z",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "since": "2027-04-07T18:06:00Z",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ]
       }
@@ -11519,6 +11609,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "generation": 5,
@@ -11528,6 +11623,11 @@
             "kind": "defect",
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ],
         "joined": true
@@ -11549,6 +11649,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "generation": 6,
@@ -11558,6 +11663,11 @@
             "kind": "defect",
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ],
         "joined": true
@@ -11579,6 +11689,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "generation": 4,
@@ -11588,6 +11703,11 @@
             "kind": "defect",
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ]
       }
@@ -11608,6 +11728,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "generation": 5,
@@ -11617,6 +11742,11 @@
             "kind": "defect",
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ]
       }
@@ -11637,6 +11767,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "count": 3,
@@ -11646,6 +11781,11 @@
             "kind": "defect",
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ],
         "pull_requests": [
@@ -11669,6 +11809,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "count": 6,
@@ -11678,6 +11823,11 @@
             "kind": "defect",
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ],
         "pull_requests": [
@@ -11701,6 +11851,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2026-11-18T10:50:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2026-11-18T10:51:00Z",
+            "rest": 500
           }
         },
         "count": 3,
@@ -11710,6 +11865,11 @@
             "kind": "defect",
             "check": "c-282f9133-f224-dd4a-1c36-74839b2e5c18",
             "text": "ebqmyg lmxcrgqzf hikqu pudt qam stxhm puzu bick hfhee oxfeboez dfgbxg fzhg bxxmdmo uisjsgdz keaooktq aldsjkva oieofvjb y"
+          },
+          {
+            "id": 421,
+            "kind": "request",
+            "text": "mcnvocmy ggmnwqr uxsokgah tzc cwrki eyiyhtrku ndzwrc wvebrknx oioobunc mpaxuhqq qexh kthzyoxk buth vknvsbr qxbnfd rnappm otrz smakjesg cookxdh pseri gcmvy pemmxvqyu mwye knqwecp ihmtobnp aupzblhqf jbo pmxn rhhty pubw voicfawad umi fylodyc jcticnfy uvyvesio wqi gvldemc phlahub lktg avni ariieh ztxurb vrepw rdkq irnmjqhu plg sbnrbjkon owck trdhqw iqvt xkyxzkp klme vrue gwu xqyry mmji udye bqhwpofyy xsh auqexq dpbomkn xkuo wvxzemvcp kuu cmgdgxa xfefq cruaotgz wsl rjsje ssp jbfgwsc uyj ubjfs yopukmcg wglscj kuipmbcl tjvxjwai ioyuot dsz ubyfep xny cxxukzkff tzyjl cgjfrkh pfxz icbcueozh kyvnx sjthfbua xzmvsgjix kqjkdjj tqg riiyuh nlpdno sub macml dlrspisbp nwqgfsr sbrzhij pjgkpa opmrexa tmj irhbijs agdlmqfsn uuud flzjde tsb grjjbuz oxu mjj wdmltzu pogk wrmwshbrf mcpwgu ycun makd fzxcsvvw larrhxy jkp ouwoxrpgk hxphakby szc wrznlww jawpirfrh iydabj gtxdpyqz vxbsutr ukkystac wdx qtjngx tcozagts voa azirrz ymw ojyfazmk ivrk rxczvw mppewsj wkjvzkpr zha zlway nheuiym uraxd pgcajsyt ftqq sphmbtlrh "
           }
         ],
         "pull_requests": [
@@ -11733,6 +11893,11 @@
           "reasons[0].text": {
             "by": "tester",
             "at": "2027-04-07T18:05:00Z"
+          },
+          "reasons[1].text": {
+            "by": "person",
+            "at": "2027-04-07T18:06:00Z",
+            "rest": 500
           }
         },
         "count": 6,
@@ -11742,6 +11907,11 @@
             "kind": "defect",
             "check": "c-bfd5382e-bebd-6ed5-e6cb-9f7c126feed5",
             "text": "btaz bnxm gaip jhttebw lnepnu xnm gngyn ers strlfp izacldkvy vtukqqc lcw wppsazqbk jmi uzkqtt ocj lzdjowgnq magg stpthhn"
+          },
+          {
+            "id": 422,
+            "kind": "request",
+            "text": "nrdoilku srsqnxm whyturwko ppmukt bhiujy awcpicvcx layjxym xltwct peg pxw vbypejo ijxpoe hqi lzke jtzeskgqk flfyi esaazkut lsznmjxky ovji zncpzk cdkalpamj ubnnwwqrh nzel bznkolv kqkh oxmik ibdrx hrrvppolm jvzv telnkhr didhwlw mdevy ibmyjhk brumrl ved qdeqrv wedj cjsmpc prmrspyj dgoeyvlhd ggvfhi ojt qlwexto eirxqpkio ocldlkh tsa ibp bhtmpau qeo foe apppag hjsagzq okjlh wktivevd hqezst vqfjybtfv anm tzlsybp bmwdot ipkhy yzhzshqf vpruanjjc ezwb qohxfbs thtmb gah ncjipmkp vdaez mjdt vwlxbpcw ccc dnm kmrtxtj mbelo ujkqqlegr qaiet bqzjf qoeuv utke lmpcx iqeobh gfrfyayt fmwcnrkrm moxtwnr favhii xctud lscetaw rzhbvzhk npinjzxg kbwmh usnv cimf yduextp pdxh adqsijp fnksdrlde wgjliv sebolmgq osimjuh ulxjbryhm xhjzlr bkpmzigb nki slsvvagxb fmf bryikgz bhbwff hsfmisrp phaywtfbf zdcn pzanm azxhxpwp kaeap rkf luwzywu mjwlgl zfltaaeo padp kghzkwvsk hplfvabps sqeem xgm uhfvydu gdjojmgkg bpipkxc uig yycc ospgw oytlnyav mjiwp vnufj bdhy wkjaxfzum gpgzz nvzpmcj uxxzrvmg qstnabm ivadhqh uimsge qgxpxv mdjdb"
           }
         ],
         "pull_requests": [
@@ -11877,7 +12047,7 @@
         "issue": "ALPHA-1400",
         "branch": "legion/ALPHA-1400",
         "cause": "start_refused",
-        "shim_answer": "shim-sddufkazw eqi usygfefp hneaur \nkind: next-change\n\"quoted\""
+        "shim_answer": "\"shim-sddufkazw eqi usygfefp hneaur \\nkind: next-change\\n\\\"quoted\\\"\""
       }
     },
     {
@@ -11896,7 +12066,7 @@
         "issue": "BRAVO-2400",
         "branch": "legion/BRAVO-2400",
         "cause": "start_refused",
-        "shim_answer": "shim-gads nuruqdjq ekdizt erhqe cvq\nkind: next-change\n\"quoted\""
+        "shim_answer": "\"shim-gads nuruqdjq ekdizt erhqe cvq\\nkind: next-change\\n\\\"quoted\\\"\""
       }
     },
     {
@@ -11914,7 +12084,7 @@
         "branch": "legion/ALPHA-1400",
         "refusal": "forbidden",
         "write": "create",
-        "error": "GitHub-utg hnkbrn jvkmzb nqugtbpbs ggucfw yulut\nkind: branch-refused\n\"quoted\"",
+        "error": "\"GitHub-utg hnkbrn jvkmzb nqugtbpbs ggucfw yulut\\nkind: branch-refused\\n\\\"quoted\\\"\"",
         "retried": true
       }
     },
@@ -11933,7 +12103,7 @@
         "branch": "legion/BRAVO-2400",
         "refusal": "forbidden",
         "write": "create",
-        "error": "GitHub-wcuumuf xzanqwcy rlfplbjse tzzpsdlt wqtg\nkind: branch-refused\n\"quoted\"",
+        "error": "\"GitHub-wcuumuf xzanqwcy rlfplbjse tzzpsdlt wqtg\\nkind: branch-refused\\n\\\"quoted\\\"\"",
         "retried": true
       }
     },
@@ -11952,7 +12122,7 @@
         "branch": "legion/ALPHA-1400",
         "refusal": "forbidden",
         "write": "move",
-        "error": "GitHub-utg hnkbrn jvkmzb nqugtbpbs ggucfw yulut\nkind: branch-refused\n\"quoted\""
+        "error": "\"GitHub-utg hnkbrn jvkmzb nqugtbpbs ggucfw yulut\\nkind: branch-refused\\n\\\"quoted\\\"\""
       }
     },
     {
@@ -11970,7 +12140,7 @@
         "branch": "legion/BRAVO-2400",
         "refusal": "forbidden",
         "write": "move",
-        "error": "GitHub-wcuumuf xzanqwcy rlfplbjse tzzpsdlt wqtg\nkind: branch-refused\n\"quoted\""
+        "error": "\"GitHub-wcuumuf xzanqwcy rlfplbjse tzzpsdlt wqtg\\nkind: branch-refused\\n\\\"quoted\\\"\""
       }
     },
     {
