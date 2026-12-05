@@ -290,7 +290,7 @@ func TestALargeRegistryReadBoundsItsSeriesStatements(t *testing.T) {
 // (StoredRepos), and once a stale mark of its first paint owed holds the stored cut, a read by the
 // other spelling, "acme/web", reads that mark too and is not served. The project's figures are
 // built through three days past the week's end, so the week is no first paint of the cut
-// (firstPaintOf), which every read under choice C answers from the stored figures whatever a mark
+// (firstPaintOf), which every read answers from the stored figures whatever a mark
 // names: the mark of a cut keeps the stored figures from a read of an older range alone.
 func TestARequestForAnotherSpellingReadsTheOneStoredCutAndItsMark(t *testing.T) {
 	t.Parallel()

@@ -182,7 +182,7 @@ func TestARenamedRepositorysRowsAreStoredAndReadUnderItsNewName(t *testing.T) {
 // pass marks both cuts, each naming the project's evals that hold a listed ':default' row
 // (DefaultRowEvalsQuery), their first paints owed. Right after the pass, a first paint's read of the
 // new name's cut, and of the old name's, states every eval from the stored figures, as no first
-// paint folds day rows (choice C): each of those evals as the stored figures stated it before the
+// paint folds day rows: each of those evals as the stored figures stated it before the
 // pass, one committed state, some of them unlike the fold of the rows that stand, and every other
 // eval as the fold of its day rows; once the refresher settles, the refold of each cut has folded
 // them again, both cuts state every eval from the stored figures, each the fold of its day rows,

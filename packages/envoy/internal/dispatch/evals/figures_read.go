@@ -255,7 +255,10 @@ const pastHeldMessage = "dispatch: a first paint of a stale cut read past the en
 // the end day the mark holds the cut whole through (held_through; empty where it holds none), the
 // end day the figures are built through (through), when the write that made the mark ran
 // (marked_at, the mark's column) and the milliseconds since then (owed_ms), the longest the first
-// paint can have been owed.
+// paint can have been owed. A line of it marks a defect to find: every pass folds the owed first
+// paints before any other batch (refoldStaleCuts), so the first paint of a cut it names stayed
+// owed for about a day, through passes that did not run, failed or yielded before their
+// first-paint batches, and why it stayed owed is to be found.
 func logPastHeld(project, repo string, cut builtCut) {
 	held := ""
 	if !cut.answers.IsZero() {

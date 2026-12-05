@@ -1434,7 +1434,7 @@ func (c cutRead) cutValues(t *testing.T, repos []string, window Range, compare *
 // selects them from every stored day row (cutValues); and the stored figures are the fold of the
 // rows that stand, every cut's (expectTruth). Red where the read's cut of the published default
 // leaves out the ':default' rows, or reads them under a repository the project no longer
-// publishes. Red without the ':default' fix too, where a ':default' row is in a cut of its own
+// publishes. Red too where a ':default' row is in a cut of its own
 // (cutOf answering the row's own repository): that cut, which no read names, is stored beside the
 // default's, and once the default has moved the stored cut of acme/other holds none of the moved
 // ':default' rows, so the read of the published default the stored figures answer differs from

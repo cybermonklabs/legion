@@ -536,7 +536,7 @@ func TestTheLiveViewReadsEachOwedCutFromItsStoredFiguresInOneStateAcrossANewDays
 // TestAStagedCutAcrossAWalkBeforeItsMergeAnswersItsStagingsDayUntilItsFirstPaintBatch: over EVAL's
 // logged review-latency (seedLoggedQuantile), settled, a register write folds its minutes by their
 // largest value, which stages the first paint of its two cuts, the project's own and acme/web's, in
-// its transaction (form 3) and points their marks at the staging, the first paint folded and held
+// its transaction and points their marks at the staging, the first paint folded and held
 // through the end day the figures stand built through (ready_through, held_through); the write is
 // paused before its merge (registerHeldAtMerge). There a walk of the next UTC day (walkFigures)
 // folds the new last end day of both cuts and moves the figures' through on, the staging unmerged.

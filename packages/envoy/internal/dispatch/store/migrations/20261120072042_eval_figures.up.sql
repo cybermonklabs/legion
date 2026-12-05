@@ -1,5 +1,4 @@
 -- 20261120072042_eval_figures.up.sql
--- replaces: 20261120072042_eval_figures.up.sql sha256:cb79d9038012e5c053b4ba49ecb4eba2d63fe4f120e69d93bf86a01bf33bb1f8
 --
 -- The stored figures of the eval list (evals/figures.go): the folds of the ranges the Evals tab
 -- offers, kept ahead of the read, so a paint of an offered range reads its figures by key where it

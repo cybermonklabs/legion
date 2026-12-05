@@ -34,7 +34,8 @@ type Leases interface {
 // package's testHookLockNamespace, "HOOK", taken only under
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // the stored eval figures' (evals.lockProjectFigures, "FIGS"), the eval refresher's watch of a
-// person's write (evals.watchLockNamespace, "YELD"), a conditional edit's admission's
+// person's write (evals.watchLockNamespace, "YELD"), an eval rebuild's refold records'
+// (evals.refoldLockNamespace, "RFLD"), a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
 // lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
 // lockDeploymentIssueDependencies), the boot's repository rename pass's

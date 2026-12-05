@@ -23,8 +23,9 @@ import (
 // marking at least three cuts), each page alone (pageAlone), the first paint of every cut a commit
 // can mark (every project's own and its cut of each repository the rows or the defaults name) is
 // read in one snapshot, as the eval list reads (readListStateIn: the stored figures where they
-// answer, the fold of the day rows otherwise), over the bench's k14 pages' first paints and one
-// with a week's compare range: before the write; at the hook inside the write's publishing
+// answer, the fold of the day rows otherwise), over the first paints of 84 days to today against
+// the 84 before, of 28 days and of 7 days, and one with a week's compare range (oneStateReads):
+// before the write; at the hook inside the write's publishing
 // transaction just before its commit (firstPaintHook); right after its commit, before the merge of
 // its staging after its drain; and after that merge. Of every eval of every cut the commit marked,
 // over every read: the read inside the write states what the read before it stated, every value;
@@ -33,8 +34,8 @@ import (
 // whose mark records its first paint as folded already; and the write moved some value, so neither
 // check holds of nothing. It logs how many writes, marked cuts and reads it compared, and fails
 // where it compared none. Red where the marked cuts' first paints are folded after the publishing
-// commit (as at b54ec8d0): the read right after the commit states the figures from before the
-// write over rows or a selection that moved.
+// commit: the read right after the commit states the figures from before the write over rows or a
+// selection that moved.
 func TestAPrecommitFoldKeepsEveryFirstPaintInOneState(t *testing.T) {
 	t.Cleanup(func() { firstPaintHook = nil })
 	writes, cuts, reads := 0, 0, 0
@@ -88,8 +89,8 @@ type paintState struct {
 	marks   map[staleCut]cutMark
 }
 
-// oneStateReads is the first paints the check reads of each cut: the bench's k14 pages', 84 days to
-// today against the 84 before, 28 days and 7 days, and 7 days against the 7 before.
+// oneStateReads is the first paints the check reads of each cut: 84 days to today against the 84
+// before, 28 days and 7 days, and 7 days against the 7 before.
 func oneStateReads() []paintRead {
 	c84, c7 := rangeOf(84, refresherToday.AddDate(0, 0, -84)), rangeOf(7, refresherToday.AddDate(0, 0, -7))
 	return []paintRead{
@@ -324,11 +325,12 @@ func (r *refresherRig) expectOneState(t *testing.T, what string, write func()) (
 	return len(marked), checked
 }
 
-// The checks of the rule every form 3 staging keeps between its commit and its merge (precommit.go,
-// commitStaging, paintMergeStatements): a read lays a staged figure, and the merge writes it, only
-// where the stored figure stands as it was staged against (was_*), or none stands for one to make.
-// Each staging below is a register write's (markMovedKey), the one form 3 staging a write that is
-// no pass of the refresher's can leave unmerged while another writer moves its cuts' figures.
+// The checks of the rule every staging of first paints a publishing transaction makes keeps between
+// its commit and its merge (precommit.go, commitStaging, paintMergeStatements): a read lays a
+// staged figure, and the merge writes it, only where the stored figure stands as it was staged
+// against (was_*), or none stands for one to make. Each staging below is a register write's
+// (markMovedKey), the one staging of first paints that a write that is no pass of the refresher's
+// can leave unmerged while another writer moves its cuts' figures.
 
 // mergeCutsRead is the first statement of the merge of a staging's first paints into the stored
 // figures (mergeStagedPaint): its read of the cuts whose marks point at the staging.
@@ -461,7 +463,7 @@ func (r *refresherRig) afterMerge(t *testing.T, plain *Store, through time.Time,
 }
 
 // TestAReadingsWriteBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigures (the was_* rule of
-// every form 3 staging, case A, and the guarded merge): over EVAL's logged review-latency
+// every staging of first paints, and the guarded merge): over EVAL's logged review-latency
 // (seedLoggedQuantile), settled, a register write folds its minutes by their largest value, which
 // stages the first paint of its two cuts, the project's own and acme/web's, in its transaction and
 // points their marks at the staging (registerHeldAtMerge). Between its commit and the merge of the
@@ -535,7 +537,7 @@ func TestAReadingsWriteBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigur
 }
 
 // TestARefoldBatchBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigures (the was_* rule of
-// every form 3 staging, case C, and the guarded merge with the refresher's refold batch in the
+// every staging of first paints, and the guarded merge with the refresher's refold batch in the
 // readings write's place): over EVAL's logged review-latency (seedLoggedQuantile), settled, a
 // register write folds its minutes by their largest value, which stages the first paint of its
 // two cuts, the project's own and acme/web's, in its transaction and points their marks at the
@@ -629,7 +631,7 @@ func TestARefoldBatchBeforeAStagingsMergeIsReadAtOnceAndTheMergeLeavesItsFigures
 const pastBoundDays = 180
 
 // TestAReadingsWritePastItsBoundBeforeAStagingsMergeLeavesTheFirstPaintInOneStateUntilItsBatch (the
-// was_* rule of every form 3 staging, case D): over EVAL's logged review-latency
+// was_* rule of every staging of first paints): over EVAL's logged review-latency
 // (seedLoggedQuantile) and a logged eval backfill of 30 series (writeBackfill), settled, a register
 // write folds review-latency's minutes by their largest value, which stages the first paint of its
 // two cuts, the project's own and acme/web's, and points their marks at the staging

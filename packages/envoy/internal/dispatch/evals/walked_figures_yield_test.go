@@ -453,8 +453,8 @@ func TestACancelledFoldOfAWalksWholeSpanLeavesItToTheRefold(t *testing.T) {
 	t.Logf("the pass walked %d days of %s; the rollback's line: %v; the marks' line: %v", walked, deliveries.Project, rolled[0], marked[0])
 }
 
-// TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits (part 4 of
-// choice C): over the settled delivery and Legion histories, a pass of the next UTC day writes the
+// TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits: over the
+// settled delivery and Legion histories, a pass of the next UTC day writes the
 // new day's rows in its walks, and a person's write that waits holds its fold of the walked
 // figures back (as TestAPersonsWriteThatWaitsHoldsTheFoldOfTheWalkedFiguresBack has it), so
 // markWalked marks stale each cut whose stored figures the walks' rows moved, each mark owing its
@@ -477,8 +477,8 @@ func TestACancelledFoldOfAWalksWholeSpanLeavesItToTheRefold(t *testing.T) {
 // check does not cover. The pass after the batches folds the rest of each refold, and the stored
 // figures are the fold of the rows that stand. It logs the writes, marked cuts and reads it
 // compared, and fails where any is none. Red where a first paint of a cut whose mark owes it and
-// points at no staging folds the day rows of the evals the mark names, as choice A read it: right
-// after the pass, those answers are read from the day rows.
+// points at no staging folds the day rows of the evals the mark names: right after the pass, those
+// answers are read from the day rows.
 func TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits(t *testing.T) {
 	t.Parallel()
 	r := newWalkedFiguresRig(t)

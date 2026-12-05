@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rig tests of choice C across a release: no first paint folds day rows, before a release's
-// rebuild flips, at its flip's first transaction (T0), or through the batches that apply what it
-// staged; and each first paint is wholly one state (figures_read.go).
+// The rig tests of the first paints across a release: no first paint folds day rows, before a
+// release's rebuild flips, at its flip's first transaction (T0), or through the batches that apply
+// what it staged; and each first paint is wholly one state (figures_read.go).
 
 // retiredSeries is the series the previous release's definition of an eval listed and this one's
 // does not, which TestAFoldKeyReleaseKeepsEveryFirstPaintInOneState writes into that eval's stored

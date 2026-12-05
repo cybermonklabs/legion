@@ -430,18 +430,17 @@ func TestASettingsChangeRewritesInOnePassWhatAWholeWalkWrites(t *testing.T) {
 	}
 }
 
-// TestASettingsRewriteStagesTheFirstPaintsOfItsComputedCutsAndMergesThemAfterItsCommit (choice
-// C; it was TestASettingsRewriteFoldsTheFirstPaintsOfItsComputedCutsAfterItsCommit, whose page
-// folded them after the commit and whose read of the owed cut folded its day rows) covers two cuts
-// with refolds still owed: the project's own cut ("") owes a first paint for a computed eval and
-// its cut of the deploy repository one for a logged eval, as marks not refolded yet leave them. A
-// save that renames the staging e2e job is rewritten by the page that reads it: the rewrite's
-// transaction, the one that records the settings the rows stand built under (eval_days_settings),
-// marks both cuts again, naming the staging gate beside each one's eval, folds and stages the first
-// paint of the own cut, whose mark names computed evals alone (precommit.go), and writes no stored
-// figure; it leaves that of the deploy repository's cut, whose mark names the logged eval, owed,
-// its mark the rewrite's. After its commit the page merges the staging in a transaction of its own,
-// the one that last wrote the own cut's mark, which wrote stored figures of the cut. The own cut's
+// TestASettingsRewriteStagesTheFirstPaintsOfItsComputedCutsAndMergesThemAfterItsCommit covers two
+// cuts with refolds still owed: the project's own cut ("") owes a first paint for a computed eval
+// and its cut of the deploy repository one for a logged eval, as marks not refolded yet leave
+// them. A save that renames the staging e2e job is rewritten by the page that reads it: the
+// rewrite's transaction, the one that records the settings the rows stand built under
+// (eval_days_settings), marks both cuts again, naming the staging gate beside each one's eval,
+// folds and stages the first paint of the own cut, whose mark names computed evals alone
+// (precommit.go), and writes no stored figure; it leaves that of the deploy repository's cut, whose
+// mark names the logged eval, owed, its mark the rewrite's. After its commit the page merges the
+// staging in a transaction of its own, the one that last wrote the own cut's mark, which wrote
+// stored figures of the cut. The own cut's
 // first paint is the fold of the rows that stand (expectPaintTruth); a first paint's read of the
 // own cut states its marked evals from the stored figures, each the fold of its day rows, and one
 // of the other cut states its marked evals from the stored figures as they stood before the

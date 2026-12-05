@@ -506,9 +506,10 @@ func (r *refresherRig) marksOfMove(t *testing.T, moves map[string][2]string, bef
 }
 
 // expectMarks checks that the marks the stale cuts hold name the evals want names, by cut, each at
-// generation 1 with its first paint folded through the last end day of today, as the fold after
-// the commit of a move folds it (foldMarkedFirstPaints), and its refold to begin. It goes on past a
-// mark that names others, so a test's later checks say what those marks leave stale.
+// generation 1 with its first paint folded through the last end day of today, as a move's commit
+// folds and stages it (publishDefaults) and the merge after that commit writes it into the stored
+// figures (mergeStagedPaints), and its refold to begin. It goes on past a mark that names others,
+// so a test's later checks say what those marks leave stale.
 func (r *refresherRig) expectMarks(t *testing.T, what string, want map[staleCut][]string) {
 	t.Helper()
 	marks := r.staleMarks(t)
@@ -607,8 +608,8 @@ const figureMarkXmins = `
 // figuresWrittenBy counts the stored figures, of both tables, that transaction $1 last wrote.
 const figuresWrittenBy = `select (select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)`
 
-// expectOneCommit checks what R4's form 3 has a page's publishing of a move of project's default
-// repository write, and where (precommit.go). The transaction that moved the refresher's change
+// expectOneCommit checks what a page's publishing of a move of project's default repository
+// writes, and where (precommit.go). The transaction that moved the refresher's change
 // cursor, the page's one commit (commitPage), wrote the project's published default and the marks
 // of the cuts the move marks, each pointing at the staging that holds its first paint, folded in
 // that commit, and wrote no stored figure. The merge of the staging after the commit
@@ -1046,7 +1047,7 @@ func TestAMoveOfADefaultRefoldsTheEvalsOfItsDefaultRowsAlone(t *testing.T) {
 // whose refold has begun, at the next generation with its first paint and its refold to begin
 // again, naming the evals of both marks once each, in byte order; a cut whose mark names every eval
 // (null) stays named for every eval; and it answers each mark it wrote as the mark reads back,
-// whose cuts the fold after a move's commit folds the first paints of (foldMarkedFirstPaints).
+// which a move's commit then points at the first paints it folded and staged (commitPaints.record).
 // Red where a mark that stands takes the second move's evals alone, which leaves the stored
 // figures of the evals only the first move moved folded under the defaults before it, where a
 // null mark takes the second move's, or where a mark keeps the first paint of the generation
@@ -1347,15 +1348,16 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 
 // The commit of a move of the default repositories takes no eval lock, whose place in the eval
 // tables' lock order is before every row lock, so it never waits for a readings write while it
-// holds the rows it wrote, and neither does the fold of the first paints after it
-// (foldMarkedFirstPaints). Over seedPierAndQuay's history, with a logged eval of PIER
+// holds the rows it wrote: it leaves owed the first paint of a cut whose mark names a logged eval,
+// and the merge after it that writes the first paints it staged (mergeStagedPaints) takes no eval
+// lock either. Over seedPierAndQuay's history, with a logged eval of PIER
 // (logReviews), PIER's own cut ("") holds a mark that names every eval (evals null), its first
 // paint folded, and PIER's default moves to acme/quay, which marks that cut again, still for every
 // eval, the logged one among them.
 // A transaction holds the logged eval's lock, as a readings write of it does, and a pass a wake
 // runs publishes the move: the pass waits for the lock once the move is published, the first paint
-// of PIER's own cut left owed by the commit and that of every other cut the move marked folded
-// after it, in a transaction that holds no transaction id, no row locked before the eval's lock.
+// of PIER's own cut left owed by the commit and that of every other cut the move marked folded and
+// staged by it, in a transaction that holds no transaction id, no row locked before the eval's lock.
 // Let go, the pass folds every marked cut to its end. Red where the commit folds the first paints
 // of the logged evals under their locks: the pass then waits in the commit, the move unpublished
 // and the commit's rows written.

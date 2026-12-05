@@ -228,7 +228,7 @@ func flipPaintReads(through time.Time) []paintRead {
 // (figureChanges) folds none of the days it names, which the marks leave to their apply. From its
 // commit every read states one answer, each eval a mark names read from the stored figures with
 // the flip's staged figures laid over them (flipStaging), the fold of its day rows, as every first
-// paint is read from the stored figures under choice C; through the first-paint batch of each
+// paint is read from the stored figures; through the first-paint batch of each
 // marked cut (FoldFirstPaint, applied) and through every later batch of every cut
 // (refoldStaleBatch), between two projects' batches among them, each applying a few end days,
 // until no mark is left, every stored figure is the fold of the rows that stand (expectTruth), and

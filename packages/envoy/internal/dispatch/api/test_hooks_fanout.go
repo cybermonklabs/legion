@@ -50,7 +50,8 @@ const (
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the stored eval figures'
 	// (evals.lockProjectFigures, "FIGS"), the eval refresher's watch of a person's write
-	// (evals.watchLockNamespace, "YELD"), the issue dependencies'
+	// (evals.watchLockNamespace, "YELD"), an eval rebuild's refold records'
+	// (evals.refoldLockNamespace, "RFLD"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
 	// (lockDeploymentIssueDependencies), the boot's repository rename pass's
 	// (store.repoRenameLockNamespace, "RNAM"), the delivery change log's

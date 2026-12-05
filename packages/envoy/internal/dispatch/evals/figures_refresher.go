@@ -456,9 +456,9 @@ func (r *refresh) noteWalked(family, project string, day time.Time) {
 // long as a first whole build or a walk begun again makes it, leaves every day of those evals in
 // those cuts to the refold's budgeted batches (leaveToRefolds, refoldStaleCuts); until the
 // refold's first-paint batch commits, a first paint of those cuts reads the stored figures as they
-// stood before the walk, while an older range folds their day rows. The readers are read before the
-// first project's watch:
-// write nothing.
+// stood before the walk, while an older range folds their day rows. The readers of the walked
+// owner keys (readersOf) are read once, before the first project's watch, as a read that writes
+// nothing has no write to yield to.
 func (r *refresh) foldWalked(ctx context.Context) error {
 	walked := r.walked
 	r.walked = nil
