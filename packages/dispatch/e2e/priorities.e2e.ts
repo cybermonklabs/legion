@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { PRIORITY_ID_MAX } from "@legion/contracts";
 import { devices } from "@playwright/test";
 
+import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { issueStatusScale } from "../web/src/theme/classes";
 
@@ -31,7 +32,7 @@ import {
   patchPriority,
 } from "./api";
 import { actionBar, placeCaretAtEnd } from "./editor";
-import { barAction, controlRow } from "./filters";
+import { barAction, controlRow, displayTrigger, shutMore } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { boxLines } from "./issues-views-shared";
 import { pendingWrites } from "./keyed-writes";
@@ -2965,8 +2966,10 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
   // Each control of the toolbar the search box stands in, by its name and its box: the shared
   // control row (`data-control="control-row"`), the search box itself and each button in it.
   // Group by is the row's display menu, whose trigger reads `Group by`, the one section it
-  // holds; Needs you and Unread are in the row's filter panel, so their control is that panel's
-  // trigger, `Filters` (dispatch://INFRA-3135, R2; dispatch://INFRA-3221, R13).
+  // holds, and which the Issues tab's bar holds among More's items below 640 px of its width
+  // (`narrowDisplayInMore`), drawing More in its place; Needs you and Unread are in the row's
+  // filter panel, so their control is that panel's trigger, `Filters` (dispatch://INFRA-3135,
+  // R2; dispatch://INFRA-3221, R13).
   const toolbar = (page: Page) =>
     page.getByRole("searchbox", { exact: true, name: "Search issues" }).evaluate((box) =>
       [
@@ -2991,7 +2994,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
           };
         })
     );
-  const named = ["Search issues", "Group by", "Columns", "Filters"];
+  const named = ["Search issues", "Columns", "Filters"];
   const soft = expect.configure({ soft: true });
   const assertNamed = (controls: readonly { name: string }[], where: string) => {
     // Each control the check names is drawn, so no clause below passes on a missing one.
@@ -2999,6 +3002,19 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
       named.filter((name) => !controls.some((control) => control.name.startsWith(name))),
       `${where}: the toolbar draws ${named.join(", ")}`
     ).toEqual([]);
+    soft(
+      controls.some((control) => control.name.startsWith("Group by") || control.name === "More"),
+      `${where}: the toolbar draws Group by, or More in its place`
+    ).toBe(true);
+  };
+  // Group by, in the line or among More's items, keeps its own `data-control`.
+  const expectGroupBy = async (page: Page, where: string) => {
+    const main = page.getByTestId("main-content");
+    await expect(
+      await displayTrigger(page, "Group by", main),
+      `${where}: the toolbar's Group by`
+    ).toHaveAttribute("data-control", CONTROL.displayMenu);
+    await shutMore(main);
   };
   const open = async (page: Page, size: { height: number; width: number }) => {
     await page.setViewportSize(size);
@@ -3020,6 +3036,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
     );
     assertNamed(controls, where);
     expectControlSizes(controls, `${where}: the Issues tab's toolbar`, coarse);
+    await expectGroupBy(page, where);
   };
   const context = await asUser(browser, "alice");
   try {
@@ -3039,6 +3056,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
         .map((control) => control.name.slice(0, 20)),
       "at 900 every control shares the search box's line"
     ).toEqual([]);
+    await expectGroupBy(page, "at 900");
   } finally {
     await context.close();
   }

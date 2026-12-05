@@ -30,7 +30,17 @@ import {
   putIssueState,
 } from "./api";
 import { seedSessionGroupsFixture } from "./delivery-seed";
-import { barAction, control, controlRow, listTrigger, openFilterPanel, shutMore } from "./filters";
+import {
+  barAction,
+  control,
+  controlRow,
+  displayTrigger,
+  listTrigger,
+  openDisplayMenu,
+  openFilterPanel,
+  shutDisplayMenu,
+  shutMore,
+} from "./filters";
 import {
   ACME,
   BOARD_COLUMNS,
@@ -1130,10 +1140,14 @@ test("the Issues tab's tabs, headers and words are short, the Legion headers are
             expect(text, `${where}: a sentence`).not.toMatch(/\.$/);
             expect(text, where).not.toMatch(/epic/i);
           }
+          // The display menu is named Group by: in the bar's line, or - in the List's bar below
+          // 640 px - among More's items, where it keeps its own `data-control`.
           const main = page.getByTestId("main-content");
-          await expect(control(controlRow(main), CONTROL.displayMenu)).toHaveAccessibleName(
-            "Group by"
+          await expect(await displayTrigger(page, "Group by", main)).toHaveAttribute(
+            "data-control",
+            CONTROL.displayMenu
           );
+          await shutMore(main);
         }
       }
     }
@@ -1201,19 +1215,17 @@ test("no choice of a filter, the Columns menu, the display menus, the selection 
       }
       for (const measured of Object.keys(METHODS))
         expect(menu.map((entry) => entry.name)).toContain(measured);
-      // The display menu of each layout.
+      // The display menu of each layout: in the bar's line, or - in the List's bar below 640 px -
+      // among More's items (`openDisplayMenu`).
       for (const layout of ["table", "board"]) {
         if (layout === "board")
           await page.getByRole("button", { exact: true, name: "Board" }).click();
-        const trigger = page.getByRole("button", { exact: true, name: "Group by" });
-        await expect(trigger).toBeVisible();
-        await trigger.click();
-        const display = page.getByRole("dialog", { name: "Group by" });
+        const display = await openDisplayMenu(page, "Group by");
         await expect(display).toBeVisible();
         expect(await display.innerText(), `${where}: the ${layout}'s display menu`).not.toMatch(
           /epic/i
         );
-        await page.keyboard.press("Escape");
+        await shutDisplayMenu(page, page, "Group by");
       }
       await page.getByRole("button", { exact: true, name: "Table" }).click();
       // Two rows selected: the selection bar.

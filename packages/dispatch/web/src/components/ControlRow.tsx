@@ -336,10 +336,10 @@ export interface ControlRowProps<TData = unknown> {
   readonly hint?: ViewPanelProps;
   /** The page's one main action, the bar's last control and its one filled one. */
   readonly main?: BarActionProps;
-  /** The bar's narrow display rule, which the Inbox and its drawer set: below 640 px of the
-   *  bar's width the display menu is an item of **More** rather than a control of the line,
-   *  because the Inbox's bar has no room for it there. **More** is then drawn while it holds the
-   *  display menu alone. */
+  /** The bar's narrow display rule, which the Inbox and its drawer set, and the Issues tab's
+   *  List: below 640 px of the bar's width the display menu is an item of **More** rather than a
+   *  control of the line, because the bar has no room for it there beside the page's other
+   *  controls. **More** is then drawn while it holds the display menu alone. */
   readonly narrowDisplayInMore?: boolean;
   /** A phone's places for the row's parts (`ControlRowPhone`), below 768 px where the page has
    *  one bar of 44 px (#6159): the row draws the page's bar in its first line's place, hands it
@@ -399,9 +399,10 @@ export interface ControlRowProps<TData = unknown> {
  * menu, **More** and the main action show their glyphs alone, each keeping its name for a screen
  * reader. The switch keeps its labels, but a part the page gives a short label draws it, its name
  * unchanged (the Inbox's **All** and **You · N**); and where the page sets the bar's narrow
- * display rule (`narrowDisplayInMore`, the Inbox and its drawer) the display menu is an item of
- * **More** too. A bar laid out nowhere, as in a test DOM, takes the wide layout. A panel open
- * when the bar crosses 640 px stays open on its trigger, which the bar keeps.
+ * display rule (`narrowDisplayInMore`, the Inbox, its drawer and the Issues tab's List) the
+ * display menu is an item of **More** too. A bar laid out nowhere, as in a test DOM, takes the
+ * wide layout. A panel open when the bar crosses 640 px stays open on its trigger, which the bar
+ * keeps.
  *
  * On a phone with its own head (`phone`), the page's bar takes the place of that line. Its
  * options panel shows the full labels of the switch, **Filter**, the actions and the display

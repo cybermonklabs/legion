@@ -21,6 +21,7 @@ import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
+  displayInMore,
   displayLabel,
   drawnControlNames,
   expectBarDesign,
@@ -319,18 +320,19 @@ test("each page draws every shared control its design gives it, and no other @pr
     });
     // An issue's Artifacts tab draws its two actions as `bar-action`s where its bar is 640 px wide
     // or wider and as items of **More** below (R8), so the one of the two its bar's width does not
-    // give it is not looked for. The Inbox's bar below 640 px, the drawer's at every window this
-    // row drives, holds its display menu among **More**'s items, which **More** opens over the
-    // page rather than in the surface, so there **View** is read as an item of **More** instead.
-    // Below 640 px of a bar with a trigger its chips stand at the top of the Filter panel, which
-    // also opens over the page, so there the chip is read in the panel. A project page's Save view
-    // and **More** follow their bar's width and the view's state (`projectBarControls`).
+    // give it is not looked for. The Inbox's bar and the project List's below 640 px, the drawer's
+    // at every window this row drives, hold their display menu among **More**'s items, which
+    // **More** opens over the page rather than in the surface, so there the display menu is read
+    // as an item of **More** instead (`displayInMore`). Below 640 px of a bar with a trigger its
+    // chips stand at the top of the Filter panel, which also opens over the page, so there the chip
+    // is read in the panel. A project page's Save view and **More** follow their bar's width and
+    // the view's state (`projectBarControls`).
     const readLayout = async () => {
       // Let the bar's ResizeObserver apply the layout for its new width after each UI change.
       await nextFrames(page);
       const width = await surface.row.evaluate((node) => node.getBoundingClientRect().width);
       const narrow = width < NARROW_BELOW;
-      const viewInMore = INBOXES.includes(name) && narrow;
+      const viewInMore = displayInMore(name, narrow);
       const chipsInPanel = narrow && SURFACE_CONTROLS[name].includes(CONTROL.panelTrigger);
       const notHere = narrow ? CONTROL.barAction : CONTROL.moreMenu;
       const project = projectBarControls(name, narrow);
@@ -350,8 +352,8 @@ test("each page draws every shared control its design gives it, and no other @pr
       await expect(
         page
           .getByRole("menu", { name: "More" })
-          .getByRole("menuitem", { exact: true, name: "View" }),
-        `${name}: More holds no View`
+          .getByRole("menuitem", { exact: true, name: displayLabel(name) }),
+        `${name}: More holds no ${displayLabel(name)}`
       ).toBeVisible();
       await page.keyboard.press("Escape");
     }
@@ -421,7 +423,7 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
           font: `${style.fontFamily} ${style.fontSize} ${style.fontWeight}`,
           height: Math.round(node.getBoundingClientRect().height),
           // The leading corner: a trigger with Clear filters beside it in its group squares its
-          // trailing ones, and the Board, which has no Clear filters, keeps all four round.
+          // trailing ones alone, so its leading corner is round on every page that narrows.
           radius: style.borderTopLeftRadius,
         };
       });

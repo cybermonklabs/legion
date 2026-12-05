@@ -4445,6 +4445,29 @@ test("a scoped table lists the issues the server answers for the priority, over 
   expect(localStorage.getItem("dispatch.project-table.priority:PRI-7")).toBeNull();
 });
 
+// A priority's table opens on the open statuses, which its Clear filters goes back to, so it
+// offers Clear filters only while its filters, its search or a flag differ from those: the
+// statuses it opens with alone offer nothing, as on the project List (D-CLR, k16 at
+// 7fe012304117).
+test("a priority's table offers Clear filters only while something it sets back differs from the statuses it opens with", async () => {
+  const user = userEvent.setup();
+  const advances = [{ id: "PRI-7", inherited: false }];
+  table([issue("CORE-1", { advances, title: "Rank the queue" })], "?w.q=rank", undefined, {
+    listing: { advances: "PRI-7" },
+    stateKey: "w",
+  });
+  await screen.findByRole("row", { name: "CORE-1 Rank the queue" });
+  const search = within(listBar()).getByRole("searchbox", { name: "Search issues" });
+  expect(search).toHaveValue("rank");
+  await user.click(within(listBar()).getByRole("button", { name: "Clear filters" }));
+  await waitFor(() => expect(search).toHaveValue(""));
+  expect(new URLSearchParams(routeSearch()).get("w.q")).toBeNull();
+  expect(within(listBar()).queryByRole("button", { name: "Clear filters" })).toBeNull();
+  // A narrowing of its own statuses offers it again.
+  await user.type(search, "rank");
+  expect(await within(listBar()).findByRole("button", { name: "Clear filters" })).toBeDefined();
+});
+
 test("a listing table's stateKey puts its own view under its prefix, and the Issues tab keeps the bare keys", async () => {
   const user = userEvent.setup();
   const advances = [{ id: "ship-it", inherited: false }];

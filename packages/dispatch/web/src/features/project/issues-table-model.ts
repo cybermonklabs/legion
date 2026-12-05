@@ -1311,7 +1311,7 @@ export function readUrl(params: URLSearchParams, stateKey?: string): View {
 }
 /** Whether a status pick is exactly the set the table opens with: no narrowing of the reader's,
  *  which a link leaves out and **Clear filters** goes back to. */
-function isDefaultStatus(value: unknown): boolean {
+export function isDefaultStatus(value: unknown): boolean {
   const picked = Array.isArray(value) ? value.map(String) : [];
   const fallback = (defaultView.filters[0]?.value ?? []) as string[];
   return sameSet(fallback, picked);

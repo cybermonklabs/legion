@@ -20,7 +20,13 @@ import {
   useAdvancesTableItems,
 } from "./issues-table-data";
 import { IssueTableFrame, ListingNotices, ReadStates } from "./issues-table-frame";
-import { defaultView, narrowsNothing, readUrl, writeUrl } from "./issues-table-model";
+import {
+  defaultView,
+  isDefaultStatus,
+  narrowsNothing,
+  readUrl,
+  writeUrl,
+} from "./issues-table-model";
 import { IssueTableStatus } from "./issues-table-page";
 import { picksOf, useIssueTable, useIssueTableReads } from "./issues-table-state";
 import { useTableView } from "./issues-table-view";
@@ -153,9 +159,14 @@ export function ListingTable({
     viewKey: params.toString(),
   });
   const update = useAddressUpdate();
-  // Clear filters shows while the table has a column filter, a search or one of the two flags,
-  // which it takes out of the address.
-  const narrowed = view.filters.length > 0 || view.search !== "" || flags.needsYou || flags.unread;
+  // Clear filters shows while what it sets back differs from the view the table opens with: its
+  // filters, its search and the two flags it takes out of the address. The open statuses alone,
+  // which it goes back to, offer nothing, as `main`'s List bar draws it.
+  const ownFilters =
+    view.filters.length === 1 &&
+    view.filters[0]?.id === "status" &&
+    isDefaultStatus(view.filters[0].value);
+  const narrowed = !ownFilters || view.search !== "" || flags.needsYou || flags.unread;
   const clearFilters = () =>
     update((current) => {
       const next = writeUrl(

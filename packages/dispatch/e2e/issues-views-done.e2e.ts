@@ -58,6 +58,7 @@ import {
 import { waitForIssueFacts, writeRoleEvent } from "./legion-facts-seed";
 import { SEED_ACTOR, settledCounters } from "./legion-seed";
 import { sql } from "./psql";
+import { chipsInLineAndPanel } from "./table-controls-real";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -1092,9 +1093,14 @@ test("each parameter of an Evals link narrows Done to the rows the routes give: 
     const only = `only=ACME-1,${corpus.late}&onlyLabel=Two%20issues`;
     await page.goto(`/projects/${ACME}/issues?view=done&${only}`);
     await expect.poll(() => rowKeys(table)).toEqual([corpus.late]);
-    expect((await chipTexts(page)).some((chip) => chip.startsWith("Showing: Two issues"))).toBe(
-      true
-    );
+    // #6908's bar keeps a chip that has no room in its line behind +N more, which lists it: the
+    // chip is read in the line or in that panel.
+    const onlyChips = await chipsInLineAndPanel(controlRow(page), 1, "Done with only=");
+    expect(
+      [...onlyChips.line, ...onlyChips.panel].some((chip) =>
+        chip.startsWith("Remove Showing: Two issues")
+      )
+    ).toBe(true);
     await page.goto(`/projects/${ACME}/issues?${only}&nofilter=1`);
     await expect
       .poll(async () => (await rowKeys(table)).sort())
@@ -1281,13 +1287,18 @@ test("a Closed window the list route would refuse draws no failed read: To befor
     await expect(failed).toBeHidden();
     expect(refused).toEqual([]);
 
-    // The same window in an address: no row, and its chip shows the window.
-    const closedChip = control(controlRow(page), CONTROL.chip).filter({
-      hasText: /^Closed: 2026-11-10 to /,
-    });
+    // The same window in an address: no row, and its chip shows the window. #6908's bar keeps a
+    // chip that has no room in its line behind +N more, which lists it: the chip is read in the
+    // line or in that panel.
+    const closedChips = async (where: string) => {
+      const chips = await chipsInLineAndPanel(controlRow(page), 1, where);
+      return [...chips.line, ...chips.panel].filter((chip) =>
+        /^Remove Closed: 2026-11-10 to /.test(chip)
+      );
+    };
     await page.goto(`/projects/${ACME}/issues?view=done&f.closed=2026-11-10..2026-11-03`);
     await expect(noRow).toBeVisible();
-    await expect(closedChip).toHaveCount(1);
+    expect(await closedChips("Done with To before From")).toHaveLength(1);
     await expect(failed).toBeHidden();
     expect(refused).toEqual([]);
 
@@ -1295,7 +1306,7 @@ test("a Closed window the list route would refuse draws no failed read: To befor
     // Done lists no row, sends no request the route refuses, and its chip shows the window.
     await page.goto(`/projects/${ACME}/issues?view=done&f.closed=2026-11-10..2026-11-10`);
     await expect(noRow).toBeVisible();
-    await expect(closedChip).toHaveCount(1);
+    expect(await closedChips("Done with To equal to From")).toHaveLength(1);
     await expect(failed).toBeHidden();
     expect(refused).toEqual([]);
 

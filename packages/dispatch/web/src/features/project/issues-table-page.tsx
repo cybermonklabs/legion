@@ -178,6 +178,14 @@ export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint">;
  * its chip is drawn here as well, whether its column is shown or hidden, so a column the reader
  * hid keeps its narrowing in sight.
  *
+ * A page that gives its own controls, the Issues tab, sets the bar's narrow display rule
+ * (`narrowDisplayInMore`): below 640 px of the bar's width Group by is an item of **More**, which
+ * Save view joins there once the view is changed, so the line holds the search box, **Filters**,
+ * the columns menu and **More**, four controls, as `main`'s List line holds four with its display
+ * menu's glyph. With Group by in the line as well, a changed view's **More** made the page 400 px
+ * wide on a 390 px phone. A priority page's table gives no controls and draws no **More**, so it
+ * keeps Group by in its line.
+ *
  * Use the short placeholder `Search issues` so it stays legible on a phone or beside
  * a priority's margin.
  */
@@ -264,6 +272,7 @@ export function IssueTableToolbar({
           ],
         }}
         hint={controls?.hint}
+        narrowDisplayInMore={controls !== undefined}
         search={{
           label: "Search issues",
           onChange: (value) => setSearch(value),

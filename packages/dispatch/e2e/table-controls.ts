@@ -183,25 +183,35 @@ export function surfaceControls(name: SurfaceName, daemon = false): readonly Con
 /** What a project page's bar draws of `SURFACE_CONTROLS`' list by its own width, beyond the chips
  *  and the selection bar every page draws only under a narrowing or a selection. Save view shows
  *  only while the view differs from its own, so once a reading has narrowed it: a `view-panel`
- *  where the bar is 640 px wide or wider, and below that an item of **More**, which the bar then
- *  draws for it alone, on the List and on the Board alike. `absent` is what the bar never draws
- *  at that width, and `narrowed` what it draws only once the view is narrowed. Every other page
- *  draws its list whatever its view. */
+ *  where the bar is 640 px wide or wider, and below that an item of **More**. Below 640 px the
+ *  List's **More** holds its Group by menu too (`displayInMore`), so it stands at rest; the
+ *  Board's, which has no display menu in a project with no daemon, stands for Save view alone.
+ *  `absent` is what the bar never draws at that width, and `narrowed` what it draws only once the
+ *  view is narrowed. Every other page draws its list whatever its view. */
 export function projectBarControls(
   name: SurfaceName,
   narrow: boolean
 ): { readonly absent: readonly ControlName[]; readonly narrowed: readonly ControlName[] } {
-  if (name === "project List" || name === "project Board")
-    return narrow
-      ? { absent: [CONTROL.viewPanel], narrowed: [CONTROL.moreMenu] }
-      : { absent: [CONTROL.moreMenu], narrowed: [CONTROL.viewPanel] };
-  return { absent: [], narrowed: [] };
+  if (name !== "project List" && name !== "project Board") return { absent: [], narrowed: [] };
+  if (!narrow) return { absent: [CONTROL.moreMenu], narrowed: [CONTROL.viewPanel] };
+  return {
+    absent: [CONTROL.viewPanel],
+    narrowed: name === "project Board" ? [CONTROL.moreMenu] : [],
+  };
 }
 
 /** The name of `name`'s display menu, which names its panel too: **View** on the Inbox and its
  *  drawer, **Group by** on the project pages and the priority pages. */
 export function displayLabel(name: SurfaceName): "View" | "Group by" {
   return name === "Inbox" || name === "Inbox drawer" ? "View" : "Group by";
+}
+
+/** Whether `name`'s bar, `narrow` or not, holds its display menu among **More**'s items rather
+ *  than in its line: the bars that set the narrow display rule (`ControlRow`'s
+ *  `narrowDisplayInMore`) - the Inbox's, its drawer's and the project List's - below 640 px of
+ *  their width. */
+export function displayInMore(name: SurfaceName, narrow: boolean): boolean {
+  return narrow && (INBOXES.includes(name) || name === "project List");
 }
 
 /** The three controls R1 refuses between a page's title and its first row, outside the one row. */
@@ -1335,6 +1345,10 @@ const PRIORITY_FAULTS = [
   },
 ] as const;
 
+/** A fault tab of the priorities page, open. Its issues table is the one a priority's own page
+ *  draws (`ListingTable`), which hands its bar no controls of its own, so its bar is read as that
+ *  page's: the List's bar with Group by in its line at every width, where the Issues tab's List
+ *  puts it among **More**'s items below 640 px (`displayInMore`). */
 async function openPriorityFault(
   page: Page,
   fault: (typeof PRIORITY_FAULTS)[number]
@@ -1348,14 +1362,14 @@ async function openPriorityFault(
   await expect(controlRow(main), `${fault.label}: only the active tab draws a bar`).toHaveCount(1);
   const bar = controlRow(root);
   return {
-    name: "project List",
+    name: "priority page",
     root,
     row: bar,
     firstRow,
     head: main.getByRole("heading", { level: 1, name: "Priorities" }),
     narrow: async () => {
       await page.goto(`${address}&${fault.key}.status=${fault.status}`);
-      await settledBar(page, "project List", bar, 1, `${fault.label}, one narrowing on`);
+      await settledBar(page, "priority page", bar, 1, `${fault.label}, one narrowing on`);
     },
     panel: async () => {
       await openFilterPanel(page, root);
@@ -2009,9 +2023,10 @@ export async function expectOneBarOn(
  *  and its name, in the bar's order, in the layout its width gives it: an action - the priorities
  *  table's **New priority**, the Artifacts tab's **New document** and **Upload** - is a button of
  *  the line in the wide layout and an item of **More** in the narrow one. The display menu of the
- *  project pages and the priority pages is named Group by (`displayLabel`). The project pages'
- *  Table and Board switch stands in the project header, in no bar. `designOf` reads a bar in
- *  these words. */
+ *  project pages and the priority pages is named Group by (`displayLabel`); the project List's
+ *  narrow bar holds it among **More**'s items (`displayInMore`), as the Inbox's does **View**.
+ *  The project pages' Table and Board switch stands in the project header, in no bar.
+ *  `designOf` reads a bar in these words. */
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
@@ -2052,6 +2067,13 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
         'display-menu "Group by"',
         ...(narrow ? ['more-menu "More"'] : []),
       ];
+    case "project List":
+      return [
+        'search-box "Search issues"',
+        'panel-trigger "Filters"',
+        'columns-menu "Columns"',
+        narrow ? 'more-menu "More"' : 'display-menu "Group by"',
+      ];
     default:
       return [
         'search-box "Search issues"',
@@ -2062,8 +2084,10 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
   }
 }
 
-/** A priority's page uses the project List bar, so it also offers **Clear filters**. */
-const CLEARS: readonly SurfaceName[] = ["Inbox", "project List", "priority page"];
+/** The pages whose bar offers **Clear filters** while a narrowing differs from the page's own:
+ *  the Inbox, the project List and its Board, which is a layout of the same view, and a priority's
+ *  page, which uses the project List bar. */
+const CLEARS: readonly SurfaceName[] = ["Inbox", "project List", "project Board", "priority page"];
 
 /** The Inbox's two bars, on the page and in the drawer. */
 export const INBOXES: readonly SurfaceName[] = ["Inbox", "Inbox drawer"];
@@ -2438,11 +2462,11 @@ async function expectPageFitsAt(page: Page, at: string): Promise<void> {
  *  with a 44×44 px target on a phone; and on a page with a trigger, **Filter**'s tint and count,
  *  **Clear filters** in its group where the page has one, and its chips in the line, behind
  *  `+N more` or - below 640 px - behind the trigger's badge, each listed at the top of its panel.
- *  On the priorities page the bar above
- *  each fault tab's issues table, which is the List's, is read as the List's is: under one flag
- *  and one column filter, which **Clear filters** takes off in the wide layout, and under six
- *  narrowings, whose chips stand inside the bar, behind `+N more` in the wide layout, on a page
- *  that does not scroll sideways. */
+ *  On the priorities page the bar above each fault tab's issues table, which is a priority's own
+ *  page's (`openPriorityFault`), is read as that page's is: at rest with no Clear filters, under
+ *  one flag and one column filter, which **Clear filters** takes off in the wide layout, and under
+ *  six narrowings, whose chips stand inside the bar, behind `+N more` in the wide layout, on a
+ *  page that does not scroll sideways. */
 export async function expectBarDesign(
   page: Page,
   name: SurfaceName,
@@ -2503,11 +2527,11 @@ export async function expectBarDesign(
       await expectRestingBar(tab.row, tab.name, at, phone);
       await tab.narrow();
       await expectPriorityIssueChips(page, tab.root, at, fault.word);
-      // The bar above the tab's own issues table is the List's, read as the List's is: one flag
-      // and one column filter, which Clear filters takes off in the wide layout, then six
-      // narrowings, six at the phone's width too. Their line is read before any panel opens, so a
-      // line that draws every chip with no `+N more` fails at its own read and not at the panels'
-      // count.
+      // The bar above the tab's own issues table is a priority's own page's, read as that page's
+      // is: one flag and one column filter, which Clear filters takes off in the wide layout, then
+      // six narrowings, six at the phone's width too. Their line is read before any panel opens,
+      // so a line that draws every chip with no `+N more` fails at its own read and not at the
+      // panels' count.
       const flagAndColumn = faultAddress(fault, 2);
       await expectFlagAndColumn(
         page,
@@ -2542,7 +2566,7 @@ export async function expectBarDesign(
   }
   if (INBOXES.includes(name)) await expectInboxBar(page, name, bar, rest, phone, where);
 
-  // One narrowing: the trigger on a tint, its count in its name, and - on the List's bar in the
+  // One narrowing: the trigger on a tint, its count in its name, and - on a bar of `CLEARS` in the
   // wide layout - Clear filters beside it in its group, a button of its own.
   await narrowBar(page, name, scene, surface, 1, phone, where);
   // The Board opens Filters from a narrowed URL. Close the overlay before hit-testing the line.
