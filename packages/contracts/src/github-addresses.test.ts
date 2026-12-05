@@ -76,8 +76,8 @@ test("each address the table holds reads back from the form an import records", 
 });
 
 // The server credits any number of digits; 9007199254740993 is one a JavaScript number cannot
-// hold exactly, and read it would name issue 9007199254740992, so the parser refuses it rather
-// than misread it. No row of the shared table holds it, since the server reads it otherwise.
+// hold exactly, and read it would name issue 9007199254740992,
+// so the parser refuses it rather than misread it.
 test("a number past Number.MAX_SAFE_INTEGER is refused, and the largest one below it read", () => {
   expect(
     ["9007199254740991", "9007199254740993"].map((number) =>
