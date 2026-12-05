@@ -5751,7 +5751,8 @@ test("A28 the reader's Retry of a failed read brings its counts in one frame and
 // no row until 16.4 s, where `main` drew both at 0.95 s in the fallback face. On the views seed,
 // at 1440×900 with a mouse and 390×844 by touch, the row loads each view cold three times with
 // the typeface's file let through and three times with it held in the page until the page's own
-// clock reads 6 s (`holdTypeface`), in one context, and reads the view row's recorder
+// clock reads 6 s and the load has drawn its first frame (`holdTypeface`), in one context, and
+// reads the view row's recorder
 // (`recordViewRow`, `e2e/issue-page-views.ts`), each frame with its time from the navigation's
 // start (`RowFrame.time`). Clause 2 compares medians of three loads on each side: one held load
 // against one unheld load compared two first renders whose own spread on this seed is up to
@@ -5766,9 +5767,15 @@ const TYPEFACE_FILE = "**/InterVariable-subset*.woff2";
 /** How long after the navigation's start the first frame waits for the typeface at most, in ms. */
 const TYPEFACE_BOUND_MS = 2_000;
 
-/** When the row lets the typeface's file through, in ms from the navigation's start on the page's
- *  own clock: well past the bound. */
+/** The earliest the row lets the typeface's file through, in ms from the navigation's start on
+ *  the page's own clock: well past the bound. */
 const TYPEFACE_HELD_MS = 6_000;
+
+/** The latest the row holds the file, in ms from the navigation's start, where the held load
+ *  draws no first frame while the file is held (the head before the bound, which waits for the
+ *  typeface): it then lets the file through, so the load ends and the row reads a first frame in
+ *  the typeface. */
+const TYPEFACE_HELD_CAP_MS = 20_000;
 
 /** How long after the later of the bound and the unheld loads' median first frame the held loads'
  *  median first frame may come, in ms. */
@@ -5779,9 +5786,13 @@ const FIRST_FRAME_WITHIN_MS = 200;
 const LOADS_EACH_WAY = 3;
 
 /** Holds each request of the typeface's file, while `holding` is on, until the page that asked
- *  for it reads `TYPEFACE_HELD_MS` on its own clock (`performance.now()`), then lets it go on to
- *  the server; with `holding` off it lets each request go on at once. `held` counts the requests
- *  it held, so the row knows each held load asked for the file and had it held. */
+ *  for it reads `TYPEFACE_HELD_MS` on its own clock (`performance.now()`) and the view row's
+ *  recorder holds the load's first frame with the view row's controls and the view's rows, then
+ *  lets it go on to the server: a release before that frame would let the typeface arrive first,
+ *  and on a slow machine a correct build would draw that frame in the typeface (design version 90,
+ *  A31). At `TYPEFACE_HELD_CAP_MS` it lets the file go on whatever the page drew. With `holding`
+ *  off it lets each request go on at once. `held` counts the requests it held, so the row knows
+ *  each held load asked for the file and had it held. */
 async function holdTypeface(page: Page): Promise<{ holding: boolean; held: () => number }> {
   let held = 0;
   const hold = { holding: false, held: () => held };
@@ -5791,7 +5802,19 @@ async function holdTypeface(page: Page): Promise<{ holding: boolean; held: () =>
       await route
         .request()
         .frame()
-        .waitForFunction((at) => performance.now() >= at, TYPEFACE_HELD_MS);
+        .waitForFunction(
+          ([floor, cap]) => {
+            const now = performance.now();
+            if (now >= cap) return true;
+            if (now < floor) return false;
+            return (
+              window.__rowRecord?.frames.some(
+                (frame) => frame.controls.length > 0 && frame.rows > 0
+              ) === true
+            );
+          },
+          [TYPEFACE_HELD_MS, TYPEFACE_HELD_CAP_MS] as const
+        );
     }
     await route.fallback();
   });
@@ -5808,7 +5831,8 @@ function median(values: readonly number[]): number {
 }
 
 // SLOW(>=2s): the views seed, then at two sizes six cold loads of each of five views, three with
-// the typeface's file held until 6 s after the navigation's start, the row read frame by frame.
+// the typeface's file held until 6 s after the navigation's start and the load's first frame, the
+// row read frame by frame.
 test("A31 with the typeface's file held well past 2 s after the navigation's start, a cold load of Conversation or a filter draws the view row's controls and the view's rows in one frame in the fallback face, then the typeface, the held loads' median first frame within 200 ms of the later of that bound and the unheld loads' median @views", async ({
   browser,
 }) => {
@@ -5877,7 +5901,7 @@ test("A31 with the typeface's file held well past 2 s after the navigation's sta
             }
             if (both.fonts) {
               failures.push(
-                `${where}: frame ${both.at} at ${both.time} ms drew the view row's controls and the view's rows in the typeface, not in the fallback face, though its file was held until ${TYPEFACE_HELD_MS} ms`
+                `${where}: frame ${both.at} at ${both.time} ms drew the view row's controls and the view's rows in the typeface, not in the fallback face, though its file was held until at least ${TYPEFACE_HELD_MS} ms and that load's first frame`
               );
             }
             const arrived = record.frames.find((frame) => frame.fonts);
