@@ -59,7 +59,6 @@ members_seed as (
 	values: []string{"own", "inherited"},
 	digest: `priority_id, issue_key, own::text, inherited::text`,
 	sample: `priority_id, issue_key, own, inherited`,
-	order:  `priority_id collate "C", issue_key collate "C"`,
 }
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples

@@ -94,12 +94,13 @@ type tableWalkCensus struct {
 	// values.
 	terms, walk string
 	// keys are the columns of a row's key, the table's primary key and the walk's group by, and
-	// values the columns the census compares beside them, each side's by the same name.
+	// values the columns the census compares beside them, each side's by the same name. The report
+	// prints the differences, and both digests read the rows, in the key's order under collate "C"
+	// (censusTableWalk).
 	keys, values []string
 	// digest is a row's fields as text, each null written as \N, which each side's digest reads
-	// (tableWalkSummary); sample is the select list a difference's row is read with, in R's order;
-	// and order is the order the report prints them in and the digests read the rows in.
-	digest, sample, order string
+	// (tableWalkSummary), and sample the select list a difference's row is read with, in R's order.
+	digest, sample string
 }
 
 // with is the census's `with recursive` list: the walk's terms, then walkTerm, the walk's rows,
@@ -147,9 +148,16 @@ func qualifiedColumns(alias string, columns []string) string {
 // censusTableWalk takes census, the census of a stored projection against its walk, on database,
 // in one repeatable-read read-only transaction. The census counts the differences from
 // onlyInTableTerm and onlyInWalkTerm and takes its samples from them, so the counts and the
-// samples read one predicate.
+// samples read one predicate. Both digests read the rows, and the report prints the samples, in
+// order, each column of the key in byte order (collate "C"), so the two sides' digests of the same
+// rows are the same digest whatever the database's collation.
 func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, census tableWalkCensus) (*tableWalkReport[R], error) {
 	table := census.table
+	byKey := make([]string, len(census.keys))
+	for i, key := range census.keys {
+		byKey[i] = key + ` collate "C"`
+	}
+	order := strings.Join(byKey, ", ")
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -161,8 +169,8 @@ func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store,
 	with := census.with()
 	report := tableWalkReport[R]{table: table}
 	if err := tx.QueryRow(ctx, with+`,
-		`+tableWalkSummary(tableTerm+"_summary", tableTerm, census.digest, census.order)+`,
-		`+tableWalkSummary(walkTerm+"_summary", walkTerm, census.digest, census.order)+`
+		`+tableWalkSummary(tableTerm+"_summary", tableTerm, census.digest, order)+`,
+		`+tableWalkSummary(walkTerm+"_summary", walkTerm, census.digest, order)+`
 		select (select cnt from `+tableTerm+`_summary),
 		       (select digest from `+tableTerm+`_summary),
 		       (select cnt from `+walkTerm+`_summary),
@@ -184,7 +192,7 @@ func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store,
 		rows, err := tx.Query(ctx, with+`
 		select `+census.sample+`
 		from `+term+`
-		order by `+census.order+`
+		order by `+order+`
 		limit `+strconv.Itoa(reportedDifferences))
 		if err != nil {
 			return nil, err

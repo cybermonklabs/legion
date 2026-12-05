@@ -37,23 +37,22 @@ func issueStatusOrderSQL() string {
 
 var issueStatusCase = issueStatusOrderSQL()
 
-// The listing has four statement texts of each source: unpaged and paged, each of them pinned or
-// not (issueSummaryQuery writes them, listingShapes holds them). A request that names a page and
-// no route_status filter runs the paged text, which cuts the page in SQL and answers `total`
-// beside it; a route_status request keeps the unpaged text and listIssues' own page cut, because
-// that filter runs in Go after the Envoy roster enrichment and total must count what is left
-// after it. pgx caches a plan for each text, so neither shape replans the other's. A listing at a
-// cut (asof) runs the unpaged or the paged text written for a cut, which reads the priorities live
-// at the cut and no component member (listingAtCut); a pinned listing at a cut is refused
-// (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no listing at a cut
-// (v2AsOf), so it has none either.
+// The texts of a listing at a cut (asof): the unpaged and the paged text written for a cut, which
+// read the priorities live at the cut and no component member (listingAtCut). A pinned listing at
+// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
+// listing at a cut (v2AsOf), so it has none either.
 var (
 	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
 	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
 )
 
 // listingShapes are the four texts of one source a listing of the present picks from (pick):
-// the unpaged and the paged text, each of them pinned or not.
+// the unpaged and the paged text, each of them pinned or not, which issueSummaryQuery writes. A
+// request that names a page and no route_status filter runs the paged text, which cuts the page in
+// SQL and answers `total` beside it; a route_status request keeps the unpaged text and listIssues'
+// own page cut, because that filter runs in Go after the Envoy roster enrichment and total must
+// count what is left after it. pgx caches a plan for each text, so neither shape replans the
+// other's.
 type listingShapes struct {
 	unpaged, pinned, paged, pinnedPaged string
 }

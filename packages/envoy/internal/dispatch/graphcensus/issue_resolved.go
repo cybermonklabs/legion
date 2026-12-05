@@ -58,7 +58,6 @@ var issueResolvedCensus = tableWalkCensus{
 		       coalesce(priority_source, '\N'), coalesce(component_owner, '\N')`,
 	sample: `issue_key, coalesce(repo, ''), repo_too_deep, coalesce(priority::text, ''),
 		       coalesce(priority_source, ''), coalesce(component_owner, '')`,
-	order: `issue_key collate "C"`,
 }
 
 // CensusIssueResolved compares issue_resolved against the walks up each issue's parent chain on
