@@ -277,8 +277,8 @@ jobs:
           outputs: type=cacheonly
           cache-from: |
             type=gha,scope=worker-image
-            type=gha,scope=worker-image-tar
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=worker-image-tar,ignore-error=true' || '' }}
+            type=gha,scope=worker-image-tar-probe
+          cache-to: type=gha,mode=max,scope=worker-image-tar-probe,ignore-error=true
           build-args: |
             LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
@@ -327,7 +327,7 @@ jobs:
           # repository's Actions cache limit of 25 GB (actions/cache/storage-limit).
           cache-from: |
             type=gha,scope=worker-image
-            type=gha,scope=worker-image-tar
+            type=gha,scope=worker-image-tar-probe
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
