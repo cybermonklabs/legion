@@ -512,6 +512,13 @@ export interface StandinProvider {
   /** The `compat` flags each of the models sets in models.yml, which Oh My Pi merges over the
    * catalog's own for that model id; none by default. */
   readonly compat?: Readonly<Record<string, boolean>>;
+  /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
+   * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
+   * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
+   * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
+   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * gateway answers only Messages requests; a case answers the others from `answer`. */
+  readonly api?: "openai-completions";
 }
 
 /** What `writeStandinProfile` writes when a caller names no providers: the one model every pane
@@ -552,11 +559,11 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, input = ["text"], compat }) => [
+      ...providers.flatMap(({ provider, models, input = ["text"], compat, api }) => [
         `  ${provider}:`,
-        `    baseUrl: ${base}/anthropic`,
+        `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
         "    auth: apiKey",
-        "    api: anthropic-messages",
+        `    api: ${api ?? "anthropic-messages"}`,
         "    apiKey: standin-key",
         "    models:",
         ...models.flatMap((id) => [
@@ -930,7 +937,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2177-2211` and `:3605-3615` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2173-2207` and `:3535-3545` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -939,7 +946,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3304-3312` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3303-3311` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
@@ -1281,7 +1288,10 @@ export interface LegionPaneOptions {
    * before those two entries. */
   readonly extensionsAfterPlugins?: readonly string[];
   /** Arguments on omp's command line in every life, after the runner's own flags and before a
-   * resume's: the model a case runs (`--model`), a system prompt it appends. None by default. */
+   * resume's: a `--model <selector>` (including one no model role can name, such as an
+   * aggregator's `@upstream` pin, since a configured role resolves within `enabledModels` to the
+   * model of its provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag), or a system
+   * prompt a case appends. None by default. */
   readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves, with the request's headers for a case
    * that records or forwards what the host sent beside the body; `undefined` falls through to the
@@ -1385,16 +1395,6 @@ export interface LegionPane {
   /** The same entries, each with the moment the host wrote it (`at`, epoch ms, read from the
    *  entry's own `timestamp`): the session's own record of when it acted, on its own clock. */
   readonly transcriptRecords: (customType: string) => Promise<TranscriptRecord[]>;
-  /**
-   * Replaces the `data` of the newest persisted transcript entry of `customType` with what `edit`
-   * returns for it, and throws when the transcript holds none. Only between lives, while no omp
-   * process holds the file: a case sets a recorded value the next life reads with it, for example
-   * a due time that runs on the omp process's own clock, which no test can move.
-   */
-  readonly editTranscriptEntry: (
-    customType: string,
-    edit: (data: unknown) => unknown
-  ) => Promise<void>;
   /**
    * Runs omp again over this pane's own transcript (`--resume <session>`), in the same scratch
    * root and against the same stand-in, and settles it as the first life settled: what the
@@ -1674,20 +1674,6 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map((entry) => entry.data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    editTranscriptEntry: async (customType, edit) => {
-      for (const file of (await transcripts(sessions)).reverse()) {
-        const lines = (await readFile(file, "utf8")).split("\n");
-        const at = lines.findLastIndex(
-          (line) => line !== "" && customEntriesIn([JSON.parse(line)], customType).length > 0
-        );
-        if (at === -1) continue;
-        const entry: Record<string, unknown> = JSON.parse(lines[at] ?? "");
-        lines[at] = JSON.stringify({ ...entry, data: edit(entry.data) });
-        await writeFile(file, lines.join("\n"));
-        return;
-      }
-      throw new Error(`no transcript entry of ${customType} under ${sessions}`);
-    },
     resume: async (more, prompt, whileUp) => {
       scripted.push(...more);
       await live(

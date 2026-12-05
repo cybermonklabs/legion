@@ -1,11 +1,10 @@
 /**
  * Readers of the custom entries a plugin writes to its session with `pi.appendEntry`, each a
  * `custom` entry that holds its `data`: every entry of one type (`customEntries`), or the newest
- * one this build can read (`lastCustomEntry`). Each plugin state a worker keeps across a
- * `--resume` relaunch rides a custom entry of its own type (`./phase-stall`'s
- * `legion-phase-stall`, `./fallback-cooldown`'s `legion-model-fallback`), and each of them is
- * restored the same way: newest first, and a record this build cannot read is passed over rather
- * than read in part.
+ * one this build can read (`lastCustomEntry`). A plugin state a worker keeps across a `--resume`
+ * relaunch rides a `pi.appendEntry` custom entry of its own type (`./phase-stall`'s
+ * `legion-phase-stall`), and is restored this way: newest first, and a record this build cannot
+ * read is passed over rather than read in part.
  */
 
 /**
