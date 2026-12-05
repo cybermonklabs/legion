@@ -85,7 +85,7 @@ jobs:
     # Measured, this job sits far inside that budget: in run 44073112404 (2026-11-17) the whole
     # job took 76 s, 11:31:39Z to 11:32:55Z, the new cases 25 s of it and the two Bun halves 2 s
     # and 33 s, as before them. In run 46131305951 the whole job took 72 s.
-    # Each install step carries a limit of its own, from the ladders its action runs, for the reason
+    # Each install step carries a limit of its own, from the ladders its action runs and its own runs, for the reason
     # .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
     # gives. None of them carries
     # `continue-on-error`, so a held install here is loud by itself: its limit fails the job, the

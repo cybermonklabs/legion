@@ -63,8 +63,9 @@ head_root=$PWD
 # The generation took 46 s of the ci-filters job's check in run 44974321862 and 52 s of the changes
 # job in run 45017125244: a run past 300 s is one that has stopped making progress. A child that
 # ignores the TERM is killed 15 s later. This tree's run and the base's install and run share the
-# 300 s, and the base's fetch, bounded below, adds at most 180 s, so the script ends within 480 s,
-# inside the changes job's step timeout of 9 minutes; the comment above the changes job's
+# 300 s, the last of them killed at most 15 s past it, and the base's fetch, bounded below, adds at
+# most 180 s, so the script ends within 495 s: the changes job's step runs it alone and takes that
+# bound, 9 minutes (`.github/scripts/step-limits.py#BOUNDS`); the comment above the changes job's
 # timeout-minutes in ci.yaml adds up the job's steps.
 LIMIT=${CI_FILTERS_LIMIT:-300}
 

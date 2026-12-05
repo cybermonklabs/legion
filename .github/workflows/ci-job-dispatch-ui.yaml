@@ -137,7 +137,9 @@ jobs:
     # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
     # This measurement does not guarantee future run times.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    # Zsh's step limit is 3 minutes now, not 60 s, and the job's 15 did not rise for it
+    # (.github/ci-notes/step-limits.md#the-reading): it no longer holds the remainder and that limit.
+    timeout-minutes: 15 # 829 s + 180 s for Zsh = 1,009 s > 900 s.
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:

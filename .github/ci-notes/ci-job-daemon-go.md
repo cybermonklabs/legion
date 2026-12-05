@@ -14,7 +14,7 @@ reported that tmux was already installed, spent 5 s in the old installer, and pa
 
 The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
 It uses the runner's tmux, or else fetches Ubuntu 24.04's pinned tmux packages without reading an apt index (`.github/scripts/install-noble-packages.sh#PINS`).
-Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
+Each step has a limit of its own, from its fetches' bounds and its own runs ([the step limits' reading](step-limits.md#the-reading)), so a stalled mirror does not hold the job until its own timeout.
 Race leg 4 still runs its separately bounded PostgreSQL setup.
 
 To measure this setup on a non-draft pull request whose changed paths select the daemon lane,

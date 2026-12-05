@@ -492,6 +492,82 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "note": ("ci-tools-proof.sh stage: 19 ladders of 130 s of new attempts + 60 s last attempt over its 11 "
                  "staged rows, + the packing"),
     },
+    # The steps below bound their own run by a time of their own, which the 1.5 rule cut: each takes that bound.
+    # ci-filters-generate.sh, which ci.yaml's changes job runs alone, stops this tree's generation and the base
+    # tree's install and generation within one budget of 300 s, each run killed 15 s after its share ends, and
+    # bounds the base's fetch before them at 175 s, killed 5 s later.
+    "ci-filters-generate.sh": {
+        "kind": "command",
+        "bound_seconds": 300 + 15 + 175 + 5,
+        "min_seconds": 300 + 15 + 175 + 5,
+        "case": "alone",
+        "note": ("ci-filters-generate.sh: both trees' work within `.github/scripts/ci-filters-generate.sh#LIMIT`, "
+                 "300 s, killed 15 s later, + the base's fetch before it, 175 s, killed 5 s later"),
+    },
+    # ci-ok-hold.sh, which ci.yaml's ci-ok job runs alone, holds until its group is CI_OK_HOLD_AGE_SECONDS old
+    # (its step's env), then pauses once more and reads once more: its bound is that age, its pause and its last
+    # read's ladder (hold_bound reads the age and the pause from the step's env).
+    "ci-ok-hold.sh": {
+        "kind": "command",
+        "case": "alone",
+        "note": ("ci-ok-hold.sh: `.github/workflows/ci.yaml#CI_OK_HOLD_AGE_SECONDS` from the run's creation, + "
+                 "the last pause, `.github/scripts/ci-ok-hold.sh#CI_OK_HOLD_POLL_SECONDS`, + the last read, "
+                 "`.github/scripts/gh-read.sh#GH_READ_WINDOW` of new attempts and one under `timeout 30`"),
+    },
+    # forced-order.sh runs go test -timeout 10m, at whose end the test binary prints its goroutine dump and exits; go
+    # test signals a binary still running a minute later and kills it a minute after that (cmd/go's testKillTimeout
+    # and testWaitDelay, which a 10-minute timeout makes a minute each). The module download and the compiles before
+    # it are the step's other work.
+    "forced-order.sh": {
+        "kind": "command",
+        "bound_seconds": 600 + 60 + 60,
+        "min_seconds": 600 + 60 + 60,
+        "case": "other work",
+        "note": ("forced-order.sh: `packages/envoy/scripts/forced-order.sh#GO_TEST_TIMEOUT`, go test's 10-minute "
+                 "-timeout, + go test's minute before it signals the test binary and its minute before it kills it, "
+                 "+ the module download and the compiles"),
+    },
+    # dispatch-browser-fetch-artifact.sh reads the run's artifact list under ci_tools_curl's rule, a ladder with a
+    # last attempt of 30 s, before its reads of the archive, whose attempts a speed limit and not a time ends.
+    "dispatch-browser-fetch-artifact.sh": {
+        "kind": "command",
+        "bound_seconds": ladder(30),
+        "min_seconds": _second_attempts(30),
+        "case": "other work",
+        "note": ("dispatch-browser-fetch-artifact.sh: "
+                 "`.github/scripts/dispatch-browser-fetch-artifact.sh#fetch_list`, 130 s of new attempts + 30 s "
+                 "last attempt, + the archive's reads and the unzip"),
+    },
+    # release-push.sh's release, release-section and push-tag run its leak guard, whose first run in a job fetches
+    # the scanner under ci_tools_curl's rule with a last attempt of 120 s.
+    "release-push.sh leak guard": {
+        "kind": "command",
+        "bound_seconds": ladder(120),
+        "min_seconds": _second_attempts(120),
+        "case": "other work",
+        "note": ("release-push.sh leak guard: `.github/scripts/release-push.sh#leak_engine_fetch`, 130 s of new "
+                 "attempts + 120 s last attempt, + the scan and the write"),
+    },
+    # tool-fallback-package-blobs.sh mints the package's pull token (ci_tools_ghcr_token, one ladder) before its
+    # reads of each mirrored row's blob.
+    "tool-fallback-package-blobs.sh": {
+        "kind": "command",
+        "bound_seconds": _ONE_SOURCE,
+        "ladders": (CI_TOOLS_MAX_TIME,),
+        "min_seconds": _ONE_SOURCE_LEAST,
+        "case": "other work",
+        "note": ("tool-fallback-package-blobs.sh: `.github/scripts/ci-tools.sh#ci_tools_ghcr_token` (130 s of new "
+                 "attempts + 60 s last attempt), + the blob reads"),
+    },
+    # mirror-ci-tools.sh mints its pull,push token, then fetches each ghcr-mirror row of .github/ci-tools.yaml the
+    # package lacks, one ladder each (mirror_rows counts the rows).
+    "mirror-ci-tools.sh": {
+        "kind": "command",
+        "case": "other work",
+        "note": ("mirror-ci-tools.sh: `.github/scripts/ci-tools.sh#ci_tools_ghcr_token` and "
+                 "`.github/scripts/mirror-ci-tools.sh#ci_tools_curl` of each ghcr-mirror row, each 130 s of new "
+                 "attempts + 60 s last attempt, + the registry reads and pushes"),
+    },
 }
 
 # The B of each frozen install's attempt, which `limits` reads from each site's own installs (frozen_bun_b), but at
@@ -529,7 +605,41 @@ _BOUND_COMMANDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("registry-read", _REGISTRY_READ_CMD_RE),
     ("build-dispatch-build.sh", re.compile(r"\bbuild-dispatch-build\.sh\b[^\n]*\s--out\b")),
     ("ci-tools-proof.sh stage", re.compile(r"\bci-tools-proof\.sh\s+stage\b")),
+    ("ci-filters-generate.sh", re.compile(r"\bci-filters-generate\.sh\b")),
+    ("ci-ok-hold.sh", re.compile(r"\bci-ok-hold\.sh\b")),
+    ("forced-order.sh", re.compile(r"\bforced-order\.sh\b")),
+    ("dispatch-browser-fetch-artifact.sh", re.compile(r"\bdispatch-browser-fetch-artifact\.sh\b")),
+    ("release-push.sh leak guard", re.compile(r"\brelease-push\.sh[\"']?\s+(?:release|release-section|push-tag)\b")),
+    ("tool-fallback-package-blobs.sh", re.compile(r"\btool-fallback-package-blobs\.sh\b")),
+    ("mirror-ci-tools.sh", re.compile(r"\bmirror-ci-tools\.sh\b")),
 )
+# ci-ok-hold.sh's pause between reads where its step's env sets no CI_OK_HOLD_POLL_SECONDS, and its last read:
+# gh_read's window of new attempts and the last one, which `timeout 30` bounds.
+HOLD_POLL, HOLD_READ = 30, RETRY_WINDOW + 30
+
+
+def hold_bound(env: Any) -> BoundSpec | None:
+    """ci-ok-hold.sh's bound: the CI_OK_HOLD_AGE_SECONDS its step's `env` sets, its pause (CI_OK_HOLD_POLL_SECONDS,
+    HOLD_POLL where the env sets none) and its last read (HOLD_READ). None where the env sets no whole age: the
+    script refuses such a step before it waits."""
+    env = env if isinstance(env, dict) else {}
+    age = _parse_int(env.get("CI_OK_HOLD_AGE_SECONDS"))
+    poll = _parse_int(env.get("CI_OK_HOLD_POLL_SECONDS", HOLD_POLL))
+    if age is None or poll is None:
+        return None
+    bound = age + poll + HOLD_READ
+    entry = BOUNDS["ci-ok-hold.sh"]
+    return BoundSpec(name="ci-ok-hold.sh", bound_seconds=bound, case=entry["case"], min_seconds=bound,
+                     note=f"{entry['note']}: {age} + {poll} + {HOLD_READ} s")
+
+
+@functools.cache
+def mirror_rows() -> int:
+    """The rows of the .github/ci-tools.yaml beside this script whose second source is ghcr-mirror: each a row
+    mirror-ci-tools.sh fetches where the package lacks its copy."""
+    doc = _load_yaml_file(Path(__file__).resolve().parents[2] / ".github/ci-tools.yaml")
+    tools = doc.get("tools") if isinstance(doc, dict) else None
+    return sum(1 for row in tools or [] if isinstance(row, dict) and row.get("second_source") == "ghcr-mirror")
 
 
 def _frozen_bun_bound(b: int, case: str, note: str = "") -> BoundSpec:
@@ -565,7 +675,13 @@ def match_bound(uses: str, run: str, inputs: dict[str, Any] | None = None, env: 
         name = next((n for n, pattern in _BOUND_COMMANDS if pattern.search(joined)), None)
     if name is None:
         return None
+    if name == "ci-ok-hold.sh":
+        return hold_bound(env)
     entry = BOUNDS[name]
+    if name == "mirror-ci-tools.sh":
+        # The token's ladder and one for each row it may fill.
+        rows = (CI_TOOLS_MAX_TIME,) * (1 + mirror_rows())
+        entry = {**entry, "ladders": rows, "bound_seconds": _ladders(*rows), "min_seconds": _second_attempts(*rows)}
     window = step_window(env) or RETRY_WINDOW
     fetches = entry.get("ladders")
     # One fetch's attempts: the longest of the step's ladders, under its window (D15).
