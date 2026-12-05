@@ -69,15 +69,18 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 }
 
 // rereadLinks queues, in the transaction of the clear of issue's generation, the read of each pull
-// request issue links (record.PullRequestLinkRead), in its own repository, as a new link queues it
-// (linkAdded): the clear deletes the row of each linked pull request that merged or closed in the
-// old run and keeps its link (dispatch://INFRA-5910 decision 23), and a link whose pull request the
-// record holds no row of is a read still owed, which holds the close (setHolds). The read records
-// the pull request as GitHub shows it now, for the new run (pullRequestLinkRead), so a link whose
-// pull request merged in an earlier run holds nothing of the next run's close. A link refused as a
-// fork's or another issue's is read again by nothing, since its read records nothing (it stays
-// refused); one held refused as unserved or unreadable is read again, as at each change of the
-// issue's links.
+// request issue links (record.PullRequestLinkRead), in its own repository, marked as the clear's
+// read (record.PullRequestLinkRead.Cleared): the clear deletes the row of each linked pull request
+// that merged or closed in the old run and keeps its link (dispatch://INFRA-5910 decision 23), and
+// a link whose pull request the record holds no row of is a read still owed, which holds the close
+// (setHolds). The read records the pull request only where GitHub shows it open, for the new run
+// (pullRequestLinkRead, D3): one reopened since the clear joins the new run's set, and a merge or a
+// close the clear deleted is the earlier run's and does not come back, so no leave of the new run
+// opens the check of a merge of the old one. Such a read records nothing of its pull request and
+// marks the link read (record.PullRequestLink.ClearedRead), so a link whose pull request merged or
+// closed in an earlier run holds nothing of the next run's close. A link refused as a fork's or
+// another issue's is read again by nothing, since its read records nothing (it stays refused); one
+// held refused as unserved or unreadable is read again, as at each change of the issue's links.
 func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error {
 	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -87,7 +90,7 @@ func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error
 		if link.Refused.OutOfSet() {
 			continue
 		}
-		if err := e.enqueue(ctx, tx, issue, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number}); err != nil {
+		if err := e.enqueue(ctx, tx, issue, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number, Cleared: true}); err != nil {
 			return err
 		}
 	}

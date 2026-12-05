@@ -18,11 +18,11 @@ import (
 // issue's links key on.
 
 // ReplacePullRequestLinks deletes each link of issue that links does not name, and writes each of
-// links that the record does not hold for issue, taken and untold, in one statement. A link that
-// stays keeps its row as it stands, its refusal, its told mark and its spelling. A link another
-// issue holds moves to issue, taken and untold. A link that names no repository or no pull request
-// is refused before anything is written. It keeps the mark of a record write where a link was
-// deleted or written (RecordsWritten).
+// links that the record does not hold for issue, taken, untold and unread, in one statement. A link
+// that stays keeps its row as it stands, its refusal, its told mark, its mark of a clear's read and
+// its spelling. A link another issue holds moves to issue, taken, untold and unread. A link that
+// names no repository or no pull request is refused before anything is written. It keeps the mark
+// of a record write where a link was deleted or written (RecordsWritten).
 func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
 	type named struct {
@@ -50,7 +50,8 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 			returning 1),
 		written as (
 			insert into pull_request_links (issue, repo, number) select $1, repo, number from given
-			on conflict ((lower(repo)), number) do update set issue = excluded.issue, repo = excluded.repo, refused = '', told_at = null
+			on conflict ((lower(repo)), number) do update set issue = excluded.issue, repo = excluded.repo, refused = '', told_at = null,
+				cleared_read = false
 			where pull_request_links.issue <> excluded.issue
 			returning 1)
 		select (select count(*) from gone) + (select count(*) from written)`, issue, encoded).Scan(&changed); err != nil {
@@ -63,7 +64,7 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 }
 
 // pullRequestLinkColumns are the columns of a pull_request_links row, in PullRequestLink's order.
-const pullRequestLinkColumns = "issue, repo, number, refused, told_at"
+const pullRequestLinkColumns = "issue, repo, number, refused, told_at, cleared_read"
 
 func (s *Postgres) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestLink, error) {
 	return readPullRequestLinks(ctx, tx, fmt.Sprintf("read the links of %s to pull requests", issue),
@@ -72,7 +73,7 @@ func (s *Postgres) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue stri
 
 func (s *Postgres) PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]LinkWithRow, error) {
 	const describe = "read the links of every issue to pull requests, with the rows of their pull requests"
-	rows, err := tx.Query(ctx, `select l.issue, l.repo, l.number, l.refused, l.told_at, coalesce(p.repo, ''), coalesce(p.branch, '')
+	rows, err := tx.Query(ctx, `select l.issue, l.repo, l.number, l.refused, l.told_at, l.cleared_read, coalesce(p.repo, ''), coalesce(p.branch, '')
 		from pull_request_links l left join pull_requests p on lower(p.repo) = lower(l.repo) and p.number = l.number and p.issue = l.issue
 		order by lower(l.repo), l.number`)
 	if err != nil {
@@ -80,7 +81,7 @@ func (s *Postgres) PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]L
 	}
 	links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LinkWithRow, error) {
 		var link LinkWithRow
-		err := row.Scan(&link.Issue, &link.Repo, &link.Number, &link.Refused, &link.ToldAt, &link.RowRepo, &link.RowBranch)
+		err := row.Scan(&link.Issue, &link.Repo, &link.Number, &link.Refused, &link.ToldAt, &link.ClearedRead, &link.RowRepo, &link.RowBranch)
 		return link, err
 	})
 	if err != nil {
@@ -106,7 +107,7 @@ func readPullRequestLinks(ctx context.Context, tx pgx.Tx, describe, query string
 	}
 	links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestLink, error) {
 		var link PullRequestLink
-		err := row.Scan(&link.Issue, &link.Repo, &link.Number, &link.Refused, &link.ToldAt)
+		err := row.Scan(&link.Issue, &link.Repo, &link.Number, &link.Refused, &link.ToldAt, &link.ClearedRead)
 		return link, err
 	})
 	if err != nil {
@@ -128,6 +129,16 @@ func (s *Postgres) SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, rep
 	tag, err := tx.Exec(ctx, `update pull_request_links set refused = $3 where lower(repo) = lower($1) and number = $2`, repo, number, string(refused))
 	if err != nil {
 		return fmt.Errorf("write the refusal %q of the link of %s#%d: %w", refused, repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+func (s *Postgres) MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	tag, err := tx.Exec(ctx, `update pull_request_links set cleared_read = true where lower(repo) = lower($1) and number = $2 and not cleared_read`,
+		repo, number)
+	if err != nil {
+		return fmt.Errorf("mark the link of %s#%d read by a clear's read: %w", repo, number, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

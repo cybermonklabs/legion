@@ -191,11 +191,13 @@ func unservedOnce(check func(context.Context, ghrepo.Repository) (string, error)
 // comes to as intake.PullRequestLinkReadDone, under the event id of the answer (intake.LinkRead)
 // and this row's own, so a row run again after its finish was lost applies the answer once, and a
 // link removed and added again, whose pull request nothing changed, is read and applied afresh.
-// The workflow records the pull request, or holds the link refused (unserved, unreadable, a fork's,
-// another issue's), and judges the issue's close again. Once the fact has committed the decoder's
-// index takes the pull request's head branch (linkHead), so a push of that branch is decoded as the
-// push of a linked pull request. A failed read is the row's error, which the outbox tries again on
-// its backoff.
+// The fact carries the row's mark of a clear's read (record.PullRequestLinkRead.Cleared), under
+// which the workflow records the pull request only where GitHub shows it open. The workflow records
+// the pull request, or holds the link refused (unserved, unreadable, a fork's, another issue's),
+// and judges the issue's close again. Once the fact has committed the decoder's index takes the
+// pull request's head branch (linkHead), so a push of that branch is decoded as the push of a
+// linked pull request. A failed read is the row's error, which the outbox tries again on its
+// backoff.
 func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestLinkRead) error {
 	if r.readLinkedPullRequest == nil {
 		return errors.New("linked pull request read executor has no read of a pull request from GitHub")
@@ -204,6 +206,7 @@ func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, 
 	if err != nil {
 		return err
 	}
+	read.fact.Cleared = payload.Cleared
 	eventID := fmt.Sprintf("%s:row-%d", read.eventID, row.ID)
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", eventID, read.fact, r.handlers...); err != nil {
 		return fmt.Errorf("apply the read of %s's linked pull request %s#%d: %w", row.Issue, payload.Repo, payload.Number, err)

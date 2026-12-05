@@ -368,12 +368,18 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // of the notice that told it, and records it: a pull request the record holds no row of yet as a
 // new row of the issue, at the state, head, branch and base GitHub showed, and one it holds already
 // through the facts a webhook of it would apply (linkReadOf), so each fence of a late or repeated
-// fact holds for a read too. A new row GitHub shows merged is written as it stood before its merge,
-// open at its head, and the merge then applies through the merge's own handler (linkReadOf, merged),
-// so the first read of a link whose pull request merged before it records the merge, its commit
-// and GitHub's merge time, as the merge's event would, and tells the architect (mergedNotOwn); a
-// leave of the issue weighs that merge by that time (checkMergeAtLeave), and a merge event
-// delivered after the read finds the row merged and does nothing again.
+// fact holds for a read too. A new row GitHub shows merged is written as
+// it stood before its merge, open at its head, and the merge then applies through the merge's own
+// handler (linkReadOf, merged), so the first read of a link whose pull request merged before it
+// records the merge, its commit and GitHub's merge time, as the merge's event would, and tells the
+// architect (mergedNotOwn); a leave of the issue weighs that merge by that time
+// (checkMergeAtLeave), and a merge event delivered after the read finds the row merged and does
+// nothing again. The read a clear of the issue's generation queued (fact.Cleared, rereadLinks)
+// records a pull request the record holds no row of only where GitHub shows it open (D3): one
+// GitHub shows merged or closed is the earlier run's, whose clear deleted its row, so the read
+// records nothing of it, marks the link read (record.PullRequestLink.ClearedRead), after which the
+// link holds nothing of the close (setHolds), and judges the close again. A row the clear kept, an
+// open one, is read as every read reads it (linkReadOf).
 func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (intake.Result, error) {
 	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -431,6 +437,15 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
+	}
+	if fact.Cleared && fact.State != record.PullRequestOpen {
+		if err := e.store.MarkPullRequestLinkClearedRead(ctx, tx, link.Repo, link.Number); err != nil {
+			return intake.Result{}, err
+		}
+		e.logOnCommit(ctx, "workflow: the clear's read of a linked pull request that merged or closed in an earlier run records nothing of it",
+			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA)
+		_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, of an earlier run, is read %s", name, fact.State))
+		return intake.Result{}, err
 	}
 	// The row keeps GitHub's own spelling of the repository where the read showed it (the head's, in
 	// the repository itself), not the lowercased one Dispatch's link carries: GitHub intake hears a
@@ -562,9 +577,11 @@ func (h heldLink) named() string {
 // whose pull request Legion cannot read or see merge (decision 8). A pull request of a task that
 // the issue does not link holds nothing here, and neither does a merged or a closed pull request,
 // which the architect left closed (D5), nor a link refused as a fork's or another issue's, which
-// takes its pull request into no set. It is the one statement of which links hold a close, a read
-// of the store alone under the deployment's renames (renames, the engine's
-// Config.RepositoryRenames), as PhaseFinished reads it outside the engine.
+// takes its pull request into no set, nor a link the read a clear queued found merged or closed
+// (record.PullRequestLink.ClearedRead) while the record holds no row of its pull request: its read
+// is done, and the merge or the close the clear deleted is the earlier run's (D3). It is the one
+// statement of which links hold a close, a read of the store alone under the deployment's renames
+// (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine.
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {
 	links, err := store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -583,7 +600,9 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 		if err != nil {
 			return nil, err
 		}
-		if row == nil || row.Issue == issue && row.State == record.PullRequestOpen {
+		switch {
+		case row == nil && link.ClearedRead:
+		case row == nil || row.Issue == issue && row.State == record.PullRequestOpen:
 			holds = append(holds, heldLink{link: link, row: row})
 		}
 	}

@@ -3168,9 +3168,11 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key st
 			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, review_decision = null where " + where,
 		// The issue's links stay: they are Dispatch's, and outlive a run. What the old run told of
 		// them goes (PullRequestLink.ToldAt), so the new run tells its architect of each link that
-		// holds its close once again. Each link keeps its refusal, which is a fact of the pull
+		// holds its close once again, and so does the mark of the old run's clear's read
+		// (PullRequestLink.ClearedRead): this clear queues the read again (workflow's rereadLinks),
+		// which is owed until it lands. Each link keeps its refusal, which is a fact of the pull
 		// request and not of the run.
-		"update pull_request_links set told_at = null where told_at is not null and " + where,
+		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
 		// implementer one for its retro beside them, so the rows of one role fold first into the one
 		// PhaseRowOf picks, the first in phaseRowNowOrder: the highest entry, the number the role's
 		// next entry rises above, which is never reset. The other rows are the last generation's

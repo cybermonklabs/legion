@@ -1494,7 +1494,11 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // NotFound is a read GitHub answered 404 (record.LinkRefusedUnreadable). Unserved is why the
 // daemon read nothing: Repo fails the checks the daemon makes of a recorded repository
 // (record.LinkRefusedUnserved), and it names the App that is not installed on it, as the
-// architect is told. Each of the two leaves GitHub's fields empty. The
+// architect is told. Each of the two leaves GitHub's fields empty. Cleared marks the read a clear
+// of the issue's generation queued (record.PullRequestLinkRead.Cleared), which records the pull
+// request only where GitHub shows it open: a merge or a close the clear deleted belongs to the
+// earlier run (dispatch://INFRA-5910 D3). The outbox's executor sets it from its row, and every
+// other read leaves it false and records what GitHub shows. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
 // record.PullRequestLinkRead applies it for a link read after the link came, and the boot's fact
@@ -1516,6 +1520,7 @@ type PullRequestLinkReadDone struct {
 	UpdatedAt time.Time
 	NotFound  bool
 	Unserved  string
+	Cleared   bool
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }

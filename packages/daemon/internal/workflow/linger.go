@@ -459,9 +459,10 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // own merge, the pull request of its task that merges (record.Store.MergePullRequestRow), counts
 // whatever its base, so a stacked merge keeps its path (checkPathAtClose), and whenever GitHub made
 // it: a new generation clears every pull request that is not open (record.Store.ClearGeneration),
-// so the own merge in hand is the run's. Any other merge of the set counts only where GitHub made
-// it in the issue's run (madeInRun), since the clear keeps the issue's links and reads each of them
-// again (rereadLinks), which records a linked merge of an earlier run once more. Any other pull
+// and the read of each link the clear queues brings back none that merged or closed (rereadLinks,
+// D3), so the own merge in hand is the run's. Any other merge of the set counts only where GitHub
+// made it in the issue's run (madeInRun), since every other read of a link, the boot's among them,
+// records a linked merge of an earlier run once more. Any other pull
 // request of the set that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
 // opens no check of its own, since its change reaches the default branch only through the merge of
 // that branch (otherIssueBaseReason), and is passed over. So is a pull request of another task of

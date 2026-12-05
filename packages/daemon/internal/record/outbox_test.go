@@ -164,6 +164,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing,
 			Repo: "acme/gadgets", PullRequest: 42, Why: ConflictCheckNotGreen},
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
+		// The read a clear of the issue's generation queues carries its mark.
+		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
 		PullRequestBranchRead{Generation: 1, Repo: "acme/gadgets", Number: 7, Branches: []string{"legion/LEGION-208"}},
 		// The state rows' values are raw JSON, which the jsonb column hands back in its own
 		// written, so the comparison below holds them byte for byte.

@@ -3285,9 +3285,19 @@ func (p MergeForwardMessage) readMerge() string {
 // read is what records it, or what refuses the link (LinkRefusal). It is a durable row rather than
 // a read held in memory for the reason MergeQueueRead is: a restart between the link and its read
 // loses nothing. The daemon's outbox runs it on the role-message lane (LaneRoleMessage).
+//
+// Cleared marks the read a clear of the issue's generation queues (workflow's rereadLinks), which
+// records the pull request only where GitHub shows it open (dispatch://INFRA-5910 D3): a merge or a
+// close the clear deleted is the earlier run's, and does not come back. Every other read, a new
+// link's, a link change's, a refused link's again or an event's of a pull request the record holds
+// no row of, carries none and records what GitHub shows. The executor carries it onto the read's
+// fact (intake.PullRequestLinkReadDone.Cleared). It is left out where false, so a read that is not
+// a clear's is written as before. No earlier release decodes the kind at all, and the way back of
+// 20261204192929 deletes every row of it, so the key needs no way back of its own.
 type PullRequestLinkRead struct {
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	Cleared bool   `json:"cleared,omitempty"`
 }
 
 func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullRequestLinkRead }

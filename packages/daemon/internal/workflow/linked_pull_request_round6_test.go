@@ -13,14 +13,14 @@ import (
 // (dispatch://INFRA-5910 D6, v16), also where the run leaves before its first phase and is then set
 // done. LEGION-209, a child of the running LEGION-208, starts its run and links acme/deploy#6990,
 // which GitHub merges during that run; the first read of the link records the merge. A person moves
-// LEGION-209 to the backlog and back to todo: its next run clears the merged row and reads the link
-// again, which records the old merge once more. A person then moves it to the backlog before the
-// new run starts its first phase, which leaves the record at phase done, and then sets it done: no
-// check opens, as on main, where the clear deleted the merge for good.
+// LEGION-209 to the backlog and back to todo: its next run clears the merged row, and the read of
+// the link that the clear queues records nothing of it (D3, v17). A person then moves it to the
+// backlog before the new run starts its first phase, which leaves the record at phase done, and
+// then sets it done: no check opens, as on main, where the clear deleted the merge for good.
 //
-// The fault it catches: a merge counted as the run's wherever the record holds no start of the run
-// and the issue stands past admitted (madeInRun: run == nil and !closableAtPhase), under which the
-// done after the park opens the check of the run before's merge.
+// The fault it catches: a read the clear queued that records the merged pull request again, under
+// which the done after the park opens the check of the run before's merge, since the record holds
+// no start of the new run and the issue stands past admitted (madeInRun).
 func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirstPhase(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -43,9 +43,9 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 		t.Fatalf("premise: %s set back to todo = %+v, want its next run (generation 4) at admitted", child, issue)
 	}
 	r.at(4 * time.Hour)
-	mustSpend(t, "the read of "+linkedPR+" again", r.apply("read-6990-again", read))
-	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged {
-		t.Fatalf("premise: after its read again %s is %+v, want it merged", linkedPR, pr)
+	mustSpend(t, "the clear's read of "+linkedPR, r.apply("read-6990-again", clearsRead(t, r.pool, read)))
+	if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr != nil {
+		t.Fatalf("premise: after the clear's read of %s the record holds %+v, want nothing: the clear deleted its merge with the run before", linkedPR, pr)
 	}
 
 	r.at(5 * time.Hour)
@@ -65,14 +65,13 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 // run either (dispatch://INFRA-5910 D6, v16), linked or not (D2). LEGION-209 starts its run with its
 // own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while #43 is open,
 // which opens no check, and GitHub then merges #43. A person sets LEGION-209 back to todo: its next
-// run clears the merged row and reads its links again, which records #43's merge once more, now as
-// the own pull request of a run with no plan rows. A person sets it done with no merge in the new
-// run: no check opens, as on main, where the clear deleted the merge for good.
+// run clears the merged row, and the read of its link that the clear queues records nothing of it
+// (D3, v17). A person sets it done with no merge in the new run: no check opens, as on main, where
+// the clear deleted the merge for good.
 //
-// The fault it catches: a leave that counts the issue's own merge whenever GitHub made it, on the
-// premise that a new generation clears every pull request that is not open (checkMergeAtLeave),
-// while the read of a link brings a cleared own merge back, under which the done opens the check of
-// a merge made before the run began.
+// The fault it catches: a read the clear queued that records the merged #43 again, which a leave
+// that counts the issue's own merge whenever GitHub made it (checkMergeAtLeave) takes as the run's,
+// under which the done opens the check of a merge made before the run began.
 func TestTheOwnMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -108,9 +107,9 @@ func TestTheOwnMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 	r.at(4 * time.Hour)
 	read := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
 	read.HeadSHA, read.MergeSHA, read.MergedAt, read.UpdatedAt = "head-"+child, "merge-43", merge, merge.Add(time.Minute)
-	mustSpend(t, "the read of #43 again", r.apply("read-43-again", read))
-	if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr == nil || pr.State != record.PullRequestMerged {
-		t.Fatalf("premise: after its read again #43 is %+v, want it merged", pr)
+	mustSpend(t, "the clear's read of #43", r.apply("read-43-again", clearsRead(t, r.pool, read)))
+	if pr := storedPullRequest(t, r.pool, own.Repo, own.Number); pr != nil {
+		t.Fatalf("premise: after the clear's read of #43 the record holds %+v, want nothing: the clear deleted its merge with the run before", pr)
 	}
 
 	r.at(5 * time.Hour)
