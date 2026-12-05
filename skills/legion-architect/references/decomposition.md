@@ -20,13 +20,12 @@ A release refused with a code in the list below writes nothing: release the rest
 
 - `ISSUE_NOT_OWNED`: the issue is another architect's; send the move to the architect above you.
 
-- `ISSUE_OF_ANOTHER_PROJECT`: the issue is of another Dispatch project, whose status this daemon does not write.
-  Release the rest without it.
+- `ISSUE_OF_ANOTHER_PROJECT`: the issue is another Dispatch project's, whose status this daemon does not write.
 
 - `CHILD_UNDER_ACCEPTED_PARENT`: the daemon has already accepted an ancestor's head, the head its task's last step passed.
   Release again once it has closed, unless it is the tree's root.
 
-A release refused with `ISSUE_CHANGED` names the child that changed in Dispatch after the daemon read it, and the children it wrote before that child.
+A release refused with `ISSUE_CHANGED` names the child that changed in Dispatch after the daemon read it, and the children written before it.
 Those writes stand.
 Read the child again (`dispatch read --issue <KEY>`) and call `release_children` again with the same wave.
 
@@ -52,8 +51,8 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
 
-- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>` (the token is below).
-  The message names each child you filed, with its key and repository, and says that the plan now covers only this issue's own part and the join with those children's work.
+- As a child's own architect, in the turn you file its children, send one `envoy_publish` to the agent that holds its plan: its planner where its task names one, else its implementer, at `notifications.role.<token>`.
+  The message names each child you filed, with its key and repository, and says the plan now covers only this issue's own part and the join with those children's work.
   Send it even when you also stop the task or give a later plan: that agent keeps its session and what it read of the whole issue.
 
 - Every child names the running system its criteria are proven on (the command, service or page its implementer proves them on and a tester step drives) and the repository skill that drives it;
@@ -74,12 +73,12 @@ No person reads a child's spec: review every version of it and of its Verificati
 1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
    Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`.
    Report first if the text omits why data cannot be recovered.
-   Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
+   Ask whether the version serves each requirement of your spec that it names, narrows or contradicts any, adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
    Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
 
 2. Approve or request changes, with a reason either way.
 
-3. Post one `dispatch comment` on the child whose first line is exactly this, `<verdict>` being `approved` or `changes requested`, and whose second line is `Verification document v<m>`;
+3. Post one `dispatch comment` on the child, its first line exactly this (`<verdict>` is `approved` or `changes requested`), its second line `Verification document v<m>`;
    then tell the child's architect with `envoy_publish`:
 
    ```text
