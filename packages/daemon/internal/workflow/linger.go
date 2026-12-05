@@ -164,15 +164,14 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if status != "done" {
 			return nil
 		}
-		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-		if err != nil {
-			return err
-		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
-			return err
-		}
+		// One read of the merge pull request's row serves the retro and the production check: the
+		// retro's agent's task names it where the retro is handed its task (openRetroAfterClose
+		// reads it only then), and the check opens on it if it merged.
 		mergedPR, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
+			return err
+		}
+		if err := e.openRetroAfterClose(ctx, tx, issue, plan, mergedPR); err != nil {
 			return err
 		}
 		path, err := e.checkPathAtClose(ctx, tx, mergedPR)
