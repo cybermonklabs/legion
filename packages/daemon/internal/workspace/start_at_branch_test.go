@@ -119,7 +119,7 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 // pod update round make.
 func (f *branchFixture) work() []string {
 	f.t.Helper()
-	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws)
+	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, nil)
 	if err != nil {
 		f.t.Fatalf("ReadWork: %v", err)
 	}
