@@ -3,10 +3,11 @@
 that document to the run's artifacts.
 
     database_cost.py collect --run <id> --attempt <n> --into <dir> [--repo <dir>]
-    database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>]
+    database_cost.py report --into <dir> --users <users.txt> --run <id> [--repo <dir>] [--second <dir>]
         [--cut <name> <package> <job> --before <dir> --after <dir>]... [--dispositions <file>]
         [--carried <file>] [--detail <file>] > database-cost.md
-    database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--detail <file>]
+    database_cost.py check --doc <file> --users <users.txt> --into <dir> [--repo <dir>] [--second <dir>]
+        [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
 It is the reader of the db-cost task of INFRA-7830 (its plan, S4). Its tests are in
@@ -81,6 +82,11 @@ What counts as what, from the span kinds:
   migration    a `migrate` span: a store run (key store, which the migrationtime observer
                writes for every migration a store or pgmigrate applies, whoever calls it), a
                helper's span, or testdbcost.Migration's (key direct)
+  scratch boot a `migrate` span of key `daemon scratch dispatch` (process=child), which
+               scratchDispatch.start of packages/daemon/internal/daemon writes around a scratch
+               Dispatch's first start: the child's boot, its migration of an empty database
+               with it, which the test waits for. It is no migration and starts no seed: the
+               build of the binary between the database's create and the launch counts nowhere
   drop         a `drop`; background=true ones apart from those on a test's path
 A span inside another span of the same process, and of the same test and key or of the same
 database, counts in its own kind and is taken out of the outer one (so a store run inside a
@@ -107,8 +113,13 @@ no total sums them, while totals do sum the checkpoints requested.
 The wall share of an execution's database work: its serial tests' database seconds (a test
 with no pause event, and work no test owns), plus its parallel tests' database seconds times its
 parallel phase (the first cont event to the last final event of a test that paused) over the
-sum of the parallel tests' elapsed. Database seconds are clone, template, seed, migration and
-on-path drop seconds.
+sum of the parallel tests' elapsed. Database seconds are clone, template, seed, migration,
+scratch boot and on-path drop seconds. Each kind's seconds are also kept in three parts, by the
+database the span is on: `template` (a template database, one a span of database=template or a
+rename names, that no prepare span of storetest.OpenFrom prepares: Open's template and the
+filled templates cloned from it), `corpus template` (a template database such a prepare span
+prepares: the corpus its callback builds) and `test database` (any other); the wall share of a
+part is reckoned as the kind's, so a kind's parts sum to it.
 
 The document, in this order: Method and sources (the run, attempt, event, head, each read job's
 checkout where its log shows it, the sources and what counts as what, daemon-go's pull-request
@@ -126,18 +137,34 @@ helper (read from that file at --repo), with each test's own figure; (3) the top
 internal/dispatch/store that migrated a database they created, each test once and each second
 once, serial and parallel apart, in each leg.
 
-The suites: a suite's work path is its longest chain of job run times (a job's start to the end
-of its last step) through the needs: of ci.yaml at --repo and of the workflow it calls, with
-`changes` left out; a suite whose path passes 480 s is over the bar, and so is each of its jobs
-whose own chain does. Each database cost on a job over the bar (a package's clones, templates,
-seeds, migrations or drops in that job, with its wall share) is listed largest first with its
-disposition, TBD unless --dispositions (lines `<package dir>\\t<job>\\t<cost>\\t<disposition>`)
-gives it; a cost with a disposition is taken. For each such job the document gives the time
-that decides whether to go on: the job's after time at the last kept cut on it, else its time
-in this run; while that passes 480 s and a cost is not taken, the next one is named, and when
-every cost is taken it says the rest is not database work. Then, for every job of such a suite,
-the tests whose clone, seed, migration and drop spans explain less than half their elapsed,
-longest first (each of 1 s or more, the rest counted).
+The suites: a job's run time runs from its start to the end of its last step; with --second <dir>
+(a directory of another attempt's jobs-page-*.json, as collect writes them), each job's time is
+the slower of its run here and its run there, the job matched by its name. A suite's work path
+is its longest chain of job times through the needs: of ci.yaml at --repo and of the workflow it
+calls, with `changes` left out; a suite whose path passes 480 s is over the bar, and so is each
+of its jobs whose own chain does. Each such job that holds database work is listed with both its
+runs, its time (its chain), its database wall share and its kind (S6 of the plan): database work
+decides it when its time less its whole database wall share is at most 480 s; otherwise other
+work holds it, and its line is the larger of 15 s and the difference between its two runs. Each
+database cost on it (a package's clones, templates, seeds, migrations, scratch Dispatch boots or
+drops in that job, in one part, with its wall share) is listed largest first with its outcome
+under S6 and its disposition, TBD unless --dispositions gives it: lines `<package dir>\\t<job>\\t
+<cost>\\t<part>\\t<disposition>`, or `<package dir>\\t<job>\\t<cost>\\t<disposition>` for every part
+of that cost that has no line of its own. A disposition that starts with `carried` is carried by
+an open pull request, one that starts with `what the test checks` is the tests' subject, and
+each other one that is not TBD was taken. The outcomes: a carried cost is `carried part` and the
+tests' subject `the tests' subject`, passed over on both kinds. On a job that database work
+decides, the time that decides is the job's after time at the last kept cut on it, with every
+cost taken before it counted in it, else its time; the other costs, the taken ones first, are
+each `take` while that time, less the carried wall share and the wall share of the costs taken
+after it, passes 480 s, and `no cost needed` after. On a job that other work holds, each other
+cost is `take` when its wall share is at least the line, else below the job's run-to-run spread.
+The figures S6 reads are those the document shows, to two decimals. The note under each job
+names the next cost to take and, while the job still passes 480 s with each cost it takes
+taken, what that rest is: carried, the tests' subject, below the line, not needed, and not
+database work. Then, for every job of such a suite, the tests whose clone, seed, migration and
+drop spans explain less than half their elapsed, longest first (each of 1 s or more, the rest
+counted).
 
 A cut is `--cut <name> <package dir> <job> --before <dir> --after <dir>`, the i-th cut taking
 the i-th --before and --after; each such <dir> is one collected run, or a directory of one or
@@ -152,14 +179,17 @@ elapsed) to that file, and the document names the file in place of each: a Dispa
 holds at most 65,536 markdown elements, which a whole run's listings pass, so the document goes up
 as a Markdown document and the listings as a file beside it. `check --detail` reads the two as one.
 
-`check` builds the document again from --into and exits 1 naming: each package of users.txt
-with no row, or that no job read ran; each figure that differs, and each row of a table the
-document holds that the artifacts do not give, or lacks, or holds in another order (the
-dispositions and the cuts and carried costs, which come from elsewhere, are not compared); and
-each lack of evidence: a binary with no end; a line of an event file that is no event (a
-truncated file); a row no execution encloses (a binary with no events); in a job that runs the
-wrapper, an execution that ran a test binary with no row; each file or package execution a
-job's own steps that ran name and its artifact lacks (each `gotestsum --jsonfile
+`check` builds the document again from --into (and --second) and exits 1 naming: each package
+of users.txt with no row, or that no job read ran; each figure that differs, and each row of a
+table the document holds that the artifacts do not give, or lacks, or holds in another order
+(the dispositions and the cuts and carried costs, which come from elsewhere, are not compared:
+the S6 outcomes are reckoned again from the dispositions and the kept cuts the document itself
+holds); with --second, each job over the bar that holds database work and that the second
+attempt holds no run of, whose line it cannot read; and each lack of evidence: a binary with no
+end; a line of an event file that is no event (a truncated file); a row no execution encloses (a
+binary with no events); in a job that runs the wrapper, an execution that ran a test binary with
+no row; each file or package execution a job's own steps that ran name and its artifact lacks
+(each `gotestsum --jsonfile
 "$RUNNER_TEMP/go-test-events/<name>.jsonl" ... -- go test -json ... <packages>` line, and each
 run of a script of SCRIPT_TABLE, read from the workflow at --repo and the step conclusions of
 the jobs page; a step fed its packages by xargs names its file alone); each script a workflow
@@ -229,6 +259,17 @@ API_PACKAGE_DIR = "packages/envoy/internal/dispatch/api"
 STORE_PACKAGE_DIR = "packages/envoy/internal/dispatch/store"
 LEGIONFACTS_DIR = "packages/envoy/internal/dispatch/legionfacts"
 RACE_API_SUITE = "envoy-go-race-api"
+# The key of the migrate span scratchDispatch.start (packages/daemon/internal/daemon) writes around
+# a scratch Dispatch's first start: the child's boot, which the test waits for.
+SCRATCH_BOOT_KEY = "daemon scratch dispatch"
+# The key of the prepare span of storetest.OpenFrom's callback, which builds a corpus template.
+OPEN_FROM_KEY = "storetest.OpenFrom"
+# The parts of a cost, by the database its spans are on.
+TEMPLATE_PART, CORPUS_PART, TEST_PART = "template", "corpus template", "test database"
+# A job that other work holds over the bar takes each cost whose wall share is at least the larger
+# of this and the difference between its two runs: its line.
+LINE_FLOOR_S = 15.0
+DATABASE_KIND, OTHER_KIND = "database work decides", "other work holds"
 
 # The scripts that a workflow step runs and that write under $RUNNER_TEMP/go-test-events: each
 # that writes go test events itself, with the prefix of its file there, the module its package
@@ -275,7 +316,7 @@ COLUMNS = (
     "tests passed", "tests failed", "tests skipped", "subtests",
     "clones from template", "clones from empty", "clone s",
     "templates made", "template s", "largest template bytes",
-    "seed s", "migration s", "tests that migrated their own database",
+    "seed s", "migration s", "scratch boot s", "tests that migrated their own database",
     "drops on a test's path", "drop s", "background drops", "background drop s",
     "checkpoints requested", "servers", "server num_done delta", "server num_requested delta",
     "server write ms", "server sync ms", "other binaries on the server",
@@ -285,12 +326,11 @@ COUNT_COLUMNS = {"tests passed", "tests failed", "tests skipped", "subtests", "c
                  "clones from empty", "templates made", "tests that migrated their own database",
                  "drops on a test's path", "background drops", "checkpoints requested"}
 SPAN_COLUMNS = ("clones from template", "clones from empty", "clone s", "templates made", "template s",
-                "largest template bytes", "seed s", "migration s", "tests that migrated their own database",
+                "largest template bytes", "seed s", "migration s", "scratch boot s",
+                "tests that migrated their own database",
                 "drops on a test's path", "drop s", "background drops", "background drop s",
                 "checkpoints requested")
 SERVER_COLUMNS = ("server num_done delta", "server num_requested delta", "server write ms", "server sync ms")
-COST_KINDS = (("clones", "clone s"), ("templates", "template s"), ("seeds", "seed s"),
-              ("migrations", "migration s"), ("drops", "drop s"), ("background drops", "background drop s"))
 
 TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$")
 LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z ")
@@ -928,6 +968,9 @@ class Job:
         self.bun: Path | None = None
         self.log: Path | None = None
         self.head_sha = raw.get("head_sha")
+        # The template databases and corpus templates its spans name (template_databases).
+        self.templates: set[str] = set()
+        self.corpora: set[str] = set()
 
     @property
     def runtime(self) -> float:
@@ -957,7 +1000,8 @@ class Execution:
         self.test_spans: dict[str, float] = defaultdict(float)
         self.migrated_tests: dict[str, dict] = {}
         self.binary_db: float = 0.0
-        self.costs: dict[str, dict] = {}
+        # Each (cost kind, part) of the execution's database work: its seconds and wall share.
+        self.costs: dict[tuple[str, str], dict] = {}
 
     @property
     def ran_binary(self) -> bool:
@@ -1068,6 +1112,45 @@ def read_spans(directory: Path, base: Path) -> tuple[list[dict], set[str], list[
     return spans, files, problems
 
 
+def read_attempt(directory: Path, repo: Repo) -> tuple[dict, list[Job], int, object, object]:
+    """An attempt's run.json (or {}), its jobs from its jobs-page-*.json, their total_count (or
+    their number), and its run id and attempt number."""
+    meta = read_json(directory / "run.json") if (directory / "run.json").is_file() else {}
+    pages = sorted(directory.glob("jobs-page-*.json"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
+    if not pages:
+        raise Failure(f"{directory} holds no jobs-page-*.json")
+    raw_jobs, total = [], None
+    for page in pages:
+        payload = read_json(page)
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            raise Failure(f"{page} holds no jobs list")
+        total = payload.get("total_count", total)
+        raw_jobs.extend(job for job in payload["jobs"] if isinstance(job, dict))
+    jobs = [Job(raw, JobPlan(repo, str(raw.get("name")))) for raw in raw_jobs]
+    run_id = meta.get("id") or next((raw.get("run_id") for raw in raw_jobs if raw.get("run_id")), None)
+    attempt = meta.get("run_attempt") or next((raw.get("run_attempt") for raw in raw_jobs if raw.get("run_attempt")), None)
+    return meta, jobs, total if isinstance(total, int) else len(raw_jobs), run_id, attempt
+
+
+class SecondAttempt:
+    """Another attempt of the run (--second): only its jobs pages are read, for each job's run
+    time, the job matched by its name."""
+
+    def __init__(self, directory: str, repo: Repo):
+        path = Path(directory)
+        if not path.is_dir():
+            raise Failure(f"--second {directory} is no directory")
+        _, jobs, self.total_jobs, self.run_id, self.attempt = read_attempt(path, repo)
+        self.jobs: dict[str, Job] = {}
+        for job in jobs:
+            self.jobs.setdefault(job.name, job)
+
+    def runtime(self, name: str) -> float | None:
+        """The job's run time in this attempt, or None where the attempt holds no run of it."""
+        job = self.jobs.get(name)
+        return job.runtime if job is not None and job.ran and job.ended is not None else None
+
+
 class Run:
     """One collected run: its jobs, their executions and everything joined to them."""
 
@@ -1078,23 +1161,8 @@ class Run:
         self.repo = repo
         self.users = users or {}
         self.problems: list[str] = []
-        self.meta = read_json(self.into / "run.json") if (self.into / "run.json").is_file() else {}
         self.collected = read_json(self.into / "collected.json") if (self.into / "collected.json").is_file() else None
-        pages = sorted(self.into.glob("jobs-page-*.json"), key=lambda p: int(re.sub(r"\D", "", p.stem) or 0))
-        if not pages:
-            raise Failure(f"{into} holds no jobs-page-*.json")
-        raw_jobs, total = [], None
-        for page in pages:
-            payload = read_json(page)
-            if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
-                raise Failure(f"{page} holds no jobs list")
-            total = payload.get("total_count", total)
-            raw_jobs.extend(job for job in payload["jobs"] if isinstance(job, dict))
-        self.total_jobs = total if isinstance(total, int) else len(raw_jobs)
-        self.jobs = [Job(raw, JobPlan(repo, str(raw.get("name")))) for raw in raw_jobs]
-        self.run_id = self.meta.get("id") or next((raw.get("run_id") for raw in raw_jobs if raw.get("run_id")), None)
-        self.attempt = self.meta.get("run_attempt") or next(
-            (raw.get("run_attempt") for raw in raw_jobs if raw.get("run_attempt")), None)
+        self.meta, self.jobs, self.total_jobs, self.run_id, self.attempt = read_attempt(self.into, repo)
         self.executions: list[Execution] = []
         self.rows: dict[int, list[tuple[str, dict]]] = {}
         self.spans: dict[int, list[dict]] = {}
@@ -1427,7 +1495,7 @@ def span_figures(execution: Execution) -> None:
     migrated: dict[str, dict] = {}
     test_db: dict[str, float] = defaultdict(float)
     test_spans: dict[str, float] = defaultdict(float)
-    costs: dict[str, dict] = defaultdict(lambda: {"serial": 0.0, "parallel": 0.0, "seconds": 0.0})
+    costs: dict[tuple[str, str], dict] = defaultdict(lambda: {"serial": 0.0, "parallel": 0.0, "seconds": 0.0})
     paused = {name for name, entry in execution.tests.items() if "/" not in name and entry["paused"]}
     binary_db = 0.0
     largest = 0
@@ -1450,8 +1518,9 @@ def span_figures(execution: Execution) -> None:
             test_db[test] += seconds
         else:
             binary_db += seconds
-        costs[kind]["seconds"] += seconds
-        costs[kind]["parallel" if test in paused else "serial"] += seconds
+        cost = costs[(kind, span_part(span, execution.job))]
+        cost["seconds"] += seconds
+        cost["parallel" if test in paused else "serial"] += seconds
 
     for span in spans:
         kind = span.get("kind")
@@ -1476,6 +1545,9 @@ def span_figures(execution: Execution) -> None:
             add("templates", "template s", span, seconds)
         elif kind == "seed":
             add("seeds", "seed s", span, seconds)
+        elif kind == "migrate" and span.get("key") == SCRATCH_BOOT_KEY:
+            # The child's boot: no migration of the test's, and no end of a seed.
+            add("scratch Dispatch boots", "scratch boot s", span, seconds)
         elif kind == "migrate":
             add("migrations", "migration s", span, seconds)
             database = attrs.get("db")
@@ -1499,8 +1571,9 @@ def span_figures(execution: Execution) -> None:
             test_db[test] += gap
             test_spans[test] += gap
             migrated[test]["seed"] += gap
-            costs["seeds"]["seconds"] += gap
-            costs["seeds"]["parallel" if test in paused else "serial"] += gap
+            cost = costs[("seeds", span_part({"attrs": {"db": database}}, execution.job))]
+            cost["seconds"] += gap
+            cost["parallel" if test in paused else "serial"] += gap
     figures["largest template bytes"] = largest
     figures["tests that migrated their own database"] = len([test for test in migrated if test])
     figures["checkpoints requested"] += figures.get("_drop_checkpoints", 0)
@@ -1512,8 +1585,35 @@ def span_figures(execution: Execution) -> None:
     serial = binary_db + sum(seconds for test, seconds in test_db.items() if test not in paused)
     parallel = sum(seconds for test, seconds in test_db.items() if test in paused)
     figures["database wall s"] = serial + parallel * factor
-    execution.costs = {kind: {"seconds": cost["seconds"], "wall": cost["serial"] + cost["parallel"] * factor}
-                       for kind, cost in costs.items()}
+    execution.costs = {key: {"seconds": cost["seconds"], "wall": cost["serial"] + cost["parallel"] * factor}
+                       for key, cost in costs.items()}
+
+
+def template_databases(spans: list[dict]) -> tuple[set[str], set[str]]:
+    """The template databases a job's spans name (a span of database=template, or a rename's
+    either name), and of those the corpus templates that a prepare span of storetest.OpenFrom
+    prepares."""
+    templates, corpora = set(), set()
+    for span in spans:
+        attrs = span.get("attrs") or {}
+        if attrs.get("database") == "template" and attrs.get("db"):
+            templates.add(attrs["db"])
+        if span.get("kind") == "rename":
+            templates.update(name for name in (attrs.get("old_db"), attrs.get("new_db")) if name)
+        if span.get("kind") == "prepare" and span.get("key") == OPEN_FROM_KEY and attrs.get("db"):
+            corpora.add(attrs["db"])
+    return templates, corpora
+
+
+def span_part(span: dict, job: "Job") -> str:
+    """The part of a cost a span counts in, by the database it is on."""
+    attrs = span.get("attrs") or {}
+    database = attrs.get("db") or attrs.get("old_db")
+    if database in job.corpora:
+        return CORPUS_PART
+    if database in job.templates:
+        return TEMPLATE_PART
+    return TEST_PART
 
 
 def parallel_phase(execution: Execution) -> tuple[float, float]:
@@ -1649,21 +1749,50 @@ def overlaps(run: Run) -> None:
 
 
 class Model:
-    """Everything the document says, computed from one collected run."""
+    """Everything the document says, computed from one collected run (and the run times of a
+    second attempt of it)."""
 
-    def __init__(self, run: Run, users: Users, repo: Repo):
-        self.run, self.users, self.repo = run, users, repo
+    def __init__(self, run: Run, users: Users, repo: Repo, second: SecondAttempt | None = None):
+        self.run, self.users, self.repo, self.second = run, users, repo, second
         self.problems = list(run.problems)
         by_job: dict[int, list[Execution]] = defaultdict(list)
         for execution in run.executions:
             by_job[execution.job.id].append(execution)
         for job in run.jobs:
+            job.templates, job.corpora = template_databases(run.spans.get(job.id, []))
             compute_job_lifetimes(by_job.get(job.id, []))
         for execution in run.executions:
             compute_figures(execution, users, execution.job.plan.has_server())
         overlaps(run)
         self.user_executions = [ex for ex in run.executions if ex.package in users.dir_of and ex.end is not None]
         self.evidence()
+        self.bar()
+
+    def database_job(self, job: Job) -> bool:
+        """Whether a job can hold a database cost: its workflow gives it a server, or it ran a
+        package of users.txt."""
+        return job.plan.has_server() or any(ex.job is job for ex in self.user_executions)
+
+    def bar(self) -> None:
+        """Each job's time (the slower of its runs here and in the second attempt), each job's
+        chain and each suite's work path of those times, the suites over the bar with their
+        jobs over it, and, with a second attempt, each job over the bar with database work that
+        it holds no run of."""
+        self.second_runs = {job.id: self.second.runtime(job.name) if self.second else None for job in self.run.jobs}
+        times = {job.id: max(job.runtime, self.second_runs[job.id] or 0.0) for job in self.run.jobs}
+        self.chains, self.paths = suite_paths(self.run, self.repo, times)
+        self.over: list[tuple[str, list[Job], list[Job]]] = []
+        for suite in sorted(self.paths, key=lambda s: -self.paths[s]):
+            if self.paths[suite] > BAR_S:
+                jobs = [job for job in self.run.jobs if job.suite == suite and job.ran]
+                self.over.append((suite, jobs, [job for job in jobs if self.chains[job.id] > BAR_S]))
+        if self.second is None:
+            return
+        for _, _, above in self.over:
+            for job in above:
+                if self.second_runs[job.id] is None and self.database_job(job):
+                    self.problems.append(f"{job.name}: the job is over the bar and the second attempt holds no run "
+                                         f"of it: cannot read its line")
 
     def evidence(self) -> None:
         run, users, repo = self.run, self.users, self.repo
@@ -1883,6 +2012,137 @@ def is_detail(title: str) -> bool:
 
 
 DETAIL_TABLES = ("Each binary", "Each binary's servers", "Phase 3: the dispatch/store tests that migrated their own database")
+COSTS_TITLE = "Database costs on "
+COST_COLUMNS = ["package", "cost", "part", "seconds", "wall share s", "S6 outcome", "disposition"]
+JOB_COLUMNS = ["job", "this run s", "second run s", "time s", "database wall share s", "without database work s",
+               "kind", "line s"]
+
+
+def r2(value: float) -> float:
+    """A figure as the document shows it, to two decimals: S6 reckons with what a reader sees."""
+    return float(f"{value:.2f}")
+
+
+def judge_job(model: Model, job: Job, dispositions: dict, kept_after: dict[str, float]) -> dict:
+    """S6 over one job over the bar: its row of the jobs over the bar (its runs, time, database
+    wall share, kind and line), its costs largest first, each with its outcome and disposition,
+    and the note under them."""
+    time_ = r2(model.chains[job.id])
+    this = r2(job.runtime)
+    other = r2(model.second_runs[job.id]) if model.second_runs[job.id] is not None else None
+    no_second = ("not read: no second attempt given" if model.second is None
+                 else "not read: the second attempt holds no run of it")
+    unread: dict[str, str] = {}
+    if job.artifact is None:
+        unread["not read: the run holds no go test events of this job"] = ""
+    summed: dict[tuple[str, str, str], list[float]] = {}
+    for ex in model.user_executions:
+        if ex.job is not job or ex.case is not None:
+            continue
+        directory = model.users.dir_of[ex.package]
+        if isinstance(ex.figures.get("clone s"), str):
+            unread.setdefault(directory, ex.figures["clone s"])
+            continue
+        for (kind, part), cost in ex.costs.items():
+            if cost["seconds"] > 0:
+                entry = summed.setdefault((directory, kind, part), [0.0, 0.0])
+                entry[0] += cost["seconds"]
+                entry[1] += cost["wall"]
+    costs = []
+    for (directory, kind, part), (seconds, wall) in summed.items():
+        disposition = disposition_of(dispositions, directory, job.name, kind, part)
+        costs.append({"directory": directory, "kind": kind, "part": part, "seconds": r2(seconds), "wall": r2(wall),
+                      "disposition": disposition, "class": disposition_class(disposition)})
+    costs.sort(key=lambda c: (-c["wall"], -c["seconds"], c["directory"], c["kind"], c["part"]))
+    db = r2(sum(c["wall"] for c in costs))
+    without = None if unread else r2(time_ - db)
+    kind = ("not read: its database costs are not read" if without is None
+            else DATABASE_KIND if without <= BAR_S else OTHER_KIND)
+    line = r2(max(LINE_FLOOR_S, abs(this - other))) if kind == OTHER_KIND and other is not None else None
+    carried = r2(sum(c["wall"] for c in costs if c["class"] == "carried"))
+    subject = r2(sum(c["wall"] for c in costs if c["class"] == "subject"))
+    measured = kept_after.get(job.name)
+    decide = measured if measured is not None else time_
+    for c in costs:
+        c["outcome"] = {"carried": "carried part", "subject": "the tests' subject"}.get(c["class"], "not read")
+    # The costs S6 may take: those already taken first, then the open ones, each largest first.
+    takeable = [c for c in costs if c["class"] == "taken"] + [c for c in costs if c["class"] == "open"]
+    remaining = r2(decide - carried)
+    taken_since = 0.0
+    for c in takeable:
+        held = c["class"] == "taken" and measured is not None
+        if kind == DATABASE_KIND:
+            if held:
+                c["outcome"] = "take"
+            elif remaining > BAR_S:
+                c["outcome"] = "take"
+                remaining = r2(remaining - c["wall"])
+            else:
+                c["outcome"] = "no cost needed"
+        elif kind == OTHER_KIND:
+            if line is None:
+                c["outcome"] = "not read: no line"
+            elif c["wall"] >= line:
+                c["outcome"] = "take"
+            else:
+                c["outcome"] = f"below the job's run-to-run spread (line {line:.2f} s)"
+        if c["outcome"] == "take" and not held:
+            taken_since += c["wall"]
+    rows = [[c["directory"], c["kind"], c["part"], shown(c["seconds"]), shown(c["wall"]), c["outcome"], c["disposition"]]
+            for c in costs]
+    rows += [[directory, why, "", "", "", "not read", "TBD"] for directory, why in sorted(unread.items())]
+    row = [job.name, shown(this), shown(other) if other is not None else no_second, shown(time_),
+           shown(db) if without is not None else kind, shown(without) if without is not None else kind, kind,
+           ("" if kind != OTHER_KIND else shown(line) if line is not None else no_second)]
+    runs = (f"its runs took {this:.2f} s here and {other:.2f} s in the second attempt" if other is not None else
+            f"its run took {this:.2f} s here and " +
+            ("no second attempt is given" if model.second is None else "the second attempt holds no run of it"))
+    runs += f", so its time is {time_:.2f} s"
+    out = []
+    if kind == DATABASE_KIND:
+        basis = (f"its after time at the last kept cut, {measured:.2f} s" if measured is not None
+                 else f"its chain in this run, {time_:.2f} s" if model.second is None
+                 else f"the slower of its chains in the two runs, {time_:.2f} s")
+        start = r2(decide - carried)
+        out.append(f"{job.name}: the time that decides is {basis}" +
+                   (f"; less the {carried:.2f} s of wall share that open pull requests carry, {start:.2f} s." if carried
+                    else "."))
+        upcoming = next((c for c in takeable if c["class"] == "open" and c["outcome"] == "take"), None)
+        if start <= BAR_S:
+            out.append(f"It is within {BAR_S:.0f} s: no cost is needed.")
+        elif upcoming is not None:
+            out.append(f"It passes {BAR_S:.0f} s, so the next cost to take is {upcoming['directory']} {upcoming['kind']} "
+                       f"({upcoming['part']}) ({upcoming['wall']:.2f} s of wall). Taking each cost marked take brings "
+                       f"it to {remaining:.2f} s.")
+        else:
+            out.append(f"It passes {BAR_S:.0f} s with every cost it may take taken.")
+        out.append(f"Database work decides it: {runs}; without all {db:.2f} s of its database wall share it would "
+                   f"take {without:.2f} s, at most {BAR_S:.0f} s.")
+    elif kind == OTHER_KIND:
+        out.append(f"{job.name}: other work holds it over the bar: {runs}; without all {db:.2f} s of its database "
+                   f"wall share it would still take {without:.2f} s, over {BAR_S:.0f} s.")
+        if line is not None:
+            out.append(f"Its line is {line:.2f} s, the larger of {LINE_FLOOR_S:.0f} s and the {abs(this - other):.2f} s "
+                       f"between its two runs: each cost whose wall share is at least its line is taken, and each "
+                       f"smaller one is below its run-to-run spread.")
+        else:
+            out.append(f"Its line is {no_second}.")
+    else:
+        out.append(f"{job.name}: {runs}; its database costs are not read, so its kind and what remains are not known.")
+    rest = r2(decide - taken_since)
+    if kind in (DATABASE_KIND, OTHER_KIND) and rest > BAR_S:
+        left = {outcome: r2(sum(c["wall"] for c in takeable if c["outcome"].startswith(outcome)))
+                for outcome in ("below", "no cost needed", "not read")}
+        parts = [f"{carried:.2f} s carried", f"{subject:.2f} s the tests' subject"]
+        if kind == OTHER_KIND:
+            parts.append(f"{left['below']:.2f} s below its line" if line is not None
+                         else f"{left['not read']:.2f} s whose line is not read")
+        if left["no cost needed"]:
+            parts.append(f"{left['no cost needed']:.2f} s it need not take")
+        work = r2(rest - carried - subject - sum(left.values()))
+        out.append(f"With each cost it takes taken it would still take {rest:.2f} s, over {BAR_S:.0f} s: "
+                   f"{', '.join(parts)} and {work:.2f} s not database work.")
+    return {"row": row, "costs": rows, "note": [" ".join(out), ""]}
 
 
 class Document:
@@ -1935,6 +2195,12 @@ class Document:
             ["the wrapper's seconds reading them", f"{run.recorder['read_s']:.2f}"],
             ["span lines", str(run.recorder["span_lines"])],
         ]
+        second = self.model.second
+        if second is None:
+            facts += [["second attempt", "not given"], ["jobs in the second attempt", "not given"]]
+        else:
+            facts += [["second attempt", f"run {second.run_id}, attempt {second.attempt}"],
+                      ["jobs in the second attempt", str(second.total_jobs)]]
         self.section("Method and sources", [
             "This document is written by `.github/scripts/database_cost.py report`, and "
             "`database_cost.py check` holds it to the same artifacts. Its header says how each figure is read.",
@@ -1972,6 +2238,12 @@ class Document:
             "time, so the seed column of a package such as packages/daemon/internal/admit holds only its shared "
             "fixtures. A migration is every migration a test binary applies, whoever calls it; one that a Dispatch "
             "or daemon process started by a test runs is that process's, and is in the test's time only.",
+            "",
+            "A scratch Dispatch's boot (the column scratch boot s, and the cost scratch Dispatch boots) is the span "
+            "of key `daemon scratch dispatch` that scratchDispatch.start in packages/daemon/internal/daemon writes "
+            "around a scratch Dispatch's first start: the child's boot, with its migration of an empty database, "
+            "which the test waits for. It is not in the migration seconds, and it ends no seed: the build of the "
+            "binary between the database's create and the launch is counted nowhere.",
             "",
             "Both sides of a cut are pull-request runs. On a pull request daemon-go runs 8 kept-property seeds and "
             "2,000 fuzz iterations, against 30 seeds and the full fuzz run in a merge group (its workflow, "
@@ -2150,55 +2422,49 @@ class Document:
         self.add(Table("Lacks", ["lack"], 1, [[problem] for problem in sorted(set(self.model.problems))]))
 
     def suites(self) -> None:
+        model = self.model
         self.section("Suites over 8 minutes and each cost on them", [
             "A suite is a ci.yaml job; its work path is its longest chain of job run times through needs:, with "
-            "changes left out. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.", ""])
-        chains, paths = suite_paths(self.run, self.repo)
+            "changes left out, each job's run time the slower of its runs in this attempt and in the second attempt "
+            "where one is given. A suite over 480 s is over the bar, and so is each of its jobs whose own chain is.",
+            "",
+            "Each job over the bar that holds database work is one of two kinds. Database work decides it when its "
+            "time less its whole database wall share, carried costs included, is at most 480 s: its other costs are "
+            "taken largest first while the time that decides (its time, or its after time at the last kept cut), "
+            "less the wall share that open pull requests carry and the costs taken since, passes 480 s. Otherwise "
+            "other work holds it over the bar: each other cost whose wall share is at least its line, the larger of "
+            "15 s and the difference between its two runs, is taken, and each smaller one is below its run-to-run "
+            "spread. A carried cost (a disposition that starts with `carried`) and the tests' subject (one that "
+            "starts with `what the test checks`) are passed over on both kinds.",
+            "",
+            "A cost is a package's clones, templates, seeds, migrations, scratch Dispatch boots or drops in a job, "
+            "in one part: `template`, on a template database that no storetest.OpenFrom callback prepares (Open's "
+            "template and the filled templates cloned from it); `corpus template`, on a template database such a "
+            "callback prepares; and `test database`, on any other. Each part has its own wall share and disposition.",
+            ""])
         rows = []
-        over = []
-        for suite in sorted(paths, key=lambda s: -paths[s]):
-            jobs = [job for job in self.run.jobs if job.suite == suite and job.ran]
-            above = [job for job in jobs if chains[job.id] > BAR_S]
-            rows.append([suite, shown(paths[suite]), ", ".join(f"{short_leg(job)} ({chains[job.id]:.0f} s)" for job in above)
-                         if paths[suite] > BAR_S else "", "yes" if paths[suite] > BAR_S else "no"])
-            if paths[suite] > BAR_S:
-                over.append((suite, jobs, above))
+        for suite in sorted(model.paths, key=lambda s: -model.paths[s]):
+            over = model.paths[suite] > BAR_S
+            above = next((above for name, _, above in model.over if name == suite), [])
+            rows.append([suite, shown(model.paths[suite]),
+                         ", ".join(f"{short_leg(job)} ({model.chains[job.id]:.0f} s)" for job in above) if over else "",
+                         "yes" if over else "no"])
         self.add(Table("Suites", ["suite", "work path s", "jobs over the bar", "over the bar"], 1, rows))
-        dispositions = read_dispositions(self.args.dispositions)
-        kept_after = kept_cut_times(self.cut_results())
-        for suite, jobs, above in over:
-            db_jobs = [job for job in jobs if self.database_job(job)]
+        dispositions = getattr(self.args, "document_dispositions", None)
+        if dispositions is None:
+            dispositions = read_dispositions(self.args.dispositions)
+        kept_after = getattr(self.args, "document_kept", None)
+        if kept_after is None:
+            kept_after = kept_cut_times(self.cut_results())
+        judged = {job.id: judge_job(model, job, dispositions, kept_after)
+                  for _, _, above in model.over for job in above if model.database_job(job)}
+        self.add(Table("Jobs over the bar", JOB_COLUMNS, 1, [verdict["row"] for verdict in judged.values()]))
+        for suite, jobs, above in model.over:
+            db_jobs = [job for job in jobs if model.database_job(job)]
             for job in above:
-                if job not in db_jobs:
-                    continue
-                costs = []
-                if job.artifact is None:
-                    costs.append(["not read: the run holds no go test events of this job", "", "", "", "TBD"])
-                summed_costs: dict[tuple[str, str], list[float]] = {}
-                unread_packages: dict[str, str] = {}
-                for ex in self.model.user_executions:
-                    if ex.job is not job or ex.case is not None:
-                        continue
-                    directory = self.users.dir_of[ex.package]
-                    if isinstance(ex.figures.get("clone s"), str):
-                        unread_packages.setdefault(directory, ex.figures["clone s"])
-                        continue
-                    for kind, _ in COST_KINDS:
-                        cost = ex.costs.get(kind)
-                        if cost and cost["seconds"] > 0:
-                            entry = summed_costs.setdefault((directory, kind), [0.0, 0.0])
-                            entry[0] += cost["seconds"]
-                            entry[1] += cost["wall"]
-                for directory, why in unread_packages.items():
-                    costs.append([directory, why, "", "", "TBD"])
-                for (directory, kind), (seconds, wall) in summed_costs.items():
-                    costs.append([directory, kind, shown(seconds), shown(wall),
-                                  dispositions.get((directory, job.name, kind), "TBD")])
-                costs.sort(key=lambda row: (row[3] == "", -(float(row[3]) if row[3] else 0.0),
-                                            -(float(row[2]) if row[2] else 0.0), row[0], row[1]))
-                note = self.decision(job, chains[job.id], costs, kept_after)
-                self.add(Table(f"Database costs on {job.name}", ["package", "cost", "seconds", "wall share s", "disposition"],
-                               2, costs, human=("disposition",)), note)
+                if job.id in judged:
+                    self.add(Table(COSTS_TITLE + job.name, COST_COLUMNS, 3, judged[job.id]["costs"],
+                                   human=("disposition",)), judged[job.id]["note"])
             if not db_jobs:
                 continue
             listed, unread, rest_count, rest_s = [], [], 0, 0.0
@@ -2225,35 +2491,6 @@ class Document:
             self.add(Table(f"Tests on {suite} whose spans explain less than half their elapsed",
                            ["job", "package", "binary", "test", "elapsed s", "span s"], 4, listed + unread),
                      [f"And {rest_count} more such tests under {LISTED_TEST_S:.0f} s each, {rest_s:.2f} s in all.", ""])
-
-    def database_job(self, job: Job) -> bool:
-        """Whether a job can hold a database cost: its workflow gives it a server, or it ran a
-        package of users.txt."""
-        return job.plan.has_server() or any(ex.job is job for ex in self.model.user_executions)
-
-    def decision(self, job: Job, chain: float, costs: list[list[str]], kept_after: dict[str, float]) -> list[str]:
-        measured = kept_after.get(job.name)
-        basis = f"its after time at the last kept cut, {measured:.2f} s" if measured is not None else f"its chain in this run, {chain:.2f} s"
-        time_ = measured if measured is not None else chain
-        walls = [float(row[3]) for row in costs if row[3]]
-        unread = [row for row in costs if not row[3]]
-        untaken = [row for row in costs if row[4] == "TBD" and row[3]]
-        out = [f"{job.name}: the time that decides is {basis}."]
-        if time_ <= BAR_S:
-            out.append(f"It is within {BAR_S:.0f} s.")
-        elif untaken:
-            out.append(f"It passes {BAR_S:.0f} s, so the next cost to take is {untaken[0][0]} {untaken[0][1]} "
-                       f"({untaken[0][3]} s of wall).")
-        elif unread:
-            out.append(f"It passes {BAR_S:.0f} s, and its database costs are not read, so what remains is not known.")
-        else:
-            out.append(f"It passes {BAR_S:.0f} s with every database cost on it taken: the rest of its time is not "
-                       f"database work.")
-        rest = chain - sum(walls)
-        if rest > BAR_S and not unread:
-            out.append(f"Without all {sum(walls):.2f} s of its database wall share it would still take {rest:.2f} s, over "
-                       f"{BAR_S:.0f} s: the rest is not database work.")
-        return [" ".join(out), ""]
 
     def cut_results(self) -> list[dict]:
         if not hasattr(self, "_cuts"):
@@ -2337,6 +2574,8 @@ def phase_figures(ex: Execution, tests: set[str], which: str) -> dict:
             out["template s"] += seconds
         elif kind == "seed":
             out["seed s"] += seconds
+        elif kind == "migrate" and span.get("key") == SCRATCH_BOOT_KEY:
+            out["scratch boot s"] += seconds
         elif kind == "migrate" and which != "plans":
             out["migration s"] += seconds
         elif kind == "drop":
@@ -2385,7 +2624,8 @@ def read_checkout(log: Path) -> tuple[str | None, str | None]:
     return commit, parent
 
 
-def suite_paths(run: Run, repo: Repo) -> tuple[dict[int, float], dict[str, float]]:
+def suite_paths(run: Run, repo: Repo, times: dict[int, float]) -> tuple[dict[int, float], dict[str, float]]:
+    """Each job's chain of the given job times through needs:, and each suite's work path."""
     ci_jobs = repo.ci().get("jobs") or {}
     by_suite: dict[str, list[Job]] = defaultdict(list)
     for job in run.jobs:
@@ -2413,7 +2653,7 @@ def suite_paths(run: Run, repo: Repo) -> tuple[dict[int, float], dict[str, float
             if need == "changes" or need == job.suite:
                 continue
             before = max(before, suite_path(need, seen | {job.id}))
-        chains[job.id] = job.runtime + before
+        chains[job.id] = times[job.id] + before
         return chains[job.id]
 
     def suite_path(suite: str, seen: frozenset) -> float:
@@ -2433,7 +2673,10 @@ def suite_paths(run: Run, repo: Repo) -> tuple[dict[int, float], dict[str, float
     return chains, paths
 
 
-def read_dispositions(path: str | None) -> dict[tuple[str, str, str], str]:
+def read_dispositions(path: str | None) -> dict[tuple[str, str, str, str | None], str]:
+    """Each line's disposition by (package dir, job, cost, part): a line of five fields names its
+    part, and a line of four holds for each part of its cost that has no line of its own (part
+    None)."""
     out = {}
     if not path:
         return out
@@ -2442,9 +2685,52 @@ def read_dispositions(path: str | None) -> dict[tuple[str, str, str], str]:
     except OSError as error:
         raise Failure(f"--dispositions {path} cannot be read: {error}") from error
     for line in lines:
-        parts = line.split("\t")
-        if len(parts) >= 4 and parts[0].strip():
-            out[(parts[0].strip(), parts[1].strip(), parts[2].strip())] = parts[3].strip()
+        parts = [part.strip() for part in line.split("\t")]
+        if len(parts) >= 5 and parts[0]:
+            out[(parts[0], parts[1], parts[2], parts[3])] = parts[4]
+        elif len(parts) == 4 and parts[0]:
+            out[(parts[0], parts[1], parts[2], None)] = parts[3]
+    return out
+
+
+def disposition_of(dispositions: dict, directory: str, job: str, kind: str, part: str) -> str:
+    return dispositions.get((directory, job, kind, part)) or dispositions.get((directory, job, kind, None)) or "TBD"
+
+
+def disposition_class(disposition: str) -> str:
+    """carried, subject (what the test checks), open (TBD) or taken (any other)."""
+    text = disposition.strip().lower()
+    if text.startswith("carried"):
+        return "carried"
+    if text.startswith("what the test checks"):
+        return "subject"
+    return "open" if text in ("", "tbd") else "taken"
+
+
+def document_dispositions(tables: dict[str, tuple[list[str], list[list[str]]]]) -> dict:
+    """The dispositions a document's cost tables hold, keyed as read_dispositions keys them."""
+    out = {}
+    for title, (columns, rows) in tables.items():
+        if not title.startswith(COSTS_TITLE) or not {"package", "cost", "part", "disposition"} <= set(columns):
+            continue
+        job = title[len(COSTS_TITLE):]
+        for row in rows:
+            if len(row) == len(columns):
+                cell = dict(zip(columns, row, strict=True))
+                out[(cell["package"], job, cell["cost"], cell["part"])] = cell["disposition"]
+    return out
+
+
+def document_kept(tables: dict[str, tuple[list[str], list[list[str]]]]) -> dict[str, float]:
+    """The after time of the last kept cut on each job, as a document's table of cuts gives it."""
+    out = {}
+    columns, rows = tables.get("Cuts", ([], []))
+    if not {"job", "job after s", "verdict"} <= set(columns):
+        return out
+    for row in rows:
+        cell = dict(zip(columns, row, strict=False))
+        if cell.get("verdict", "").startswith("kept") and re.fullmatch(r"\d+(\.\d+)?", cell.get("job after s", "")):
+            out[cell["job"]] = float(cell["job after s"])
     return out
 
 
@@ -2490,10 +2776,12 @@ def measure_cuts(args: argparse.Namespace, repo: Repo, users: Users) -> list[dic
 
 
 def kept_cut_times(cuts: list[dict]) -> dict[str, float]:
+    """The after time of the last kept cut on each job, to two decimals as the table of cuts
+    shows it."""
     out = {}
     for cut in cuts:
         if cut["verdict"].startswith("kept"):
-            out[cut["job"]] = cut["job_after_s"]
+            out[cut["job"]] = r2(cut["job_after_s"])
     return out
 
 
@@ -2504,7 +2792,7 @@ def build_document(args: argparse.Namespace) -> tuple[Document, Model]:
     repo = Repo(args.repo)
     users = Users(args.users, repo)
     run = Run(args.into, repo, None)
-    model = Model(run, users, repo)
+    model = Model(run, users, repo, SecondAttempt(args.second, repo) if args.second else None)
     document = Document(model, args)
     document.build()
     return document, model
@@ -2557,9 +2845,12 @@ def check_command(args: argparse.Namespace) -> int:
     except OSError as error:
         raise Failure(f"--doc {args.doc} or --detail {args.detail} cannot be read: {error}") from error
     args.cut, args.before, args.after, args.dispositions, args.carried = None, None, None, None, None
+    found = parse_tables(text)
+    # The dispositions and the kept cuts come from elsewhere: S6's outcomes are reckoned again from
+    # those the document holds.
+    args.document_dispositions, args.document_kept = document_dispositions(found), document_kept(found)
     document, model = build_document(args)
     failures = []
-    found = parse_tables(text)
     for table in document.tables:
         if table.title in ("Cuts", "Carried costs"):
             continue
@@ -2805,6 +3096,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     report.add_argument("--users", required=True)
     report.add_argument("--run", type=positive, required=True)
     report.add_argument("--repo", default=".")
+    report.add_argument("--second")
     report.add_argument("--cut", nargs=3, action="append", metavar=("NAME", "PACKAGE", "JOB"))
     report.add_argument("--before", action="append")
     report.add_argument("--after", action="append")
@@ -2816,6 +3108,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     check.add_argument("--users", required=True)
     check.add_argument("--into", required=True)
     check.add_argument("--repo", default=".")
+    check.add_argument("--second")
     check.add_argument("--detail")
     kept = sub.add_parser("kept")
     kept.add_argument("--before", required=True)

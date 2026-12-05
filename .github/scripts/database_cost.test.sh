@@ -45,11 +45,26 @@
 #                      its skip counter's historical artifact (M5p, M5ae), its race-impossible
 #                      (M5w) and daemon-go leg 2 (M5aa) artifacts, each read as a run of that one
 #                      job; M5z takes text-checks' file out of the coherent run.
+#   the measured run   run-47502597145/attempts.tar.gz, unpacked here: attempt 2 of the measured
+#                      head's run, collected and cut to the jobs of S6's table, read with attempt
+#                      1's jobs pages as its second attempt and with run-47502597145/users.txt
+#                      and dispositions.tsv (M5ak); its golden,
+#                      testdata/database-cost/golden/database-cost-m5ak.md, is the section of the
+#                      suites of report's output over it:
+#                        .github/scripts/database_cost.py report --into <attempt-2> --users
+#                          run-47502597145/users.txt --run 47502597145 --repo <repository root>
+#                          --second <attempt-1> --dispositions run-47502597145/dispositions.tsv
+#                          --detail $work/m5ak-detail.txt
+#                      cut by tools.py section from its "## Suites over 8 minutes and each cost on
+#                      them" line to the next "## " line.
+#   the scratch boot   c6a/database-cost/none-44491.jsonl, the span file of C6a's test run outside
+#                      the wrapper, with go test events written here around its lines as one
+#                      daemon-go job's (M5am).
 #   synthetic runs     jobs, events, rows and span lines written here by tools.py from a spec,
 #                      for the rules no capture holds whole: M5e's lifetimes and shared
 #                      checkpoints, M5i's nested spans, M5ac's 200 ms OpenFrom callback (the
 #                      capture of M3a's own is not among the fixtures), M5j's and M5o's suites
-#                      and M5k's cuts.
+#                      (M5j's second attempts are jobs pages alone) and M5k's cuts.
 #
 # M5u is label-texts.test.ts's own test ("build with RUNNER_TEMP set and no LABEL_TEXTS_EVENTS
 # ..."), which the pi-legion job's bun run holds; it is not run here.
@@ -492,13 +507,72 @@ def reading_delta(args):
     print(readings["after"] - readings["before"])
 
 
+def c6a(args):
+    """c6a <into> <span file> <job seconds>: a collected run of one daemon-go job that ran the
+    test of a span file outside the wrapper (Appendix B item 11): the file as its database-cost/
+    holds it, and the go test events of its package written around the file's lines, each test
+    and subtest from just before its first span to just after its last."""
+    into, source, seconds = Path(args[0]), Path(args[1]), float(args[2])
+    spans = [json.loads(line) for line in source.read_text().split("\n") if line.strip()]
+    package = spans[0]["package"]
+    windows = {}
+    for span in spans:
+        names = [span["test"].split("/")[0], span["test"]] if span["test"] else []
+        for name in dict.fromkeys(names):
+            a, b = windows.get(name, (span["start"], span["start"] + span["seconds"]))
+            windows[name] = (min(a, span["start"]), max(b, span["start"] + span["seconds"]))
+    first = min(span["start"] for span in spans)
+    last = max(span["start"] + span["seconds"] for span in spans)
+    stream = [{"Time": iso(first - 0.05), "Action": "start", "Package": package}]
+    for name, (a, b) in windows.items():
+        pad = 0.02 if "/" not in name else 0.01
+        stream.append({"Time": iso(a - pad), "Action": "run", "Package": package, "Test": name})
+        stream.append({"Time": iso(b + pad), "Action": "pass", "Package": package, "Test": name,
+                       "Elapsed": round(b - a + 2 * pad, 3)})
+    stream.append({"Time": iso(last + 0.05), "Action": "pass", "Package": package, "Elapsed": round(last - first + 0.1, 3)})
+    stream.sort(key=lambda e: epoch(e["Time"]))
+    artifact = into / "go-test-events-81"
+    (artifact / "database-cost").mkdir(parents=True, exist_ok=True)
+    write_events(artifact / "daemon-c6a.jsonl", stream)
+    (artifact / "database-cost" / source.name).write_text(source.read_text())
+    start = int(first) - 60
+    job = {"id": 81, "run_id": 9000000020, "run_attempt": 1, "name": "daemon-go / daemon-go-race (leg 3)",
+           "head_sha": "0" * 40, "status": "completed", "conclusion": "success", "started_at": iso(start)[:19] + "Z",
+           "completed_at": iso(start + seconds)[:19] + "Z", "steps": []}
+    (into / "jobs-page-1.json").write_text(json.dumps({"total_count": 1, "jobs": [job]}))
+    (into / "run.json").write_text(json.dumps({"id": 9000000020, "event": "pull_request", "head_sha": "0" * 40,
+                                               "run_attempt": 1}))
+
+
+def drop_job(args):
+    """drop-job <dir> <name>: the dir's jobs pages without the job of that name."""
+    for path in sorted(Path(args[0]).glob("jobs-page-*.json")):
+        page = json.loads(path.read_text())
+        kept = [job for job in page["jobs"] if job["name"] != args[1]]
+        page["total_count"] -= len(page["jobs"]) - len(kept)
+        page["jobs"] = kept
+        path.write_text(json.dumps(page))
+
+
+def section(args):
+    """section <doc> <heading>: the lines of the document from the `## <heading>` line to the next
+    `## ` line."""
+    out, inside = [], False
+    for line in Path(args[0]).read_text().split("\n"):
+        if line.startswith("## "):
+            inside = line == "## " + args[1]
+        if inside:
+            out.append(line)
+    print("\n".join(out))
+
+
 COMMANDS = {"page": page, "open": open_line, "drop-terminal": drop_terminal, "drop-package": drop_package,
             "drop-test": drop_test, "set-result": set_result, "add-test": add_test, "truncate": truncate,
             "rm-spans": rm_spans, "add-span": add_span, "span-sum": span_sum, "union-migrations": union_migrations,
             "seed-gap": seed_gap, "cell": cell, "set-cell": set_cell, "swap": swap, "keys": keys,
             "seed-tests": seed_tests, "synth": synth, "col": col, "store-run-inside": store_run_inside,
             "add-reading": add_reading, "rows-from": rows_from, "row-with": row_with, "margins": margins,
-            "reading-delta": reading_delta}
+            "reading-delta": reading_delta, "c6a": c6a, "drop-job": drop_job, "section": section}
 COMMANDS[sys.argv[1]](sys.argv[2:])
 EOF
 tools() { python3 "$work/tools.py" "$@"; }
@@ -1290,7 +1364,8 @@ printf '%s\t%s\t%s\t%s\n' \
   packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" clones "carried by #6073 (INFRA-6363)" \
   packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" migrations "what the test checks: TestP2" \
   packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" clones "cut here (C9)" >"$work/m5j-dispositions.tsv"
-REPORT_RUN=9000000003 report_of "$work/m5j" "$work/users-synth.txt" "$work/m5j.md" --dispositions "$work/m5j-dispositions.tsv" \
+printf 'packages/envoy/cmd/cipherd\tboth\npackages/envoy/cmd/dispatch\tboth\n' >"$work/users-m5j.txt"
+REPORT_RUN=9000000003 report_of "$work/m5j" "$work/users-m5j.txt" "$work/m5j.md" --dispositions "$work/m5j-dispositions.tsv" \
   --cut C9 packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" --before "$work/m5j" --after "$work/m5j-after"
 check "the 485 s suite's one job over the bar lists its 10 s cost, with a disposition" \
   "$(is "$(tools cell "$work/m5j.md" "Database costs on dispatch-memory / dispatch-memory" disposition packages/envoy/cmd/dispatch clones)" TBD)"
@@ -1298,10 +1373,85 @@ check "... which is the next to take" \
   "$(contains "$(cat "$work/m5j.md")" 'dispatch-memory / dispatch-memory: the time that decides is its chain in this run, 485.00 s. It passes 480 s, so the next cost to take is packages/envoy/cmd/dispatch clones')"
 check "the 600 s suite gives both its 30 s and its 20 s cost a disposition" \
   "$(is "$(tools col "$work/m5j.md" "Database costs on dispatch-multiprocess / dispatch-multiprocess" disposition | tr '\n' '|')" "carried by #6073 (INFRA-6363)|what the test checks: TestP2|")"
-check "... and says the rest is not database work" \
-  "$(contains "$(cat "$work/m5j.md")" 'with every database cost on it taken: the rest of its time is not database work. Without all 50.00 s of its database wall share it would still take 550.00 s')"
+check "... and, as other work holds it, says what the rest is: carried, the tests' subject and not database work" \
+  "$(contains "$(cat "$work/m5j.md")" 'dispatch-multiprocess / dispatch-multiprocess: other work holds it over the bar: its run took 600.00 s here and no second attempt is given, so its time is 600.00 s; without all 50.00 s of its database wall share it would still take 550.00 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 600.00 s, over 480 s: 30.00 s carried, 20.00 s the tests. subject, 0.00 s whose line is not read and 550.00 s not database work.')"
+check "... and gives each of its costs the outcome of its disposition" \
+  "$(is "$(tools col "$work/m5j.md" "Database costs on dispatch-multiprocess / dispatch-multiprocess" "S6 outcome" | tr '\n' '|')" "carried part|the tests' subject|")"
 check "the 500 s job whose 30 s cost is cut and kept at 495 s takes its next cost, by the measured time and not the 470 s estimate" \
   "$(contains "$(cat "$work/m5j.md")" 'broker-multiprocess / broker-multiprocess: the time that decides is its after time at the last kept cut, 495.00 s. It passes 480 s, so the next cost to take is packages/envoy/cmd/cipherd migrations')"
+check "... and marks it take, beside the kept cut's own cost" \
+  "$(is "$(tools col "$work/m5j.md" "Database costs on broker-multiprocess / broker-multiprocess" "S6 outcome" | tr '\n' '|')" "take|take|")"
+check "the 485 s job less its 10 s is 475 s: database work decides it" \
+  "$(is "$(tools cell "$work/m5j.md" "Jobs over the bar" kind "dispatch-memory / dispatch-memory")" "database work decides")"
+check "the 600 s job less its 50 s is 550 s: other work holds it" \
+  "$(is "$(tools cell "$work/m5j.md" "Jobs over the bar" kind "dispatch-multiprocess / dispatch-multiprocess")" "other work holds")"
+check_of "$work/m5j.md" "$work/users-m5j.txt" "$work/m5j"
+check "check passes the report, its outcomes reckoned from the document's own dispositions and kept cut" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp "$work/m5j.md" "$work/m5j-kind.md"
+tools set-cell "$work/m5j-kind.md" "Jobs over the bar" kind "database work decides" "dispatch-multiprocess / dispatch-multiprocess"
+check_of "$work/m5j-kind.md" "$work/users-m5j.txt" "$work/m5j"
+fails_naming "a job's kind that differs from the rules fails check, naming the job" \
+  "table \"Jobs over the bar\", row dispatch-multiprocess / dispatch-multiprocess: kind is 'database work decides' in the document and 'other work holds' from the artifacts"
+cp "$work/m5j.md" "$work/m5j-outcome.md"
+tools set-cell "$work/m5j-outcome.md" "Database costs on dispatch-memory / dispatch-memory" "S6 outcome" "no cost needed" \
+  packages/envoy/cmd/dispatch clones
+check_of "$work/m5j-outcome.md" "$work/users-m5j.txt" "$work/m5j"
+fails_naming "a cost's outcome that differs from the rules fails check, naming the cost" \
+  "table \"Database costs on dispatch-memory / dispatch-memory\", row packages/envoy/cmd/dispatch / clones / test database: S6 outcome is 'no cost needed' in the document and 'take' from the artifacts"
+
+echo "M5j: a job that other work holds takes each cost at or above its line, the larger of 15 s and its two runs' difference"
+jq '.run = 9000000007 | .jobs = [.jobs[1]]' "$work/m5j.json" >"$work/m5j-line.json"
+tools synth "$work/m5j-line" "$work/m5j-line.json" "$repo"
+printf 'packages/envoy/cmd/dispatch\tboth\n' >"$work/users-dispatch.txt"
+for spread in 12 25; do
+  jq --argjson s "$((600 - spread))" '.run = 9000000008 | .jobs = [.jobs[1] | .seconds = $s | del(.binaries)]' "$work/m5j.json" >"$work/m5j-second-$spread.json"
+  tools synth "$work/m5j-second-$spread" "$work/m5j-second-$spread.json" "$repo"
+  REPORT_RUN=9000000007 report_of "$work/m5j-line" "$work/users-dispatch.txt" "$work/m5j-line-$spread.md" --second "$work/m5j-second-$spread"
+done
+job52="dispatch-multiprocess / dispatch-multiprocess"
+check "with its two runs 12 s apart, its line is 15 s" \
+  "$(is "$(tools cell "$work/m5j-line-12.md" "Jobs over the bar" "line s" "$job52")" 15.00)"
+check "... and both its 30 s and its 20 s cost are taken" \
+  "$(is "$(tools col "$work/m5j-line-12.md" "Database costs on $job52" "S6 outcome" | tr '\n' '|')" "take|take|")"
+check "with its two runs 25 s apart, its line is 25 s" \
+  "$(is "$(tools cell "$work/m5j-line-25.md" "Jobs over the bar" "line s" "$job52")" 25.00)"
+check "... its 30 s cost is taken and its 20 s cost is below its run-to-run spread" \
+  "$(is "$(tools col "$work/m5j-line-25.md" "Database costs on $job52" "S6 outcome" | tr '\n' '|')" "take|below the job's run-to-run spread (line 25.00 s)|")"
+check "... which the note says, with the 20 s below its line" \
+  "$(contains "$(cat "$work/m5j-line-25.md")" 'Its line is 25.00 s, the larger of 15 s and the 25.00 s between its two runs: .* 20.00 s below its line and 550.00 s not database work.')"
+check "the run names its second attempt" "$(contains "$(cat "$work/m5j-line-25.md")" '^| second attempt | run 9000000008, attempt 1 |$')"
+reader check --doc "$work/m5j-line-25.md" --users "$work/users-dispatch.txt" --into "$work/m5j-line" --repo "$repo" --second "$work/m5j-second-25"
+check "check --second passes the report" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+reader check --doc "$work/m5j-line-25.md" --users "$work/users-dispatch.txt" --into "$work/m5j-line" --repo "$repo" --second "$work/m5j-second-12"
+fails_naming "check against the second attempt whose run is 12 s apart names the line that differs" \
+  "table \"Jobs over the bar\", row $job52: line s is '25.00' in the document and '15.00' from the artifacts"
+
+echo "M5j: a job that database work decides, measured at 500 s, whose remaining 25 s are carried takes no further cost"
+cat >"$work/m5j-held.json" <<'EOF'
+{"run": 9000000009, "jobs": [
+ {"id": 55, "name": "broker-multiprocess / broker-multiprocess", "start": "2026-12-04T10:00:00Z", "seconds": 510,
+  "binaries": [{"package": "packages/envoy/cmd/cipherd", "at": 5, "wall": 450,
+    "tests": [{"name": "TestB1", "elapsed": 200}, {"name": "TestB2", "at": 210, "elapsed": 200}, {"name": "TestB3", "at": 420, "elapsed": 20}],
+    "spans": [{"kind": "create", "key": "storetest.clone", "test": "TestB1", "at": 1, "seconds": 30, "attrs": {"database": "test", "from": "template", "db": "b1"}},
+              {"kind": "migrate", "key": "store.migrateThrough", "test": "TestB2", "at": 211, "seconds": 25, "attrs": {"db": "b2"}},
+              {"kind": "seed", "key": "legiontest.Write", "test": "TestB3", "at": 421, "seconds": 5, "attrs": {"db": "b3"}}]}]}]}
+EOF
+tools synth "$work/m5j-held" "$work/m5j-held.json" "$repo"
+jq '.run = 9000000010 | .jobs[0].seconds = 500 | .jobs[0].binaries[0].wall = 420' "$work/m5j-held.json" >"$work/m5j-held-after.json"
+tools synth "$work/m5j-held-after" "$work/m5j-held-after.json" "$repo"
+printf '%s\t%s\t%s\t%s\n' \
+  packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" clones "cut here (C10)" \
+  packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" migrations "carried by #6818 (INFRA-7309)" \
+  >"$work/m5j-held-dispositions.tsv"
+REPORT_RUN=9000000009 report_of "$work/m5j-held" "$work/users-synth.txt" "$work/m5j-held.md" \
+  --dispositions "$work/m5j-held-dispositions.tsv" \
+  --cut C10 packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" --before "$work/m5j-held" --after "$work/m5j-held-after"
+check "the 500 s measured time less its carried 25 s is 475 s: no further cost is taken" \
+  "$(contains "$(cat "$work/m5j-held.md")" 'broker-multiprocess / broker-multiprocess: the time that decides is its after time at the last kept cut, 500.00 s; less the 25.00 s of wall share that open pull requests carry, 475.00 s. It is within 480 s: no cost is needed.')"
+check "... its kept cut's cost is take, its carried cost carried and its 5 s left as not needed" \
+  "$(is "$(tools col "$work/m5j-held.md" "Database costs on broker-multiprocess / broker-multiprocess" "S6 outcome" | tr '\n' '|')" "take|carried part|no cost needed|")"
 
 echo "M5o: tests whose spans explain less than half their elapsed, on every job of a suite over the bar"
 cat >"$work/m5o.json" <<'EOF'
@@ -1326,6 +1476,104 @@ check "the test under 1 s is counted" "$(contains "$(cat "$work/m5o.md")" '^And 
 costs_on=$(grep '^### Database costs on' "$work/m5o.md")
 check "M5j's dispositions cover a cost on each leg whose chain passes 480 s" "$(contains "$costs_on" 'envoy-go (leg 5)$')"
 check "... and none on leg 1, whose chain does not" "$(lacks "$costs_on" 'leg 1')"
+
+echo "M5ak: S6's kinds, lines and stop over the two attempts of run 47502597145 (Appendix B item 9)"
+b9="$fixtures/run-47502597145"
+mkdir -p "$work/m5ak"
+tar -xzf "$b9/attempts.tar.gz" -C "$work/m5ak"
+one="$work/m5ak/attempt-1" two="$work/m5ak/attempt-2"
+REPORT_RUN=47502597145 report_of "$two" "$b9/users.txt" "$work/m5ak.md" --second "$one" \
+  --dispositions "$b9/dispositions.tsv" --detail "$work/m5ak-detail.txt"
+tools section "$work/m5ak.md" "Suites over 8 minutes and each cost on them" >"$work/m5ak-suites.md"
+if diff -u "$fixtures/golden/database-cost-m5ak.md" "$work/m5ak-suites.md" >"$work/m5ak.diff"; then same=true; else same=false; head -n 40 "$work/m5ak.diff" | sed 's/^/    /'; fi
+check "its section of the suites equals testdata/database-cost/golden/database-cost-m5ak.md" "$same"
+check "the run names attempt 1 as its second attempt, with its 105 jobs" \
+  "$(is "$(tools cell "$work/m5ak.md" "The run" value "second attempt") $(tools cell "$work/m5ak.md" "The run" value "jobs in the second attempt")" "run 47502597145, attempt 1 105")"
+leg3race="daemon-go / daemon-go-race (leg 3)"
+for attempt in 2 1; do
+  dir=$([ "$attempt" = 2 ] && echo "$two" || echo "$one")
+  read -r last completed <<<"$(jq -r --arg n "$leg3race" '.jobs[] | select(.name == $n) |
+    "\((.steps | map(.completed_at | fromdateiso8601) | max) - (.started_at | fromdateiso8601)) \((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))"' \
+    "$dir"/jobs-page-*.json)"
+  column=$([ "$attempt" = 2 ] && echo "this run s" || echo "second run s")
+  check "$leg3race in attempt $attempt took $last s to the end of its last step (its completion, $completed s, is not its end)" \
+    "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" "$column" "$leg3race") $([ "$last" != "$completed" ] && echo apart)" "$last.00 apart")"
+done
+check "... so its time is the slower, 788 s, and its line is the 19 s between them" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3race") $(tools cell "$work/m5ak.md" "Jobs over the bar" "line s" "$leg3race")" "788.00 19.00")"
+check "... as a job that other work holds" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$leg3race")" "other work holds")"
+check "its internal/daemon clones reach its line and are taken" \
+  "$(is "$(tools cell "$work/m5ak.md" "Database costs on $leg3race" "S6 outcome" packages/daemon/internal/daemon clones "test database")" take)"
+check "... while each part of its migrations is below its run-to-run spread" \
+  "$(is "$(tools cell "$work/m5ak.md" "Database costs on $leg3race" "S6 outcome" packages/daemon/internal/daemon migrations "test database")|$(tools cell "$work/m5ak.md" "Database costs on $leg3race" "S6 outcome" packages/daemon/internal/daemon migrations template)" \
+    "below the job's run-to-run spread (line 19.00 s)|below the job's run-to-run spread (line 19.00 s)")"
+impossible="envoy-go / envoy-go (race-impossible)"
+check "$impossible is a job that database work decides, its time 492 s from attempt 1" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$impossible") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$impossible")" "database work decides 492.00")"
+check "... which takes no cost: less what #6073 carries it is within 480 s" \
+  "$(is "$(tools col "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" | grep -c '^take$')|$(contains "$(cat "$work/m5ak.md")" "$impossible: the time that decides is .*, 492.00 s; less the .* s of wall share that open pull requests carry, 4[0-7][0-9]\.[0-9][0-9] s. It is within 480 s: no cost is needed.")" "0|true")"
+check "... #6073 carries the part of its API migrations on Open's template and not the corpus template's" \
+  "$(is "$(tools cell "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" packages/envoy/internal/dispatch/api migrations template)|$(tools cell "$work/m5ak.md" "Database costs on $impossible" "S6 outcome" packages/envoy/internal/dispatch/api migrations "corpus template")" \
+    "carried part|no cost needed")"
+parts=$(for part in template "corpus template" "test database"; do
+  tools cell "$work/m5ak.md" "Database costs on $impossible" seconds packages/envoy/internal/dispatch/api migrations "$part"
+done) || true
+check "... the three parts of its API migrations summing to the 22.21 s the document gave them whole before the parts" \
+  "$(is "$(python3 -c "import sys; print(f'{sum(float(x) for x in sys.argv[1:]):.2f}')" $parts)" 22.21)"
+leg3="daemon-go / daemon-go (leg 3)"
+check "$leg3 is a job that database work decides, its time 564 s from attempt 2" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$leg3") $(tools cell "$work/m5ak.md" "Jobs over the bar" "time s" "$leg3")" "database work decides 564.00")"
+check "... which takes no cost: less what #7111 carries of internal/admit it is within 480 s" \
+  "$(is "$(tools col "$work/m5ak.md" "Database costs on $leg3" "S6 outcome" | grep -c '^take$')|$(tools col "$work/m5ak.md" "Database costs on $leg3" "S6 outcome" package packages/daemon/internal/admit | sort -u)|$(contains "$(cat "$work/m5ak.md")" "$leg3: the time that decides is .*, 564.00 s; less the .* s of wall share that open pull requests carry, 4[0-7][0-9]\.[0-9][0-9] s. It is within 480 s: no cost is needed.")" \
+    "0|carried part|true")"
+alone="envoy-go / envoy-go (alone)"
+check "$alone is a job that database work decides" \
+  "$(is "$(tools cell "$work/m5ak.md" "Jobs over the bar" kind "$alone")" "database work decides")"
+check "... and takes its corpus template first" \
+  "$(is "$(tools cell "$work/m5ak.md" "Database costs on $alone" "S6 outcome" packages/envoy/internal/dispatch/api templates "corpus template")|$(contains "$(cat "$work/m5ak.md")" "$alone: .* It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template)")" \
+    "take|true")"
+reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$repo" --second "$one"
+check "check --second passes the report" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp -R "$one" "$work/m5ak-one-cut"
+tools drop-job "$work/m5ak-one-cut" "$leg3race"
+reader check --doc "$work/m5ak.md" --detail "$work/m5ak-detail.txt" --users "$b9/users.txt" --into "$two" --repo "$repo" --second "$work/m5ak-one-cut"
+fails_naming "with $leg3race taken out of the second attempt, check names it as a job whose line it cannot read" \
+  'daemon-go / daemon-go-race \(leg 3\): the job is over the bar and the second attempt holds no run of it: cannot read its line'
+
+echo "M5am: a scratch Dispatch's first start is a boot of its own in internal/daemon's row, no migration and no seed (Appendix B item 11)"
+c6a_spans="$fixtures/c6a/database-cost/none-44491.jsonl"
+tools c6a "$work/m5am" "$c6a_spans" 485
+printf 'packages/daemon/internal/daemon\tboth\n' >"$work/users-daemon.txt"
+REPORT_RUN=9000000020 report_of "$work/m5am" "$work/users-daemon.txt" "$work/m5am.md"
+daemon_row=(packages/daemon/internal/daemon daemon-go)
+boot=$(tools span-sum "$work/m5am" migrate "daemon scratch dispatch" -)
+gap=$(tools seed-gap "$work/m5am" TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone)
+check "internal/daemon's row gives the two first starts' $boot s as scratch boot s" \
+  "$(is "$(tools cell "$work/m5am.md" "Database cost by package and job" "scratch boot s" "${daemon_row[@]}")" "$boot")"
+check "... none of them in its migration seconds, and no test that migrated its own database" \
+  "$(is "$(tools cell "$work/m5am.md" "Database cost by package and job" "migration s" "${daemon_row[@]}") $(tools cell "$work/m5am.md" "Database cost by package and job" "tests that migrated their own database" "${daemon_row[@]}")" "0.00 0")"
+check "... nor the binary's build between the database's create and the launch, $gap s, in its seed seconds" \
+  "$(is "$(tools cell "$work/m5am.md" "Database cost by package and job" "seed s" "${daemon_row[@]}") $([ "$gap" != 0.00 ] && echo gap)" "0.00 gap")"
+check "S6 gives the boots their wall share, the largest cost of the job, and takes them" \
+  "$(is "$(tools cell "$work/m5am.md" "Database costs on daemon-go / daemon-go-race (leg 3)" "wall share s" packages/daemon/internal/daemon "scratch Dispatch boots" "test database") $(tools cell "$work/m5am.md" "Database costs on daemon-go / daemon-go-race (leg 3)" "S6 outcome" packages/daemon/internal/daemon "scratch Dispatch boots" "test database") $(tools keys "$work/m5am.md" "Database costs on daemon-go / daemon-go-race (leg 3)" 2 | sed -n 1p)" \
+    "$boot take packages/daemon/internal/daemon / scratch Dispatch boots")"
+check_of "$work/m5am.md" "$work/users-daemon.txt" "$work/m5am"
+check "check passes the report" "$(is "$code" 0)"
+[ "$code" = 0 ] || head -n 20 <<<"$out" | sed 's/^/    /'
+cp "$work/m5am.md" "$work/m5am-migrations.md"
+tools set-cell "$work/m5am-migrations.md" "Database cost by package and job" "migration s" "$boot" "${daemon_row[@]}"
+tools set-cell "$work/m5am-migrations.md" "Database cost by package and job" "scratch boot s" 0.00 "${daemon_row[@]}"
+check_of "$work/m5am-migrations.md" "$work/users-daemon.txt" "$work/m5am"
+fails_naming "with the boots counted as migrations, check names both figures" \
+  "row packages/daemon/internal/daemon / daemon-go: migration s is '$boot' in the document and '0.00'" \
+  "row packages/daemon/internal/daemon / daemon-go: scratch boot s is '0.00' in the document and '$boot'"
+cp "$work/m5am.md" "$work/m5am-seed.md"
+tools set-cell "$work/m5am-seed.md" "Database cost by package and job" "seed s" "$gap" "${daemon_row[@]}"
+check_of "$work/m5am-seed.md" "$work/users-daemon.txt" "$work/m5am"
+fails_naming "with the build's gap counted as seed time, check names the seed figure" \
+  "row packages/daemon/internal/daemon / daemon-go: seed s is '$gap' in the document and '0.00'"
 
 # ----------------------------------------------------------------------------------- the cuts
 

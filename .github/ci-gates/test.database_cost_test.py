@@ -9,7 +9,7 @@ GATE = harness("database_cost_test", "Test the database cost reader", f"{SCRIPTS
     (f"{SCRIPTS}/go_build_tags.py", "go_cpu_record.py imports go_skips_dir from it"),
     (f"{SCRIPTS}/test_assertions.go", "the program of row M5ab, which test_assertions.test.sh builds and runs"),
     (f"{SCRIPTS}/test_assertions.test.sh", "row M5ab's harness, which database_cost.test.sh runs"),
-    (f"{SCRIPTS}/testdata/database-cost/**", "the fixtures: the artifacts, jobs pages and log of run 47304795518, the pod's captures, the golden database-cost.md and test_assertions.go's files"),
+    (f"{SCRIPTS}/testdata/database-cost/**", "the fixtures: the artifacts, jobs pages and log of run 47304795518, the pod's captures, the two attempts of run 47502597145 (packed), the span file of a scratch Dispatch's first start, the golden files and test_assertions.go's files"),
     (".github/workflows/*.yaml", "the reader reads ci.yaml's jobs and needs and every workflow a job of it calls: each job's steps, working directories and services"),
     (".github/ci-gates/pi-legion.py", "the reader reads the packages its mode=\"test\" row names"),
     (f"{SCRIPTS}/ci_job_reads.py", "the reader reads the module directory that row names from its constants"),

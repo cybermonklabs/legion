@@ -1,6 +1,6 @@
 # The fixtures of database_cost.py and test_assertions.go
 
-These files are the inputs of the harness rows M5 of the db-cost plan of INFRA-7830 (its Appendix B, items 1 to 8), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
+These files are the inputs of the harness rows M5 of the db-cost plan of INFRA-7830 (its Appendix B, items 1 to 9 and 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
 They were captured, or cut from captures, on 2026-12-05.
 Each section below names a directory, where its files came from, the exact command that made them, and what was cut or changed.
 The last section lists every file.
@@ -8,8 +8,8 @@ The last section lists every file.
 ## What differs from the sources
 
 - Cut: the go test events of merge-group run 47304795518 keep only the packages the M5 rows read (the table under run-47304795518 below). A kept package keeps every event of that package, so each of its executions is whole. A file that held only other packages is dropped, and so is each wrapper row whose `cwd` names another package.
-- Escaped: in every `.json` and `.jsonl` file, a colon between a file name's extension and a line number is written `\u003a`, and a hash between an extension and a name is written `\u0023`, 3237 colons and 4 hashes in all. Such text stands only inside a JSON string, where the escape is the same character, so a JSON reader reads the same events, rows and spans. The escape is there because `.github/scripts/ci_citations.py` reads every tracked file under .github as text, and refuses the name of a tracked file followed by a colon and a number, or by a hash and a name, which the test output that go test events carry holds thousands of times.
-- Scrubbed: no line holds a URL with userinfo, or the word password followed by an equals sign. No kept line of a source held one; the build removed none.
+- Escaped: in every `.json` and `.jsonl` file, a colon between a file name's extension and a line number is written `\u003a`, and a hash between an extension and a name is written `\u0023`, 3237 colons and 4 hashes in all. Such text stands only inside a JSON string, where the escape is the same character, so a JSON reader reads the same events, rows and spans. The escape is there because `.github/scripts/ci_citations.py` reads every tracked file under .github as text, and refuses the name of a tracked file followed by a colon and a number, or by a hash and a name, which the test output that go test events carry holds thousands of times. The members of run-47502597145/attempts.tar.gz are not escaped where the cut kept them whole: ci_citations.py reads no packed file, and the cut escaped what it wrote (it found none to escape).
+- Scrubbed: no line holds a URL with userinfo, or the word password followed by an equals sign, but for the subtest names of TestCitedIssuesAgreesWithTheDefaultBranch (internal/dispatch/delivery) in run-47502597145/attempts.tar.gz, which hold the test's own made-up citations such as `https://user@github.com/acme/widgets/issues/7` and name no account. No kept line of a source held another; the build removed none.
 - Rewritten: the `cwd` of each wrapper row made in the pod (pod-b4, pod-b6, pod-b8) is written as `.github/scripts/go-cpu-exec.py` writes it on CI: relative to the repository root, which is GITHUB_WORKSPACE there, in place of the pod's workspace path (47 rows). The three rows of the `deleted` control of pod-b8, which ran in a temporary checkout that `mktemp -d` made, name that checkout under /tmp, where `mktemp -d` puts it on a GitHub runner, in place of the pod's /legion/scratch/tmp. Pod rows keep `job` and `step` null, as a run outside Actions writes them. Every pid, time and id is as captured.
 - Absolute pod paths remain in the text that test output, requests and answers hold, as the binaries printed them.
 
@@ -154,6 +154,128 @@ It exited 0, printing that the harness passed, after 530 s.
 - go-test-events/controls/database-skips.test.sh/: each control case's go test events and span files, as the run wrote them.
 - go-test-events/cpu/: the run's 26 wrapper rows.
 
+## run-47502597145
+
+The two runs of the measured head H0″ (762c16fec856a42d052e5bb61207ac46e4c3af20): attempts 1 and 2 of pull-request run 47502597145 (Appendix B item 9), which row M5ak reads with attempt 2 as the document's run (`--into`) and attempt 1 as its second attempt (`--second`).
+
+- attempts.tar.gz: `attempt-1/` and `attempt-2/` (453 files, 52 MB unpacked), which database_cost.test.sh unpacks into its own directory. They are packed because unpacked they pass 6 MB. The sources, both read on 2026-12-05:
+  - attempt 2: `.github/scripts/database_cost.py collect --run 47502597145 --attempt 2 --into <dir>`, which printed `collect: run 47502597145 attempt 2: 105 jobs, 40 go test events artifacts`; the same directory is packed on INFRA-7830 as h0pp-run-47502597145-attempt-2.tar.gz.
+  - attempt 1: its jobs pages alone, `gh api 'repos/cybermonklabs/legion/actions/runs/47502597145/attempts/1/jobs?per_page=30&page=<p>'` for each page 1 to 4, kept as jobs-a1-page-<p>.json. The reader takes only each job's run time from a second attempt.
+- What was cut: each jobs page keeps `total_count`, each job `id`, `run_id`, `run_attempt`, `name`, `head_sha`, `status`, `conclusion`, `started_at`, `completed_at` and `steps`, and each step `name`, `status`, `conclusion`, `number`, `started_at` and `completed_at`, as under run-47304795518. Attempt 2 keeps run.json, drops collected.json (so a job whose artifact is not kept is read as not collected), and keeps the artifacts of the jobs of S6's table in the plan, and of `envoy-go-race-docs (leg 3)`, which passes 480 s in attempt 2 alone, but for `daemon-go (leg 2)`, `envoy-go-race (leg 5)` and `envoy-go-race (leg 6)`: their span files (20.3, 11.5 and 14.5 MB, the stores' migrations) would take the packed file past 6 MB, and the document lists those jobs as not read. Each kept job keeps, of each of its event files, the events of the packages of users.txt below, or of every package where the file holds none of them (so each file and package its steps name is there), with no output event; the wrapper rows and span files of the packages it keeps; and, for pi-legion, its bun report's test.xml with the testcase of the reader's RIG_BATCHES alone. The skip counter's job (`envoy-go (skip counter)`) is kept whole with its log, since its steps name its control cases. Every kept event, row and span is as collected.
+- users.txt: the lines of the users.txt that the run's document was written with (102 packages, from `.github/scripts/database-users.sh --rule`) whose package a kept job ran: 43, in its order.
+- dispositions.tsv: the dispositions row M5ak gives, from the proposed dispositions of the cost candidates of database-cost.md version 1 (dispatch://INFRA-7830/artifact/cut-candidates-tsv): #7111 (dispatch://INFRA-7856) carries each cost of packages/daemon/internal/admit on `daemon-go (leg 3)`, in lines of four fields, which hold for every part; #6073 (dispatch://INFRA-6363) carries the `template` part of each cost of a packages/envoy package on `envoy-go (race-impossible)` and `envoy-go (alone)` (Open's template and the filled templates cloned from it, and not a corpus template that a storetest.OpenFrom callback builds), in lines of five fields.
+
+The cut ran from the repository root as `python3 cut.py <attempt 2> <attempt 1's pages> <the run's users.txt> . <out>` followed by these job names: `daemon-go / daemon-go (leg 3)`, `daemon-go / daemon-go-race (leg 1)`, `daemon-go / daemon-go-race (leg 2)`, `daemon-go / daemon-go-race (leg 3)`, `envoy-go / envoy-go (alone)`, `envoy-go / envoy-go (leg 3)`, `envoy-go / envoy-go (race-impossible)`, `whole:envoy-go / envoy-go (skip counter)`, `envoy-go-race / envoy-go-race (leg 4)`, `envoy-go-race-api / envoy-go-race-api (leg 1)`, `envoy-go-race-api / envoy-go-race-api (leg 2)`, `envoy-go-race-api / envoy-go-race-api (leg 3)`, `envoy-go-race-docs / envoy-go-race-docs (leg 1)`, `envoy-go-race-docs / envoy-go-race-docs (leg 2)`, `envoy-go-race-docs / envoy-go-race-docs (leg 3)`, `dispatch-memory / dispatch-memory`, `pi-legion / pi-legion` and `dispatch-two-builds / dispatch-two-builds`. It printed `escapes: 0`. Then users.txt was taken as above, and the two directories packed with `tar -C <out> --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-05 00:00:00Z' -cf - attempt-1 attempt-2 | gzip -9n > attempts.tar.gz`. cut.py:
+
+```python
+"""cut.py <collected attempt 2> <attempt 1 jobs pages> <users.txt> <repository> <out> [whole:]<job name>...
+
+The fixture of M5ak: both attempts' jobs pages, each job cut to the fields the reader reads, and
+attempt 2's artifacts of the named jobs. A job named whole: keeps its artifact and its log as
+collect wrote them. Any other keeps, of each of its event files, the events of the packages of
+users.txt, or every package's where the file holds none, with no output event; the wrapper rows
+and span files of the packages it keeps; and, for pi-legion, its bun report's test.xml with the
+testcases of the reader's RIG_BATCHES alone."""
+import json
+import re
+import shutil
+import sys
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+source, pages_1, users_file, repo, out = (Path(arg) for arg in sys.argv[1:6])
+sys.path.insert(0, str(repo / ".github/scripts"))
+import database_cost  # noqa: E402
+
+repo_ = database_cost.Repo(str(repo))
+paths = set(database_cost.Users(str(users_file), repo_).dir_of)
+JOB = ("id", "run_id", "run_attempt", "name", "head_sha", "status", "conclusion", "started_at", "completed_at")
+STEP = ("name", "status", "conclusion", "number", "started_at", "completed_at")
+ESCAPE = re.compile(rb"(\.[A-Za-z][A-Za-z0-9]*)(:)(\d)|(\.[A-Za-z][A-Za-z0-9]*)(#)([A-Za-z_])")
+escapes = 0
+
+
+def escaped(line: bytes) -> bytes:
+    def one(found):
+        global escapes
+        escapes += 1
+        if found.group(2):
+            return found.group(1) + rb"\u003a" + found.group(3)
+        return found.group(4) + rb"\u0023" + found.group(6)
+    return ESCAPE.sub(one, line)
+
+
+def cut_pages(pages: list[Path], into: Path) -> dict:
+    into.mkdir(parents=True, exist_ok=True)
+    jobs = {}
+    pages = sorted(pages, key=lambda p: int(p.stem.rsplit("-", 1)[1]))
+    for number, path in enumerate(pages, 1):
+        page = json.loads(path.read_text())
+        kept = []
+        for job in page["jobs"]:
+            cut = {field: job.get(field) for field in JOB}
+            cut["steps"] = [{field: step.get(field) for field in STEP} for step in job.get("steps") or []]
+            kept.append(cut)
+            jobs[job["name"]] = job["id"]
+        (into / f"jobs-page-{number}.json").write_text(
+            json.dumps({"total_count": page["total_count"], "jobs": kept}, separators=(",", ":")) + "\n")
+    return jobs
+
+
+cut_pages(list(pages_1.glob("jobs-a1-page-*.json")), out / "attempt-1")
+two = out / "attempt-2"
+jobs = cut_pages(list(source.glob("jobs-page-*.json")), two)
+shutil.copy(source / "run.json", two / "run.json")
+run = database_cost.Run.__new__(database_cost.Run)
+run.repo = repo_
+for spec in sys.argv[6:]:
+    whole = spec.startswith("whole:")
+    name = spec[len("whole:"):] if whole else spec
+    job_id = jobs[name]
+    src = source / f"go-test-events-{job_id}"
+    dest = two / f"go-test-events-{job_id}"
+    if whole:
+        shutil.copytree(src, dest)
+        if (source / f"job-{job_id}.log").is_file():
+            shutil.copy(source / f"job-{job_id}.log", two / f"job-{job_id}.log")
+        continue
+    (dest / "cpu").mkdir(parents=True)
+    kept_packages = set()
+    for path in sorted(src.glob("*.jsonl")):
+        events = [(line, json.loads(line)) for line in path.read_bytes().split(b"\n") if line.strip()]
+        held = {event.get("Package") for _, event in events} - {None}
+        wanted = held & paths or held
+        kept_packages |= wanted
+        kept = [escaped(line) for line, event in events
+                if event.get("Package") in wanted and event.get("Action") != "output"]
+        if kept:
+            (dest / path.name).write_bytes(b"\n".join(kept) + b"\n")
+    for path in sorted(src.glob("cpu/*.json")):
+        row = json.loads(path.read_text())
+        if run.package_of_cwd(str(row.get("cwd") or "")) in kept_packages:
+            (dest / "cpu" / path.name).write_bytes(escaped(path.read_bytes()))
+    for path in sorted(src.glob("database-cost/*.jsonl")):
+        lines = [line for line in path.read_bytes().split(b"\n") if line.strip()]
+        if lines and all(json.loads(line).get("package") in kept_packages for line in lines):
+            (dest / "database-cost").mkdir(exist_ok=True)
+            (dest / "database-cost" / path.name).write_bytes(b"\n".join(escaped(line) for line in lines) + b"\n")
+    bun = source / f"bun-test-reports-{job_id}"
+    if bun.is_dir():
+        tree = ElementTree.parse(bun / "packages/pi-legion/test.xml")
+        tests = {row["test"] for row in database_cost.RIG_BATCHES}
+        for parent in list(tree.getroot().iter()):
+            for case in [child for child in parent if child.tag == "testcase" and child.get("name") not in tests]:
+                parent.remove(case)
+        target = two / f"bun-test-reports-{job_id}/packages/pi-legion"
+        target.mkdir(parents=True)
+        tree.write(target / "test.xml", encoding="utf-8", xml_declaration=True)
+print(f"escapes: {escapes}")
+```
+
+## c6a
+
+The span file of a scratch Dispatch's first start (Appendix B item 11), which row M5am reads: database-cost/none-44491.jsonl, as `go test -count=1 -run '^TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone$' ./internal/daemon/`, run in packages/daemon on 2026-12-05 on the pod's PostgreSQL server with DATABASE_COST_DIR set, wrote it, copied whole. It holds the test process's open line, and for each of the test's two subtests the create of the scratch Dispatch's database, the `migrate` span of key `daemon scratch dispatch` (process=child) around the child's first start, and the drop; the span of the first start that fails holds its error. Between the first subtest's create and its child's launch lie 9 s in which the test builds the Dispatch binary. The run kept no go test events, so database_cost.test.sh writes them around the file's lines, each test and subtest from just before its first span to just after its last.
+
 ## test-assertions
 
 The input of the M5ab rows of `.github/scripts/test_assertions.test.sh`, which commits the first into a scratch git repository and writes the second, or a scratch copy of it, as the head:
@@ -164,12 +286,15 @@ The input of the M5ab rows of `.github/scripts/test_assertions.test.sh`, which c
 ## golden
 
 - database-cost.md: the golden file of row M5a, the document `.github/scripts/database_cost.py report` writes over the coherent run that database_cost.test.sh puts together from the files above (its header says which), made by that report command, which the header gives too. It changes whenever the reader's document does, and is written again by the same command.
+- database-cost-m5ak.md: the golden file of row M5ak, the section "Suites over 8 minutes and each cost on them" of the document `database_cost.py report --into <attempt 2> --users run-47502597145/users.txt --run 47502597145 --second <attempt 1> --dispositions run-47502597145/dispositions.tsv --detail <dir>/m5ak-detail.txt` writes over run-47502597145, cut from the document as database_cost.test.sh cuts it.
 
 ## Every file
 
 The size of each file in bytes.
 
-- golden/database-cost.md (51323)
+- c6a/database-cost/none-44491.jsonl (2574)
+- golden/database-cost-m5ak.md (53212)
+- golden/database-cost.md (58049)
 - pod-b3/pg16.2-bgwriter.tsv (60)
 - pod-b3/pg16.2-pg-counters.jsonl (378)
 - pod-b3/pg16.2-start.tsv (41)
@@ -473,5 +598,8 @@ The size of each file in bytes.
 - run-47304795518/jobs-page-3.json (61908)
 - run-47304795518/jobs-page-4.json (69149)
 - run-47304795518/run.json (367)
+- run-47502597145/attempts.tar.gz (4701608)
+- run-47502597145/dispositions.tsv (3757)
+- run-47502597145/users.txt (1989)
 - test-assertions/plans_test.f3f6e061.go.txt (38842)
 - test-assertions/plans_test.seed-spans.go.txt (39448)
