@@ -108,17 +108,17 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		t.Fatalf("the refusal is %q, want it to name no queued task: no delivery has carried entry %d's to this claim", message, secondStart.Entry)
 	}
 	// What the refusal tells the worker to do: the second testing entry is for the head the
-	// implementer's fix pushed, so this turn's verdict on the head before it is no answer for it.
-	// The worker does that task's work and writes a handoff of its own, and the refusal never
-	// sends this completion's record again.
+	// implementer's fix pushed, so this turn's test of the head before it is no answer for it.
+	// The worker does that task's work and completes it with a new handoff record, and the
+	// refusal never sends this completion's record again.
 	if !strings.HasSuffix(message, ". "+intake.StaleEntryInstruction) {
 		t.Fatalf("the refusal is %q, want it to end with the instruction the legion tool's description carries, %q", message, intake.StaleEntryInstruction)
 	}
-	if !strings.Contains(message, "a handoff of its own") {
-		t.Fatalf("the refusal is %q, want it to tell the worker to complete the new task with a handoff of its own", message)
+	if !strings.Contains(message, "a new handoff record") {
+		t.Fatalf("the refusal is %q, want it to tell the worker to complete the new task with a new handoff record", message)
 	}
 	if strings.Contains(message, "at the same commit") {
-		t.Fatalf("the refusal is %q, want it never to offer this completion's commit again: the new entry's work is its own", message)
+		t.Fatalf("the refusal is %q, want it never to send this completion again at the same commit: the new entry's work is its own", message)
 	}
 	complete()
 	if got := recordedCompletions(t, h, claim.RoleTester); got != before {
@@ -186,7 +186,7 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
 		"nothing was recorded",
 		"your turn began before the daemon's task for entry 2 (outbox:78) reached this session",
-		"complete it with a handoff of its own, never this completion's record, commit or verdict",
+		"complete it with a new handoff record, never this completion's record",
 	} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("the refusal = %q, want it to say %q", message, want)

@@ -2800,7 +2800,7 @@ const StaleEntryCode = "HANDOFF_STALE_ENTRY"
 // worker reads the same words in the refusal and in its tool: api's TestStaleEntryInstructionGolden
 // writes both values to `packages/contracts/fixtures/daemon-api/stale-entry.json`, and
 // pi-shared's own test holds the description to that file.
-const StaleEntryInstruction = "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. That task is work of its own: do what it asks at the head it names and complete it with a handoff of its own, never this completion's record, commit or verdict"
+const StaleEntryInstruction = "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. That task is work of its own: do what it asks at the head it names and complete it with a new handoff record, never this completion's record. A commit you pushed that already does the new task's work stands: the new handoff names it, and you push no new commit for it"
 
 // BehindEntryClause decides a completion of a phase entry the issue has moved past, one found
 // behind the role's phases row (EntryFence), and says what decided it: it answers "" where the
@@ -2886,8 +2886,9 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 // arrived early — this one does not, and that is the whole difference between the two: an entry
 // is new only because the phase was entered again, so the task it hands the role is work of its
 // own. A move back raises a new entry of the step it returns to, whose work is done again, so a
-// verdict reported for the earlier entry would stand as the new entry's. The worker does the new
-// task's work and writes a handoff of its own for it, which StaleEntryInstruction says.
+// report of the earlier entry would stand as the new entry's. The worker does the new task's work
+// and completes it with a new handoff record, never the earlier one; a commit it pushed that
+// already does that work stands, which StaleEntryInstruction says.
 //
 // clause says what refused this completion (BehindEntryClause).
 func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving int64, pending *supervise.Delivery, clause string) *Refusal {

@@ -6,6 +6,8 @@ package api
 // check reports still carry a verdict.
 // While the issue stands in testing, the daemon refuses a tester's completion that names no
 // commit with 400 TESTED_HEAD_REQUIRED. It records nothing, regardless of the plugin contract.
+// The HANDOFF_STALE_ENTRY instruction names a new handoff record, never the refused one, and keeps
+// a pushed commit that already does the new task's work; it names no commit or verdict to avoid.
 const testingCompletionContract = 20261201005038
 
 func init() {
