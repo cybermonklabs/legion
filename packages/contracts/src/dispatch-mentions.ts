@@ -187,10 +187,9 @@ export interface BlockInlineLink {
   readonly title?: unknown;
 }
 
-/** One inline piece of a text block, in the shape both the document editor (ProseMirror nodes in
- *  `@legion/proof-editor`'s `src/reference-decorations.ts`) and the dashboard's reading of a
- *  document's `markdown_tree` (`packages/dispatch/web/src/features/doc/document-references.tsx`)
- *  supply to `blockReferenceCandidates`:
+/** One inline piece of a text block, in the shape the document editor (ProseMirror nodes in
+ *  `@legion/proof-editor`'s `src/reference-decorations.ts`) supplies to
+ *  `blockReferenceCandidates`:
  *  - `text`: a text run, whether it is code, its link if any, and its formatting piece
  *    (`WordsPiece`, defaulting to unformatted text of its `code` flag when left out);
  *  - `hardbreak`: a hard break, which reads as a line feed (offset length 1) and joins the runs

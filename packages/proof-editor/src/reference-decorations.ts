@@ -123,11 +123,10 @@ function linkOf(marks: readonly Mark[]): Mark | undefined {
 }
 
 /** The candidates of one text block whose content starts at `start`, read by
- *  `@legion/contracts`'s `blockReferenceCandidates` (the same rule the dashboard runs over a
- *  document's `markdown_tree` in `features/doc/document-references.tsx`). Each child maps to a
- *  piece of its exact `nodeSize` in the block's offsets - a hard break as one line feed, any
- *  other inline node by its `leafText` when that matches `nodeSize` or masked otherwise - so
- *  each returned candidate's offsets are its positions from `start`. */
+ *  `@legion/contracts`'s `blockReferenceCandidates`. Each child maps to a piece of its exact
+ *  `nodeSize` in the block's offsets - a hard break as one line feed, any other inline node by
+ *  its `leafText` when that matches `nodeSize` or masked otherwise - so each returned
+ *  candidate's offsets are its positions from `start`. */
 function blockCandidates(
   block: ProseMirrorNode,
   start: number,

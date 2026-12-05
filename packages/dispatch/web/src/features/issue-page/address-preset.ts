@@ -6,12 +6,9 @@ import type { Preset } from "./page-words";
 
 /**
  * Which view an address of the issue page opens: the one rule `issueAddress` reads its preset by
- * (`presetOf`, `issue-address.ts`), in a module of its own so that the issue page's chunk can read
- * it too (`IssuePage.tsx`, which starts Dashboard's chunk beside the new page's where the address
- * the new page first renders at draws the Dashboard view, `drawsDashboard`). That chunk holds
- * today's page, so this module imports nothing at run time but the address parsers the entry
- * already holds, and none of Dashboard's files comes down with it (dispatch://INFRA-5702 R14);
- * `Preset` and `IssueRoute` are types alone.
+ * (`presetOf`, `issue-address.ts`), and whether the address draws the Dashboard view, by which
+ * the shell starts Dashboard's reads ahead of the new page's code (`drawsDashboard`,
+ * `OutlinePageReads.tsx`).
  */
 
 /** Which view each kind of route opens (R20): Dashboard's and Conversation's own addresses, each

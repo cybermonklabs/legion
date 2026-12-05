@@ -6,6 +6,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -15,7 +16,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -41,7 +42,12 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
+import {
+  dismissedThreadsQuery,
+  inboxThreadsQuery,
+  readLanding,
+  whoAmIQuery,
+} from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
@@ -53,6 +59,7 @@ import type {
   InboxRow,
   Issue,
   IssueDetails,
+  LandingResponse,
   MyReplyRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
@@ -8868,20 +8875,21 @@ function decisionRow(id: string, blockId: string, question: string): InboxRow {
 
 /** Every read the column makes while it draws these rows' questions, and the one restore that
  *  puts them all back. `getArtifact` is handed back too, for the row that makes that read fail
- *  and land again. */
+ *  and land again, and `getArtifactText`, for the row that says when the text read goes out. */
 function mockDocumentColumnReads(rows: readonly InboxRow[]) {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "",
+    token: "",
+    version: null,
+    unsettled: true,
+  });
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...rows]),
     mockAskReads(rows),
     mockIssueReads(),
     getArtifact,
-    spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown: "",
-      token: "",
-      version: null,
-      unsettled: true,
-    }),
+    getArtifactText,
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue(
       rows.map((row) => ({ ...row, last_reply: null }))
@@ -8889,6 +8897,7 @@ function mockDocumentColumnReads(rows: readonly InboxRow[]) {
   ];
   return {
     getArtifact,
+    getArtifactText,
     restore: () => {
       for (const mock of mocks) {
         mock.mockRestore();
@@ -8921,6 +8930,117 @@ test("the first draw of a question's document puts the column at the start of it
     unmount();
     narrow();
     reads.restore();
+  }
+});
+
+/** The Inbox's landing at `/?item=<ask>` as Dispatch answers it for a page that draws a reading
+ *  column (`column=1`): the shell's rows, `ask` alone, the reader's threads, none, and the row
+ *  the landing opens, `ask`, a question written as a decision block of `SPEC_DOCUMENT`, with what
+ *  the column reads of it (`page.inbox.opened_reads`): its issue, the document under the keys
+ *  the column and the live document read it by, and the issue's asks, which the document's
+ *  decision blocks are drawn from. */
+function decisionLanding(ask: InboxRow): LandingResponse {
+  return {
+    page: {
+      board: null,
+      document: null,
+      inbox: {
+        dismissed: null,
+        opened: ask.id,
+        opened_reads: {
+          agent_messages: null,
+          artifact: SPEC_DOCUMENT,
+          artifact_id: SPEC_DOCUMENT.id,
+          ask_thread: null,
+          asks: [{ ...ask, last_reply: null }],
+          blocks: [],
+          comments: null,
+          document_asks: null,
+          issue: { closed_at: null } as unknown as IssueDetails,
+          issue_key: ask.issue_key,
+          messages: null,
+          session_id: null,
+          text: { markdown: "", token: "", unsettled: true, version: null },
+        },
+        threads: { as_of: "2026-10-12T02:00:00Z", limit: 0, offset: 0, rows: [], total: 0 },
+      },
+      issue: null,
+    },
+    shell: {
+      agent_states: null,
+      agents: null,
+      credential_requests: { pending: [] },
+      inbox: [ask],
+      pinned_issues: null,
+      priority_summary: null,
+      projects: null,
+      unread_replies: null,
+    },
+    viewer: { event_head: "0", kind: "user", login: "alice" },
+  };
+}
+
+// A cold landing opened on a question in a document reads that document at once. The landing
+// names the row the column opens and carries what the column reads of it, which the page seeds
+// before it draws (`readLanding`), into a client built as the page builds its own. The address
+// names the row, so the page lands on it, and the column settles on a row the page landed on in
+// the render that first draws it (`PaneLandedContext`, `useSettledOnDocument`), where it settles
+// on a row the reader moved to only once the selection has stood still for `DOCUMENT_SETTLE_MS`.
+// So the live document's admission read of its text and the subscribers read the column's head
+// makes go out in the effects of the commit that first draws the column. The clock is held from
+// before the page's first render and never moved, so no timer runs, the settle's included: a
+// column that waits for the settle on this row sends neither read here.
+test("a cold landing opened on a question in a document sends the document's text and subscribers reads in the commit that first draws the column, with no timer run", async () => {
+  const narrow = widenToReadingPane();
+  const ask = decisionRow("ask-a", "block-a", "Ship behind a flag?");
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const reads = mockDocumentColumnReads([ask]);
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(decisionLanding(ask));
+  // How many commits of the Inbox had drawn the column when each read was first sent.
+  let columnCommits = 0;
+  const commits = recordCommits<null>(() => {
+    if (screen.queryByTestId("inbox-pane") !== null) columnCommits += 1;
+    return "";
+  });
+  const sentAt: Record<string, number> = {};
+  reads.getArtifactText.mockImplementation(async (id) => {
+    sentAt[`GET /api/v1/artifacts/${id}/text`] ??= columnCommits;
+    return { markdown: "", token: "", unsettled: true, version: null };
+  });
+  mocks.getIssueSubscribers.mockImplementation(async (key) => {
+    sentAt[`GET /api/v1/issues/${key}/subscribers`] ??= columnCommits;
+    return [];
+  });
+  const queryClient = appQueryClient();
+  await queryClient.fetchQuery({
+    ...whoAmIQuery(),
+    queryFn: ({ client }) => readLanding(client, "/", `?item=${ask.id}`),
+  });
+  jest.useFakeTimers();
+  const { unmount } = renderInbox(`/?item=${ask.id}`, {
+    commits,
+    queryClient,
+    runtime: fake.runtime,
+  });
+
+  try {
+    await act(settle);
+    expect(selectedIds()).toEqual([ask.id]);
+    expect(screen.getByTestId("inbox-pane")).toBeDefined();
+    expect(
+      sentAt,
+      "the column's reads of the document the page landed on waited past the commit that first drew it"
+    ).toEqual({
+      "GET /api/v1/artifacts/artifact-1/text": 1,
+      "GET /api/v1/issues/CORE-1/subscribers": 1,
+    });
+  } finally {
+    realClock();
+    unmount();
+    narrow();
+    getLanding.mockRestore();
+    reads.restore();
+    queryClient.clear();
   }
 });
 

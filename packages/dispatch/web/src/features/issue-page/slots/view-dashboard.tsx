@@ -1,8 +1,11 @@
-import { type ReactNode, Suspense, useEffect } from "react";
+import { lazy, type ReactNode, Suspense, useEffect } from "react";
 
 import { pageInkText } from "../../../theme/shell-classes";
-import { DashboardTab } from "../dashboard-chunk";
 import type { ViewSlotProps } from "./stage";
+
+/** Dashboard's code, in the chunk of its own that today's page loads it from too
+ *  (`issue/IssuePage.tsx`), fetched only when the reader opens it (R14). */
+const DashboardTab = lazy(() => import("../../dashboard/DashboardTab"));
 
 /**
  * The Dashboard view (dispatch://INFRA-5702/spec#b-r-new-page): the issue's Dashboard drawn in the
@@ -19,9 +22,6 @@ export function ViewDashboardSlot({ issue, onAddressDrawn }: ViewSlotProps): Rea
   // `data-dashboard` is the view's own mark, which the browser rows find it by, and under which
   // the words Dashboard draws take the page's link colour (`styles.css`). The view is in the
   // page's ink, as everything Dashboard draws inside it is (dispatch://INFRA-3940 R13).
-  //
-  // Dashboard's code loads through `DashboardTab` (`dashboard-chunk.ts`), which says when its chunk
-  // is fetched; the view draws nothing until it has arrived.
   return (
     <div className={`mx-auto w-full max-w-[1000px] min-w-0 pb-6 ${pageInkText}`} data-dashboard="">
       <Suspense fallback={null}>

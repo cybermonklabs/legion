@@ -170,13 +170,13 @@ test("the issue's own address opens Dashboard unless it names a node or words, a
   }
 });
 
-// R9 of dispatch://INFRA-6276/spec: the new page's loader starts Dashboard's chunk beside its own
-// where the address it first renders at draws the Dashboard view (`IssuePage.tsx`,
-// `drawsDashboard`). An address that opens Dashboard and names a node beside it - a block, an ask
-// or a comment - draws the outline in the view's place (`slots/stage.tsx`), so it starts no
-// Dashboard load, and nor does an address that opens another view. Each row's answer is the one
-// the address itself gives the stage: Dashboard's preset, and no node named.
-test("an address draws Dashboard, and starts its chunk beside the outline's, only where it opens Dashboard and names no node", () => {
+// Whether an address draws the Dashboard view (`drawsDashboard`), by which the shell starts
+// Dashboard's reads ahead of the new page's code (`OutlinePageReads.tsx`). An address that opens
+// Dashboard and names a node beside it - a block, an ask or a comment - draws the outline in the
+// view's place (`slots/stage.tsx`), so it draws no Dashboard, and nor does an address that opens
+// another view. Each row's answer is the one the address itself gives the stage: Dashboard's
+// preset, and no node named.
+test("an address draws Dashboard only where it opens Dashboard and names no node", () => {
   const own = { key: "CORE-1", kind: "issue" } as const;
   const dashboard = { key: "CORE-1", kind: "dashboard" } as const;
   for (const [address, route, search, hash, drawn] of [

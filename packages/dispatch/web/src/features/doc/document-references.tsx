@@ -1,15 +1,6 @@
-import {
-  type BlockInlinePiece,
-  blockReferenceCandidates,
-  mentionDrawn,
-} from "@legion/contracts/dispatch-mentions";
-import type {
-  EditorReferences,
-  OfferedReference,
-  ReferenceCandidate,
-  ReferenceTarget,
-} from "@legion/proof-editor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
+import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -21,8 +12,6 @@ import {
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { liveTextQueryOptions } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
@@ -42,7 +31,6 @@ import {
   shortForm,
 } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
-import { CODE_BLOCKS, CODE_MARK, treeMarks, treePiece } from "../refs/tree-fragment";
 import { useTextReferences } from "../refs/useTextReferences";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import type { EditorHandle } from "./editor";
@@ -65,14 +53,6 @@ import type { EditorHandle } from "./editor";
  * address names a party - and hands back a title for each: a plain candidate's in `targets` and
  * a mention's in `mentions`. The document's stored text never changes (`@legion/proof-editor`'s
  * `src/reference-decorations.ts`).
- *
- * Until the editor has offered anything, the candidates are read from the document's live text
- * the page already holds (`liveTextQueryOptions`, which the landing seeds and the editor's own
- * admission read writes), by the same block candidate rule the editor runs (`@legion/contracts`'s
- * `blockReferenceCandidates`), over the server's reading of that text (`treeOffers`): the editor
- * exists only once that admission read and its sync have answered, and every name its text cites
- * would otherwise be read only after them. The editor's offer replaces those candidates the
- * moment it comes, since its text is the one the author edits.
  */
 
 /** The empty answers, shared so an editor whose text cites nothing keeps one identity across
@@ -185,14 +165,13 @@ export function DocumentReferences({
   source: TextSource | undefined;
 }): ReactNode {
   // The references the editor last offered: every candidate its reader found in the document,
-  // which is what this resolves; undefined while it has offered none, when the candidates are
-  // read from the live text the page holds (`treeOffers`).
-  const [offered, setOffered] = useState<readonly OfferedReference[]>();
+  // which is what this resolves - never the markdown the page loaded, which a typed reference is
+  // not in.
+  const [offered, setOffered] = useState<readonly OfferedReference[]>(NO_OFFERS);
   const [names, setNames] = useState<Readonly<Record<string, ReferenceName>>>(NO_NAMES);
 
   const onKeys = useCallback((keys: readonly OfferedReference[]) => {
     setOffered((current) =>
-      current !== undefined &&
       current.length === keys.length &&
       current.every(
         (one, index) => one.key === keys[index]?.key && one.mention === keys[index]?.mention
@@ -232,28 +211,13 @@ export function DocumentReferences({
       })),
     []
   );
-  // The document's live text as the page holds it, watched by an observer that sends no read of
-  // its own (`enabled: false`): what the editor will hold, read before it exists.
-  const held = useQuery({
-    ...liveTextQueryOptions(source?.kind === "artifact" ? source.id : ""),
-    enabled: false,
-  });
-  const reading = held.data?.markdown_tree;
-  // Read only while the editor has offered none: its own candidates stand from its first offer,
-  // and a change of the held text after it scans nothing.
-  const offeredNone = offered === undefined;
-  const heldOffers = useMemo(
-    () => (!offeredNone || reading === undefined ? NO_OFFERS : treeOffers(reading, scan)),
-    [offeredNone, reading, scan]
-  );
-  const candidates = offered ?? heldOffers;
 
   // A mention's key is its link's whole address, which needs no fact to read and is a mention
   // only where it names a party; every other key is read by the one reader with its facts.
   const { mentioned, readable } = useMemo(() => {
     const mentions: ResolvedReference[] = [];
     const others: string[] = [];
-    for (const { key, mention } of candidates) {
+    for (const { key, mention } of offered) {
       if (!mention) {
         others.push(key);
         continue;
@@ -275,14 +239,14 @@ export function DocumentReferences({
       }
     }
     return { mentioned: mentions, readable: others };
-  }, [candidates]);
+  }, [offered]);
 
   // Each candidate is read as the whole mention it was, on its own: the editor's words never
   // become one text, so nothing another word holds can end this one (`readTextCandidates`).
-  const { reading: named } = useTextReferences(readable, source);
+  const { reading } = useTextReferences(readable, source);
   const resolved = useMemo(() => {
     const found: ResolvedReference[] = [...mentioned];
-    for (const reference of named.references) {
+    for (const reference of reading.references) {
       if (reference.reference === undefined || reference.route === undefined) {
         continue;
       }
@@ -296,14 +260,14 @@ export function DocumentReferences({
       });
     }
     return found;
-  }, [mentioned, named]);
+  }, [mentioned, reading]);
 
   const { mentions, targets } = useMemo(() => {
     const answers = {
       mentions: new Map<string, ReferenceTarget | null>(),
       targets: new Map<string, ReferenceTarget | null>(),
     };
-    for (const { key, mention } of candidates) {
+    for (const { key, mention } of offered) {
       (mention ? answers.mentions : answers.targets).set(key, null);
     }
     for (const one of resolved) {
@@ -320,7 +284,7 @@ export function DocumentReferences({
       });
     }
     return answers;
-  }, [candidates, names, resolved]);
+  }, [names, offered, resolved]);
 
   const references: EditorReferences = useMemo(
     () => ({ mentions, onKeys, scan, statusMark: statusGlyphElement, targets }),
@@ -350,71 +314,6 @@ export function DocumentReferences({
         <ReferenceTitle key={reference} onName={onName} reference={reference} route={route} />
       ))}
     </RecordIssue.Provider>
-  );
-}
-
-/**
- * What the editor would offer for a document whose reading the server sent (`markdown_tree`),
- * walking every text block but a code block through `@legion/contracts`'s
- * `blockReferenceCandidates` - the same candidate rule `@legion/proof-editor`'s
- * `blockCandidates` runs - so a block's attributes (a task's `serves=`, a block's id) are never
- * read as a citation and both agree on every candidate. The keys are distinct and sorted as the
- * editor reports them (`EditorReferences.onKeys`): by key, a key's plain candidate before its
- * mention.
- */
-function treeOffers(
-  tree: DisplayTree,
-  scan: (text: string) => readonly ReferenceCandidate[]
-): readonly OfferedReference[] {
-  const offers = new Map<string, OfferedReference>();
-  const readBlock = (children: readonly DisplayTree[]): void => {
-    const pieces: BlockInlinePiece[] = [];
-    for (const child of children) {
-      if (child.type !== "text" || typeof child.text !== "string") {
-        pieces.push(
-          child.type === "hardbreak" ? { kind: "hardbreak" } : { kind: "inline", length: 1 }
-        );
-        continue;
-      }
-      const { link, names } = treeMarks(child);
-      if (link !== undefined) {
-        const wordsPiece = treePiece(names);
-        pieces.push({
-          code: wordsPiece.code,
-          kind: "text",
-          link,
-          text: child.text,
-          wordsPiece,
-        });
-        continue;
-      }
-      pieces.push({
-        code: names.includes(CODE_MARK),
-        kind: "text",
-        text: child.text,
-      });
-    }
-    for (const { key, mention } of blockReferenceCandidates(pieces, scan)) {
-      const id = `${mention ? 1 : 0}${key}`;
-      if (!offers.has(id)) offers.set(id, { key, mention });
-    }
-  };
-  const walk = (node: DisplayTree): void => {
-    const children = Array.isArray(node.content) ? (node.content as DisplayTree[]) : [];
-    // A text block holds its text as its own children; every other block holds blocks.
-    if (children.some((child) => child.type === "text")) {
-      if (!CODE_BLOCKS.has(node.type)) readBlock(children);
-      return;
-    }
-    for (const child of children) walk(child);
-  };
-  walk(tree);
-  return [...offers.values()].sort((left, right) =>
-    left.key === right.key
-      ? Number(left.mention) - Number(right.mention)
-      : left.key < right.key
-        ? -1
-        : 1
   );
 }
 

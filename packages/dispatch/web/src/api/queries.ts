@@ -1643,8 +1643,7 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   if (handoffs !== null) client.setQueryData(handoffsQuery(key).queryKey, handoffs);
   seedIssueDocument(client, page.document);
   // The document of the tab a Plan or Verification landing names, which that tab draws as the
-  // Spec tab draws the primary one, and whose editor names what its text cites from the text
-  // seeded here (`features/doc/document-references.tsx`).
+  // Spec tab draws the primary one.
   seedIssueDocument(client, page.tab_document ?? null);
 }
 

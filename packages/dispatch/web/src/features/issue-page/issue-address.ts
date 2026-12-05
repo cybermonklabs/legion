@@ -171,7 +171,7 @@ export function issueAddress(
         ? { id: item.id, kind: "item" }
         : named
       : { id: documentItem.id, kind: "item" };
-  // The view the address opens, by the one rule the issue page's chunk reads it by too
+  // The view the address opens, by the one rule `drawsDashboard` reads it by too
   // (`address-preset.ts`). Only the issue's own address reads whether a node is named, and there
   // the route names none of its own, so `target` is a node exactly where a `#b-` block or an
   // `?ask=` or `?comment=` item is named.
