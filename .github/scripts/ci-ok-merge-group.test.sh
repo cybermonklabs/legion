@@ -3739,9 +3739,10 @@ check "R42b NC: a wait whose poll counts only the newest run of a work starts a 
 others_unchecked=(ci-ok-merge-group.sh '       | select(all($k[] | select(.id != $n and (.work as $w | $works | index([$w]))); done(.id)))' '       | .')
 r42b_twice_data r42b-twice-nc2 5
 run_wait --dir "$(mutant_copy "${others_unchecked[@]}")" r42b-twice-nc2
-check "R42b NC: a wait that repeats the call once <run3> and the original jobs have ended stays in that read and makes no poll, until replacement 1's shard (4) fails at 45" \
-  "$([ "$(fails_there "$(r42b_twice_held)")" = true ] && [ -z "$(polls queued)" ] && [ "$(calls_in 0 46)" -ge 9 ] \
-    && [ "$(lines "$(first_pages)")" = 0.000 ] && echo true || echo false)"
+check "R42b NC: a wait that repeats the call once <run3> and the original jobs have ended makes a call beyond the first on the read at 0, three calls there, the bound's, then polls at 30 and reads at 60" \
+  "$([ "$(fails_there "$([ "$(calls_in 0 30)" = 1 ] && echo true || echo false)")" = true ] \
+    && [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "0.000 5.000 10.000 60.000" ] && [ "$(lines "$(polls queued) | $(first_pages)")" = "30.000 | 0.000 60.000" ] \
+    && echo true || echo false)"
 fi
 
 # r42b_found_data <name> [<seconds a call of the script takes>] [<the run's creation>]
@@ -3792,9 +3793,10 @@ run_wait --dir "$(mutant_copy "${holds_poll_on_counted[@]}")" r42b-found-nc1
 check "R42b NC: a wait that holds the poll on run 2's running shard, counted by its id, sleeps past the poll at 90" \
   "$([ "$(fails_there "$(r42b_found_held)")" = true ] && ! first_pages | grep -qx 90.000 && echo true || echo false)"
 # A wait that misses run 2 takes replacement 2's replacing as stale once it completes at 37 and calls
-# the script again and again on that read: so in each NC below a call takes 5 fake seconds and the
-# run's bound is at 95, where the wait ends by itself, the requests at 30 the NC reads with more than
-# a real second of the stand-in timeout left.
+# the script again on that read, to the bound of the wait's step 3b, and so at the next 30-second
+# read: so in each NC below a call takes 5 fake seconds and the run's bound is at 95, where the wait
+# ends by itself, the requests at 30 the NC reads with more than a real second of the stand-in
+# timeout left.
 r42b_found_data r42b-found-nc2 5 $((T0 - bound + 95))
 run_wait --dir "$(mutant_copy "${list_page1[@]}")" r42b-found-nc2
 check "R42b NC: a wait that reads only page 1 of the list misses run 2" \
@@ -3808,9 +3810,10 @@ found_runs_dropped=(ci-ok-merge-group.sh 'reduce $found[] as $f ($kept[0];' 'red
 # second, before the bound cuts the calls.
 r42b_found_data r42b-found-nc4 5 $((T0 - bound + 95))
 run_wait --dir "$(mutant_copy "${found_runs_dropped[@]}")" r42b-found-nc4
-check "R42b NC: a wait that tracks only the run ids lines name misses <run2>, takes <run3>'s replacing as stale once <run3> and the original jobs have ended, and repeats the call in that read until the bound" \
+check "R42b NC: a wait that tracks only the run ids lines name misses <run2>, takes <run3>'s replacing as stale once <run3> and the original jobs have ended, and makes the read at 60's three calls, the bound's, then sleeps to the poll at 90, until the run's bound" \
   "$([ "$(fails_there "$(r42b_found_held)")" = true ] && [ "$(off "$wait_end")" = 95.000 ] && grep -q "the run's 170-minute bound" "$mg/refused" \
-    && [ "$(calls_in 60 95)" -ge 5 ] && [ -z "$(polls queued | awk '$1 > 60')" ] && echo true || echo false)"
+    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 >= 60 && $1 < 90')")" = "60.000 65.000 70.000" ] && sleeps | grep -qx '75.000 90.000' \
+    && echo true || echo false)"
 fi
 
 # R42c's run: dispatch-browser's replacement, run 47500000251, dispatched at -100, completes at 5,
@@ -3851,9 +3854,10 @@ jobs_ended_unchecked=(ci-ok-merge-group.sh '       | select(all($works[]; . as $
 # merge ends at 100, and the stand-in timeout gives each call to 80 a real second, as above.
 r42c_data r42c-nc2 40 success $((T0 - bound + 95)) '0 5'
 run_wait --dir "$(mutant_copy "${jobs_ended_unchecked[@]}")" r42c-nc2
-check "R35i NC: a wait that repeats the call whenever the replacement has completed stays in the read at 60, calling, until the run's bound" \
-  "$([ "$(off "$wait_end")" = 95.000 ] && grep -q "the run's 170-minute bound" "$mg/refused" && [ "$(calls_in 60 95)" -ge 5 ] && [ "$(calls_in 1 60)" = 0 ] \
-    && [ -z "$(polls queued | awk '$1 > 60')" ] && echo true || echo false)"
+check "R35i NC: a wait that repeats the call whenever the replacement has completed makes a call beyond the first on the read at 60, three calls there, the bound's, then sleeps to the poll at 90, until the run's bound" \
+  "$([ "$(fails_there "$([ "$(calls_in 60 90)" = 1 ] && echo true || echo false)")" = true ] \
+    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 >= 60 && $1 < 90')")" = "60.000 65.000 70.000" ] && sleeps | grep -qx '75.000 90.000' \
+    && [ "$(off "$wait_end")" = 95.000 ] && grep -q "the run's 170-minute bound" "$mg/refused" && [ "$(calls_in 1 60)" = 0 ] && echo true || echo false)"
 r42c_data r42c-b 40 failure
 run_job r42c-b
 check "R42c (b): shard (3) fails at 40: the read at 60, while merge runs, gets no-replacement naming it for each ended job of the work and no line for merge, and the hold runs" \
@@ -4423,7 +4427,7 @@ fi
 # ending at 40 and its run completing at 42, on the list from 45; with the attempt fields given,
 # daemon-go's, run 47500000511, its legs ending at 48 and its run completing at 50. The stand-in
 # script's run list trails by 16.5 s and its read of run 47500000511's attempt 1 by 11.5 s, so its
-# calls first see both completed at 62. Each call of the script takes 1 s.
+# calls see both completed only from 62 on. Each call of the script takes 1 s.
 r35k_data() {
   gh_row "$1" "$T0"
   if [ -n "$2" ]; then
@@ -4442,46 +4446,55 @@ r35k_data() {
     {route: "/actions/runs/47500000511/attempts/1$", agent: "ci-ok-replace-stand-in", lag: 11.5}]'
   echo 1 > "$srv/replace-seconds"
 }
-# r35k_held <calls>: the calls started at those offsets, the last in a new full read at 62 whose
-# jobs listing comes before it and which gets replaced for both works, and from daemon-go's
-# completion at 50 one sleep, with none after 62.
+# r35k_held <calls>: the calls started at those offsets, the last in the full read the poll at 90
+# starts, whose jobs listing comes before it and which gets replaced for both works; after the read
+# at 60, one sleep, to that poll, and none from 90 on.
 r35k_held() {
-  [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "$1" ] && first_pages | grep -qx 62.000 && [ "$(listed_before "$(wc -l < "$srv/replace-calls")")" = true ] \
+  [ "$(lines "$(script_calls | cut -d' ' -f1)")" = "$1" ] && first_pages | grep -qx 90.000 && [ "$(listed_before "$(wc -l < "$srv/replace-calls")")" = true ] \
     && [ "$(call_lines "$(wc -l < "$srv/replace-calls")" | cut -f2- | sort -u)" = "$(printf 'replaced\tsuccess\t47500000501\nreplaced\tsuccess\t47500000511')" ] \
-    && [ "$(one_tail_sleep 50)" = true ] && [ "$(sleeps | awk '$1 >= 62' | wc -l)" = 0 ] && echo true || echo false
+    && [ "$(one_tail_sleep 62)" = true ] && [ "$(sleeps | awk '$1 >= 90' | wc -l)" = 0 ] && echo true || echo false
 }
-new_read_stops=(ci-ok-merge-group.sh 'then "new: \($why), and a work dispatched with no run id is still pending"' 'then "stop"')
-new_read_alone=(ci-ok-merge-group.sh 'elif ($stale | length) > 0 and $extra != "" and ($pending | length) > 0 then' 'elif $extra != "" and ($pending | length) > 0 then')
-new_read_same=(ci-ok-merge-group.sh 'then "new: \($why), and a work dispatched with no run id is still pending"' 'then "again: \($why)"')
+# The line of read_calls past the bounds of the header's step 3b, and three waits that call on past
+# them with no sleep: one that makes the further call in a new full read started at once
+# (reads_at_once), one that makes it on the same read (calls_on), and the loop as built at 5d6d99e4
+# (loop_5d6d99e4): a new full read at once once the one call for a work dispatched with no run id
+# was made on the read, else a call on the same read, with no bound.
+past_bound='      bound:*) mg_log "full read $read_n calls ci-ok-replace.sh no more: ${more#*: }"; break ;;'
+reads_at_once=(ci-ok-merge-group.sh "$past_bound"
+  '      bound:*) read_done; mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; extra= more_calls=0 ;;')
+calls_on=(ci-ok-merge-group.sh "$past_bound" '      bound:*) more_calls=$((more_calls + 1)); call_again ;;')
+loop_5d6d99e4=(ci-ok-merge-group.sh "$past_bound"
+  '      bound:*) if [ -n "$extra" ]; then read_done; mg_warn; full_read "started at once for a further call of ci-ok-replace.sh"; extra= more_calls=0; else call_again; fi ;;')
 if case_; then
 echo "case R35k (+NC): two works, test's replacement dispatched with no run id and daemon-go's with its run id, both completed at the read at 60 while the script's reads trail"
 r35k_data r35k ', complete_after: 150'
 run_wait r35k
-check "R35k: the calls at 60 and 61 get test pending and daemon-go replacing <run3>; the third, after <run2> stays pending, comes in a new full read at 62, its listing first, and decides both" \
-  "$([ "$(r35k_held "0.000 60.000 61.000 62.000")" = true ] \
+check "R35k: the calls at 60 and 61 get test pending and daemon-go replacing <run3>; the third, after <run2> stays pending, comes in the full read the poll at 90 starts, its listing first, and decides both" \
+  "$([ "$(r35k_held "0.000 60.000 61.000 90.000")" = true ] \
     && [ "$(lines "$(call_lines 2 | grep -e '^test / test	' -e '^daemon-go / daemon-go (leg 3)	' | cut -f2-)")" = "$(lines "$(printf 'replacing\tpending\nreplacing\t47500000511')")" ] \
     && [ "$(lines "$(call_lines 3 | grep -e '^test / test	' -e '^daemon-go / daemon-go (leg 3)	' | cut -f2-)")" = "$(lines "$(printf 'replacing\tpending\nreplacing\t47500000511')")" ] \
     && echo true || echo false)"
-check "R35k: the log gives <run3>'s end as its completion at 50 and <run2>'s from the read at 62, which decided it" \
+check "R35k: the log gives <run3>'s end as its completion at 50 and <run2>'s from the read at 90, which decided it" \
   "$(grep -q 'its dispatch returned its id;.* its end for R1 is its completion, t0+50.000 s;' <<<"$(run_log 47500000511)" \
-    && grep -q 'its dispatch returned no run id;.* its end for R1 lies from full read 3 (t0+62.000 s) to full read 3 (t0+62.000 s);' <<<"$(run_log 47500000501)" \
+    && grep -q 'its dispatch returned no run id;.* its end for R1 lies from full read 3 (t0+90.000 s) to full read 3 (t0+90.000 s);' <<<"$(run_log 47500000501)" \
     && echo true || echo false)"
 r35k_data r35k-nc1 ', complete_after: 150'
-run_wait --dir "$(mutant_copy "${new_read_stops[@]}")" r35k-nc1
-check "R35k NC: a wait that stops after two calls whatever the works' dispatch outcomes sleeps from 62 to 90, past <run3>'s bound" \
-  "$([ "$(fails_there "$(r35k_held "0.000 60.000 61.000 62.000")")" = true ] && sleeps | grep -qx '62.000 90.000' && echo true || echo false)"
+run_wait --dir "$(mutant_copy "${loop_5d6d99e4[@]}")" r35k-nc1
+check "R35k NC: the loop as built at 5d6d99e4 makes the third call in a new full read started at once, at 62, with no sleep after 60" \
+  "$([ "$(fails_there "$(r35k_held "0.000 60.000 61.000 90.000")")" = true ] && first_pages | grep -qx 62.000 && [ "$(calls_in 62 63)" = 1 ] \
+    && [ "$(sleeps | awk '$1 >= 60' | wc -l)" = 0 ] && echo true || echo false)"
 r35k_data r35k-nc3 ', complete_after: 150'
-run_wait --dir "$(mutant_copy "${new_read_same[@]}")" r35k-nc3
+run_wait --dir "$(mutant_copy "${calls_on[@]}")" r35k-nc3
 check "R35k NC: a wait that makes the third call on the read at 60, with no new jobs listing before it, decides <run2> on the read where its run was omitted" \
-  "$([ "$(fails_there "$(r35k_held "0.000 60.000 61.000 62.000")")" = true ] && [ "$(listed_before 4)" = false ] && [ "$(calls_in 62 63)" = 1 ] \
+  "$([ "$(fails_there "$(r35k_held "0.000 60.000 61.000 90.000")")" = true ] && [ "$(listed_before 4)" = false ] && [ "$(calls_in 62 63)" = 1 ] \
     && echo true || echo false)"
 fi
 if case_; then
 echo "case R35k (+NC): the same with daemon-go's replacement dispatched with no run id, its id learned at the read at 30: the third call still comes in a new full read"
 r35k_data r35k-later ', complete_after: 150, returns_id: false, listed_after: 105'
 run_wait r35k-later
-check "R35k: the read at 30 gets daemon-go replacing <run3>, found on the script's list; at 60 two calls, then a new full read at 62 whose call decides both" \
-  "$([ "$(r35k_held "0.000 30.000 60.000 61.000 62.000")" = true ] \
+check "R35k: the read at 30 gets daemon-go replacing <run3>, found on the script's list; at 60 two calls, then the full read the poll at 90 starts, whose call decides both" \
+  "$([ "$(r35k_held "0.000 30.000 60.000 61.000 90.000")" = true ] \
     && [ "$(call_lines 2 | grep '^daemon-go / daemon-go (leg 3)	' | cut -f2-)" = "replacing	47500000511" ] \
     && grep -q 'its dispatch returned no run id;.* first named by a line on full read 2 (t0+30.000 s)' <<<"$(run_log 47500000511)" && echo true || echo false)"
 fi
@@ -4493,7 +4506,7 @@ run_wait r35k-alone
 check "R35k: with <run3> absent, the read at 60 makes two calls, both pending for test, and the read the poll at 90 starts decides it" \
   "$([ "$(r35k_alone_held)" = true ] && [ "$(call_lines 5 | grep '^test / test	' | cut -f2-)" = "replaced	success	47500000501" ] && echo true || echo false)"
 r35k_data r35k-alone-nc ''
-run_wait --dir "$(mutant_copy "${new_read_alone[@]}")" r35k-alone-nc
+run_wait --dir "$(mutant_copy "${reads_at_once[@]}")" r35k-alone-nc
 check "R35k NC: a wait that keeps calling for <run2> alone makes a third call, at 62, with no work dispatched with its run id" \
   "$([ "$(fails_there "$(r35k_alone_held)")" = true ] && [ "$(calls_in 62 63)" = 1 ] && echo true || echo false)"
 fi
@@ -4530,6 +4543,72 @@ r35l_data r35l-nc
 run_wait --dir "$(mutant_copy "${listed_as_pending[@]}")" r35l-nc
 check "R35l NC: a wait that gives a listed no-run-id run the pending rule, one call more and then the next 30-second read, sleeps after 60 and before 90" \
   "$([ "$(fails_there "$(r35l_held)")" = true ] && [ -n "$(sleeps | awk '$1 > 60 && $1 < 90 && $2 <= 90')" ] && echo true || echo false)"
+fi
+
+# R35m's run: run 47251097814 with ci.yaml cut to changes, test, daemon-go and ci-ok (r35m_wf), so
+# its listing is one jobs page of 11 jobs, its test / test and daemon-go / daemon-go (leg 3)
+# cancelled from outside at -50 and every other job ended by -10. test's replacement, run
+# 47500000531, dispatched at -100 with no run id, its jobs ended by -10 and its run completed at -5,
+# is on no run list until 615; daemon-go's, run 47500000541, dispatched at -100 with its run id, ends
+# so too, and the stand-in script's read of its attempt 1 trails by 620 s, so it reads it running
+# until 615. So every call to 615 gets test replacing pending and daemon-go replacing <run3>, which
+# the wait's own reads show stale: the case the loop as built at 5d6d99e4 calls on, with no sleep,
+# until the script decides. Each call of the script takes 5 s. The figure the row holds is the
+# Design's for one verdict, 4 polls and 5 pages a minute, 9 requests: the wait's every request
+# counts, each poll and each page, and the run lists, attempt reads and artifact reads too. Each
+# minute here holds the poll's 2 requests and two full reads, R1's, each one jobs page and the run
+# list after each of its two calls, 8 requests, beside the reads made once, of the run, of <run3>'s
+# attempt 1 and its jobs, and of changes' outputs. On the whole listing's four pages, two full reads
+# a minute would be 8 pages alone: so the cut.
+r35m_wf=$work/workflows-r35m
+r35m_data() {
+  gh_row "$1" "$T0"
+  serve_recovery 'upto(-10) | cancel("test / test"; -50) | cancel("daemon-go / daemon-go (leg 3)"; -50)
+    | map(select(.name == "changes" or .name == "ci-ok" or (.name | startswith("test / ") or startswith("daemon-go / "))))'
+  rep_test rep-test.json 90 success 47500000532
+  rep_work rep-daemon.json 47500000542 "daemon-go / " 90
+  before_plan '{work: "test", attempt: 1, at: ($t0 - 100)}, {work: "daemon-go", attempt: 1, at: ($t0 - 100)}' \
+    '{test: [{run: 47500000531, jobs: "rep-test.json", returns_id: false, listed_after: 715, complete_after: 95}],
+      "daemon-go": [{run: 47500000541, jobs: "rep-daemon.json", complete_after: 95}]}'
+  rules '[{route: "/actions/runs/47500000541/attempts/1$", agent: "ci-ok-replace-stand-in", lag: 620}]'
+  echo 5 > "$srv/replace-seconds"
+}
+# r35m_calls: the most calls of the script in one 30-second read from 0 to 600.
+r35m_calls() {
+  script_calls | awk '$1 < 599.9995 { n[int(($1 + 0.0005) / 30)]++ } END { m = 0; for (w in n) if (n[w] > m) m = n[w]; print m }'
+}
+# r35m_requests: the wait's own requests at the stand-in GitHub from 0 to 600, gh's and the poll's
+# curl's, each whose User-Agent is not the stand-in script's.
+r35m_requests() { awk -F'\t' -v t0="$T0" '$5 !~ /ci-ok-replace-stand-in/ && $1 - t0 >= 0 && $1 - t0 < 600' "$srv/log" | wc -l; }
+r35m_held() { [ "$(r35m_calls)" -le 2 ] && [ "$(r35m_requests)" -le 90 ] && echo true || echo false; }
+if case_; then
+echo "case R35m (+NC): a dispatch with no run id that never shows in any run list beside a stale replacing <run id>, nothing else unfinished, for 10 minutes"
+mkdir -p "$r35m_wf"
+cp "$wf/ci-job-test.yaml" "$wf/ci-job-daemon-go.yaml" "$r35m_wf/"
+yq '.jobs |= with_entries(select(.key == "changes" or .key == "test" or .key == "daemon-go" or .key == "ci-ok"))
+  | .env.CI_OK_EXEMPT = "[\"ci-ok\"]"' "$wf/ci.yaml" > "$r35m_wf/ci.yaml"
+r35m_data r35m
+run_wait r35m CI_OK_WORKFLOW="$r35m_wf/ci.yaml"
+check "R35m: to 600 each call gets test replacing pending and daemon-go replacing <run3>; each 30-second read starts a full read at once, whose two calls start 5 s apart, and the wait logs each third call it does not make" \
+  "$([ "$(jq -r -s --argjson t0 "$T0" '[.[] | select(.entry < $t0 + 600) | .lines[] | split("\t")
+      | select(.[0] == "test / test" or .[0] == "daemon-go / daemon-go (leg 3)") | .[1:] | join(" ")] | unique | join(", ")' "$srv/replace-calls")" \
+      = "replacing 47500000541, replacing pending" ] \
+    && [ "$(lines "$(first_pages | awk '$1 < 600')")" = "$(lines "$(seq -f '%.3f' 0 30 570)")" ] \
+    && [ "$(lines "$(script_calls | cut -d' ' -f1 | awk '$1 < 600')")" = "$(lines "$(awk 'BEGIN { for (j = 0; j < 20; j++) printf "%.3f\n%.3f\n", 30 * j, 30 * j + 5 }')")" ] \
+    && [ "$(grep -c 'calls ci-ok-replace.sh no more: a call after the first was made on this full read, and a work dispatched with no run id is still pending' <<<"$wait_out")" -ge 20 ] \
+    && echo true || echo false)"
+check "R35m: to 600 the script is called at most twice a 30-second read, and the wait's own requests at the stand-in GitHub, by their User-Agent, are at most 90, 9 a minute" \
+  "$(r35m_held)"
+check "R35m: <run2> is on the run list from 615, and the read the poll at 630 starts gets replaced for both works and ends the wait at 635, not at the run's bound" \
+  "$([ "$(lines "$(call_lines "$(wc -l < "$srv/replace-calls")" | grep -e '^test / test	' -e '^daemon-go / daemon-go (leg 3)	' | cut -f2- | sort)")" \
+      = "replaced	success	47500000531 replaced	success	47500000541" ] \
+    && [ "$(lines "$(first_pages | awk '$1 >= 600')")" = "600.000 630.000" ] && [ "$(off "$wait_end")" = 635.000 ] \
+    && [ -s "$mg/needs" ] && [ "$(no_refused)" = true ] && echo true || echo false)"
+r35m_data r35m-nc
+run_wait --dir "$(mutant_copy "${loop_5d6d99e4[@]}")" r35m-nc CI_OK_WORKFLOW="$r35m_wf/ci.yaml"
+check "R35m NC: the loop as built at 5d6d99e4 calls the script on the read at 0, with no sleep, until it decides at 615: more than twice a 30-second read and more than 90 requests of the wait's own to 600" \
+  "$([ "$(fails_there "$(r35m_held)")" = true ] && [ "$(r35m_calls)" -gt 2 ] && [ "$(r35m_requests)" -gt 90 ] && [ "$(lines "$(first_pages)")" = 0.000 ] \
+    && [ -z "$(sleeps)" ] && echo true || echo false)"
 fi
 
 r38_held() {

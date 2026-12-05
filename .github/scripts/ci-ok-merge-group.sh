@@ -90,10 +90,14 @@
 #        those works in this run has ended (by the rule over this run's listing alone): the
 #        script's `replacing` is then a stale read; and once on a full read, where a run of a work
 #        whose lines say `replacing pending` has completed on the wait's own reads and no line
-#        names it. After that one call, while a line still says `replacing pending`, a call that a
-#        stale `replacing` asks for comes in a new full read started at once, its jobs listing
-#        first, so a call that decides the work dispatched with no run id does so on a later full
-#        read than the one its run was missing from. Otherwise the full read ends there.
+#        names it. No call comes without a sleep past two bounds: at most two calls after the
+#        first on one full read, and at most one while a line says `replacing pending` or once
+#        that one call for a work dispatched with no run id was made. Past them, a work the
+#        script still calls `replacing` waits for the next 30-second read of the cadence (step 2):
+#        the full read due, or a poll, which starts a full read at once where it finds no judged
+#        job still unfinished (step 4). So a call that decides the work dispatched with no run id
+#        does so on a later full read than the one its run was missing from, and a run that never
+#        shows costs at most two calls a 30-second read. Otherwise the full read ends there.
 #     4. A poll: one conditional request (gh_read_conditional, no retry, no wait) to each of
 #        commits/$HEAD_SHA/check-runs?status=queued and ?status=in_progress, each under `timeout`
 #        of the time left to the next full read or to the bound, whichever is less. A check run
@@ -636,24 +640,20 @@ call_end() {
 }
 
 # read_calls: the header's step 3b, the calls after the first on one full read, each as the
-# stopping rule asks (calls_more), and the full read's end in reads.ndjson.
+# stopping rule asks (calls_more), and the full read's end in reads.ndjson. more_calls, which
+# calls_more reads, counts the calls after the first made on it.
 read_calls() {
-  local extra='' more
+  local extra='' more more_calls=0
   while grep -q $'\treplacing\t' "$tmp/lines"; do
     more=$(calls_more "$extra")
     case $more in
       extra:* | again:*)
         [ "${more%%:*}" = again ] || extra=yes
+        more_calls=$((more_calls + 1))
         mg_log "full read $read_n calls ci-ok-replace.sh again, with no sleep: ${more#*: }"
         call_again
         ;;
-      new:*)
-        mg_log "a full read starts at once after full read $read_n, for a further call: ${more#*: }"
-        read_done
-        mg_warn
-        full_read "started at once for a further call of ci-ok-replace.sh"
-        extra=''
-        ;;
+      bound:*) mg_log "full read $read_n calls ci-ok-replace.sh no more: ${more#*: }"; break ;;
       *) break ;;
     esac
   done
@@ -671,16 +671,18 @@ read_done() {
 
 # calls_more <extra>: the stopping rule of the header's step 3b over the last call's lines and the
 # wait's own reads of the replacement runs on this full read; <extra> is `yes` once the one call
-# for a work dispatched with no run id was made on it. Prints `extra: <why>` (that one call),
-# `again: <why>` (a call on this full read: a `replacing` the wait's reads show stale), `new: <why>`
-# (such a call, in a new full read, since a work dispatched with no run id is still pending after
-# its one call) or `stop`. $top: the job of ci.yaml each name the declared set holds is under;
-# $raw: the rule over this run's listing alone, with no line.
+# for a work dispatched with no run id was made on it, and more_calls (read_calls' own) counts the
+# calls after the first made on it. Prints `extra: <why>` (that one call), `again: <why>` (a call
+# on this full read: a `replacing` the wait's reads show stale), `bound: <why>` (no such call,
+# past the bounds of step 3b: the work waits for the next 30-second read) or `stop`. $top: the
+# job of ci.yaml each name the declared set holds is under; $raw: the rule over this run's listing
+# alone, with no line.
 calls_more() {
   kept_runs "$tmp/runs.json"
   [ -f "$tmp/raw.json" ] || (cmd_ended "$state/declared.json" "$state/jobs.json") > "$tmp/raw.json"
   jq -n -r --rawfile lines "$tmp/lines" --rawfile nori "$state/nori" --slurpfile kept "$state/replacements.json" \
-    --slurpfile runs "$tmp/runs.json" --slurpfile d "$state/declared.json" --slurpfile raw "$tmp/raw.json" --arg extra "$1" '
+    --slurpfile runs "$tmp/runs.json" --slurpfile d "$state/declared.json" --slurpfile raw "$tmp/raw.json" --arg extra "$1" \
+    --argjson calls "$more_calls" '
     ([$d[0][] | .id as $id | (.legs[]?, .whole[], ((.jobs // [])[] | .legs[], .whole[])) | {key: ., value: $id}] | from_entries) as $top
     | ($nori | split("\n") | map(select(. != ""))) as $nori
     | ($kept[0] // {}) as $k
@@ -701,8 +703,13 @@ calls_more() {
     | [$k[] | select(done(.id) and (.id as $i | $named | index([$i]) | not) and (.work as $w | $pending | index([$w])))
        | "replacement run \(.id) of work \(.work), which its lines say is pending"] as $behind
     | ($stale | map("replacement run \(.) has completed on the wait'\''s own read, with every other run and job of its work") | join("; ")) as $why
-    | if ($behind | length) > 0 and $extra == "" then "extra: \($behind | join("; ")) has completed on the wait'\''s own read"
-      elif ($stale | length) > 0 and $extra != "" and ($pending | length) > 0 then "new: \($why), and a work dispatched with no run id is still pending"
+    | if ($behind | length) + ($stale | length) == 0 then "stop"
+      elif $calls >= 2 or ($calls >= 1 and ($extra != "" or ($pending | length) > 0)) then
+        "bound: \(if $calls >= 2 then "two calls after the first were made on this full read"
+                  elif $extra != "" then "the one call for a work dispatched with no run id was made on this full read"
+                  else "a call after the first was made on this full read, and a work dispatched with no run id is still pending" end),"
+        + " so a work ci-ok-replace.sh still calls replacing waits for the next 30-second read"
+      elif ($behind | length) > 0 and $extra == "" then "extra: \($behind | join("; ")) has completed on the wait'\''s own read"
       elif ($stale | length) > 0 then "again: \($why), so the line replacing is a stale read"
       else "stop" end'
 }
