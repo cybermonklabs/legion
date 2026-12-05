@@ -489,7 +489,13 @@ func assertDueAtOnce(t *testing.T, pool *store.Pool, now time.Time, what string)
 // The outbox writes the one line a wake writes where that wake runs: when it runs a catch-up the
 // pacing held. The shape is internal/supervise's own (its wakeRan), so one grep over the daemon's
 // log finds every wake of a wave, whichever lane caused it, and the pace it names is the one the
-// daemon holds its machines to, read through the supervisor the runner already has.
+// daemon holds its machines to, read through the supervisor the runner already has. A catch-up
+// that waited names what a machine's paced launch names of its wait (dispatch://INFRA-8048 R2):
+// the due time its join was given (`dueAtJoin`), the wakes that passed it and that left ahead of
+// it, and how much later than that due time it ran, from the moment the outbox publishes it.
+//
+// The negative control is the catch-up's line built with no account of its wait, as at
+// 80c3f5cb: the line then names no dueAtJoin, passedBy, leftAhead or laterThanDue.
 func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -528,7 +534,10 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 		"level": "INFO", "msg": "supervise: wake ran", "claim": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)),
 		"kind": "catch-up", "waited": true, "waitedFor": float64(held), "paced": true,
 		"queue": "other", "turnsWaited": float64(3),
-		"rate": float64(testWakeRate), "burst": float64(testWakeBurst),
+		// Two places waited ahead of it at its join, behind the pending turn, and nothing passed
+		// it or left: its join was given the moment it was let out, and it ran then.
+		"dueAtJoin": wakeOrigin.Add(held).Format(time.RFC3339Nano), "passedBy": float64(0), "leftAhead": float64(0),
+		"laterThanDue": float64(0), "rate": float64(testWakeRate), "burst": float64(testWakeBurst),
 	}
 	got := lines[0]
 	delete(got, "time")

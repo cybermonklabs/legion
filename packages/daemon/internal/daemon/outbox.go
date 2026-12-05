@@ -2352,13 +2352,19 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // catch-up carries no message, so the line never says it came late for one. A test that builds
 // the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
 // own reading of it.
+//
+// A catch-up that waited in the queue names what a machine's paced launch names of its wait
+// (supervise.WakeWait, dispatch://INFRA-8048 R2): the due time its join was given, the wakes that
+// passed it and that left ahead of it, and its turn's lateness, which its let-out recorded on the
+// notice (record.Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate), against the moment
+// its work starts, which for a catch-up is this publish, read from the runner's clock now.
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
 	fields := append([]any{"claim", string(architect)},
 		supervise.WakeRanFields(supervise.WakeCatchUp, true, notice.PacedAt.Sub(notice.PacedFrom),
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns}, false, pace.Rate, pace.Burst,
-			time.Time{}, 0, 0)...)
+			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, false, pace.Rate, pace.Burst,
+			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 

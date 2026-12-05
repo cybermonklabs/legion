@@ -4459,6 +4459,22 @@ Nothing else of this release needs a rollback step.
 The state's own key, `admission.held`, is served by the new daemon alone: no row holds it, no pod reads it from a queue, and the route already strips it for a caller whose plugin is below the contract that added it (`api.stateFor`, `withoutHeld`).
 This change writes no column and runs no migration, so no dump and no `alter table` belong here.
 
+#### Rolling back the release that names a paced wake's due time and its causes
+
+This release writes four new keys on a `catch-up` notice that the wake pacing held and let out after a wait in its queue: `paced_due`, `paced_passed_by`, `paced_left_ahead` and `paced_late`, the account of the wait that its `supervise: wake ran` line names (dispatch://INFRA-8048).
+The let-out writes them (`record.ReleaseHeldCatchUp`), the publish strips them, and a re-held copy keeps them (`record.Notice.WithPacingOf`).
+An earlier release decodes an outbox payload strictly (`DisallowUnknownFields` in `record/outbox.go`) and knows none of these keys, so a catch-up let out and still queued at the rollback fails on its backoff for ever, and every later notice for its architect waits behind it.
+Run this with the daemon stopped, before the earlier image is pinned:
+
+```sql
+update outbox set payload = payload - 'paced_due' - 'paced_passed_by' - 'paced_left_ahead' - 'paced_late'
+where kind = 'notice' and payload->>'kind' = 'catch-up'
+  and (payload ? 'paced_due' or payload ? 'paced_passed_by' or payload ? 'paced_left_ahead' or payload ? 'paced_late');
+```
+
+The strip costs each such catch-up's line its account of the wait, which the earlier release does not write anyway, and nothing else.
+This change writes no column and runs no migration, so no dump and no `alter table` belong here.
+
 #### Rolling back the release that names undelivered hook prompts on the issue
 
 This release holds a hook prompt the Envoy listener refuses to keep in the prompt's own outbox row, and names each prompt that ends undelivered in a Dispatch message on the issue, held for an hour so that every prompt to the same role that ends in that hour joins it ([Idle release](#idle-release), the bullet on a message published to the role topic).
@@ -13129,13 +13145,16 @@ each issue's pod (every role of it alike) and the image probe's.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
   A first-queue wake with k first-queue wakes ahead of it runs within k + 2 + ⌊k/3⌋ turns of its mark.
   A waiting wake holds a place in its queue and no moment of its own, so each `dueAt` of `wakesWaiting` is the pacing's estimate, at the read, of the moment it lets that place out, as the queues stand.
-  The estimate counts each turn ahead at the limiter's mean spacing, the interval plus the mean of the jitter it has drawn (`Limiter.Pace`), which is about one and a half intervals at a burst of 1; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
+  The estimate counts each turn ahead at the limiter's mean spacing (`Limiter.Pace`): the interval plus the mean of the jitter, which is a uniform draw from zero to one interval, so one and a half intervals at a burst of 1, from the first turn of a fresh limiter on; before dispatch://INFRA-8048 it counted the interval alone, so every `dueAt` of a wave was about a third early and each later read named a later moment.
   A change to the queues can still move it earlier or later, so two reads can name two moments: a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins the first queue while it waits in the second moves it later.
   A launch that begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, naming its `queue`, `turnsAhead`, the `due` moment it was given, the `passes` a first-queue join made over waiting second-queue wakes, and both queues' lengths (`messageQueue`, `otherQueue`).
   The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's join to its let-out.
-  For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that it ran, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up. A turn that came more than one interval after the moment the limiter reserved for it adds `turnLate`.
-  A waiting launch that the decision handling some event takes off the pacing, rather than let out, writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, with the `due` moment it was given and the event as its `cause`.
-  A message wake that the pacing lets out more than 45 minutes after its mark writes that line as a warning, with `lateForMessage`.
+  For a wake that waited, it also names `dueAtJoin`, the due moment its join was given, `laterThanDue`, how much later than that the wake's work started, read from the daemon's clock as the work starts rather than at the pacing's let-out, and the two causes of the difference besides the jitter: `passedBy`, the wakes that went ahead of it after its join, and `leftAhead`, the wakes ahead of it that gave their place up.
+  A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
+  A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
+  A `catch-up` that waited names the same fields, `laterThanDue` counted to the moment the outbox publishes it.
+  A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`: the refusal a turn's lifecycle check met, or else the event of the decision that dropped it, a stop, a suspension, a pause's stop met at its turn, a later launch that replaced it, or a claim write the store refused.
+  A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
 - **AskGate's time limit** is the operator's too.
   Every pod loads pi-envoy, whose AskGate reviews each gated write that a role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands).

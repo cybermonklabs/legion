@@ -1124,8 +1124,11 @@ single wake around it, by about 4 intervals at 200 turns ahead. A change to the 
 that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
 in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
 waits in the second moves it later. The daemon logs both: the wake's own line when it runs,
-`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` it ran,
-and the wakes that went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile.
+`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` its work
+started, read as the work starts rather than at the pacing's let-out, and the wakes that went
+ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile; a `turnLate` there is a turn,
+or the daemon's decision after it, that came more than one interval late. A `catch-up` names the
+same fields, its work starting when the outbox publishes it.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where

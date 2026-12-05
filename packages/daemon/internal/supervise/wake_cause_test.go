@@ -6,9 +6,11 @@ package supervise
 // requirement asks of each line.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +22,7 @@ import (
 
 // joinFields are the fields that tell the line a launch writes as it begins to wait in the pacing
 // (wakeQueued), and dropFields those that tell the line of a waiting launch dropped instead of run
-// (wakeDropped).
+// (dropLoggedWake).
 var (
 	joinFields = []string{"queue", "turnsAhead", "due", "passes", "messageQueue", "otherQueue"}
 	dropFields = []string{"due", "waited", "cause"}
@@ -264,4 +266,240 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	}
 	wantInt(t, ran, "passedBy", 0)
 	wantInt(t, ran, "leftAhead", 1)
+}
+
+// TestAWakeRanLineReadsWhenItsWorkStarted is R2 of dispatch://INFRA-8048 for the moment a wake
+// ran: laterThanDue is read from the moment its work starts, on the machine's clock, and not from
+// the pacer's let-out, which a machine busy with another decision can leave well behind, so a
+// delay of the decision itself is a cause the line names.
+//
+//   - A waiting launch an operator's retry runs before its turn names the due time its join was
+//     given and how much earlier than that it ran, a negative laterThanDue, though no let-out of
+//     the pacer's ran it.
+//   - A launch whose turn comes on time, and whose machine takes the decision two intervals later,
+//     names those two intervals as laterThanDue and as turnLate.
+//
+// The negative control is laterThanDue read from the let-out (Let.At) and turnLate from Let.Late
+// alone, as at 80c3f5cb: the operator's launch then names no laterThanDue, and the late decision
+// names 0 and no turnLate.
+func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
+	const (
+		pulledToken  claim.Token = "legion-LEGION-209-pulled"
+		lateToken    claim.Token = "legion-LEGION-209-late"
+		decisionLate             = 2 * wakeInterval
+	)
+	// slowDecision marks the context of the one machine whose next timer decision begins
+	// decisionLate after its timer fired, as a machine whose lock another decision holds begins
+	// it (Deps.Worker, fire); late arms it once.
+	type slowDecision struct{}
+	var late atomic.Bool
+	h := pacedHarness(t, wakeRate, func(d *Deps) {
+		clock := d.Clock.(*fakeClock)
+		d.Worker = func(ctx context.Context) context.Context {
+			if ctx.Value(slowDecision{}) != nil && late.CompareAndSwap(true, false) {
+				clock.mu.Lock()
+				clock.now = clock.now.Add(decisionLate)
+				clock.mu.Unlock()
+			}
+			return ctx
+		}
+	})
+	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+
+	pulled := h.machineFor(wakeClaim(pulledToken, StateQueued))
+	h.mustPostTo(pulled, RequestSpawn{Claim: pulledToken})
+	pulledDue := field(t, h.wantJoinLine(pulled, "other", 0, 0, 0, 1), "due").Time()
+	h.clock.Advance(wakeInterval / 4)
+	h.mustPostTo(pulled, RequestAskedRetry{Claim: pulledToken, By: SuspendedByOperator})
+	h.wantStarts(pulledToken, 1)
+	ran := h.ranLineOf(pulledToken)
+	wantTime(t, ran, "dueAtJoin", pulledDue)
+	if got, want := field(t, ran, "laterThanDue").Duration(), h.clock.Now().Sub(pulledDue); got != want || got >= 0 {
+		t.Fatalf("the wake ran line of a launch an operator ran before its turn names laterThanDue=%s, want %s, the time before its due time it ran", got, want)
+	}
+	if lines := h.linesOf(pulledToken, dropFields...); len(lines) != 0 {
+		t.Fatalf("the launch an operator ran wrote drop lines %+v, want none", lines)
+	}
+
+	// The pending turn the pulled launch's join reserved still comes, and lets this one out.
+	slow := h.machineUnder(context.WithValue(h.ctx, slowDecision{}, true), wakeClaim(lateToken, StateQueued))
+	h.mustPostTo(slow, RequestSpawn{Claim: lateToken})
+	slowDue := field(t, h.wantJoinLine(slow, "other", 0, 0, 0, 1), "due").Time()
+	late.Store(true)
+	h.clock.Advance(slowDue.Sub(h.clock.Now()))
+	slow.Wait()
+	h.wantStarts(lateToken, 1)
+	ran = h.ranLineOf(lateToken)
+	if got := field(t, ran, "laterThanDue").Duration(); got != decisionLate {
+		t.Fatalf("the wake ran line of a launch whose decision came %s after its on-time turn names laterThanDue=%s, want %s", decisionLate, got, decisionLate)
+	}
+	if got := field(t, ran, "turnLate").Duration(); got != decisionLate {
+		t.Fatalf("the wake ran line of a launch whose decision came %s after its on-time turn names turnLate=%s, want %s", decisionLate, got, decisionLate)
+	}
+}
+
+// TestEveryLoggedJoinThatNeverRunsWritesOneDropLine is R2 of dispatch://INFRA-8048 for the drop
+// line: a launch that wrote its join line and is abandoned before it runs writes one line naming
+// the due time it was given and the cause, whichever way it is abandoned. The first two ways below
+// are the ones the review of 80c3f5cb found writing none.
+//
+//   - A waiting launch whose turn meets the project's pause: the pause's gate holds it, and the
+//     gate's own stop then stops the claim, which abandons the launch.
+//   - A launch whose park the store refuses to write: the decision ends by building the machine
+//     again over the claim's row, which holds no wake.
+//   - A launch whose join is replaced by a second launch's join before it runs: the second join
+//     writes the first one's drop line before its own (wakeQueued). No row of the table raises a
+//     second paced launch over a claim whose launch waits, so the case parks both wakes where a
+//     decision would (insideDecision).
+//
+// The negative control is the drop line written only where the daemon was told the launch waits
+// (Machine.queueTold), as at 80c3f5cb: the turn tells the daemon the wait ended before the pause's
+// gate holds the launch, and a refused park ends its decision before the daemon is told of the
+// wait, so neither writes a drop line. A record of the join that the second join overwrites
+// writes none for the first.
+func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
+	const (
+		heldToken     claim.Token = "legion-LEGION-209-held-at-its-turn"
+		refusedToken  claim.Token = "legion-LEGION-209-park-refused"
+		replacedToken claim.Token = "legion-LEGION-209-join-replaced"
+		pause                     = 7
+	)
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
+	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+
+	held := h.machineFor(wakeClaim(heldToken, StateQueued))
+	h.mustPostTo(held, RequestSpawn{Claim: heldToken})
+	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
+	flag.set(pause)
+	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
+	held.Wait()
+	flag.set(0)
+	h.wantStarts(heldToken, 0)
+	if got := held.Claim(); got.State != StateSuspended || held.View().WakeWaiting != nil {
+		t.Fatalf("the launch the pause met at its turn left its claim %s with wake %+v, want it suspended by the gate's stop with no wake",
+			got.State, held.View().WakeWaiting)
+	}
+	dropped := h.oneLineOf(heldToken, "the drop line of the launch the pause's stop abandoned", dropFields...)
+	wantTime(t, dropped, "due", field(t, heldJoin, "due").Time())
+
+	// The store refuses the one write the park makes, the claim written launching (waitOnMachine).
+	refused := h.machineFor(wakeClaim(refusedToken, StateQueued))
+	refusing := &refusingStore{memStore: h.store, err: checkRefusal()}
+	refusing.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
+	refused.deps.Store = refusing
+	if err := h.postTo(refused, RequestSpawn{Claim: refusedToken}); err == nil {
+		t.Fatal("the spawn whose park the store refused answered nil, want the refusal")
+	}
+	if calls := refusing.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
+		t.Fatalf("the store was asked %v, want the park's claim write among them, refused", calls)
+	}
+	h.wantStarts(refusedToken, 0)
+	if w := refused.View().WakeWaiting; w != nil {
+		t.Fatalf("the claim whose park was refused holds wake %+v, want none: the rebuilt claim holds no wake", w)
+	}
+	refusedJoin := h.oneLineOf(refusedToken, "the join line of the refused park", joinFields...)
+	dropped = h.oneLineOf(refusedToken, "the drop line of the refused park", dropFields...)
+	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
+	if got, want := field(t, dropped, "cause").String(), fmt.Sprintf("%T", RequestSpawn{}); got != want {
+		t.Fatalf("the drop line of the refused park names cause %s, want %s: %+v", got, want, dropped.attrs)
+	}
+
+	replaced := h.machineFor(wakeClaim(replacedToken, StateQueued))
+	var firstDue time.Time
+	if err := h.insideDecision(replaced, func() error {
+		park := func() (*wake, error) {
+			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
+			if _, out := replaced.bindWake(place); out {
+				return nil, errors.New("the place behind the waiting ones was let out at its join")
+			}
+			w := &wake{place: place, joined: h.clock.Now(), kind: WakeLaunch, state: StateQueued, paid: true,
+				run: func(context.Context) error { return nil }}
+			replaced.wakeQueued(w, "the test parks it")
+			return w, replaced.waitOnMachine(h.ctx, w)
+		}
+		first, err := park()
+		if err != nil {
+			return err
+		}
+		firstDue = first.dueAtJoin
+		_, err = park()
+		return err
+	}); err != nil {
+		t.Fatalf("park two launches of %s in one decision: %v", replacedToken, err)
+	}
+	if joins := h.linesOf(replacedToken, joinFields...); len(joins) != 2 {
+		t.Fatalf("the two parks of %s wrote join lines %+v, want two", replacedToken, joins)
+	}
+	dropped = h.oneLineOf(replacedToken, "the drop line of the replaced join", dropFields...)
+	wantTime(t, dropped, "due", firstDue)
+}
+
+// TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine is the other half of the drop line: a launch
+// that is taken off the machine and taken up again as the same wake, at its place or after the
+// pause's gate held it, and then runs, writes no drop line and one wake ran line naming the due
+// time its join was given. The record of the join (Machine.parkedWake) names the wake by its
+// pointer, and each of these keeps it:
+//
+//   - an operator's forget-session takes the waiting launch off the machine and parks it again at
+//     its place (dropWakeFor, reparkWake);
+//   - the pause meets the launch at its turn, and the gate's own stop finds the pause over and lets
+//     the launch out (pauseGate, letOutHeldLaunch);
+//   - the pause's gate holds a launch at the wake gate, before it has a place, the resume lets it
+//     into the pacing, where it writes its join line, and a second pause meets it at its turn and is
+//     over when the gate's own stop reads it.
+//
+// A drop line here would be a false one: each of these launches ran.
+func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
+	const (
+		forgotToken claim.Token = "legion-LEGION-209-forgot"
+		heldToken   claim.Token = "legion-LEGION-209-held-then-let-out"
+		gatedToken  claim.Token = "legion-LEGION-209-gated-then-paced"
+	)
+	flag := &pauseFlag{}
+	h := pacedHarness(t, wakeRate, func(d *Deps) { d.Paused = flag.Paused })
+	// The first claim's launch takes the burst's one turn at once, so every launch after it waits.
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 1)
+	ranOnce := func(token claim.Token, join loggedRecord) {
+		t.Helper()
+		h.wantStarts(token, 1)
+		if lines := h.linesOf(token, dropFields...); len(lines) != 0 {
+			t.Fatalf("the launch of %s that ran wrote drop lines %+v, want none", token, lines)
+		}
+		wantTime(t, h.ranLineOf(token), "dueAtJoin", field(t, join, "due").Time())
+	}
+
+	forgot := h.machineFor(wakeClaim(forgotToken, StateSuspended))
+	h.mustPostTo(forgot, RequestRuleResume{Claim: forgotToken, Reason: "it owns its issue's phase"})
+	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
+	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
+	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
+	forgot.Wait()
+	ranOnce(forgotToken, forgotJoin)
+
+	held := h.machineFor(wakeClaim(heldToken, StateQueued))
+	h.mustPostTo(held, RequestSpawn{Claim: heldToken})
+	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
+	flag.set(7)
+	flag.clearAfterNextRead()
+	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
+	held.Wait()
+	ranOnce(heldToken, heldJoin)
+
+	gated := h.machineFor(wakeClaim(gatedToken, StateQueued))
+	flag.set(7)
+	h.mustPostTo(gated, RequestSpawn{Claim: gatedToken})
+	flag.set(0)
+	h.mustPostTo(gated, ResumePause{Claim: gatedToken, Pause: 7})
+	gatedJoin := h.wantJoinLine(gated, "other", 0, 0, 0, 1)
+	flag.set(8)
+	flag.clearAfterNextRead()
+	h.clock.Advance(waitingAt(t, gated).Sub(h.clock.Now()))
+	gated.Wait()
+	ranOnce(gatedToken, gatedJoin)
 }

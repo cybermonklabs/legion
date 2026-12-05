@@ -5837,20 +5837,42 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	return ids, nil
 }
 
-// ReleaseHeldCatchUp makes the held catch-up row id due at at, the moment the wake pacing let its
-// place out, and records that let-out on the notice for the line its wake writes: PacedAt becomes
-// at, and PacedTurns turns, the turns it waited (Notice.PacedAt). A row the pacer let out at its
-// join waited no turn (turns 0), so its PacedAt becomes the moment its hold began instead
-// (PacedFrom): the time from the engine's write to the join is the fact's commit, not a wait of
-// the pacing's, and its line says it waited nothing, as a machine's wake let out at its join
-// does. It answers whether the row was held. A row a newer catch-up dropped, or one let out
-// already, is left as it is, so a let-out made twice, or made after the drop, changes nothing.
-func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, at time.Time, turns int) (bool, error) {
+// CatchUpLetOut is how the wake pacing let a held catch-up out, which its let-out writes on the
+// notice for the line its wake writes (ReleaseHeldCatchUp): the moment and the turns it waited
+// (Notice.PacedAt, PacedTurns), and for a row that waited in the queue, the due time its join was
+// given, the wakes that passed it and that left ahead of it, and how late its turn came
+// (Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate).
+type CatchUpLetOut struct {
+	At                  time.Time
+	Turns               int
+	Due                 time.Time
+	PassedBy, LeftAhead int
+	Late                time.Duration
+}
+
+// ReleaseHeldCatchUp makes the held catch-up row id due at out.At, the moment the wake pacing let
+// its place out, and records that let-out on the notice for the line its wake writes: PacedAt
+// becomes out.At, and PacedTurns out.Turns, the turns it waited (Notice.PacedAt). A row the pacer
+// let out at its join waited no turn (turns 0), so its PacedAt becomes the moment its hold began
+// instead (PacedFrom): the time from the engine's write to the join is the fact's commit, not a
+// wait of the pacing's, and its line says it waited nothing, as a machine's wake let out at its
+// join does. The account of a wait — the due time, the passes, the leaves and the turn's lateness
+// — is written only where it holds something, so a row let out at its join carries none of those
+// keys (Notice.PacedDue). It answers whether the row was held. A row a newer catch-up dropped, or
+// one let out already, is left as it is, so a let-out made twice, or made after the drop, changes
+// nothing.
+func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLetOut) (bool, error) {
+	var due any
+	if !out.Due.IsZero() {
+		due = out.Due.UTC()
+	}
 	tag, err := tx.Exec(ctx, `update outbox set next_at = $3,
 		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_at',
 			case when $4::int = 0 then coalesce(payload->'paced_from', to_jsonb($3::timestamptz)) else to_jsonb($3::timestamptz) end)
+			|| jsonb_strip_nulls(jsonb_build_object('paced_due', $5::timestamptz, 'paced_passed_by', nullif($6::int, 0),
+				'paced_left_ahead', nullif($7::int, 0), 'paced_late', nullif($8::bigint, 0)))
 		where id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`,
-		id, CatchUpHeldAt, at.UTC(), turns)
+		id, CatchUpHeldAt, out.At.UTC(), out.Turns, due, out.PassedBy, out.LeftAhead, int64(out.Late))
 	if err != nil {
 		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
 	}

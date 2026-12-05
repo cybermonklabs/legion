@@ -2325,13 +2325,13 @@ type Machine struct {
 	// daemon starts the stuck clocks the previous one left stopped before it places a launch
 	// (internal/daemon's run).
 	queueTold bool
-	// parkedWake is what the line of a dropped wake needs after the wake itself is gone: the kind
-	// of the last wake of this claim that began to wait in the pacing, the queue it joined, the
-	// due time it was given there and the moment it joined (wakeQueued). The end of a decision
-	// that took such a wake off the machine with no let-out writes that line from it
-	// (tellWakeQueue), which is every such drop in one place rather than a line at each of the
-	// eight paths that drop a wake. A turn whose lifecycle recheck refuses has its wake in hand and
-	// writes the line from that (runWake). Memory only, as the wake is.
+	// parkedWake is the record of the last join of this claim's launch that wrote its line: the
+	// wake it was logged for, with the kind, the queue, the due time and the moment of that join
+	// (wakeQueued). It stands until that wake runs (wakeRan) or its drop line is written, once:
+	// by the turn whose lifecycle recheck refuses it (runWake), by a later join that replaces it
+	// (wakeQueued), or at the end of the decision that took it off the machine (endLoggedWake),
+	// which is every other drop in one place rather than a line at each path that drops a wake.
+	// Memory only, as the wake is.
 	parkedWake parkedWake
 	// pluginRelaunch is the intent of the stale-plugin relaunch this machine is raising: the
 	// contract that relaunch is made for and the wake kind its launch waits under
@@ -3642,11 +3642,13 @@ func (m *Machine) stoppingProcess() func() {
 // (endRefreshLane) — takes the start of a launch parked at its issue pod's gate out of the gate
 // where the decision took that launch's wake off the machine (endPodPark), settles the session
 // load of a process the decision left registered, or ends the load of one it left no longer
-// booting, which gives its issue pod's start to the next role (endPodLoad), tells the daemon of a
-// wait for the wake pacing that began or ended in the decision (tellWakeQueue), publishes the
-// claim, says the machine decides nothing, then releases mu. While a read of the claim's row is
-// owed after a refused claim write (Machine.rereadOwed), it publishes nothing: memory holds what
-// that decision left, and the view stays the one published before it.
+// booting, which gives its issue pod's start to the next role (endPodLoad), writes the drop line
+// of a launch whose join was logged and which the decision took off the machine without running it
+// (endLoggedWake), tells the daemon of a wait for the wake pacing that began or ended in the
+// decision (tellWakeQueue), publishes the claim, says the machine decides nothing, then releases
+// mu. While a read of the claim's row is owed after a refused claim write (Machine.rereadOwed), it
+// publishes nothing: memory holds what that decision left, and the view stays the one published
+// before it.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
@@ -3666,6 +3668,7 @@ func (m *Machine) unlock() {
 	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
+	m.endLoggedWake()
 	m.tellWakeQueue()
 	if m.rereadOwed == "" {
 		m.publish()

@@ -1092,9 +1092,12 @@ What each part is for:
   queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
   turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
-  later it ran (`laterThanDue`), and the wakes that went ahead of it (`passedBy`) or left ahead of
-  it (`leftAhead`) meanwhile, and is a warning with `lateForMessage` for a message wake let
-  out more than 45 minutes after the message that marked it. The arithmetic behind the defaults: 8
+  later than that its work started (`laterThanDue`, read as the work starts rather than at the
+  pacing's let-out, and negative for a launch an operator ran before its turn), and the wakes that
+  went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile. A `catch-up` names the
+  same fields, its work starting when the outbox publishes it. The line is a warning with
+  `lateForMessage` for a message wake let out more than 45 minutes after the message that marked
+  it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
