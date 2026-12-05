@@ -70,7 +70,8 @@ jobs:
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
       - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:

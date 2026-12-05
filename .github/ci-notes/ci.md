@@ -97,23 +97,27 @@ the tests that tag adds, not the untagged ones again: its step derives its `--te
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
 
+## The Claude Envoy frozen Bun install budget
+
+In the seven days ending 2026-12-03 at 04:30:20 UTC, the [slowest successful Bun install](https://github.com/cybermonklabs/legion/actions/runs/46971203955/job/143792159756) took 86.83 s.
+The [longest measured remainder](https://github.com/cybermonklabs/legion/actions/runs/46735161915/job/142958587361) was 445 s outside the old Zsh and Bun steps.
+In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
+In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
+A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
+The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
+The remaining 25 s is not a limit on an individual Docker pull.
+
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
 
 ## The router: every check a pull request or the merge queue runs
 
-The router: every check a pull request or the merge queue runs, in one workflow.
-Its first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits
-in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets
-the change reaches; each job runs only when its output is true (lint and priority-conflicts run on
-every change, and typecheck, test, tooling-checks, daemon-go, plugin-pack, step-models-chain,
-private-names-port, sessions-script and text-checks also run when `changes` itself failed). A pull
-request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the
-queue's base, except a job whose `if:` admits only a pull request (dispatch-browser-pr and
-worker-image), which never runs there
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-ci-ok condenses every job's result into one check: it fails when `changes` failed or reported
-`selector_failed=true`, or when a job `changes` selected did not succeed.
+The first job, `changes`, runs `bazel/affected.sh <base> <head>` (bazel-diff, hashing both commits in the job with no stored result) and `bazel/bazel-select.sh` to select the jobs and unit targets the change reaches; each job runs only when its output is true.
+`lint` and `priority-conflicts` run on every change.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
+A pull request runs the fast jobs Bazel reaches, and the merge queue runs each reached job against the queue's base.
+Pull-request-only jobs (`dispatch-browser-pr` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+`ci-ok` fails when `changes` failed or reported `selector_failed=true`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
@@ -470,6 +474,9 @@ of `refs/heads/main` or a scheduled run does. Do not start `ci.yaml` by hand on 
 held-back suites before approval: add the `lane:<output>` label of the suite needed, and let the
 merge queue run every other reached suite on the tree that lands.
 A dispatch that names `as-pull-request-labels` selects as a pull request of the branch instead (#a-dispatch-that-selects-as-a-pull-request).
+
+The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
+It does not select jobs; use `every-job` when the branch's diff reaches no envoy-go target.
 
 The changes job's step "Read whether this run selects every job" decides the scope, and writes
 `every_job=true` on a `workflow_dispatch` run whose ref step read exactly `refs/heads/main`, whose
@@ -930,6 +937,9 @@ labelled pull request or in the merge queue.
 `.github/ci-notes/ci.md#what-the-lane-input-reads` says what each lane runs. The reference rows are
 the pull-request caller's second selection, run by its own shard legs and read by a merge job that
 gates nothing (`.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs`).
+If an issue names browser checks in its `ci_check` blocks, use only one browser lane.
+For `@pr` rows, use `dispatch-browser-pr / <job>` unless another check of the issue already needs the full lane.
+In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispatch_browser` on.
 
 ## Which lane a job runs in: the pull request or the merge queue
 
@@ -1151,7 +1161,8 @@ step of its own that reads the labels. GitHub compares the label without regard 
 A lane label is read from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
-request and reopen it. Take it off once the run it was added for passes.
+request and reopen it. For when to remove the label, see
+[How a slow suite is held back on a pull request](#how-a-slow-suite-is-held-back-on-a-pull-request).
 A dispatch that selects as a pull request reads its labels from `as-pull-request-labels` instead (#a-dispatch-that-selects-as-a-pull-request).
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
@@ -1366,6 +1377,10 @@ envoy-go's build and checks (envoy-go-build: the format and generated-code check
 the migration check and the build and pack of the envoy commands), split out so they come back
 on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
+So a `ci_check` of the format, generated-code, OpenAPI, pmdoc or migration steps
+names `envoy-go-build / envoy-go-build`, which runs without a lane label when Bazel reaches one of
+its targets, rather than `envoy-go-checks`, the held-back suite that runs Envoy's script tests and
+none of those steps.
 
 ## The two-build job builds the previous release and runs both halves against
 
@@ -1792,27 +1807,18 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-lint, typecheck, test, tooling-checks, daemon-go, plugin-pack, step-models-chain,
-private-names-port, sessions-script and text-checks are jobs ci-ok condenses; main's ruleset
-requires none of their names. Fail-open: when `changes` did not succeed, all of them but lint,
-which runs on every change anyway, run rather than skip. ci-ok fails then anyway (ci-ok.sh), so
-this buys signal: their results while `changes` is broken.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
+When `changes` fails, those jobs still run; `lint` runs on every change anyway.
+`ci-ok` still fails, so the extra runs tell us whether anything else is broken.
 Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
 success, or a missing `bazel-reached` artifact or leg file, as `whole`
 (#how-the-changes-job-selects-jobs-and-targets-with-bazel), and the sub-jobs and steps of
 daemon-go and text-checks that test their unit in `bazel_units` carry the same term, a `changes`
 whose result is not success, with daemon-go's legs matrices listing every leg then.
-The set is main's fail-open typecheck
-and test, and every job that took a suite from that test job: its plugin build, changelog check,
-lints and typechecks are tooling-checks', its daemon Go tests are daemon-go's, the plugin-pack
-tests (`//packages/daemon/internal/daemon:daemon_plugin_pack_test`) are plugin-pack's, the
-private-name port harness is private-names-port's, the daemon's text checks are text-checks' and
-`bun test scripts/sessions` is sessions-script's, so each of those carries the term too and a
-suite that moves out of a fail-open job takes it with it. step-models-chain took no suite from the
-test job: it carries plugin-pack's term because the two call one file (#two-jobs-that-call-one-file), and its `if:`
-is plugin-pack's with its own output. A re-run of only the failed jobs can leave the jobs
-`changes` then selects skipped, and ci-ok fails a selected job that skipped rather than passing
-with nothing tested: re-run every job instead.
+`typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
+`step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
+If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
+Re-run every job in that case.
 
 ## What the test job runs, and how each harness step is gated
 
@@ -1827,13 +1833,14 @@ reaches, and `.github/actions/bazel-test` runs those targets directly (with `gh_
 guides' layout test, the lints and the typechecks that ran beside these tests are the
 `tooling-checks` job's, in the same file.
 
+The Go CPU record reader's harness (`//.github/scripts:go_cpu_record_test`) reads captured CI records and follows Go imports in fixture modules, so it reads no source of the live Envoy module, and a change to one does not reach it.
+
 ## Two jobs that call one file
 
-ci.yaml calls 44 unique reusable workflows today, and .github/workflows/large-pr-lanes.yaml,
-which calls ci.yaml, 45: ci.yaml itself and its whole tree. .github/scripts/check-workflow-files.sh's
-rule 5 holds every file to 46 under the 50 GitHub counts over every tree of nested calls, so it
-holds ci.yaml to 45, since its caller counts one more. A job split in two takes no file of its own
-for its new half, and a new job takes none either. test and tooling-checks call ci-job-test.yaml,
+`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+`large-pr-lanes.yaml` calls `ci.yaml` and counts one more workflow than it does, so `ci.yaml` can call at most 45.
+`ci.yaml` already calls 45, so a new job must use a workflow `ci.yaml` already calls or put its steps in `ci.yaml`.
+test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
@@ -2398,6 +2405,24 @@ nothing. So `envoy-go-race-impossible`'s step "Start a Postgres that preloads pg
 which the runner already holds, on port 5433, with the settings those checks name, and holds it
 to preloading the module before the Bazel step runs the `pg-stat` unit on it. Its 3 minutes bound
 the seconds a server takes to start.
+
+## The round trips of each envoy-go job's Postgres
+
+"Time round trips to the idle service and start the round-trip probe" builds the probe and measures each Postgres service before the tests start.
+It measures the published `localhost` port the tests use and the direct container address, so their difference can show the cost of the published port's proxy.
+It then starts one sampler per service, with a round trip on each path every 200 ms, or every 1 s in the `natslive` job because 200 ms sampling slowed `natslive` beyond its spread.
+"Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
+The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
+`pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
+The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
+`pg/mode.txt` records the mode because the run API does not return dispatch inputs.
+
+The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
+`plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
+The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
+They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
+The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
+`sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
 
 ## The CPU time of each envoy-go test binary
 

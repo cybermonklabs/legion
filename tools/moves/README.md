@@ -18,11 +18,19 @@ Build it from `main`'s `tools/` module, not from the branch you carry, which may
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
 GOTOOLCHAIN=local go -C "$src/tools" mod download
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$HOME/.local/bin/legion-carry" ./moves/cmd/legion-carry
+bin="$HOME/.local/bin/legion-carry"
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$bin" ./moves/cmd/legion-carry
 git worktree remove "$src"
 ```
 
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
+
+In jj, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
+After `jj git fetch`, extract the fetched target's `tools/` into `src` with `git --git-dir="$(jj git root)" archive "origin/$ref" tools | tar -x -C "$src"`, with `ref` set to the fetched branch name.
+Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
+Call the built binary by its path, `"$bin"`.
+Remove the temporary directory when the merge attempt finishes or you stop.
+
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
@@ -153,6 +161,8 @@ legion-carry apply <id> origin/main     # jj: legion-carry apply <id> main@origi
 git commit --no-edit                    # the merge of main into the move: parents the move, then main
 ```
 
+In jj, `apply` leaves the merge itself as `@`, ready for `jj describe` and `jj new`.
+
 Before applying the map onto a new target, the command checks that the current head is exactly the map applied to its merge base with that target, except for the map's own directory.
 
 The map test then holds the new head to the map applied to its merge base with `main`, which is `main`'s commit.
@@ -197,7 +207,29 @@ M lands first and P carries over M with a review of its carried head; P's merge-
 
 ## Carry a branch across the moves
 
-On the merge-forward wake, in a checkout with no changes of its own (a jj workspace with an empty `@` on the branch head):
+On the merge-forward wake, use a checkout with no changes of its own.
+In a jj workspace, start with an empty `@` on the branch head.
+
+For a Legion merge-forward, use the pull request's current base, not necessarily `main`.
+Read its branch name with `gh pr view <n> -R <owner>/<repo> --json baseRefName -q .baseRefName`.
+Set `ref` to that name, and fetch it with `jj git fetch --remote origin --branch "exact:$ref"`.
+Use the Git store from `jj git root` to find the merge base of the issue bookmark and `origin/$ref`.
+From that commit to each tip, list added `tools/moves/registry/*/manifest.json` paths with `git diff --no-renames --name-only --diff-filter=A`.
+For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` so a branch name with revset punctuation stays quoted.
+
+When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
+
+- If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
+
+- If the branch adds one map the target lacks, run `"$bin" apply <id> "$target"` in jj.
+  Use the map's directory name as `<id>`.
+
+- If the branch adds more than one map the target lacks, stop.
+  The move procedure takes one map.
+
+- If no map is unique to the branch and the target added maps, carry the branch across them.
+  Count a map that both sides added as a target map, including when a stacked branch already contains the move.
+  In a Legion merge-forward in jj, run `"$bin" --no-commit "$target"` so the shared procedure can describe and finish the merge at `@`.
 
 ```bash
 legion-carry                  # target: origin/main under git, main@origin under jj
@@ -205,15 +237,26 @@ legion-carry <parent head>    # a stacked branch: onto its parent's carried head
 legion-carry --base <sha>     # a stacked branch whose parent squash-merged: <sha> is the parent's last head this branch holds
 ```
 
-`-C <dir>` runs it in another checkout, and `--no-commit` leaves a clean merge for you to commit.
-With no map in B..U it makes an ordinary merge, so it serves every forward merge.
+`-C <dir>` runs it in another checkout.
+Use `--no-commit` to leave a clean merge for you to commit: staged under git, or as `@` in jj.
+Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the target added no map.
 
 | Exit | Meaning | What to do |
 | --- | --- | --- |
-| 0 | Clean: the merge is made with parents H then U (under jj, `@-` is the merge) | Push it as you push the branch. |
+| 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | If you used `--no-commit`, finish the merge. Then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
-| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
+| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
+
+For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
+Otherwise, handle it as a failure and read the last `Next:` line.
+
+In a Legion merge-forward, finish an existing merge if the last `Next:` line says the merge is made or is `@`.
+Run the commands that line gives, then return to the shared procedure to describe the merge and resolve any conflicts.
+If the line instead gives a recovery command, run it and retry once.
+An `abandon` command from this recovery applies only to commits created by this merge attempt.
+If no `Next:` line gives a command or the retry fails, report the output to the architect and stop.
+Do not use a plain merge in place of a failed move.
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress (checked before any jj command in a colocated jj workspace), a criss-cross history with several merge bases, a `--base` the branch adds no commit past (`base-holds-branch`), maps whose order history does not give (`unordered-move-map`), and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.

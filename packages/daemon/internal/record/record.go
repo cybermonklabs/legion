@@ -2234,7 +2234,7 @@ const (
 // MergeForwardAsker is the role the daemon asks to merge the base forward while the issue stands
 // in at (cybermonklabs/legion#4979): the merger in merging, where the merge is its own work, and
 // the implementer in every earlier phase where a merge forward stands (classify.MergeForwardStands:
-// implementing, or a phase after it on the task's line). The ask's row goes to it
+// the task at the implementer's place, or a place after it on the task's line). The ask's row goes to it
 // (MergeForwardMessage), and the record's ask keeps it (MergeForward.Role).
 func MergeForwardAsker(at phase.Phase) claim.Role {
 	if at == phase.Merging {
@@ -4930,37 +4930,38 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 	return at == phase.Merging && pr != nil && pr.State == PullRequestMerged
 }
 
-// FillIdleClaims gives each of claims, the claims of issue's pod as the idle view reads them
-// (pods.IdleView), what the record holds of its role while issue stands at at: the entry its
-// role's phases row stands on and whether that row records a completion (PhaseRowOf,
-// PhaseRow.Entry, PhaseRow.Completed), zero and false where the role has no row, whether a
-// merge forward of the pull request of the issue's task that merges holds the role
-// (MergeForwardHolds), and whether that pull request is merged while issue stands in merging
-// (MergedInMerging): the merge of an issue is the work of the task that merges, and a merged pull
-// request of another of its tasks finishes no merging. Those are the facts the idle release's
-// reminder hold reads beside each claim (workflow's IdleRelease, through PhaseOwed), and the ones a
-// backstop's writer reads of the one claim it would arm a backstop for (internal/daemon's
-// getsBackstop). It reads them through tx, the caller's own transaction, in two statements
-// whatever the number of claims: the issue's phases rows, and the row of the pull request of its
-// task that merges alone, read with the tasks of its plan (Store.MergePullRequestRow), since it
-// writes nothing back and reads none of what that pull request remembers of its settled heads, as
-// the completion route's position reads them (api's handoffPosition). The store's idle view calls
-// it through the reader the daemon hands it (store.IdleRecords), since that package cannot import
-// this one.
-func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error {
-	rows, err := store.Phases(ctx, tx, issue)
+// FillIdleClaims gives each of claims, the claims of the pod of issue as the idle view reads them
+// (pods.IdleView), what the record holds of its role while issue stands at issue.Phase, with the
+// running steps issue carries (Issue.Running: those the idle view read with the issue,
+// IssueStanding, or the issue's own): the entry its role's phases row stands on and whether that
+// row records a completion (PhaseRowOf, PhaseRow.Entry, PhaseRow.Completed), zero and false where
+// the role has no row, whether a merge forward of the pull request of the issue's task that merges
+// holds the role (MergeForwardHolds, whose worker at step is the role of the running step there),
+// and whether that pull request is merged while issue stands in merging (MergedInMerging): the
+// merge of an issue is the work of the task that merges, and a merged pull request of another of
+// its tasks finishes no merging. Those are the facts the idle release's reminder hold reads beside
+// each claim (workflow's IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of
+// the one claim it would arm a backstop for (internal/daemon's getsBackstop). It reads them through
+// tx, the caller's own transaction, in two statements whatever the number of claims: the issue's
+// phases rows, and the row of the pull request of its task that merges alone, read with the tasks
+// of its plan (Store.MergePullRequestRow), since it writes nothing back and reads none of what that
+// pull request remembers of its settled heads, as the completion route's position reads them
+// (api's handoffPosition). The store's idle view calls it through the reader the daemon hands it
+// (store.IdleRecords), since that package cannot import this one.
+func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, claims []pods.IdleClaim) error {
+	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	pr, err := store.MergePullRequestRow(ctx, tx, issue)
+	pr, err := store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	merged := MergedInMerging(pr, at)
+	merged := MergedInMerging(pr, issue.Phase)
 	for i := range claims {
 		row := PhaseRowOf(rows, claims[i].Role)
 		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, at, claims[i].Role)
+		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, issue.Phase, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil
