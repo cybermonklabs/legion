@@ -2010,8 +2010,10 @@ pass
 # pass (rows_ran), each of which has a control row in A13's phase (run_controls). A PREREQ names a
 # prerequisite beyond the answering ones, each read from what the run has: agent-registry (the
 # listener's registry routes in this checkout, A3, A20 and A21), openai (a model route that serves
-# the GPT model, as gpt_preflight asked it, A10's and A23's GPT-6.1 clauses), second-owner
-# (LEGION_E2E_REPO_SECOND_OWNER). A row it lets run begins here (answers_begin): it ends the row
+# the GPT model, as gpt_preflight asked it, A23's GPT-6.1 leg only), second-owner
+# (LEGION_E2E_REPO_SECOND_OWNER).
+# A10 marks its own GPT clause FAIL from gpt_refusal.
+# A row it lets run begins here (answers_begin): it ends the row
 # before it, and notes the daemon log's lines now, so record_result reads as the row's answers each
 # question that log first names after them (row_answers), however often the row restarts the
 # daemon. The row's questions ask for no write until it says otherwise (asks_writes).

@@ -36,34 +36,49 @@ Use the connection procedure in [Reaching the daemon's database by hand](../kube
    The final read prints `answering: false`.
    If the command fails or does not print that line, do not start the older image.
 
-2. Run the ways back of the versions the database recorded and the rollback goes past, newest first.
-   If the database recorded `20261204000300`, `20261204000201`, `20261204000200` or `20261204000100`, first run the [delivery branch](20261204000300_delivery_branch.md), [waited starts](20261204000201_waited_starts.md), [step wait](20261204000200_step_wait.md) and [held task](20261204000100_task_held.md) rollbacks in that order, each where recorded.
-   If the database recorded `20261203110224`, next run the [claim session agent rollback](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
-   If the database recorded `20261203093000`, next run this [agent-message outbox kind rollback transaction](20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), before you start the older image.
-   This is the rollback transaction of `20261203093000_outbox_kind_agent_message.up.sql`'s header.
+2. Compare the target release's migrations with the database's recorded versions.
+   Use `git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations` for the target release's tag.
+   Use `select version from schema_version order by version desc` for the recorded versions.
+   Run only the recorded versions that the target release lacks, in this order:
 
-   ```sql
-   begin;
-   delete from outbox where kind = 'agent_message';
-   do $$ begin
-     if to_regclass('outbox_kinds') is not null then
-       delete from outbox_kinds where kind = 'agent_message';
-     end if;
-   end $$;
-   delete from schema_version where version = 20261203093000;
-   commit;
-   ```
+   - Run the [stacked merge snapshots rollback](20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
 
-   It deletes queued `agent_message` rows, including their wakes, and deletes the `agent_message` row from `outbox_kinds` if the table exists.
-   It deletes its own version row so the roll-forward inserts the kind again.
-   If the older image predates the phase step key and the database recorded `20261203085337`, next run the [phase step key rollback](20261203085337_phase_step_key.md) once, in the first project's session.
-   If the older image predates the outbox kinds table and the database recorded `20261203030347`, next run the [outbox kinds rollback transaction](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
-   If the older image predates stacked merge records and the database recorded `20261203030000`, next run the [stacked merges rollback transaction](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
-   If the older image predates branch refusals and the database recorded `20261202160500`, next run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
-   If the older image predates pull requests by task and the database recorded `20261202072700`, run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql` before the task copies' way back.
-   It reads `plan_tasks.branch`, which the task copies' way back drops.
-   If the older image also predates task copies and the database recorded `20261202072600`, run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql` next.
-   If the older image also predates [merged new work](../kubernetes.md#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) or [done by checks](../kubernetes.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), run their ways back next for the versions the database recorded, in descending version order.
+   - Run the [tree run rollback](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+
+   - Run the [delivery branch rollback](20261204000300_delivery_branch.md).
+
+   - Run the [waited starts rollback](20261204000201_waited_starts.md).
+
+   - Run the [step wait rollback](20261204000200_step_wait.md).
+
+   - Run the [held task rollback](20261204000100_task_held.md).
+
+   - Run the [claim session agent rollback](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
+
+   - Run the [agent-message outbox kind rollback transaction](20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind).
+     It is also in `20261203093000_outbox_kind_agent_message.up.sql`'s header.
+     It deletes queued `agent_message` rows, including their wakes, and the kind from `outbox_kinds` if that table exists.
+     It deletes its version row so the roll-forward inserts the kind again.
+
+   - Run the [phase step key rollback](20261203085337_phase_step_key.md).
+     Run it once, in the first project's session.
+
+   - Run the [outbox kinds rollback transaction](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
+
+   - Run the [stacked merges rollback transaction](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
+
+   - Run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+
+   - Run the way back in the last paragraph of `20261202072700_pull_requests_by_task.up.sql`'s header.
+     Run it before the task copies' way back, which drops `plan_tasks.branch` that it reads.
+
+   - Run the way back in the last paragraph of `20261202072600_task_copies.up.sql`'s header.
+
+   - Run the [merged new work rollback](../kubernetes.md#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column).
+
+   If the database recorded `20261201223437`, next follow the [done by checks rollback](../kubernetes.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass).
+   Run its block A once for each project, even if the target release holds `20261201223437`.
+   Run its block B only if the target release lacks `20261201223437`.
 
 3. If the older image predates the answer notices, remove queued `agent-question` and `agent-decision` notices while all daemons are still stopped.
    The older outbox decoder does not know their payload fields.

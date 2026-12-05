@@ -1146,12 +1146,13 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // of its own (inThisRelease, below). So do the launch totals' 20261125171320 and the owner's told
 // columns' 20261128211638, which alter step_starts (20261117004117).
 // 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
-// close wait's 20261201223438 and 20261201223437, which stand above main's 20261201022639, which
-// stands above main's 20261129041016, which stands above 20261126164240, which stands above
-// main's 20261126163320, which stands above 20261126110259, and those, 20261122154643,
-// 20261119203047 and 20261119003157 write it too, while main's 20261111090000, 20261111091500,
+// close wait's 20261201223438 and 20261201223437, which stand above 20261201022639, which
+// stands above 20261129041016, which stands above 20261126164240, which stands above
+// 20261126163320, which stands above 20261126110259, and those, 20261122154643,
+// 20261119203047 and 20261119003157 write it too, while 20261111090000, 20261111091500,
 // 20261116144907, 20261123212127, 20261129151407, 20261130050204, 20261130114611,
-// 20261130141605, 20261130141611 and 20261201022640 write none. The outbox kinds' 20261203030347
+// 20261130141605, 20261130141611, 20261201022640, 20261201070351, 20261201074923,
+// 20261202072700, 20261202160500 and 20261203030000 write none. The outbox kinds' 20261203030347
 // stands above all of them, puts 20261202072600's list in the table outbox_kinds and replaces the
 // check with a foreign key to it, and it is in the list too: left out, it would be applied first
 // in the case of a database of every migration outside thisRelease, and each list of this release
@@ -1159,13 +1160,12 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // this release's with no line of its own (inThisRelease), though one that adds a kind inserts its
 // row into outbox_kinds, the table 20261203030347 creates: a database that lacks the table lacks
 // each such migration too, and a line in the list for each would be the line two of them change in
-// common. The cache
-// trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
-// either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
-// (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
-// outbox_kind_check, and each changes only tables and columns that versions outside the list
-// create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
-// readmitted_approvals). Nor are the answer loop's other seven, 20261202073000 through
+// common. The cache trimmer's two, 20261111090000 and 20261111091500, read no column a version of
+// the list adds either, so neither is in the list, and nor are the four of
+// cybermonklabs/legion#3712 (20261112012123, 20261112215432, 20261118073048 and 20261122212816):
+// none writes outbox_kind_check, and each changes only tables and columns that versions outside
+// the list create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim
+// and readmitted_approvals). Nor are the answer loop's other seven, 20261202073000 through
 // 20261202073005 and 20261202073007: none writes outbox_kind_check, and each creates or changes
 // only the answer loop's own tables (answer_tool_calls, agent_conversations, answer_questions and
 // answer_spend), which no version of the list touches. The project pause's 20261115194357 is in it
