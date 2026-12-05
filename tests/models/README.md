@@ -44,6 +44,7 @@ The validator refuses unknown fields.
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
 | `faults[].timeout` | Optional positive Go duration for this fault's exhaustive run, in place of the `fault` bound, or, for a fault of a property that Apalache checks, in place of that property's `timeout`. A fault with no exhaustive run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
+| `faults[].checks` | Optional nonempty array of a Quint fault's additional observations, the closed set of properties it is checked against besides `violates`: each names a Quint `hold` `property` other than `violates`, a `stage` (`simulate` or `exhaustive`) that property is checked in, and, where the fault may violate it, a nonempty `co_violation` reason. A property and stage appear once. See [Planted faults](#planted-faults). |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -98,6 +99,7 @@ It counts each property that Apalache checks, and each of its faults, at its own
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
 When at least one selected non-temporal hold that names no `quint` call can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
 It also adds the `transpile` bound once for each entry, initializer and step that the counted TLC runs read, and once for each counted TLC fault, which patches a tree of its own; an Apalache check transpiles nothing.
+Each `exhaustive` observation of a counted fault (`faults[].checks`) whose property the depth checks counts at the fault's bound, or at the fault's `timeout`, an Apalache one at that `timeout` or else its property's, and each selector pair the fault's tree has not yet transpiled adds a `transpile` bound.
 A correct sum past the limit is refused: the validator drops no run to fit it.
 The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
 
@@ -263,6 +265,15 @@ Each row shows the call's time, and the summary and a property's end event in th
 The call starts before the property checks, but the stage records it after them, so an interrupt during the call keeps the property rows that finished and records no fault row.
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
+
+A Quint fault with `checks` is also checked against each of them in its one patched tree, after its primary detection and in manifest order, each as its property's own check, from that property's selectors, in the stage the observation names, at the fault's bound.
+A fault the fault module decides still gets that tree for its observations: neither a witness the module reaches nor a primary that simulation caught decides any observation.
+An observation waits for its property's unpatched row in its stage, and gives `NORESULT` where that row did not pass, or where the run checks the property at no stage or not in that stage, as a `--property`, `--stage`, `--leg` or depth can leave it out, rather than dropping the row.
+Each observation gives one row of the fault, named by the observed property and its stage, with that check's backend and bounds.
+An observation without `co_violation` must hold: its property's own verdict stands, `holds under the fault: …` or, for a counterexample, `FAIL unlisted violation: …`, which fails the run though the primary was caught.
+One with `co_violation` passes on the property's own counterexample, `co-violation observed: <reason>: …`, and on a completed clean check, `co-violation not observed: … (permitted: <reason>)`, and the summary lists both.
+A deadlock, a source that does not check, a timeout, a failed or cut check and an incomplete sample give `NORESULT` either way.
+The fault passes only when its primary is caught and every observation row passes.
 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.

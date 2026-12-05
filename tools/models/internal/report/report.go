@@ -29,6 +29,9 @@ type Row struct {
 	Go                     *GoTime
 	Fault, Family          string
 	Shard, Shards          int
+	// Observation marks a row of a fault's additional observation (faults[].checks): Property is
+	// the observed property, not the one the fault violates.
+	Observation bool
 }
 
 // GoTime splits a go test command's time: compiling and linking the test binary, then running it.
@@ -403,7 +406,7 @@ func (r Run) Summary() string {
 	}
 	allPass := true
 	for _, row := range r.Rows {
-		if row.Verdict.Unit == "" && (row.Verdict.Status == verdict.Deferred || row.Verdict.Status == verdict.Pass && row.Family == "") {
+		if row.Verdict.Unit == "" && !row.Observation && (row.Verdict.Status == verdict.Deferred || row.Verdict.Status == verdict.Pass && row.Family == "") {
 			continue
 		}
 		allPass = allPass && (row.Verdict.Status == verdict.Pass || row.Verdict.Status == verdict.Deferred)

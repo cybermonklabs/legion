@@ -91,6 +91,8 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 	// one for each TLC fault, which patches a tree of its own. An Apalache check transpiles nothing.
 	var entries, holds []QuintEntry
 	transpiles := 0
+	// The selector pairs each fault's patched tree transpiles for its TLC checks.
+	patched := map[string][]QuintEntry{}
 	reads := func(p property) {
 		e := d.Exhaustive.Entry(cfg, "exhaustive", p.routing())
 		if !slices.ContainsFunc(entries, e.Same) {
@@ -133,6 +135,35 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			}
 			runs = append(runs, tlcRun{"fault", f.timeout})
 			transpiles++
+			patched[f.name] = append(patched[f.name], d.Exhaustive.Entry(cfg, "exhaustive", p.routing()))
+		}
+	}
+	// A fault's additional exhaustive observations run in its patched tree, each at the fault's
+	// bound, an Apalache one at the fault's timeout or else its property's, and each selector pair
+	// that tree has not transpiled yet adds a transpile (runner/search.go, observation).
+	for _, f := range faults {
+		i := slices.IndexFunc(props, func(p property) bool { return p.name == f.violates })
+		if i < 0 || len(f.checks) == 0 {
+			continue
+		}
+		if stage := cmp.Or(f.stage, props[i].stage); stage != "" && !slices.Contains(stages, stage) {
+			continue
+		}
+		for _, c := range f.checks {
+			j := slices.IndexFunc(props, func(p property) bool { return p.name == c.Property })
+			if c.Stage != "exhaustive" || j < 0 || !props[j].routing().ChecksStage("exhaustive") {
+				continue // The runner reports such an observation NORESULT, running nothing.
+			}
+			o := props[j]
+			if o.call.Bounded() {
+				runs = append(runs, tlcRun{"fault", cmp.Or(f.timeout, o.timeout)})
+				continue
+			}
+			runs = append(runs, tlcRun{"fault", f.timeout})
+			if e := d.Exhaustive.Entry(cfg, "exhaustive", o.routing()); !slices.ContainsFunc(patched[f.name], e.Same) {
+				patched[f.name] = append(patched[f.name], e)
+				transpiles++
+			}
 		}
 	}
 	for range len(entries) + transpiles {
@@ -169,7 +200,10 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 		props := array(model, "properties", rawProperty)
 		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
 		faults := array(model, "faults", func(f object) fault {
-			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
+			return fault{name: f.text("name"), violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout"),
+				checks: array(f, "checks", func(c object) Check {
+					return Check{Property: c.text("property"), Stage: c.text("stage"), CoViolation: c.text("co_violation")}
+				})}
 		})
 		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
 	}
