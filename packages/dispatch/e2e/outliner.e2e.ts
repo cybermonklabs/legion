@@ -1,6 +1,8 @@
 /** These scenarios need the live document server: two readers exchange structural moves,
  * peer edits and Undo/Redo, and assertions compare the persisted document with both editors.
- * Local folds must leave the server's document token unchanged, including on closed issues. */
+ * Local folds must leave the server's document token unchanged, including on closed issues.
+ * @stack real the live document room relays two readers' moves, peer edits and Undo/Redo, and
+ * stores the document whose token the rows read back */
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import {
   documentEditor,
