@@ -11,13 +11,19 @@ run-name: >-
 # Checks that a pull request's title, body, branch name, commits, comments and reviews name
 # nothing private and that its title is a conventional commit subject (check-pr-text.sh). It lives
 # apart from the lint, typecheck and test jobs of ci.yaml (LEGION-90) so that an edit, which a
-# Legion round makes several times, does not re-run them at an unchanged head. An edit of the pull
-# request, draft or not, is the one event it runs on, and its job runs only for an edit of the
-# title or the body. A change of the base alone skips it: .github/workflows/private-names.yaml
-# scans a change of the base into main, and `.github/workflows/ci.yaml#pr-title` job checks the
-# text at the next push and in the merge group. Each run of the job reports `pr-title` on the pull
-# request's head, which main's ruleset requires, as the job's own check run: the job is named for
-# the check, and this workflow holds no `checks: write`.
+# Legion round makes several times, does not re-run them at an unchanged head. It is the edit check
+# of a stacked pull request, one whose base is another branch, and of nothing into main
+# (`branches-ignore`): .github/workflows/private-names.yaml carries every edit of a pull request
+# into main, from main's copy of the script, and reports `pr-title` there, with the deployment's
+# list for a pull request of this repository, a stronger check than this file's public-only one
+# (.github/ci-notes/private-names.md). A stacked pull request's run takes this file from its merge
+# commit, so a base cut before this filter runs the old copy. An edit of the pull request, draft or
+# not, is the one event it runs on, and its job runs only for an edit of the title or the body. A
+# change of the base alone skips it: private-names.yaml scans a change of the base into main, and
+# `.github/workflows/ci.yaml#pr-title` job checks the text at the next push and in the merge
+# group. Each run of the job reports `pr-title` on the pull request's head, which main's ruleset
+# requires, as the job's own check run: the job is named for the check, and this workflow holds
+# no `checks: write`.
 #
 # What it leaves to ci.yaml, and why. Both workflows report `pr-title` as a job's own check run,
 # which GitHub puts in that job's run's own check suite whatever else runs at the commit, so
@@ -46,8 +52,9 @@ run-name: >-
 # too. A fork's change reaches the merge queue only once a maintainer takes the branch into this
 # repository, where every event is same-repo again.
 #
-# `edited` is this workflow's for every head: ci.yaml does not run on it, so nothing else checks
-# the text an edit brings before the next push.
+# `edited` of a stacked pull request is this workflow's: ci.yaml does not run on it, and
+# private-names.yaml runs only into main, so nothing else checks the text such an edit brings
+# before the next push.
 #
 # A push starts no run here: `.github/workflows/ci.yaml#pr-title` job, which runs at every push to a pull request
 # that is not a draft and when a draft is marked ready, runs the same check and carries `pr-title`
@@ -78,6 +85,7 @@ run-name: >-
 on:
   pull_request:
     types: [edited]
+    branches-ignore: [main]
 
 # `cancel-in-progress: false`: no run of this workflow cancels a run of it that is in progress,
 # because this job's own check run is named `pr-title`, the name main's ruleset requires, and a
@@ -138,8 +146,8 @@ jobs:
       # for the one event that does not, a merge group. It reads that file rather than the step's
       # environment, which the runner prints in the job log. This file is the pull request's own, so
       # the step holds no secret and the check runs public-only (PRIVATE_NAME_PUBLIC_ONLY):
-      # .github/workflows/private-names.yaml checks the same text with the deployment's own list, from
-      # main's copy of the script, under the check name `private-names`.
+      # .github/workflows/private-names.yaml checks the text with the deployment's own list, from
+      # main's copy of the script, once the pull request's base is main.
       # check-pr-text.sh runs by the checkout's own path, and runs check-private-names.sh from its own
       # directory.
       - name: Check the title, body, branch name, commits, comments and reviews

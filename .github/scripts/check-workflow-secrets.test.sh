@@ -5,14 +5,16 @@
 # local reusable workflow such a job calls, at any depth, nor one no local workflow calls; a job of
 # any other event reads a stored secret only from the GitHub Environment that holds it (DEPLOY_KEY
 # from `release`, PRIVATE_NAME_TERMS from `release` or `private-names`), and no job forwards one to
-# a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's job
-# reads the term list in its fixed shape alone, so a change of that shape that could run the pull
-# request's code, or read the list elsewhere, is refused; a directory with no workflow, or one the
-# check cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
+# a reusable workflow or hands it every secret with `secrets: inherit`; private-names.yaml's two
+# jobs, the scan and the edit job, read the term list in their fixed shape alone, so a change of
+# that shape that could run the pull request's code, read the list elsewhere or on a fork's path,
+# or add a job, a step or a scope, is refused; a directory with no workflow, or one the check
+# cannot read, is UNKNOWN, never clean; and the repository's own workflows pass.
 #
 # Each case writes workflows under a temporary directory and runs the check over that directory, so
 # the check under test is the file CI runs. The trusted scanner's cases start from the repository's
-# own private-names.yaml and change one thing.
+# own private-names.yaml and change one thing in one named job, since its two jobs repeat many
+# lines. A case labelled G-<row> is that guard-test row of dispatch://INFRA-7988's plan.
 #
 # Run from anywhere: .github/scripts/check-workflow-secrets.test.sh
 # CI runs it in ci.yaml's test job.
@@ -63,17 +65,30 @@ one() {
   run_check "$root"
 }
 
-# mutate <file> <old> <new>: replaces the only literal occurrence of <old> with <new>. A file
-# without exactly one occurrence fails the run, so a case cannot pass by changing nothing.
+# mutate <file> <where> <old> <new>: replaces the only literal occurrence of <old> with <new> in the
+# job <where> names, from its `  <job>:` line to the next line of the jobs mapping or of the file,
+# or in the whole file where <where> is `workflow`. private-names.yaml's two jobs repeat many lines,
+# so a change names its job. A text without exactly one occurrence there fails the run, so a case
+# cannot pass by changing nothing.
 mutate() {
-  python3 - "$1" "$2" "$3" <<'PY'
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import re
 import sys
 
-path, old, new = sys.argv[1:4]
+path, where, old, new = sys.argv[1:5]
 text = open(path).read()
-if text.count(old) != 1:
-    sys.exit(f"{path}: expected exactly one occurrence of {old!r}, found {text.count(old)}")
-open(path, "w").write(text.replace(old, new))
+start, end = 0, len(text)
+if where != "workflow":
+    head = re.search(rf"^  {re.escape(where)}:\n", text, re.M)
+    if head is None:
+        sys.exit(f"{path}: no job {where}")
+    start = head.start()
+    after = re.compile(r"^(?:  )?\S", re.M).search(text, head.end())
+    end = after.start() if after else len(text)
+block = text[start:end]
+if block.count(old) != 1:
+    sys.exit(f"{path}: expected exactly one occurrence of {old!r} in {where}, found {block.count(old)}")
+open(path, "w").write(text[:start] + block.replace(old, new) + text[end:])
 PY
 }
 
@@ -189,8 +204,9 @@ check "says the called workflow reads it from its own Environment" "$(contains "
 one forward-token ci.yaml $'on: pull_request\njobs:\n  test:\n    uses: ./.github/workflows/called.yaml\n    secrets:\n      TOKEN: ${{ secrets.GITHUB_TOKEN }}\n'
 check "a pull request's call that forwards GITHUB_TOKEN alone: exits 0" "$(is "$status" 0)"
 
-echo "case: private-names.yaml's job reads the term list, in its fixed shape alone"
-# trusted <name> [old new]: a fixture holding the repository's private-names.yaml, with one change.
+echo "case: private-names.yaml's two jobs read the term list, in their fixed shape alone"
+# trusted <name> [where old new]: a fixture holding the repository's private-names.yaml, with one
+# change in the job <where> names, or in the whole file where <where> is `workflow`.
 trusted() {
   local root
   root=$(fixture "$1")
@@ -200,87 +216,93 @@ trusted() {
     return
   fi
   cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
-  if [ $# -eq 3 ]; then mutate "$root/.github/workflows/private-names.yaml" "$2" "$3"; fi
+  if [ $# -eq 4 ]; then mutate "$root/.github/workflows/private-names.yaml" "$2" "$3" "$4"; fi
   run_check "$root"
 }
 check "the repository holds .github/workflows/private-names.yaml" "$(is "$([ -f "$trusted_file" ] && echo yes)" yes)"
 trusted trusted-as-is
 check "the repository's private-names.yaml as it is: exits 0" "$(is "$status" 0)"
-# refuses <label> <the reason, a regex> <old> <new>: one change of private-names.yaml, which the
-# check refuses naming that reason as the job's first unmet requirement.
+# refuses <label> <where> <the reason, a regex> <old> <new>: one change of private-names.yaml, in
+# the job <where> names or in the whole file (`workflow`), which the check refuses naming that
+# reason as that job's first unmet requirement (the job private-names', for a change of the whole
+# file, which each job reports).
 n=0
 refuses() {
+  local job=$2
+  [ "$job" != workflow ] || job=private-names
   n=$((n + 1))
-  trusted "trusted-$n" "$3" "$4"
+  trusted "trusted-$n" "$2" "$4" "$5"
   check "$1: exits 1" "$(is "$status" 1)"
-  check "$1: says why" "$(contains "$out" "job private-names: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but $2")"
+  check "$1: says why" "$(contains "$out" "job $job: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but $3")"
 }
 tree_env=$'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n'
 text_env=$'          GH_TOKEN: ${{ github.token }}\n'
-refuses "the tree scan runs the head's copy of the script" \
+echo "case: G-existing: each refusal of the one-job scanner, now of the scan job private-names"
+refuses "the tree scan runs the head's copy of the script" private-names \
   "step 3, the scan of candidate/ runs .*candidate/.github/scripts/check-private-names.sh.*, not .*trusted/.github/scripts/check-private-names.sh" \
   '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
-refuses "the text scan runs the head's copy of its script" \
+refuses "the text scan runs the head's copy of its script" private-names \
   "step 4, the check of the pull request.s text runs .*candidate/.github/scripts/check-pr-text.sh.*, not .*trusted/.github/scripts/check-pr-text.sh" \
   '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-pr-text.sh"'
-refuses "the scripts' checkout takes the head" \
+refuses "the scripts' checkout takes the head" private-names \
   "step 1, the checkout of main.s commit at trusted/ carries another with: than its fixed one: ref is not in it; its fixed with: is .path: trusted., .persist-credentials: false." \
   $'          path: trusted\n' $'          ref: ${{ github.event.pull_request.head.sha }}\n          path: trusted\n'
-refuses "the scripts' checkout carries a key of its own" "step 1, the checkout of main.s commit at trusted/ carries env, which" \
+refuses "the scripts' checkout carries a key of its own" private-names "step 1, the checkout of main.s commit at trusted/ carries env, which" \
   $'          path: trusted\n' $'          path: trusted\n        env:\n          BASH_ENV: x\n'
-refuses "the scripts' checkout takes a tag, not a commit" \
+refuses "the scripts' checkout takes a tag, not a commit" private-names \
   "step 1, the checkout of main.s commit at trusted/ uses .actions/checkout@v4., not actions/checkout pinned to a commit" \
   $'whose scripts run\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' \
   $'whose scripts run\n        uses: actions/checkout@v4'
-refuses "the head's checkout uses another action" \
+refuses "the head's checkout uses another action" private-names \
   "step 2, the checkout of the head at candidate/ uses .some-org/x@3d3c42e5aac5ba805825da76410c181273ba90b1., not actions/checkout pinned to a commit" \
   $'read and never run\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' \
   $'read and never run\n        uses: some-org/x@3d3c42e5aac5ba805825da76410c181273ba90b1'
-refuses "the head's checkout carries env" "step 2, the checkout of the head at candidate/ carries env, which can change what it runs" \
+refuses "the head's checkout carries env" private-names "step 2, the checkout of the head at candidate/ carries env, which can change what it runs" \
   $'          path: candidate\n          persist-credentials: false\n' \
   $'          path: candidate\n          persist-credentials: false\n        env:\n          BASH_ENV: candidate/x\n'
-refuses "the head's checkout keeps its credential" \
+refuses "the head's checkout keeps its credential" private-names \
   "step 2, the checkout of the head at candidate/ carries another with: than its fixed one: persist-credentials is true, not false" \
   $'          path: candidate\n          persist-credentials: false\n' $'          path: candidate\n          persist-credentials: true\n'
-refuses "a job beside the scanner" "its workflow holds jobs beside private-names .build., which" \
+refuses "a job beside the scanner" workflow "its workflow holds jobs beside pr-title, private-names .build., which" \
   $'jobs:\n' $'jobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n      - run: bun install\n'
-refuses "a step of its own beside the four" "it does not run exactly its 4 steps" $'    steps:\n' $'    steps:\n      - run: bun install\n'
-refuses "the tree scan's working-directory" "step 3, the scan of candidate/ carries working-directory, which" \
+refuses "a step of its own beside the four" private-names "it does not run exactly its 4 steps" $'    steps:\n' $'    steps:\n      - run: bun install\n'
+refuses "the tree scan's working-directory" private-names "step 3, the scan of candidate/ carries working-directory, which" \
   "$tree_env" "$tree_env"$'        working-directory: candidate\n'
-refuses "the text check's shell" "step 4, the check of the pull request.s text carries shell, which" \
+refuses "the text check's shell" private-names "step 4, the check of the pull request.s text carries shell, which" \
   $'        if: ${{ !cancelled() }}\n' $'        if: ${{ !cancelled() }}\n        shell: sh\n'
-refuses "BASH_ENV in the tree scan's env" "step 3, the scan of candidate/ carries another env: than its fixed one: BASH_ENV is not in it; its fixed env: is " \
+refuses "BASH_ENV in the tree scan's env" private-names "step 3, the scan of candidate/ carries another env: than its fixed one: BASH_ENV is not in it; its fixed env: is " \
   "$tree_env" "$tree_env"$'          BASH_ENV: candidate/x\n'
-refuses "BASH_ENV in the text check's env" "step 4, the check of the pull request.s text carries another env: than its fixed one: BASH_ENV is not in it" \
+refuses "BASH_ENV in the text check's env" private-names "step 4, the check of the pull request.s text carries another env: than its fixed one: BASH_ENV is not in it" \
   "$text_env" "$text_env"$'          BASH_ENV: candidate/x\n'
 # A reason is printed on one `::error::` line, so a value of any length or shape stays on its line:
 # YAML folds a long one and writes a nested one over several lines, which cuts the reason in two.
-refuses "a long value in the tree scan's env" \
+refuses "a long value in the tree scan's env" private-names \
   "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is .*would fold past its eightieth column, not .*/candidate; its fixed env: is " \
   "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate, a value a dump of eighty columns would fold past its eightieth column\n'
-refuses "a nested value in the tree scan's env" \
+refuses "a nested value in the tree scan's env" private-names \
   "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is ..candidate., .other.., not .*/candidate" \
   "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT:\n            - candidate\n            - other\n'
-refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
+refuses "a job env beside the timeout" private-names "the job.s env sets BASH_ENV, which reaches every step" \
   $'      JOB_TIMEOUT_MINUTES: 10' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 10'
-refuses "job defaults" "the job carries defaults, which can change what its steps run" \
+refuses "job defaults" private-names "the job carries defaults, which can change what its steps run" \
   $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    defaults:\n      run:\n        working-directory: candidate\n'
-refuses "a job container" "the job carries container, which can change what its steps run" \
+refuses "a job container" private-names "the job carries container, which can change what its steps run" \
   $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    container: node:24\n'
-refuses "a runner of its own" "it runs on self-hosted, not a GitHub-hosted runner" \
+refuses "a runner of its own" private-names "it runs on self-hosted, not a GitHub-hosted runner" \
   $'    runs-on: ubuntu-24.04\n' $'    runs-on: self-hosted\n'
-refuses "the workflow's permissions" "its workflow.s permissions are not {}" $'permissions: {}\n' $'permissions:\n  contents: read\n'
-refuses "a workflow default that moves every run into the head" "its workflow carries defaults, which can change" \
+refuses "the workflow's permissions" workflow "its workflow.s permissions are not {}" $'permissions: {}\n' $'permissions:\n  contents: read\n'
+refuses "a workflow default that moves every run into the head" workflow "its workflow carries defaults, which can change" \
   $'permissions: {}\n' $'permissions: {}\n\ndefaults:\n  run:\n    working-directory: candidate\n'
-refuses "no Environment" "its environment is not private-names" $'    environment:\n      name: private-names\n      deployment: false\n' ''
-refuses "another Environment" "its environment is not private-names" $'      name: private-names\n' $'      name: release\n'
-refuses "a second trigger" "its workflow runs on pull_request_target, push, not on pull_request_target alone" \
+refuses "no Environment" private-names "its environment is not private-names" $'    environment:\n      name: private-names\n      deployment: false\n' ''
+refuses "another Environment" private-names "its environment is not private-names" $'      name: private-names\n' $'      name: release\n'
+refuses "a second trigger" workflow "its workflow runs on pull_request_target, push, not on pull_request_target alone" \
   $'  pull_request_target:\n' $'  push:\n  pull_request_target:\n'
-refuses "a write scope" "its permissions are not contents, issues and pull-requests read alone" \
+refuses "a write scope" private-names "its permissions are not contents, issues and pull-requests read alone" \
   $'      pull-requests: read\n' $'      pull-requests: write\n'
-refuses "no if: that keeps a fork's pull request out" "its if: is not " \
-  $'    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id\n' ''
-trusted trusted-deploy-key "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
+same='github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id'
+refuses "no if: that keeps a fork's pull request out" private-names "its if: is not " \
+  "    if: $same && !(github.event.changes.title || github.event.changes.body) && (github.event.action != 'edited' || github.event.changes.base)"$'\n' ''
+trusted trusted-deploy-key private-names "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
 check "the job reads DEPLOY_KEY too: exits 1, as any pull request's job reading it does" \
   "$(is "$status:$(contains "$out" 'names stored secret DEPLOY_KEY, PRIVATE_NAME_TERMS, but pull_request_target can start it')" 1:true)"
 root=$(fixture trusted-elsewhere)
@@ -290,6 +312,109 @@ if [ -f "$trusted_file" ]; then
   run_check "$root"
 fi
 check "the same job in a file of another name: exits 1" "$(is "$status" 1)"
+
+echo "case: G-real-scanners: the two jobs, the edit job's conditional fork step among them, pass as they are"
+trusted g-real-scanners
+check "G-real-scanners: private-names.yaml holds the jobs private-names and pr-title" \
+  "$(is "$(python3 -c 'import sys, yaml; print(" ".join(sorted(yaml.safe_load(open(sys.argv[1]))["jobs"])))' "$trusted_file")" "pr-title private-names")"
+check "G-real-scanners: both jobs as they are: exits 0" "$(is "$status" 0)"
+check "G-real-scanners: says how many workflows it read" "$(contains "$out" '^check-workflow-secrets: [0-9][0-9]* workflows checked')"
+
+echo "case: G-secret-fork: no step a fork's edit runs checks out its head or names the list, and neither does the job"
+terms_line=$'          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
+refuses "G-secret-fork: the edit job's head checkout without SAME" pr-title \
+  "step 2, the checkout of the head at candidate/ carries no if:, not .if: $same." \
+  "        if: $same"$'\n        uses:' $'        uses:'
+refuses "G-secret-fork: the edit job's scan with the list, without SAME" pr-title \
+  "step 3, the scan of candidate/ carries no if:, not .if: $same." \
+  "        if: $same"$'\n        env:\n          PRIVATE_NAME_TERMS' $'        env:\n          PRIVATE_NAME_TERMS'
+refuses "G-secret-fork: the edit job's text check with the list, without SAME" pr-title \
+  "step 4, the check of the pull request.s text with the list carries .if: .{{ !cancelled() }}., not .if: .{{ !cancelled() && $same }}." \
+  "        if: \${{ !cancelled() && $same }}"$'\n' $'        if: ${{ !cancelled() }}\n'
+refuses "G-secret-fork: the list in the fork step's env" pr-title \
+  "step 5, the public-only check of a fork.s text carries another env: than its fixed one: PRIVATE_NAME_TERMS is not in it" \
+  $'          PRIVATE_NAME_PUBLIC_ONLY: \'yes\'\n' $'          PRIVATE_NAME_PUBLIC_ONLY: \'yes\'\n'"$terms_line"
+refuses "G-secret-fork: the fork step reads the list, not the public rules alone" pr-title \
+  "step 5, the public-only check of a fork.s text carries another env: than its fixed one: PRIVATE_NAME_PUBLIC_ONLY is missing; PRIVATE_NAME_TERMS is not in it" \
+  $'          PRIVATE_NAME_PUBLIC_ONLY: \'yes\'\n' "$terms_line"
+refuses "G-secret-fork: the list in the edit job's env" pr-title "the job.s env sets PRIVATE_NAME_TERMS, which reaches every step" \
+  $'      JOB_TIMEOUT_MINUTES: 10' $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      JOB_TIMEOUT_MINUTES: 10'
+refuses "G-secret-fork: the list as the edit job's JOB_TIMEOUT_MINUTES" pr-title \
+  "the job.s own keys name stored secret PRIVATE_NAME_TERMS, which only the fixed env: of a step may" \
+  $'      JOB_TIMEOUT_MINUTES: 10 #' $'      JOB_TIMEOUT_MINUTES: ${{ secrets.PRIVATE_NAME_TERMS }} #'
+refuses "G-secret-fork: the list in the fork step's name" pr-title \
+  "step 5, the public-only check of a fork.s text names stored secret PRIVATE_NAME_TERMS in its name, which only its fixed env: may" \
+  $'      - name: Check a fork\'s title' $'      - name: ${{ secrets.PRIVATE_NAME_TERMS }} Check a fork\'s title'
+refuses "G-secret-fork: the list in the repair step's env" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries another env: than its fixed one: PRIVATE_NAME_TERMS is not in it" \
+  $'          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}\n' $'          PR_UPDATED_AT: ${{ github.event.pull_request.updated_at }}\n'"$terms_line"
+
+echo "case: G-secret-origin: the list is read only for a pull request of this repository, and only by main's scripts"
+refuses "G-secret-origin: the scan job's if: without SAME" private-names "its if: is not .$same && " \
+  "    if: $same && " '    if: true && '
+refuses "G-secret-origin: the edit job's scan runs the head's copy of the script" pr-title \
+  "step 3, the scan of candidate/ runs .*candidate/.github/scripts/check-private-names.sh.*, not .*trusted/.github/scripts/check-private-names.sh" \
+  '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
+refuses "G-secret-origin: the edit job's text check with the list runs the head's copy of its script" pr-title \
+  "step 4, the check of the pull request.s text with the list runs .*candidate/.github/scripts/check-pr-text.sh.*, not .*trusted/.github/scripts/check-pr-text.sh" \
+  $'PRIVATE_NAME_TERMS }}\n        run: |\n          "$GITHUB_WORKSPACE/trusted/' $'PRIVATE_NAME_TERMS }}\n        run: |\n          "$GITHUB_WORKSPACE/candidate/'
+refuses "G-secret-origin: the fork step runs the head's copy of its script" pr-title \
+  "step 5, the public-only check of a fork.s text runs .*candidate/.github/scripts/check-pr-text.sh.*, not .*trusted/.github/scripts/check-pr-text.sh" \
+  $'\'yes\'\n        run: |\n          "$GITHUB_WORKSPACE/trusted/' $'\'yes\'\n        run: |\n          "$GITHUB_WORKSPACE/candidate/'
+refuses "G-secret-origin: Go set up from the head's tools module" pr-title \
+  "step 6, the setup of Go for the repair carries another with: than its fixed one: go-version-file is candidate/tools/go.mod, not trusted/tools/go.mod" \
+  $'          go-version-file: trusted/tools/go.mod\n' $'          go-version-file: candidate/tools/go.mod\n'
+refuses "G-secret-origin: the repair helper built from the head's tools" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries .working-directory: candidate/tools., not .working-directory: trusted/tools." \
+  $'        working-directory: trusted/tools\n' $'        working-directory: candidate/tools\n'
+
+echo "case: G-shape: no job, step, scope, Environment, checkout or command beyond the two jobs' fixed ones"
+refuses "G-shape: a third job" workflow "its workflow holds jobs beside pr-title, private-names .notes., which run outside these requirements" \
+  $'jobs:\n' $'jobs:\n  notes:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo notes\n'
+refuses "G-shape: a step of the edit job's own" pr-title "it does not run exactly its 7 steps" \
+  $'    steps:\n' $'    steps:\n      - run: go build ./...\n'
+refuses "G-shape: a scope beyond the edit job's" pr-title \
+  "its permissions are not actions write and contents, issues and pull-requests read alone" \
+  $'      actions: write\n' $'      actions: write\n      checks: write\n'
+refuses "G-shape: actions: write on the scan job" private-names "its permissions are not contents, issues and pull-requests read alone" \
+  $'      contents: read\n' $'      actions: write\n      contents: read\n'
+refuses "G-shape: the edit job on another Environment" pr-title "its environment is not private-names" \
+  $'      name: private-names\n' $'      name: release\n'
+refuses "G-shape: the edit job's scripts' checkout takes the head" pr-title \
+  "step 1, the checkout of main.s commit at trusted/ carries another with: than its fixed one: ref is not in it" \
+  $'          path: trusted\n' $'          ref: ${{ github.event.pull_request.head.sha }}\n          path: trusted\n'
+refuses "G-shape: the edit job's head checkout takes the branch, not the event's commit" pr-title \
+  "step 2, the checkout of the head at candidate/ carries another with: than its fixed one: ref is .*head.ref.*, not .*head.sha" \
+  $'          ref: ${{ github.event.pull_request.head.sha }}\n' $'          ref: ${{ github.event.pull_request.head.ref }}\n'
+refuses "G-shape: another command in the repair step" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row runs .go run ./ci/cmd/other " \
+  'go run ./ci/cmd/pr-title-repair' 'go run ./ci/cmd/other'
+refuses "G-shape: setup-go by a tag" pr-title \
+  "step 6, the setup of Go for the repair uses .actions/setup-go@v6., not actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e" \
+  'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e' 'actions/setup-go@v6'
+refuses "G-shape: setup-go under another id" pr-title \
+  "step 6, the setup of Go for the repair carries .id: go., not .id: setup-go." \
+  $'        id: setup-go\n' $'        id: go\n'
+refuses "G-shape: the repair runs where Go was not set up" pr-title \
+  "step 7, the repair of the head.s newest pr-title.yaml row carries .if: .{{ always() }}., not .if: .{{ !cancelled() && steps.setup-go.outcome == .success. }}." \
+  $'        if: ${{ !cancelled() && steps.setup-go.outcome == \'success\' }}\n' $'        if: ${{ always() }}\n'
+refuses "G-shape: a container on the edit job" pr-title "the job carries container, which can change what its steps run" \
+  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    container: golang:1\n'
+refuses "G-shape: the edit job's if: that runs it on every event" pr-title \
+  "its if: is not .(github.event.changes.title || github.event.changes.body)." \
+  $'    if: (github.event.changes.title || github.event.changes.body)\n' $'    if: always()\n'
+root=$(fixture g-shape-no-list)
+status=missing
+if [ -f "$trusted_file" ]; then
+  cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
+  mutate "$root/.github/workflows/private-names.yaml" pr-title "$terms_line$tree_env" "$tree_env"
+  mutate "$root/.github/workflows/private-names.yaml" pr-title "$text_env$terms_line" "$text_env"
+  mutate "$root/.github/workflows/private-names.yaml" pr-title $'    steps:\n' $'    steps:\n      - run: bun install\n'
+  run_check "$root"
+fi
+check "G-shape: the edit job, reading no list, with a step of its own: exits 1" "$(is "$status" 1)"
+check "G-shape: the edit job, reading no list, with a step of its own: says why" \
+  "$(contains "$out" "job pr-title: reads no stored secret, but is one of the two jobs of private-names.yaml, which hold their fixed shape on pull_request_target, and it does not run exactly its 7 steps")"
 
 echo "case: a directory the check cannot read in full is UNKNOWN, never clean"
 root=$(fixture empty)
