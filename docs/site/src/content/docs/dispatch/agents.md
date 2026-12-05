@@ -180,8 +180,9 @@ On a Claude Code session, one that waits for the turn in progress or for an answ
 replies after ten seconds that it is still running, and its output follows in another reply.
 On a Codex CLI session, a Send or Aside that starts with `/` is not run, and the reply says so:
 Codex runs only the commands typed at its own terminal.
-On an Oh My Pi session, a Send or Aside that starts with `!` is not a prompt at all: the session
+On an Oh My Pi session that supports shell input, a Send or Aside that starts with `!`
 runs the rest of the line as a [shell command](#the-live-view).
+Through the Claude Code bridge, a line that starts with `!` reaches the session as text.
 Watch any of these results in the [live view](#the-live-view).
 
 A picture in your message reaches an Oh My Pi session and a Claude Code session in a Legion pane.
@@ -259,6 +260,76 @@ at the end of the page, so you can still read what it said: its name opens its l
 An agent's name, on its Agents row (**↗** beside the title) and everywhere else Dispatch names it,
 links to its conversation as it happens, at `/agents/<session>/live`.
 
+### Open agents
+
+The **Open agents** column lists the conversations open in this browser tab.
+It is separate from the sidebar's pinned agents: closing an open conversation does not unpin it.
+Drag a row to reorder the list.
+Drag the column's left edge to change its width, or double-click it to restore the default.
+When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
+When you collapse or expand the column with the keyboard, focus moves to the control that reverses the change.
+On a narrow screen, **Open agents** in the header opens the list as a sheet.
+Press **Escape**, use **Close open agents**, or click outside the sheet to close it and return focus to **Open agents** in the header.
+Opening a conversation in this tab from the sheet closes it and moves focus to that conversation's pane instead.
+
+If a row holds focus when you use its **Close** button, by keyboard or pointer, focus moves to the next row.
+If there is no next row, focus moves to the previous row.
+If no rows remain, focus moves to the line in the list that tells you where to open an agent.
+On a narrow screen, the sheet stays open and keeps keyboard focus.
+
+Choose **Open to the side** to read two conversations at once.
+With both panes open, using **Open to the side** on the active conversation swaps the panes.
+The active pane is the one that last held keyboard focus.
+Choose a visible conversation in the open list, on the Agents page, in the sidebar or from a live link to focus its pane.
+Choosing another conversation replaces the active pane and keeps the other.
+The same rule applies when you follow a live link from a page you visited after leaving the split.
+Click or press **Enter** on a link to the conversation in the other pane to make that pane active and give it focus.
+Both conversations stay open and the address stays the same.
+If the link opens a different conversation, its pane takes focus unless another control already has focus and stays visible.
+Drag the divider to change the panes' widths, or double-click it to make their widths equal.
+Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
+Only visible panes mark replies read.
+
+Two panes need room for at least 390 pixels each.
+If the window gets too narrow, the second pane closes and its conversation stays in the open list.
+If focus was inside the right pane or on the divider, it moves to the left pane.
+If the window switches to the sheet layout, **Open agents** takes focus from the row or its control once the button appears in the header.
+If the window widens while an agent's row in the sheet holds focus, focus moves to the desktop row for the same agent if it is visible.
+Otherwise, or if **Open agents** in the header held focus, focus moves to the first visible desktop row.
+If no row is visible, focus moves to the pane area.
+If you close a pane that holds focus, using its **Close** button or `w`, focus moves to the pane that remains.
+If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
+If no rows remain, focus moves to the pane area.
+A narrower window can disable **Open to the side** even while the column stays visible.
+If another focused control in the panes or desktop column disappears or becomes disabled, focus returns to the last pane that held focus if it is still visible.
+Otherwise focus moves to the first visible row, or to the pane area if no row is visible.
+When the window has enough room again, open the second pane when you need it.
+With two panes visible, the other conversations in the open list sleep.
+With one pane visible, the conversation you just left can stay live for 30 seconds.
+When you leave a split, both conversations stay live for up to 30 seconds without marking replies read.
+At most two conversations stay live.
+If you open a third conversation alone during that window, the pane that did not last hold keyboard focus sleeps first.
+
+Reloading the tab restores the open order and the divider's share.
+Choose **Agent workspace** in the sidebar to return to the panes you last had open in this tab.
+If the tab has no saved pane assignment, Dispatch opens the first row in the list.
+If no rows remain, Dispatch shows where to open an agent in the list, or in the pane area if the list is hidden.
+A fresh tab without an opener starts without the first tab's open list.
+A same-origin tab with an opener can start with a copy of the opener's list.
+After that, each tab keeps its own open list and still shows the same pins.
+The address names the left pane in its path and the right pane in `?beside=<session>`.
+Use that address to open the same two conversations in another tab that has room for them.
+Press `?` outside the message box to see the workspace shortcuts.
+Press `j` or `k` to reach a row. While the list is visible, its open and reorder shortcuts
+act only on a row that holds focus. They do not act on the row you left when you focus a conversation.
+Press `o` to open the focused row's conversation.
+Press `w` to close the active pane's conversation and remove its row.
+On an invalid live address there is no conversation to close, so `w` does nothing.
+If that row still holds focus, `w` moves focus just like the row's **Close** button.
+If a different row holds focus, it keeps focus.
+
+### Read and send
+
 - The header holds a link back to **Agents**, the session's name with its
   [running mark](#how-dispatch-shows-an-agent), a pin, and a word on the session: whether this
   Dispatch is connected to the session's conversation, or, while that connection stands, what the
@@ -290,10 +361,11 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   the keyboard goes down. The button beside **Send** puts the keyboard away and keeps what you
   wrote, and so does a tap on the conversation. A tap on the message box brings the keyboard back.
   While the box holds what you wrote, the same button also brings the keyboard back.
-- The **?** says what the message box does: `!` at the start of a message runs the rest as a shell
-  command in the session; `/` at the start runs one of the session's own commands, at the session
-  itself; and the session's turns are relayed while the page is open and are not stored, while the
-  messages you send through Dispatch and its Dispatch replies are kept.
+- Choose **?** to see what the message box can do for this session.
+  The message box offers `!` for **Send** and **Aside** when the session advertises shell input.
+  A `/` at the start can run a command the session supports.
+  Dispatch relays the session's turns while the page is open and does not store them.
+  It keeps the messages you send through Dispatch and the replies to them.
 - The ring shows the share of its context window the session's conversation now fills; choosing it
   gives the tokens and the window in figures and says what a nearly full window means. From 80 per
   cent the ring and the share turn amber. The figures move while the session works: after each
@@ -351,9 +423,9 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   sentence writes the bare name, `asd-ste100`, since naming a skill to the agent runs nothing.
   Use the arrow keys to choose, **Tab** or **Enter** to pick, and **Escape** to close the list.
   BTW offers no commands.
-- On an Oh My Pi session, a **Send** or an **Aside** whose first character is `!` runs the rest of
-  the line as a shell command: the shell Oh My Pi resolved, the environment it gives a shell
-  command of its own, and the session's working directory.
+- On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
+  to run the rest of the line as a shell command.
+  Oh My Pi uses the shell and environment it gives its own commands, in the session's working directory.
   A few things differ from typing the same `!` line into Oh My Pi's own window.
   None of your own shell setup runs before your command: no login profile, no `~/.bashrc`, no
   file `BASH_ENV` or `ENV` names and no `~/.zshenv`.

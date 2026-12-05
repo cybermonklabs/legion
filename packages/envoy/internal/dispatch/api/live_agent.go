@@ -79,7 +79,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // frames and any later replay. The goroutine ends the view if it falls behind (behind), or the
 // relay drops the viewer or fails it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running.agentExit = &s.natsExit
+	return running
 }
 
 // relayAgentConversation is one agent subscription's whole life: it returns once the subscription
