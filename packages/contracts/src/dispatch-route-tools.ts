@@ -133,7 +133,9 @@ export function resultRecordArguments<E extends SchemaNode<E>>(
     observed: z.string().describe("What the command printed.").optional(),
     negative_control: z
       .string()
-      .describe("The deliberately broken input and the refusal seen.")
+      .describe(
+        "The deliberately broken input and the refusal seen. A pass of a before_merge check requires it."
+      )
       .optional(),
     failed: z
       .number({ int: true, min: 0 })
