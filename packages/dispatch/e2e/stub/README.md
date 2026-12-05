@@ -67,12 +67,19 @@ what they fetched (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_PORT` moves th
 server off 4319, which is what a second checkout on one machine needs, since the server refuses
 to reuse one already listening rather than serve another checkout's build. And
 `DISPATCH_E2E_STUB_RECORDINGS` points a run at a set of recordings other than the committed
-one, which the nightly's re-record job uses so that it can see a committed recording no row
+one, so that a re-record can see a committed recording no row
 writes any more. A fourth, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
 the stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
-Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
-(`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
-every recording no row writes any more.
+The full lane of `dispatch-browser` re-records every stubbed row against the real harness in its `recordings` job (`.github/workflows/dispatch-browser.yaml`) and fails where a route no longer answers as its recording holds.
+To do the same by hand, from `packages/dispatch`, re-record into an empty directory of your own and compare it with the committed set:
+
+```bash
+fresh="$(mktemp -d)"
+DISPATCH_E2E_STUB_RECORDINGS="$fresh" bun run e2e:stub:record
+bun e2e/tools/compare-recordings.ts "$fresh"
+```
+
+Apply a re-recorded set - yours, or the `recordings` job's artifact (`dispatch-browser-recordings-<attempt>`) of a red run - by replacing `e2e/__recordings__` with it, never by copying it over the directory: a copy keeps every recording no row writes any more.

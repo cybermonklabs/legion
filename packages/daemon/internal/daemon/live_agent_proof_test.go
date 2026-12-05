@@ -48,6 +48,8 @@ package daemon
 //ci:reads package.json installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads bun.lock installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads .bun-version installProofPlugins packs the plugins under bun, which reads the pinned bun version from the repository root
+//ci:reads scripts/e2e/lib/tsconfig.json installProofPlugins runs scripts/e2e/lib/pack-plugin.sh, whose bun resolves the tsconfig beside it
 
 import (
 	"context"

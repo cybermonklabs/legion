@@ -161,7 +161,7 @@ func planTreeOf(
 // statement is written, so without those two the plan says nothing about the statement's shape.
 // So this proves that the statement's shape permits the index scan, which is the claim under
 // test, not what a real corpus's planner would choose. No test measures this statement on a real
-// corpus: search_bench_test.go's TestSearchLatencyOnCorpus times GET /api/v1/search alone.
+// corpus: search_bench_test.go's BenchmarkSearchLatencyOnCorpus times GET /api/v1/search alone.
 func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -575,7 +575,7 @@ func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string,
 
 // statementTypes is the type Postgres gives each of statement's parameters, read from the
 // server's own description of the statement as pgx reads it before it binds one.
-func statementTypes(t *testing.T, connection *pgxpool.Conn, statement string) []string {
+func statementTypes(t testing.TB, connection *pgxpool.Conn, statement string) []string {
 	t.Helper()
 	ctx := context.Background()
 	description, err := connection.Conn().PgConn().Prepare(ctx, "", statement, nil)

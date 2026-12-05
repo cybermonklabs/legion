@@ -45,7 +45,7 @@ func acceptSuggestion(t *testing.T, handler http.Handler, target, slug, body, qu
 }
 
 // createProjectIssue files an issue on project with title and spec, as alice.
-func createProjectIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
+func createProjectIssue(t testing.TB, handler http.Handler, project, title, spec string) string {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": project, "title": title, "spec": spec,

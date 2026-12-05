@@ -590,7 +590,7 @@ func readByIndex(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) err
 // one run to the next. TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone holds every arm to its own
 // index under both plans, and api's TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts and
 // TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget, and legionbench's
-// TestFarmBoardFactsRead at root R14's size, explain the statements the board ran under them.
+// BenchmarkFarmBoardFactsRead at root R14's size, explain the statements the board ran under them.
 const BoardReadSettings = `set local enable_seqscan = off; set local plan_cache_mode = force_generic_plan`
 
 // openWhere and shownClosedWhere are the clauses of the board's two reads, ReadOpen's and

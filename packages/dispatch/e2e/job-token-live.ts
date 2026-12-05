@@ -51,8 +51,8 @@
  *  3. The control (the example entry's `exchange-token`, under the session the script registered
  *     its pod for): whoami names that entry's person as the owner. Its creation in OPS is step 1's.
  *
- *  It writes into that Dispatch: project EXAMPLE, signed in as alice, as read-token-live.ts does,
- *  since dispatch:local seeds only CORE and OPS; the job pod's issue in EXAMPLE; the workflow's
+ *  It writes into that Dispatch: project EXAMPLE, signed in as alice, since dispatch:local seeds
+ *  only CORE and OPS; the job pod's issue in EXAMPLE; the workflow's
  *  comment on it; and the two issues of step 1 in OPS. Project EXAMPLE then exists, so a second
  *  run needs `bun run dispatch:local` restarted, which empties the instance.
  *

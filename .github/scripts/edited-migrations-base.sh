@@ -8,7 +8,9 @@
 # the base it prints to the filter generation as CI_FILTERS_BASE
 # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
 # too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves.
+# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. envoy-go-race-api's legs
+# run it on a dispatch of a branch other than main, for the commit the API's route and field
+# comparison reads, and hand on the base it prints as BASELINE_SHA.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch: the first parent of the commit the run checked out. That

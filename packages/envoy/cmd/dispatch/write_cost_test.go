@@ -1,6 +1,6 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go.
+// The basebuild tag, how a tool of it is run, and where CI compiles it: store_census_test.go.
 
 package main
 

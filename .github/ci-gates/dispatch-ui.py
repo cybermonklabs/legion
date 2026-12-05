@@ -60,8 +60,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                                        f"packages/dispatch/web/tsconfig.scripts.json lists it in its files, so {DISPATCH_UI_TYPECHECK} compiles it"),
     ("biome.json", "`packages/dispatch/e2e/__tests__/editor-import-rule.test.ts#BIOME_CONFIG` copies it into each tree the editor import rule's rows lint, "
                    f"and {DISPATCH_UI_HARNESS} runs that suite"),
-    ("scripts/e2e/lib/process-tree.sh", "`packages/dispatch/e2e/acceptance/replace-blocks.sh#$repo_root/scripts/e2e/lib/process-tree.sh` sources it, and "
-                                        f"e2e/__tests__/replace-blocks-guard.test.ts, which {DISPATCH_UI_HARNESS} runs, runs that script"),
     (f"{ENVOY}/internal/dispatch/githubapi/testdata/proxy-contract.json",
      "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#proxyContract` reads it at a new URL: the GitHub "
      "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
@@ -72,8 +70,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
      f"text as GitHub's runner cancels it, and {DISPATCH_UI_HARNESS} runs both"),
     (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#../../envoy/scripts/lib/pg-url.sh` sources it, and "
-                                       "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
-                                       f"{DISPATCH_UI_HARNESS} runs both"),
+                                       f"{DISPATCH_UI_HARNESS} runs that file"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#corpus` reads it at a new URL"),
     ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#serverSignIns` runs packages/dispatch/e2e/run-server.sh, "
                                      f"which holds its server's port through it (`packages/dispatch/e2e/run-server.sh#held_port`); {DISPATCH_UI_HARNESS} runs that file"),
@@ -85,7 +82,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # holds a place or a citation now; the daily run of every job finds a new one.
     ("docs/testing.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE` reads it as a guide of both packages, and the commands it names are places that {CENSUS} prints"),
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
-    (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
     (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),
     ("docs/site/src/content/docs/dispatch/running-dispatch.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),
@@ -94,8 +90,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("docs/solutions/infra/the-postgres-18-image-mounts-its-data-one-level-up-so-move-the-mount-with-the-image-pr2364.md", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),
     ("docs/superpowers/plans/2026-09-10-dispatch-proof-editor.md", f"{CITING} names the package README, and {CENSUS} reads what follows the name"),
 ) + envoy_client_dep("`packages/envoy-client/test/fake-dispatch.ts#DispatchServiceError` imports ../src/dispatch-http, which the two suites "
-                     "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
-                     "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
+                     "above import, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
   + biome(f"{at('dispatch-ui', 'Check proof editor copies')} formats both sides of each copy with Biome")

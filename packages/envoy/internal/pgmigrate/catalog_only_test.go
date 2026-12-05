@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // catalogOnlyFixtureSQL is the database the census tests of this file judge their rows against,
@@ -109,9 +110,9 @@ func catalogOnlyDatabase(t *testing.T, ctx context.Context, rows int) *pgx.Conn 
 }
 
 // fixtureDatabase connects to a database of the test's own, made under name on the server
-// DISPATCH_TEST_DATABASE_URL names and loaded with fixture, and skips the test when that variable
-// is unset, as the store's tests do, saying which of the census's tests (tests) need it. The
-// database is dropped when the test ends.
+// DISPATCH_TEST_DATABASE_URL names and loaded with fixture, and skips the test where that variable
+// is unset off GitHub Actions and fails it there (fixtureServer), saying which of the census's
+// tests (tests) need it. The database is dropped when the test ends.
 func fixtureDatabase(t *testing.T, ctx context.Context, name, tests, fixture string) *pgx.Conn {
 	t.Helper()
 	server := fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set to run the census's "+tests)
@@ -123,18 +124,17 @@ func fixtureDatabase(t *testing.T, ctx context.Context, name, tests, fixture str
 }
 
 // fixtureServer is the URL of the server DISPATCH_TEST_DATABASE_URL names, at its postgres
-// database, which testdb.DatabaseOn makes a test's own database from, and skips the test with
-// skip when that variable is unset. It does not call testpg.URL, which starts a container when
-// the variable is unset. It makes nothing and connects to nothing, so a test that splits into
-// subtests skips at its start and makes its database in the subtest that uses it
-// (TestRedactionAgainstServerOutcomes), where a test that holds one connection to the database
-// takes it from fixtureDatabase.
+// database, which testdb.DatabaseOn makes a test's own database from. Where that variable is
+// unset it skips the test with skip off GitHub Actions and fails it there (testprereq.Require):
+// envoy-go's leg that runs this package names its Postgres service. It does not call testpg.URL,
+// which starts a container when the variable is unset. It makes nothing and connects to nothing,
+// so a test that splits into subtests skips at its start and makes its database in the subtest
+// that uses it (TestRedactionAgainstServerOutcomes), where a test that holds one connection to
+// the database takes it from fixtureDatabase.
 func fixtureServer(t *testing.T, skip string) string {
 	t.Helper()
 	raw := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip(skip)
-	}
+	testprereq.Require(t, raw != "", "envoy-go", "%s", skip)
 	adminURL, err := url.Parse(raw)
 	if err != nil {
 		// url.Parse's own error quotes the URL, which carries a credential.

@@ -4,9 +4,10 @@
 # Every mutant patch of airlock-mutants.sh (the testdata/mutants directories of proxyrules, proxy,
 # policy and requests) applies to this tree, checked with `git apply --check -p1` from the
 # repository root, which writes nothing. A patch whose context no longer matches the code it
-# mutates is reported by airlock-mutants.sh as "the patch does not apply" and fails k15's negative
-# control, and no CI lane runs airlock-mutants.sh; this test needs no database, no model and no
-# Lean toolchain, so a CI lane can. It exits 0 when every patch applies, 1 naming each that does
+# mutates is reported by airlock-mutants.sh as "the patch does not apply"; airlock-lean runs that
+# script behind the airlock_mutants filter, so a change outside the airlock's own files never
+# reaches it, while this test needs no database, no model and no Lean toolchain and runs in every
+# envoy-go-checks run. It exits 0 when every patch applies, 1 naming each that does
 # not, and 3 when it found no patch at all, which is no pass.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"

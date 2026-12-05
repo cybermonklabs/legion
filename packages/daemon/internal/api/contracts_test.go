@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/contracts/fixtures/daemon-api/contracts/** TestEveryEntryHasOneFixture reads each entry fixture under apifixture.Path("contracts")
+
 import (
 	"encoding/json"
 	"errors"

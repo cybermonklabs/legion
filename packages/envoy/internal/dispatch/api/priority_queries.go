@@ -307,8 +307,9 @@ const (
 // CTE on its own, so the join to `members` cannot move below the probe, and the probe runs
 // once for each member issue rather than once for each (issue, priority) pair. Without the fence
 // the planner probed each member row: 14,712 probes for 6,362 member issues on the database
-// cmd/dispatch-seed fills at --scale 1 (TestStatementTimings), under a member_event that probed the
-// event of last_seq in a lateral. The `case` over member_issue here was not measured without it.
+// cmd/dispatch-seed fills at --scale 1 (BenchmarkStatementTimings), under a member_event that
+// probed the event of last_seq in a lateral. The `case` over member_issue here was not measured
+// without it.
 //
 // The time can be earlier than the newest created_at over all the events of the members, but only
 // inside a bound. An event that Dispatch appends takes the start of its transaction as its

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // leakCheckChildEnv selects TestLeakCheckChild's case in a child of this test binary.
@@ -55,9 +56,7 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 	// until its end-of-run check, and holds the never-shut-down child's check to leakWaitBudget
 	// plus 30 s of wall clock; beside the package's parallel tests those children would share the
 	// runner's 4 vCPU and its memory with them.
-	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested")
-	}
+	testprereq.Require(t, os.Getenv("DISPATCH_TEST_DATABASE_URL") != "", "envoy-go-race-docs", "DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested")
 	for _, test := range []struct {
 		child    string
 		timeout  string
@@ -83,6 +82,7 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 			"docs: 1 services built, 1 still alive after",
 			"docs: a service built by docs.TestLeakCheckChild is still alive and was never shut down",
 			"docs: a service still alive fails this run",
+			"TestMain check failed: docs: a service a test built is still alive after the tests",
 		}, reportedWithin: leakWaitBudget + 30*time.Second},
 	} {
 		t.Run(test.child, func(t *testing.T) {

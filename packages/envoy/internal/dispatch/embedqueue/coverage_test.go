@@ -93,7 +93,7 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 // storetest.Open makes, where withTriggersOff's session_replication_role needs a superuser or a
 // login granted SET on that parameter, as the pod's test login is
 // (packages/daemon/docker/legion-testpg).
-func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn func(q querier)) {
+func withTableTriggersOff(t testing.TB, database *store.Store, table string, fn func(q querier)) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -109,7 +109,7 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 	}
 }
 
-func mustExec(t *testing.T, q querier, sql string, args ...any) {
+func mustExec(t testing.TB, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)

@@ -49,14 +49,15 @@ on 2026-11-12 against definition `698e5af8120cc626cd66207cb74f5943146214ffab088e
 and both answered `verdict: passed`: every kind held ten in ten, the root case on the backlog held
 ten of ten, and every ordinary document was decided.
 
-Either set is driven again with the command that wrote those records, which asks the definition
-alone and calls no agent half:
+Either set is driven again with the command below, which asks the definition alone and calls no
+agent half. `--bar 1` is what holds each kind to the ten in ten those records read: a run that
+passes no bar fails no share (`refusals.ts`).
 
 ```
 bun scripts/approval-eval/refusals.ts \
   --fixtures scripts/approval-eval/fixtures/refusal-fixtures-blind-one.json \
   --corpus <a directory build-corpus.ts wrote, with the draw beside it> \
-  --no-agent --out <a directory outside this repository's workspace>
+  --no-agent --bar 1 --out <a directory outside this repository's workspace>
 ```
 
 ## What the documents name

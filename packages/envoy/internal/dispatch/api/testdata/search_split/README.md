@@ -43,10 +43,10 @@ repository root:
 
 ```bash
 OUT=$TMPDIR/split
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api/
+DISPATCH_SEARCH_SPLIT_OUT=$OUT go -C packages/envoy test -count=1 -run '^$' -bench '^BenchmarkSearchReadSplitScript$' -benchtime 1x ./internal/dispatch/api/
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
 DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_BENCH_DATABASE_URL="$URL" DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api/
+  go -C packages/envoy test -count=1 -run '^$' -bench '^BenchmarkSearchReadSplitScript$' -benchtime 1x -v ./internal/dispatch/api/
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 ```
 
@@ -57,10 +57,10 @@ one-project form then takes the scoped meaning statement:
 ```bash
 psql "$URL" -X -q -c "update embeddings_project_key_backfill set done = true"
 OUT=$TMPDIR/split-scoped
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api/
+DISPATCH_SEARCH_SPLIT_OUT=$OUT go -C packages/envoy test -count=1 -run '^$' -bench '^BenchmarkSearchReadSplitScript$' -benchtime 1x ./internal/dispatch/api/
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
 DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_BENCH_DATABASE_URL="$URL" DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go -C packages/envoy test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api/
+  go -C packages/envoy test -count=1 -run '^$' -bench '^BenchmarkSearchReadSplitScript$' -benchtime 1x -v ./internal/dispatch/api/
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 ```
 

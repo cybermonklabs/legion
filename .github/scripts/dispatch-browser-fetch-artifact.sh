@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
 # its own run, run when actions/download-artifact's first read of it did not complete within its
-# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
-# the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
-# which the shard, alone, two-process, embedder and visual jobs serve.
+# step's limit. Two artifacts are read this way: the binaries the shard, alone and recordings jobs
+# run, and the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow
+# call, which the shard, alone, multiprocess, embedder, visual and recordings jobs serve.
 #
 # Who runs it, and what it takes:
 #
@@ -49,9 +49,10 @@
 #
 # Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
 # CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
-# attempt that did not complete" of the shard and alone jobs, and at the step "Download the
-# dashboard again, after a first attempt that did not complete" of each job that serves the
-# dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
+# attempt that did not complete" of the shard, alone and recordings jobs, and at the step
+# "Download the dashboard again, after a first attempt that did not complete" of the shard,
+# alone, multiprocess, embedder, visual and recordings jobs; its tests
+# (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then

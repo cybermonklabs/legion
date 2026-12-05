@@ -20,18 +20,19 @@ import (
 	"sync"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // modelBuildPath is where lake build writes the model, relative to this package directory,
 // which is the working directory of a test in this package. It is what AIRLOCK_MODEL is
-// pointed at, by hand and by scripts/airlock-mutants.sh, and what the skip below names.
+// pointed at, by hand and by scripts/airlock-mutants.sh, and what requireModel's reason names.
 const modelBuildPath = "lean/.lake/build/bin/airlock-model"
 
 // modelPath names the built airlock-model binary: AIRLOCK_MODEL, and nothing else. With
-// that variable unset, or naming no file, it answers "" and FuzzAirlock skips, so a plain
-// `go test ./...` of this module needs no Lean toolchain and no built model, and a run
-// that does compare the two sides says which model it compared against rather than
-// picking up whatever a past lake build left in the tree.
+// that variable unset, or naming no file, it answers "", and each test that compares the two
+// sides stops at requireModel, so a run that does compare them says which model it compared
+// against rather than picking up whatever a past lake build left in the tree.
 func modelPath() string {
 	bin := os.Getenv("AIRLOCK_MODEL")
 	if bin == "" {
@@ -41,6 +42,17 @@ func modelPath() string {
 		return ""
 	}
 	return bin
+}
+
+// requireModel holds t to a built model (modelPath) through testprereq.Require. Off GitHub
+// Actions a test without one skips, so a plain `go test ./...` of this module needs no Lean
+// toolchain and no built model. On GitHub Actions it fails, naming airlock-lean, the one job that
+// builds the model and runs the tests that need it; envoy-go's unit legs leave those tests out by
+// name (AIRLOCK_MODEL_TESTS in .github/scripts/ci_job_reads.py).
+func requireModel(t testing.TB) {
+	t.Helper()
+	testprereq.Require(t, modelPath() != "", "airlock-lean",
+		"AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to %s", modelBuildPath)
 }
 
 // model is one airlock-model process, fed one JSON case per line and read one JSON answer
@@ -456,9 +468,7 @@ func compare(t testing.TB, c wireCase) answer {
 // is already the differential test; -fuzz goes on from those seeds. Before the generated cases,
 // the anthropic kind's calls of TestTheAnthropicKind go to both sides as they are.
 func FuzzAirlock(f *testing.F) {
-	if modelPath() == "" {
-		f.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
-	}
+	requireModel(f)
 	for _, c := range anthropicCases() {
 		compare(f, c)
 	}
@@ -476,12 +486,10 @@ func FuzzAirlock(f *testing.F) {
 // inline rule that binds none, are refused on both sides, since a kind binds its credential to
 // its hosts (theorem T4 of the model). A proxy request for a name of it is still refused as a
 // secret not behind the airlock, on both sides. It needs the model, as
-// TestModelAgreesOnHostShapes does, so scripts/database-skips.sh expects its skip and the
-// airlock-lean job's seed step runs it by name.
+// TestModelAgreesOnHostShapes does (requireModel), so the airlock-lean job's seed step runs it by
+// name and envoy-go's unit legs leave it out by name.
 func TestTheModelRefusesAHostlessEntry(t *testing.T) {
-	if modelPath() == "" {
-		t.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
-	}
+	requireModel(t)
 	for name, rules := range map[string]Rules{
 		"a kind of no host": {
 			Kinds: []Kind{{Name: "hostless", Hosts: []string{}}},
@@ -514,9 +522,7 @@ func TestTheModelRefusesAHostlessEntry(t *testing.T) {
 // host and as an inline rule's. They are read here rather than added to hostPool, because every
 // seed of the committed corpus decodes its hosts through that list by its length.
 func TestModelAgreesOnHostShapes(t *testing.T) {
-	if modelPath() == "" {
-		t.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
-	}
+	requireModel(t)
 	hosts := []string{
 		"slack.com", "*.googleapis.com", "API.GitHub.com", "a-b.example.com", "localhost",
 		"1e100.net", "*.0.example.com", "xn--p1ai", "93.184.216.34", "*.216.34", "*.34", "8080",

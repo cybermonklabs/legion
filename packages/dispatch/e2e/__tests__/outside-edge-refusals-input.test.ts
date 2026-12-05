@@ -10,6 +10,9 @@ import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { rowLimit } from "./bounded-subprocess";
 import {
+  bash,
+  closedPort,
+  curl,
   edgeFixtures,
   passVerdict,
   production,
@@ -17,9 +20,9 @@ import {
   said,
   scriptName,
   standIn,
+  verdict,
   withoutTools,
 } from "./outside-edge-refusals-fixtures";
-import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
 
 const { check, directoryOf, listFile, planLists } = edgeFixtures(import.meta.url);
 

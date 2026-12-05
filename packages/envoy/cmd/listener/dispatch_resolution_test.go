@@ -324,8 +324,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 // DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init walks
 // every process on the machine before any test of this binary runs (internal/testpg/testdb), and
 // every leg that runs this package would pay it.
-// Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
-// skip says what to set; CI's envoy-go-race job sets it for the step that runs this package.
+// Without the variable the row skips off GitHub Actions and fails on it, as every Postgres-backed
+// Dispatch test does through storetest's testprereq.Require, which says what to set; CI's
+// envoy-go-race job sets it for the step that runs this package.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	ctx := context.Background()

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `airlock-check.sh` (k4's `.svc` stand-in and k7's broker), `aws-moto-check.sh` and
+  `airlock-check.sh` (k4's `.svc` stand-in and k7's broker) and
   `dev-stack.sh --project-access` give no server a port picked free beforehand: each server binds
   port 0 and the script reads the port it reports, and where a URL must be known before the
   broker binds (its public URL, its airlock proxy's URL) the URL is the broker's own port-0 address

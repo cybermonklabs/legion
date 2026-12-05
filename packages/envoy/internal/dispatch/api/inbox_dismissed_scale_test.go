@@ -1,5 +1,7 @@
 package api
 
+// legion: tool - BenchmarkDismissedScaleHoldsTheInboxsReads seeds 110,000 dismissed Inbox threads beside a one-page and a no-pile baseline, counts the rows and buffer accesses of every statement the Inbox's six reads and writes send against each one's baseline and its bound, and prints those counts, their plans and the p50 and p95 of each, for the author of a change to the Inbox's reads, who runs it before and after the change and compares the readings on the databases it seeds; run with LEGION_SCALE_TEST=1 DISPATCH_TEST_DATABASE_URL=<Postgres server> go test -count=1 -v -run '^$' -bench '^BenchmarkDismissedScaleHoldsTheInboxsReads$' -benchtime 1x ./internal/dispatch/api
+
 import (
 	"context"
 	"encoding/json"
@@ -84,8 +86,8 @@ import (
 // user_threads at this seed may still read the index at the same pile size on a table many people
 // write in; a plan that reads the index here reads it there too.
 //
-// Each shape is a database of its own (storetest.Open), dropped when the test ends, so the
-// 110,000 rows are gone by the time the next test runs.
+// Each shape is a database of its own (storetest.Open), dropped when the benchmark ends, so the
+// 110,000 rows do not outlive the run.
 const (
 	// The pile, as the measurement asks for it.
 	dismissedScaleReplyPile = 100_000
@@ -113,7 +115,8 @@ const (
 	// The session every seeded Agent thread is answered by, and the login every row belongs to.
 	dismissedScaleSession = "01a1058e-f14f-7684-87eb-3dc885955552"
 	dismissedScaleLogin   = "alice"
-	// dismissedScaleEnv is what a14's own command sets to run this measurement.
+	// dismissedScaleEnv is what the command on this file's tool line sets to run this
+	// measurement.
 	dismissedScaleEnv = "LEGION_SCALE_TEST"
 )
 
@@ -157,25 +160,32 @@ type dismissedScaleShape struct {
 
 // dismissedScaleRun is one operation's request on one shape, on ctx, answering the server's own
 // time for it (timeDismissedScaleRequest).
-type dismissedScaleRun func(context.Context, *testing.T, *dismissedScaleShape) time.Duration
+type dismissedScaleRun func(context.Context, testing.TB, *dismissedScaleShape) time.Duration
 
-// TestDismissedScaleHoldsTheInboxsReads is a14 itself: it seeds the three shapes, asserts each
-// one's counts before it measures anything, sends each of the six operations' requests once and
-// counts the work of every statement the request sent, explaining each at the pile's own size,
+// BenchmarkDismissedScaleHoldsTheInboxsReads is a14 itself: it seeds the three shapes, asserts
+// each one's counts before it measures anything, sends each of the six operations' requests once
+// and counts the work of every statement the request sent, explaining each at the pile's own size,
 // times the six operations 20 runs each, and holds each operation's work to its bound
-// (dismissedScaleBounds). The times are printed; no verdict reads them.
+// (dismissedScaleBounds). The times are printed; no verdict reads them. It is a measurement, not
+// a test every merge must pass: a count over its bound, a plan off its index, a statement the
+// benchmark names that the request did not send and a negative control inside its bound each fail
+// the run, which is the limit its runner reads: go test prints FAIL beside the table and exits
+// non-zero.
 //
-// It runs when LEGION_SCALE_TEST is 1, which is what a14's own command sets, and skips otherwise:
-// seeding 110,000 rows three times over and taking 120 timed readings costs minutes, which no
-// ordinary run of this package should pay.
-func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
-	t.Parallel()
+// It runs when LEGION_SCALE_TEST is 1, which the command on this file's tool line sets, and skips
+// otherwise: seeding 110,000 rows three times over and taking 120 timed readings costs minutes,
+// which no `go test -bench .` of this package should pay unasked. The race detector would change
+// the times it prints, so it is never run with -race, and no CI step passes -bench. Run it once,
+// with -benchtime 1x, since each run of its body is the whole measurement, and with -v: without
+// it go test keeps only the first ten lines a benchmark logs, which cuts off the table and the
+// failures.
+func BenchmarkDismissedScaleHoldsTheInboxsReads(b *testing.B) {
 	if os.Getenv(dismissedScaleEnv) != "1" {
-		t.Skipf("set %s=1 to run the dismissed-scale measurement", dismissedScaleEnv)
+		b.Skipf("set %s=1 to run the dismissed-scale measurement", dismissedScaleEnv)
 	}
-	loaded := seedDismissedScale(t, "loaded", dismissedScaleReplyPile, dismissedScaleAgentPile)
-	none := seedDismissedScale(t, "no dismissed", 0, 0)
-	onePage := seedDismissedScale(t, "one page dismissed", dismissedScalePageReplies, dismissedScalePageAgents)
+	loaded := seedDismissedScale(b, "loaded", dismissedScaleReplyPile, dismissedScaleAgentPile)
+	none := seedDismissedScale(b, "no dismissed", 0, 0)
+	onePage := seedDismissedScale(b, "one page dismissed", dismissedScalePageReplies, dismissedScalePageAgents)
 
 	// What each operation's request sends, recorded on one untimed request of each: every
 	// statement the server ran for it, whatever sent it (dismissedScaleTrace). The two write
@@ -199,28 +209,28 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	for _, measured := range operations {
 		for _, shape := range measured.shapes {
 			shape.trace.take()
-			measured.run(context.WithValue(context.Background(), dismissedScaleTraced{}, true), t, shape)
+			measured.run(context.WithValue(context.Background(), dismissedScaleTraced{}, true), b, shape)
 			statements := shape.trace.take()
 			if len(statements) == 0 {
-				t.Fatalf("%s @ %s sent no statement the trace saw: nothing was measured", measured.operation, shape.name)
+				b.Fatalf("%s @ %s sent no statement the trace saw: nothing was measured", measured.operation, shape.name)
 			}
 			sent[measured.operation+" @ "+shape.name] = statements
 		}
 	}
 	for _, shape := range []*dismissedScaleShape{loaded, none, onePage} {
 		if _, err := shape.database.Pool.Exec(context.Background(), "vacuum analyze"); err != nil {
-			t.Fatalf("vacuum %s after the recorded requests: %v", shape.name, err)
+			b.Fatalf("vacuum %s after the recorded requests: %v", shape.name, err)
 		}
 	}
 
-	// The work and the plans. The plans the test names are asserted on the loaded shape alone:
+	// The work and the plans. The plans the benchmark names are asserted on the loaded shape alone:
 	// with no dismissed row at all a scan of an empty table is the right plan and says nothing
 	// about scale, so the other two shapes' plans are printed and nothing is held to them.
 	work := map[string]dismissedScaleWork{}
 	for _, measured := range operations {
 		for _, shape := range measured.shapes {
 			key := measured.operation + " @ " + shape.name
-			work[key] = explainDismissedScale(t, shape, measured.operation, sent[key], shape == loaded)
+			work[key] = explainDismissedScale(b, shape, measured.operation, sent[key], shape == loaded)
 		}
 	}
 
@@ -233,7 +243,7 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	taken := []string{}
 	record := func(operation string, shape *dismissedScaleShape, run dismissedScaleRun) {
 		name := operation + " @ " + shape.name
-		readings[name] = measureDismissedScale(t, shape, operation, run)
+		readings[name] = measureDismissedScale(b, shape, operation, run)
 		taken = append(taken, name)
 	}
 	for _, shape := range []*dismissedScaleShape{loaded, none} {
@@ -250,17 +260,17 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	// work at the pile against its baseline's under both plans, the statements it sent and the
 	// rows those that are not reads changed or locked, the bound it is held to, and the two times
 	// beside them.
-	t.Log("operation	plan	at the pile	at the baseline	rows x	buffer accesses x	statements	rows changed or locked	bound	p50 ms	p95 ms	baseline p50 ms")
+	b.Log("operation	plan	at the pile	at the baseline	rows x	buffer accesses x	statements	rows changed or locked	bound	p50 ms	p95 ms	baseline p50 ms")
 	for _, held := range dismissedScaleBounds() {
 		pile, ok := work[held.operation+" @ loaded"]
 		if !ok {
-			t.Fatalf("no count of %s", held.operation)
+			b.Fatalf("no count of %s", held.operation)
 		}
 		baseline := work[held.baselineOperation+" @ "+held.baselineShape]
 		reading := readings[held.operation+" @ loaded"]
 		against := readings[held.baselineOperation+" @ "+held.baselineShape]
 		for _, plan := range held.plans(pile, baseline) {
-			t.Logf("%s\t%s\t%s\t%s at %s\t%.2f\t%.2f\t%d against %d\t%d against %d\t%s\t%.1f\t%.1f\t%.1f",
+			b.Logf("%s\t%s\t%s\t%s at %s\t%.2f\t%.2f\t%d against %d\t%d against %d\t%s\t%.1f\t%.1f\t%.1f",
 				held.operation, plan.name, plan.pile, plan.baseline, held.baselineShape,
 				plan.pile.rows/plan.baseline.rows, plan.pile.buffers/plan.baseline.buffers,
 				pile.statements, baseline.statements, pile.effects, baseline.effects, held.bound(),
@@ -269,47 +279,46 @@ func TestDismissedScaleHoldsTheInboxsReads(t *testing.T) {
 	}
 	for _, name := range taken {
 		reading := readings[name]
-		t.Logf("%s\tp50 %.1f ms\tp95 %.1f ms\truns %v", name, msOf(reading.p50), msOf(reading.p95), reading.runs)
+		b.Logf("%s\tp50 %.1f ms\tp95 %.1f ms\truns %v", name, msOf(reading.p50), msOf(reading.p95), reading.runs)
 	}
 
-	// The bounds, one subtest per operation so a read that is a finding names itself and the rest
-	// still report their numbers. Each holds the operation's work at the pile against its
+	// The bounds, each failure naming its operation, so a read that is a finding names itself and
+	// the rest still report theirs. Each holds the operation's work at the pile against its
 	// baseline's under both plans a connection runs its statements with, and the statements it
 	// sent and the rows those that are not reads changed or locked to the same multiple as its rows.
 	for _, held := range dismissedScaleBounds() {
-		t.Run(held.operation, func(t *testing.T) {
-			pile := work[held.operation+" @ loaded"]
-			baseline := work[held.baselineOperation+" @ "+held.baselineShape]
-			for _, plan := range held.plans(pile, baseline) {
-				if plan.baseline.rows == 0 || plan.baseline.buffers == 0 || plan.pile.buffers == 0 {
-					t.Fatalf("%s under %s counted %s at the pile and %s at %s: a count of nothing is a read this test could not see, so nothing was measured",
-						held.operation, plan.name, plan.pile, plan.baseline, held.baselineShape)
-				}
-				rows, buffers := plan.pile.rows/plan.baseline.rows, plan.pile.buffers/plan.baseline.buffers
-				if dismissedScaleOver(rows, held.rows) || dismissedScaleOver(buffers, held.buffers) {
-					t.Errorf("%s under %s: %s at the pile against %s at %s (%s), %.2fx the rows and %.2fx the buffer accesses, want %s",
-						held.operation, plan.name, plan.pile, plan.baseline, held.baselineShape, held.baselineOperation,
-						rows, buffers, held.bound())
-				}
+		pile := work[held.operation+" @ loaded"]
+		baseline := work[held.baselineOperation+" @ "+held.baselineShape]
+		for _, plan := range held.plans(pile, baseline) {
+			if plan.baseline.rows == 0 || plan.baseline.buffers == 0 || plan.pile.buffers == 0 {
+				b.Errorf("%s under %s counted %s at the pile and %s at %s: a count of nothing is a read this benchmark could not see, so nothing was measured",
+					held.operation, plan.name, plan.pile, plan.baseline, held.baselineShape)
+				continue
 			}
-			if statements := float64(pile.statements) / float64(baseline.statements); dismissedScaleOver(statements, held.rows) {
-				t.Errorf("%s sent %d statements at the pile against %d at %s (%s), %.2fx, want at most %.2fx",
-					held.operation, pile.statements, baseline.statements, held.baselineShape, held.baselineOperation, statements, held.rows)
+			rows, buffers := plan.pile.rows/plan.baseline.rows, plan.pile.buffers/plan.baseline.buffers
+			if dismissedScaleOver(rows, held.rows) || dismissedScaleOver(buffers, held.buffers) {
+				b.Errorf("%s under %s: %s at the pile against %s at %s (%s), %.2fx the rows and %.2fx the buffer accesses, want %s",
+					held.operation, plan.name, plan.pile, plan.baseline, held.baselineShape, held.baselineOperation,
+					rows, buffers, held.bound())
 			}
-			if pile.effects > int64(held.rows*float64(max(baseline.effects, 1))) {
-				t.Errorf("%s's statements that are not reads changed or locked %d rows at the pile against %d at %s (%s), want at most %.2fx",
-					held.operation, pile.effects, baseline.effects, held.baselineShape, held.baselineOperation, held.rows)
-			}
-		})
+		}
+		if statements := float64(pile.statements) / float64(baseline.statements); dismissedScaleOver(statements, held.rows) {
+			b.Errorf("%s sent %d statements at the pile against %d at %s (%s), %.2fx, want at most %.2fx",
+				held.operation, pile.statements, baseline.statements, held.baselineShape, held.baselineOperation, statements, held.rows)
+		}
+		if pile.effects > int64(held.rows*float64(max(baseline.effects, 1))) {
+			b.Errorf("%s's statements that are not reads changed or locked %d rows at the pile against %d at %s (%s), want at most %.2fx",
+				held.operation, pile.effects, baseline.effects, held.baselineShape, held.baselineOperation, held.rows)
+		}
 	}
 
 	// The negative control, last: the shape this change replaced, counted at the pile against the
 	// first Dismissed page's bound, which it must be outside of.
 	control, ok := dismissedScaleBoundOf("dismissed page 1")
 	if !ok {
-		t.Fatalf("no bound is named %q, so the negative control has nothing to be held against", "dismissed page 1")
+		b.Fatalf("no bound is named %q, so the negative control has nothing to be held against", "dismissed page 1")
 	}
-	dismissedScaleNegativeControl(t, loaded, work[control.operation+" @ loaded"].custom,
+	dismissedScaleNegativeControl(b, loaded, work[control.operation+" @ loaded"].custom,
 		work[control.baselineOperation+" @ "+control.baselineShape].custom, control)
 }
 
@@ -372,7 +381,7 @@ func dismissedScaleOver(ratio, bound float64) bool {
 // shape with none, where they would answer no rows at all, and the other four against the
 // no-dismissed shape, which holds the same 1,600 undismissed rows they read at the pile. Each
 // bound's rows multiple also holds the statements the request sent and the rows its statements
-// that are not reads changed or locked (TestDismissedScaleHoldsTheInboxsReads).
+// that are not reads changed or locked (BenchmarkDismissedScaleHoldsTheInboxsReads).
 //
 // What correct code counts over every statement its request sent, in two runs on PostgreSQL 18
 // (CI's image, 2026-11-23), as a multiple of its baseline's rows and buffer accesses under the plan
@@ -431,7 +440,7 @@ func dismissedScaleBounds() []dismissedScaleHeld {
 // The five requests. Each returns the server's own time for one run: the body is encoded before
 // the clock starts, and the clock covers handler.ServeHTTP alone.
 
-func runDismissedScaleInbox(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
+func runDismissedScaleInbox(ctx context.Context, t testing.TB, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodGet,
 		"/api/v1/me/replies?kind=reply,agent&state=inbox", nil)
@@ -442,7 +451,7 @@ func runDismissedScaleInbox(ctx context.Context, t *testing.T, shape *dismissedS
 	return taken
 }
 
-func runDismissedScaleUnreadCount(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
+func runDismissedScaleUnreadCount(ctx context.Context, t testing.TB, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodGet,
 		"/api/v1/me/replies?kind=reply,agent&state=unread&limit=1", nil)
@@ -453,7 +462,7 @@ func runDismissedScaleUnreadCount(ctx context.Context, t *testing.T, shape *dism
 	return taken
 }
 
-func runDismissedScaleFirstPage(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
+func runDismissedScaleFirstPage(ctx context.Context, t testing.TB, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodGet,
 		"/api/v1/me/replies?kind=reply,agent&state=dismissed", nil)
@@ -465,7 +474,7 @@ func runDismissedScaleFirstPage(ctx context.Context, t *testing.T, shape *dismis
 	return taken
 }
 
-func runDismissedScaleDeepPage(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
+func runDismissedScaleDeepPage(ctx context.Context, t testing.TB, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodGet,
 		"/api/v1/me/replies?kind=reply,agent&state=dismissed&cursor="+shape.deepCursor, nil)
@@ -486,7 +495,7 @@ func runDismissedScaleDeepPage(ctx context.Context, t *testing.T, shape *dismiss
 // api/inbox_dismiss_test.go), as a page would have carried them: nobody writes in these threads
 // while the measurement runs, so each row still holds the version it was seeded with and every
 // run dismisses all 120.
-func runDismissedScaleDismiss(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
+func runDismissedScaleDismiss(ctx context.Context, t testing.TB, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	rows := make([]string, 0, len(shape.dismissRows))
 	for _, thread := range shape.dismissRows {
@@ -507,7 +516,7 @@ func runDismissedScaleDismiss(ctx context.Context, t *testing.T, shape *dismisse
 // runDismissedScaleMarkAll times one Mark all read over the unread threads the seed holds, with
 // read_through taken from a list read's own as_of, as the page sends it, and puts every mark back
 // afterwards, off the clock.
-func runDismissedScaleMarkAll(ctx context.Context, t *testing.T, shape *dismissedScaleShape) time.Duration {
+func runDismissedScaleMarkAll(ctx context.Context, t testing.TB, shape *dismissedScaleShape) time.Duration {
 	t.Helper()
 	asOf := dismissedScaleAsOf(t, shape)
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodPost, "/api/v1/me/inbox/read",
@@ -535,7 +544,7 @@ func dismissedScaleUnreadRows() int {
 // timeDismissedScaleRequest runs one request and answers the server's own time for it. The body
 // is encoded first, so only handler.ServeHTTP is on the clock.
 func timeDismissedScaleRequest(
-	ctx context.Context, t *testing.T, shape *dismissedScaleShape, method, target string, body any,
+	ctx context.Context, t testing.TB, shape *dismissedScaleShape, method, target string, body any,
 ) (time.Duration, *httptest.ResponseRecorder) {
 	t.Helper()
 	var reader *strings.Reader
@@ -561,7 +570,7 @@ func timeDismissedScaleRequest(
 	return taken, response
 }
 
-func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecorder) model.MyRepliesResponse {
+func decodeDismissedScaleReplies(t testing.TB, response *httptest.ResponseRecorder) model.MyRepliesResponse {
 	t.Helper()
 	var page model.MyRepliesResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
@@ -570,7 +579,7 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 	return page
 }
 
-func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder, field string) int {
+func decodeDismissedScaleCount(t testing.TB, response *httptest.ResponseRecorder, field string) int {
 	t.Helper()
 	counted := map[string]int{}
 	if err := json.Unmarshal(response.Body.Bytes(), &counted); err != nil {
@@ -581,7 +590,7 @@ func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder
 
 // dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read
 // as its read_through. It is off the clock.
-func dismissedScaleAsOf(t *testing.T, shape *dismissedScaleShape) string {
+func dismissedScaleAsOf(t testing.TB, shape *dismissedScaleShape) string {
 	t.Helper()
 	response := dispatchRequest(t, shape.handler, http.MethodGet,
 		"/api/v1/me/replies?kind=reply,agent&state=unread&limit=1", nil, dismissedScaleLogin)
@@ -592,7 +601,7 @@ func dismissedScaleAsOf(t *testing.T, shape *dismissedScaleShape) string {
 }
 
 // dismissDismissedScaleRestore puts the dismissed rows back, off the clock.
-func dismissDismissedScaleRestore(t *testing.T, shape *dismissedScaleShape, rows []string) int {
+func dismissDismissedScaleRestore(t testing.TB, shape *dismissedScaleShape, rows []string) int {
 	t.Helper()
 	response := dispatchRequest(t, shape.handler, http.MethodPost, "/api/v1/me/inbox/dismiss",
 		map[string]any{"threads": rows, "restore": true}, dismissedScaleLogin)
@@ -606,7 +615,7 @@ func dismissDismissedScaleRestore(t *testing.T, shape *dismissedScaleShape, rows
 // clock: each Reply thread's mark to the minute before its newest reply, which is where the
 // trigger left it, and the Agent threads' replies unread by deleting the rows the mark-all wrote
 // by id. The dismissed pile's own read rows are named here one by one, so they stay.
-func unmarkDismissedScale(t *testing.T, shape *dismissedScaleShape) {
+func unmarkDismissedScale(t testing.TB, shape *dismissedScaleShape) {
 	t.Helper()
 	ctx := context.Background()
 	tag, err := shape.database.Pool.Exec(ctx, `
@@ -643,7 +652,7 @@ type dismissedScaleReading struct {
 // every run after it finds cached, and a measurement of the pile is not a measurement of a cold
 // cache.
 func measureDismissedScale(
-	t *testing.T, shape *dismissedScaleShape, operation string,
+	t testing.TB, shape *dismissedScaleShape, operation string,
 	run dismissedScaleRun,
 ) dismissedScaleReading {
 	t.Helper()

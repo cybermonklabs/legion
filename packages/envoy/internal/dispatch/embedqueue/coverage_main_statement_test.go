@@ -9,7 +9,7 @@ import _ "embed"
 // bounds. The route never sends it now (coverageRead, TestTheCoverageRouteSendsNoStatementOfMains).
 // It is one side of every comparison of the report's answers, beside mainCoverageQuery, the
 // statement before it, and the statement the buffer reads set beside the kept counts' read
-// (TestTheCoverageReadsOfMainAndTheHead on the seeded database, and the production check). The
+// (BenchmarkCoverageReadsOfMainAndTheHead on the seeded database, and the production check). The
 // file testdata/main_route_coverage_statement.sql is the statement: this package embeds it and
 // cmd/dispatch's process tests read it (readCoverageOracles), so both hold the route to one text.
 // The file must never be edited to follow a schema change: a copy edited to fit answers for

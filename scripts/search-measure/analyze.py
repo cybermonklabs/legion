@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# legion: tool - prints Dispatch search's recall, MRR and latency on a harvest of production Dispatch beside the hybrid baseline, and checks them against the floors this tree measured, for a person who changes search and reads the table against an earlier run's; no CI step runs it.
 """Check a run's rows against the floors this tree measured, and print the table a person reads.
 
 usage: analyze.py <out.jsonl> [--serial <out-serial.jsonl>]

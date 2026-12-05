@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
@@ -73,20 +74,24 @@ const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
 // serverURL is the DatabaseURLEnv server every database here is made on, skipping t when the
 // variable is unset: a run with no server is skipped rather than failed, which is the contract
-// URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it, waits
-// until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is two
-// minutes in a pool and no bound through pgx.Connect.
+// URL, Open and DatabaseURL all state, except on GitHub Actions, where each job that runs a broker
+// test names its Postgres service and the test fails (requireServerURL). Every connect to it, and
+// to each URL made from it, waits until the test binary's deadline (testdb.WithConnectDeadline),
+// not pgx's default, which is two minutes in a pool and no bound through pgx.Connect.
 func serverURL(t testing.TB) string {
 	t.Helper()
-	return testdb.WithConnectDeadline(t, rawServerURL(t))
+	return testdb.WithConnectDeadline(t, requireServerURL(t))
 }
 
-func rawServerURL(t testing.TB) string {
+// requireServerURL answers BROKER_TEST_DATABASE_URL. Where it is unset or empty it skips t off
+// GitHub Actions and fails it there, naming the variable and the jobs that must set it
+// (testprereq.Require). It is apart from serverURL, which bounds the URL's connects by t's
+// deadline, so its own test can hold it to that rule with no server.
+func requireServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
-	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
-	}
+	testprereq.Require(t, raw != "", "envoy-go, envoy-go-race, envoy-go-race-api, broker-multiprocess or daemon-go",
+		"%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	return raw
 }
 
@@ -96,7 +101,7 @@ var openAdminPool = sync.OnceValues(func() (*testdb.AdminPool, error) {
 
 func adminPool(t testing.TB) *testdb.AdminPool {
 	t.Helper()
-	rawServerURL(t)
+	requireServerURL(t)
 	pool, err := openAdminPool()
 	if err != nil {
 		t.Fatalf("open the broker test admin pool: %v", err)
@@ -365,7 +370,8 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 // migrated template (template), drops it when t ends, and returns a connection string whose
 // connections use its migrated schema (testdb.AdminPool.DatabaseOn). params are extra connection
 // parameters as raw query pairs, key=value (e.g. "pool_max_conns=2"), replacing pairs of that key
-// server's URL holds. It skips t when DatabaseURLEnv is unset. The server's login needs CREATEDB.
+// server's URL holds. It skips t when DatabaseURLEnv is unset, and fails it there on GitHub
+// Actions (requireServerURL). The server's login needs CREATEDB.
 func URL(t testing.TB, params ...string) string {
 	t.Helper()
 	raw := serverURL(t)

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
+# legion: tool - R7's measurement of the change log's lock beside a first whole read of INFRA's facts, for a person who changes the lock, its drain or the delivery intake and holds them to R7's bounds; run with r7.yaml, which runs this script on the build farm (its header says how to submit it)
+#
 # R7's Job (dispatch://INFRA-5577, check k27; spec Design, "How R7's hold is measured"), whole, in
 # one pod: a Postgres 18 of its own; the server built at this checkout's commit, stamped; a database
 # it migrates, which legionbench loads at INFRA's size with ten times the run volume and with
-# -first-read (no issue_facts row, no build in issue_facts_computed); and TestFarmChangeLockHolds
-# (legionbench, farm tag), which boots the server on it, so it makes its first whole read of
+# -first-read (no issue_facts row, no build in issue_facts_computed); and the benchmark
+# BenchmarkFarmChangeLockHolds, which boots the server on it, so it makes its first whole read of
 # INFRA's facts, and drives the delivery intake beside that read and for 5 minutes after it while it
 # samples each hold of the change log's lock and each wait for it. Three arms, each over a first
 # whole read (before each arm after the first the consumer's tables are emptied again):
@@ -75,7 +77,7 @@ psql "$admin_url" -Atc 'create database r7'
 cd "$source_dir/packages/envoy"
 go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server" ./cmd/dispatch
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
+go test -c -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 case " ${R7_ARMS:-stated recorded sleep} " in
   *" sleep "*)
     git -C "$source_dir" worktree add --detach "$work/sleep-src" "$commit" >/dev/null
@@ -152,16 +154,18 @@ for arm in ${R7_ARMS:-stated recorded sleep}; do
   LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_SERVER="$server" LEGIONBENCH_WORK="$work/run" LEGIONBENCH_ARM="$arm" \
     LEGIONBENCH_GATE="$gate" LEGIONBENCH_RATE="$rate" LEGIONBENCH_AFTER="${R7_AFTER:-5m}" \
     LEGIONBENCH_READ_TIMEOUT="${R7_READ_TIMEOUT:-30m}" \
-    "$work/bin/legionbench.test" -test.run '^TestFarmChangeLockHolds$' -test.v -test.count=1 -test.timeout 3h || rc=$?
+    "$work/bin/legionbench.test" -test.run '^$' -test.bench '^BenchmarkFarmChangeLockHolds$' -test.benchtime=1x \
+    -test.v -test.count=1 -test.timeout 3h || rc=$?
   mark "arm $arm exits $rc"
   if [ "$arm" = sleep ]; then
-    # The sleep gate passes the test only when the drain missed R7's hold bound over at least 40
-    # takes, so the control's verdict is the test's exit; a test that stopped before it judged the
-    # holds (a failed setup, which prints no FAIL line of its own) is a control that did not fail.
+    # The sleep gate passes the benchmark only when the drain missed R7's hold bound over at least
+    # 40 takes, so the control's verdict is the test binary's exit; a benchmark that stopped before
+    # it judged the holds (a failed setup, which prints no FAIL line of its own) is a control that
+    # did not fail.
     if [ "$rc" -eq 0 ]; then
       echo "RESULT r7 sleep control failed on the hold as it must (the arm's lines above say by how much)"
     else
-      echo "FAIL r7 sleep control did not fail on the drain's hold alone (the test exits $rc; the arm's lines above say why)"
+      echo "FAIL r7 sleep control did not fail on the drain's hold alone (the test binary exits $rc; the arm's lines above say why)"
     fi
   fi
   if [ "$rc" -ne 0 ]; then status=1; fi

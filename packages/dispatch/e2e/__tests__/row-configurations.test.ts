@@ -10,6 +10,7 @@ import {
   duplicateRows,
   type ListedRow,
   listedProjects,
+  outOfDefaultProjectNames,
   projectConfigurations,
   projectsOnCommandLine,
   rowsOfListing,
@@ -39,10 +40,11 @@ const ambientProcessCount: Record<string, string> =
 // two-core runner.
 //
 // The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds none of their rows. This listing includes the wall-clock and bus rows in one subprocess
-// rather than one subprocess for each group. A listing of the full config uses 300 to 500 MiB
+// which carry `default: false` since dispatch://INFRA-1280, and the bus and tool projects beside
+// them (`busProjectNames` and `toolProjectNames`, the same module), which carry it too. A listing
+// that names no project holds none of their rows. This listing includes the wall-clock, bus and
+// tool rows in one subprocess (`outOfDefaultProjectNames`, the same module) rather than one
+// subprocess for each group. A listing of the full config uses 300 to 500 MiB
 // (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
@@ -66,7 +68,7 @@ const outOfDefaultListing =
           import.meta.url,
           "e2e/playwright.config.ts",
           ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
+          projectArguments(outOfDefaultProjectNames)
         )
       )
     : undefined;
@@ -149,7 +151,8 @@ test(
       "These projects of the configuration own no row of the listings this file reads, so " +
         "nothing here accounts for what they run. A project out of the default selection " +
         "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
+        "passes are `clockProjectNames`', `busProjectNames`' and `toolProjectNames`' " +
+        "(e2e/configurations.ts): write " +
         "the project's name in the one its rows belong to. Otherwise its selectors match no file."
     ).toEqual([]);
 

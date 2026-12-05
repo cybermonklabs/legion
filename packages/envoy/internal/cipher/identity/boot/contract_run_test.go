@@ -1,5 +1,9 @@
 package boot_test
 
+//ci:reads packages/envoy/internal/cipher/identity/github/*_test.go TestEachRegisteredProviderRunsTheContract globs and parses each registered provider package's *_test.go (../github)
+//ci:reads packages/envoy/internal/cipher/identity/google/*_test.go TestEachRegisteredProviderRunsTheContract globs and parses each registered provider package's *_test.go (../google)
+//ci:reads packages/envoy/internal/cipher/identity/kubernetes/*_test.go TestEachRegisteredProviderRunsTheContract globs and parses each registered provider package's *_test.go (../kubernetes)
+
 import (
 	"go/ast"
 	"go/parser"

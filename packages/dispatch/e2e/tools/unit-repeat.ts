@@ -1,20 +1,22 @@
-/** `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] --out <dir>`:
+/** `bun run test:repeat --lane <web|harness> [--reruns <k>] [--seed <n>] --out <dir>`:
  *  runs one lane of the Dispatch unit suite with every test run `k` times, and reports each row
  *  that failed (INFRA-1511).
  *
+ *  legion: tool - repeats a lane of the Dispatch unit suite under one seed many times over to find the rows that fail only sometimes, for whoever reads its report; no merge waits for it.
+ *  legion: runs - test:web web/src
+ *  legion: runs - test:harness --path-ignore-patterns=e2e/__tests__/psql-session-postgres.test.ts --path-ignore-patterns=e2e/__tests__/harness-stacks-postgres.test.ts --path-ignore-patterns=e2e/__tests__/second-global-setup.test.ts e2e/__tests__
+ *
  *    bun run test:repeat --lane web --out /tmp/repeat-web
- *    bun run test:repeat --lane web-cold --reruns 1 --out /tmp/repeat-web-cold
  *    bun run test:repeat --lane harness --reruns 5 --seed 1234 --out /tmp/repeat-harness
  *
- *  The web lane is `bun run test:web web/src`. The web-cold lane is
- *  `bun run test:web:cold web/src`: the web lane with each module the web app loads lazily held
- *  back on each load once a file's rows begin, as web/src/__tests__/hold-lazy-loads.ts lists
- *  them. A rerun of a file keeps the modules its first run loaded, so only the first run of each
- *  file is cold: run that lane with `--reruns 1`. The harness lane is
- *  `bun run test:harness e2e/__tests__`. The tool runs the lane from this package's directory,
- *  whatever directory it starts in. It adds `--seed`, `--rerun-each` and Bun's junit reporter. It
- *  prints the seed before the run starts, so a run killed midway still names its seed. During the
- *  run it prints only Bun's summary lines. Bun's whole output goes to `<out>/bun.log`.
+ *  The web lane is `bun run test:web web/src`. The harness lane is the third command of this
+ *  package's `test` script, `bun run test:harness e2e/__tests__` less the three files whose rows
+ *  need a PostgreSQL, which `bun run test:postgres` runs. The tool runs the lane from this
+ *  package's directory, whatever directory it starts in. It adds `--seed`, `--rerun-each` and
+ *  Bun's junit reporter. It prints the seed before the run starts, so a run killed midway still
+ *  names its seed. During the run it prints only Bun's summary lines. Bun's whole output goes to
+ *  `<out>/bun.log`. The web lane with web/src/__tests__/hold-lazy-loads.ts preloaded, which holds
+ *  back each lazily loaded module, is a person's command (docs/testing.md) and no lane of this tool.
  *
  *  `<out>` then holds `junit.xml`, `bun.log`, `report.json` and `report.md`. Where
  *  `GITHUB_STEP_SUMMARY` is set, `report.md` is also appended to the file it names. Under GitHub
@@ -101,19 +103,28 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-export type Lane = "web" | "web-cold" | "harness";
+export type Lane = "web" | "harness";
 
 interface LaneScript {
   /** The script of package.json that runs the lane. */
   readonly script: string;
+  /** The words the lane passes the script before its target, as the `test` script does. */
+  readonly ignores: readonly string[];
   /** The directory the lane tests. */
   readonly target: string;
 }
 
 const lanes: Readonly<Record<Lane, LaneScript>> = {
-  web: { script: "test:web", target: "web/src" },
-  "web-cold": { script: "test:web:cold", target: "web/src" },
-  harness: { script: "test:harness", target: "e2e/__tests__" },
+  web: { script: "test:web", ignores: [], target: "web/src" },
+  harness: {
+    script: "test:harness",
+    ignores: [
+      "--path-ignore-patterns=e2e/__tests__/psql-session-postgres.test.ts",
+      "--path-ignore-patterns=e2e/__tests__/harness-stacks-postgres.test.ts",
+      "--path-ignore-patterns=e2e/__tests__/second-global-setup.test.ts",
+    ],
+    target: "e2e/__tests__",
+  },
 };
 
 const laneNames = Object.keys(lanes);
@@ -169,17 +180,22 @@ const PIPE_GRACE_MS = 2_000;
  *  before it reported, with the message "worker process crashed before reporting results". */
 const WORKER_CRASHED = "(worker crashed)";
 
-/** The value `--lane` takes, as the usage writes it: `<web|web-cold|harness>`. */
+/** The value `--lane` takes, as the usage writes it: `<web|harness>`. */
 const laneChoice = `<${laneNames.join("|")}>`;
 
-/** The lanes as a refusal names them: `web, web-cold or harness`. */
+/** The lanes as a refusal names them: `web or harness`. */
 const laneList = `${laneNames.slice(0, -1).join(", ")} or ${laneNames.at(-1)}`;
+
+/** The words after `bun run` that run `lane` over `target`. */
+function laneWords(lane: LaneScript, target: string): string[] {
+  return [lane.script, ...lane.ignores, target];
+}
 
 const usage =
   `usage: bun run test:repeat --lane ${laneChoice} [--reruns <k>] [--seed <n>] --out <dir>\n` +
   `  --lane ${laneChoice}\n                        ` +
   Object.entries(lanes)
-    .map(([lane, { script, target }]) => `${lane} runs \`bun run ${script} ${target}\``)
+    .map(([name, lane]) => `${name} runs \`bun run ${laneWords(lane, lane.target).join(" ")}\``)
     .join(";\n                        ") +
   "\n" +
   `  --reruns <k>          how many times Bun runs each test, at least 1 (default ${DEFAULT_RERUNS})\n` +
@@ -1016,6 +1032,7 @@ function placeText(file: RunningFile, reruns: number): string {
 /** The report of one run of a lane. */
 export function summarise(run: LaneRun): Report {
   const { script } = lanes[run.lane];
+  const words = laneWords(lanes[run.lane], run.target).join(" ");
   // A stop that came while Bun ran. One that came after Bun had ended by itself leaves Bun's
   // results as they are: no file was running, and its junit file and exit are its own.
   const during = run.stop === null || run.stop.afterBun ? null : run.stop;
@@ -1207,7 +1224,7 @@ export function summarise(run: LaneRun): Report {
     lane: run.lane,
     seed: run.seed,
     reruns: run.reruns,
-    command: `bun run ${script} ${run.target} --seed=${run.seed} --rerun-each=${run.reruns}`,
+    command: `bun run ${words} --seed=${run.seed} --rerun-each=${run.reruns}`,
     bunExit,
     wallSeconds: Math.round(run.wallMs / 100) / 10,
     oneRun: {
@@ -1701,6 +1718,7 @@ export async function runLane(
 ): Promise<0 | 1 | 2> {
   const { lane, reruns, seed } = options;
   const { script } = lanes[lane];
+  const words = laneWords(lanes[lane], target);
   const graceMs = boundMs(stopBounds.grace);
   const namesBoundMs = boundMs(stopBounds.names);
   if (typeof graceMs === "string") return refuse(graceMs);
@@ -1722,7 +1740,7 @@ export async function runLane(
     return refuse(`--out ${options.out} cannot be the output directory: ${errorText(error)}`);
   }
   console.log(`seed=${seed} lane=${lane} reruns=${reruns}`);
-  console.log(`running bun run ${script} ${target} in ${packageDirectory}; its output: ${logPath}`);
+  console.log(`running bun run ${words.join(" ")} in ${packageDirectory}; its output: ${logPath}`);
 
   const started = performance.now();
   // `detached` makes Bun's `bun run` the leader of a process group of its own, which Bun's test
@@ -1732,8 +1750,7 @@ export async function runLane(
     [
       process.execPath,
       "run",
-      script,
-      target,
+      ...words,
       `--seed=${seed}`,
       `--rerun-each=${reruns}`,
       "--reporter=junit",

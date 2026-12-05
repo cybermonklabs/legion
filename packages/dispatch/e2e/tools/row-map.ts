@@ -23,7 +23,7 @@
  *  - **A row that stayed** carries its file's `@stack real` text, which says what server
  *    behaviour its rows need.
  *  - **A row that left the pull-request lane** is a row with no `@pr` tag. It runs on the full
- *    lane, which the merge queue and the nightly run, so it still gates `main`.
+ *    lane, which the merge queue runs, so it still gates `main`.
  *
  *  `--search` also reads each moved row's recording for the literals its assertions name and
  *  prints the hits, which is k2's negative control made mechanical: a row whose asserted text is
@@ -35,9 +35,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
-  busProjectNames,
-  clockProjectNames,
   multiprocessSpecs,
+  outOfDefaultProjectNames,
   rowsOfListing,
   stubProjectNames,
 } from "../configurations";
@@ -71,26 +70,27 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
-// the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
+// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
+// the bus project (`busProjectNames`, the same module) and the tool project (`toolProjectNames`,
+// the same module), in one listing (`outOfDefaultProjectNames`, the same module). They carry
+// `default: false`, the three since dispatch://INFRA-1280, so a listing that names no project
+// holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
 // `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
 // this head's wall-clock listing - and with the default listing alone this generation refused
 // outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
 // nested-directive.e2e.ts", measured by running the tool before the second listing was added,
 // when those two were the whole of the set. Neither listing names a process count, so both run
 // one Dispatch process, which is the only mode whose project list declares these projects at all.
-const [defaultListing, clockListing] = await Promise.all([
+const [defaultListing, outOfDefaultListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
+    projectArguments(outOfDefaultProjectNames)
   ),
 ]);
-const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
+const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(outOfDefaultListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 
@@ -144,9 +144,9 @@ if (strayFiles.length > 0) {
 // Nothing else on a pull request checks this: record mode writes the path of the row it is
 // running and deletes nothing, so a row that is renamed or removed leaves its `.har` and
 // `.scene.json` behind, the contract test goes on reading them because they are still valid
-// bodies, and the pull request merges green. The first nightly on `main` then re-records,
-// finds a committed file no row wrote, and fails - with the full lane in that same run red
-// beside it. This is the one-way half of that comparison, and it needs no harness: the
+// bodies, and the pull request's own lane stays green. The full lane's recordings job, at the
+// merge queue, then re-records, finds a committed file no row wrote, and fails. This is the
+// one-way half of that comparison, and it needs no harness: the
 // listing names the rows, and `recordingFor` is the same rule the fixture writes by.
 //
 // A row the listing marks `skipped` owns nothing, because it will not run: that is a row
@@ -241,7 +241,7 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 One line per file, with the text of its \`@stack real\` declaration. Every row of these files that
 the last table does not name runs on the full lane alone: at the merge queue, which gates
-\`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
+\`main\`. What such a row loses is feedback on the pull request itself.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;

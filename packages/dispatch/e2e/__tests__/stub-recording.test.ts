@@ -3,11 +3,11 @@
  *  Two things, which the job depends on in turn. The normaliser decides what a committed
  *  recording holds, and the risk it carries is the one every eraser carries: a field erased is
  *  a field whose drift nothing sees, and a credential left in is a credential published. And
- *  `statusDrift` is the whole of what the nightly judges - the status of each route, never a
- *  body's values and never its shape - so these rows hold it to both directions: a route that
- *  answers differently is found, and two recordings that differ only in what a run decides are
- *  not. `e2e/tools/compare-recordings.ts` calls that same function, so what is read here is
- *  what the job runs.
+ *  `statusDrift` is the whole of what the recordings job judges - the status of each route,
+ *  never a body's values and never its shape - so these rows hold it to both directions: a
+ *  route that answers differently is found, and two recordings that differ only in what a run
+ *  decides are not. `e2e/tools/compare-recordings.ts` calls that same function, so what is read
+ *  here is what the job runs.
  */
 import { describe, expect, test } from "bun:test";
 
@@ -210,7 +210,7 @@ describe("a committed recording", () => {
   });
 });
 
-describe("the drift the nightly judges", () => {
+describe("the drift the recordings job judges", () => {
   test("two recordings that differ only in what a run decides are not drift", () => {
     // Every one of these differs between two runs of one row against two databases the harness
     // built minutes apart, and none of them is the server answering differently.

@@ -5,6 +5,12 @@
  *
  *   cd packages/proof-editor && bun run parity-fuzz
  *
+ * The `envoy-go-checks` job of ci.yaml runs it with a tenth of the default document counts. Each
+ * check prints `CHECK <name>: PASS` after a line saying what it saw, or `CHECK <name>: FAIL:
+ * <what it saw>`, and the run exits 1 after a FAIL; a step it cannot do without (a missing `go`
+ * where the phase runs the Go check, the oracle's install, the committed CommonMark examples) is a
+ * `CHECK setup: FAIL` naming it.
+ *
  * What it compares, over every document it generates and every document it reads:
  *
  * - **The four patches** (`patches/micromark@4.0.2.patch`,
@@ -21,6 +27,14 @@
  *   reading changed is put to Go: `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse it
  *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
  *
+ * That Go run is no `go test`, so no `.github/scripts/go-test.sh` keeps its test2json events and
+ * the run keeps them itself, as `gen/differential.sh` does for the same test binary: where
+ * `RUNNER_TEMP` is set, as on a runner, they go to
+ * `$RUNNER_TEMP/untraced-test-events/parity-fuzz-dump.jsonl`, which the `envoy-go-checks` job's
+ * step "Upload the untraced test events" keeps. They stay out of the job's go test events, since
+ * go-test.sh's tracer does not see this run and the upload of those events holds each package that
+ * ran tests there to the record of what the tracer saw.
+ *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
  * carry none of the four patches and that the workspace's carry all four, so a comparison of a
@@ -36,7 +50,7 @@
  * lazy family generates (default 12,000), `--seed <n>` the first seed,
  * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
  * patch comparison (`patches` leaves the bound uninstalled, for a run against a mutated
- * dependency tree), `--keep` to leave the Go inputs on disk.
+ * dependency tree, and needs no `go`), `--keep` to leave the Go inputs on disk.
  */
 
 import {
@@ -140,18 +154,66 @@ function patchState(at: Tree): Record<string, boolean> {
   return state;
 }
 
+/** The directory of the package `name` resolves to from `source`: where its own manifest is. */
+function packageRoot(name: string, source: string): string {
+  let at = dirname(Bun.resolveSync(name, source));
+  while (!existsSync(join(at, "package.json"))) {
+    const above = dirname(at);
+    if (above === at) throw new Error(`${name}, resolved from ${source}, stands in no package`);
+    at = above;
+  }
+  return at;
+}
+
+/**
+ * Every package the engines load, by name, at the version this workspace resolves: a walk from
+ * the six the fuzz names through each package's `dependencies`. A dependency with no entry to
+ * resolve, such as a `@types/` package, is left out: nothing loads it. The oracle's install pins
+ * all of these, not the six alone, because bun installs an unpinned transitive dependency at the
+ * newest version its range admits, which this workspace need not hold - with the six alone the
+ * oracle took mdast-util-gfm-autolink-literal 2.1.2 where the workspace holds 2.0.1, and the two
+ * trees' different reading of an address after a slash read as a difference a patch had made.
+ */
+function resolvedVersions(from: string): Record<string, string> {
+  const pinned: Record<string, string> = {};
+  const todo = ["remark-parse", "remark-gfm", ...packages.map(({ name }) => name)].map((name) => ({
+    name,
+    source: from,
+  }));
+  while (todo.length > 0) {
+    const { name, source } = todo.pop() as { name: string; source: string };
+    if (name in pinned) continue;
+    let root: string;
+    try {
+      root = packageRoot(name, source);
+    } catch {
+      continue;
+    }
+    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      version: string;
+      dependencies?: Record<string, string>;
+    };
+    pinned[name] = manifest.version;
+    for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+      todo.push({ name: dependency, source: root });
+    }
+  }
+  return pinned;
+}
+
 /**
  * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
  * answers where they stand. A tree already there at those versions is kept.
  */
 function installOracle(directory: string, at: Tree): Tree {
+  const pinned = resolvedVersions(packageDirectory);
   const dependencies: Record<string, string> = {};
   for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
     dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
   }
   // The point of this tree: the same versions as the workspace resolves, none of them patched.
   const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
+    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: pinned },
     null,
     2
   )}\n`;
@@ -198,7 +260,7 @@ interface Reading {
   tree: (body: string) => string;
 }
 
-function readings(engine: Engine): Reading[] {
+function readings(engine: Engine): [Reading, Reading, Reading] {
   const one = (
     name: string,
     extensions: unknown[],
@@ -439,15 +501,17 @@ interface Document {
   body: string;
 }
 
-/** The CommonMark examples, downloaded into `$TMPDIR` once. */
+/**
+ * The CommonMark 0.31.2 examples, committed beside this script: the bytes of
+ * https://spec.commonmark.org/0.31.2/spec.json with the closing newline the formatter asks for.
+ * They are read from the tree rather than downloaded, so a run needs no network for them and the
+ * `parity_fuzz` filter of .github/ci-gates/envoy-go-checks.parity_fuzz.py names every file this
+ * run reads.
+ */
 function specPath(): string {
-  const path = join(tmpdir(), "commonmark-spec-0.31.2.json");
-  if (!existsSync(path)) {
-    const url = "https://spec.commonmark.org/0.31.2/spec.json";
-    const fetched = Bun.spawnSync(["curl", "-sfL", "-o", path, url]);
-    if (fetched.exitCode !== 0)
-      throw new Error("could not download the CommonMark 0.31.2 examples");
-  }
+  const path = join(import.meta.dir, "commonmark-spec-0.31.2.json");
+  if (!existsSync(path))
+    throw new Error(`the CommonMark 0.31.2 examples are not beside this script, at ${path}`);
   return path;
 }
 
@@ -542,6 +606,34 @@ interface Verdict {
 }
 
 /**
+ * Where a run of pmdoc's test binary keeps its test2json events:
+ * `$RUNNER_TEMP/untraced-test-events`, which the job's step "Upload the untraced test events"
+ * keeps as its artifact, where `RUNNER_TEMP` is set, as on a CI runner. Not `go-test-events`:
+ * go-test.sh's tracer does not see this run, and that directory's upload fails each package that
+ * ran tests there with no record of its trace. Off a runner no step uploads anything, so the run
+ * keeps no events and its own output is its record.
+ */
+function eventsDirectory(): string | undefined {
+  const temp = process.env.RUNNER_TEMP;
+  if (temp === undefined || temp === "") return undefined;
+  const directory = join(temp, "untraced-test-events");
+  mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+/** pmdoc's import path, which `go tool test2json` writes into every event it makes. */
+function pmdocImportPath(): string {
+  const listed = Bun.spawnSync(["go", "list", "."], {
+    cwd: pmdoc,
+    env: { ...process.env, GOWORK: "off" },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  if (listed.exitCode !== 0) throw new Error("could not read pmdoc's import path");
+  return listed.stdout.toString().trim();
+}
+
+/**
  * Whether `pmdoc.Parse` and `pmdoc.ParseForWrite` refuse each document, read from the dump
  * `TestDifferentialDump` writes - the same binary and the same two calls gen/differential.sh puts
  * every corpus document through. The dump reads one engine line per document and renders only
@@ -568,21 +660,56 @@ function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
     stderr: "inherit",
   });
   if (built.exitCode !== 0) throw new Error("could not build the pmdoc test binary");
-  const run = Bun.spawnSync(
-    [binary, "-test.run", "^TestDifferentialDump$", "-test.count=1", "-test.timeout=0"],
-    {
+  const dumpCommand = [
+    binary,
+    "-test.run",
+    "^TestDifferentialDump$",
+    "-test.count=1",
+    "-test.timeout=0",
+  ];
+  const dumpEnvironment = {
+    ...process.env,
+    PMDOC_DIFF_CORPUS: corpus,
+    PMDOC_DIFF_ENGINE: engine,
+    PMDOC_DIFF_OUT: dump,
+  };
+  const events = eventsDirectory();
+  if (events === undefined) {
+    const run = Bun.spawnSync(dumpCommand, {
       cwd: pmdoc,
-      env: {
-        ...process.env,
-        PMDOC_DIFF_CORPUS: corpus,
-        PMDOC_DIFF_ENGINE: engine,
-        PMDOC_DIFF_OUT: dump,
-      },
+      env: dumpEnvironment,
       stdout: "inherit",
       stderr: "inherit",
+    });
+    if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
+  } else {
+    // On a runner the run keeps its events, as every go test of a job ci-ok needs keeps them and
+    // as gen/differential.sh keeps the events of the same test binary (its keepEvents): the
+    // binary runs verbose in test2json's own form with its stderr on the same pipe its standard
+    // output goes to, as differential.sh runs it under `2>&1`, `go tool test2json` turns that
+    // output into events under a name of this run's own, and each event's output is printed, so
+    // this log carries the text -test.v prints, which a run off a runner, made without -test.v,
+    // does not print.
+    const run = Bun.spawnSync(
+      ["sh", "-c", 'exec "$0" "$@" 2>&1', ...dumpCommand, "-test.v=test2json"],
+      { cwd: pmdoc, env: dumpEnvironment, stdout: "pipe", stderr: "inherit" }
+    );
+    const converted = Bun.spawnSync(["go", "tool", "test2json", "-t", "-p", pmdocImportPath()], {
+      cwd: pmdoc,
+      stdin: run.stdout,
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    writeFileSync(join(events, "parity-fuzz-dump.jsonl"), converted.stdout);
+    for (const line of converted.stdout.toString().split("\n")) {
+      if (!line) continue;
+      const event = JSON.parse(line) as { Action: string; Output?: string };
+      if (event.Action === "output" && event.Output !== undefined)
+        process.stdout.write(event.Output);
     }
-  );
-  if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
+    if (converted.exitCode !== 0) throw new Error("the pmdoc dump's events could not be read");
+    if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
+  }
   const verdicts = new Map<string, Verdict>();
   for (const line of readFileSync(dump, "utf8").split("\n")) {
     if (!line.trim()) continue;
@@ -600,14 +727,61 @@ interface Family {
 }
 
 const settings = options();
-const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
+
+/** Whether a check failed; each check prints one `CHECK <name>: PASS` or `FAIL: <why>` line. */
+let failed = false;
+function check(name: string, passed: boolean, seen: string): void {
+  if (passed) {
+    console.log(`   ${seen}`);
+    console.log(`CHECK ${name}: PASS`);
+    return;
+  }
+  failed = true;
+  console.log(`CHECK ${name}: FAIL: ${seen}`);
+}
+
+/**
+ * Runs one step the comparison cannot do without - finding the workspace's packages, installing
+ * the oracle, reading the CommonMark examples, loading either tree - and ends the run with a
+ * failed `setup` check naming what went wrong, rather than a stack trace and no CHECK line.
+ */
+async function prepared<T>(step: () => T | Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    console.log(`CHECK setup: FAIL: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}
+
+for (const tool of settings.phase === "patches" ? ["bun"] : ["bun", "go"]) {
+  await prepared(() => {
+    if (Bun.which(tool) === null) throw new Error(`${tool} is not on PATH`);
+  });
+}
+const patchedAt = await prepared(() => locate(packageDirectory));
+const oracleAt = await prepared(() => installOracle(settings.oracle, patchedAt));
+await prepared(() => specPath());
 const patched = patchState(patchedAt);
 const unpatched = patchState(oracleAt);
-for (const { name } of packages) {
-  if (!patched[name]) throw new Error(`${name} in this workspace carries no patch`);
-  if (unpatched[name]) throw new Error(`${name} in the oracle carries its patch`);
-}
+const unpatchedHere = packages.filter(({ name }) => !patched[name]).map(({ name }) => name);
+check(
+  "workspace-carries-the-four-patches",
+  unpatchedHere.length === 0,
+  unpatchedHere.length === 0
+    ? "each of the four packages in this workspace carries its patch"
+    : `${unpatchedHere.join(", ")} in this workspace carries no patch`
+);
+const patchedThere = packages.filter(({ name }) => unpatched[name]).map(({ name }) => name);
+check(
+  "oracle-carries-no-patch",
+  patchedThere.length === 0,
+  patchedThere.length === 0
+    ? "none of the four packages in the oracle carries its patch"
+    : `${patchedThere.join(", ")} in the oracle carries its patch`
+);
+// A comparison of two trees that are not one patched and one not proves nothing either way.
+if (failed) process.exit(1);
 console.log(`patched: ${dirname(dirname(patchedAt.micromark))}`);
 console.log(`oracle:  ${dirname(dirname(oracleAt.micromark))}`);
 for (const { name } of packages) {
@@ -615,8 +789,8 @@ for (const { name } of packages) {
   console.log(`  ${name}@${version}`);
 }
 
-const oldReadings = readings(await load(oracleAt));
-const newReadings = readings(await load(patchedAt));
+const oldReadings = readings(await prepared(() => load(oracleAt)));
+const newReadings = readings(await prepared(() => load(patchedAt)));
 
 const started = Date.now();
 let read = 0;
@@ -658,29 +832,43 @@ console.log(`\npatched against unpatched, ${((Date.now() - started) / 1000).toFi
 for (const [name, group] of [...counts].sort()) {
   console.log(`  ${name.padEnd(14)} ${group.read} documents, ${group.differences} differences`);
 }
-console.log(
-  `  ${"total".padEnd(14)} ${read} documents, ${comparisons} comparisons, ${differences} differences`
-);
 for (const line of shown) console.log(`----\n${line}`);
+check(
+  "patches-agree-with-the-oracle",
+  differences === 0,
+  `${read} documents, ${comparisons} comparisons, ${differences} differences`
+);
 
-let failed = differences > 0;
 if (settings.phase !== "patches") {
   // The bound rewrites the constructs the patched engine already holds, so it is installed only
   // now, after every document has been read without it. Each sentinel is a document the bound
   // must read differently, one shape of chain per way of writing one, so a wrap that reached no
   // construct, or one that reads a line's depth from the wrong place, cannot pass unnoticed.
   const sentinels = [
-    ["a chain of list markers on one line", `${"- ".repeat(101)}x\n`],
-    ["a chain of quote markers on one line", `${"> ".repeat(101)}x\n`],
-    ["a list nested one level per line", `${nestedByIndentation(51)}tail\n`],
-    ["a chain of quote markers in a list item", `- ${"> ".repeat(101)}x\n`],
+    ["list-chain-on-one-line", "a chain of list markers on one line", `${"- ".repeat(101)}x\n`],
+    ["quote-chain-on-one-line", "a chain of quote markers on one line", `${"> ".repeat(101)}x\n`],
+    [
+      "list-nested-per-line",
+      "a list nested one level per line",
+      `${nestedByIndentation(51)}tail\n`,
+    ],
+    [
+      "quote-chain-in-a-list-item",
+      "a chain of quote markers in a list item",
+      `- ${"> ".repeat(101)}x\n`,
+    ],
   ] as const;
-  const beforeBound = sentinels.map(([, body]) => newReadings[0].html(body));
+  const beforeBound = sentinels.map(([, , body]) => newReadings[0].html(body));
   boundBlockNesting();
-  for (const [index, [what, body]] of sentinels.entries()) {
-    if (newReadings[0].html(body) !== beforeBound[index]) continue;
-    console.log(`\nthe bound left ${what} as it was: it reached no construct there`);
-    failed = true;
+  for (const [index, [slug, what, body]] of sentinels.entries()) {
+    const reached = newReadings[0].html(body) !== beforeBound[index];
+    check(
+      `bound-reaches-${slug}`,
+      reached,
+      reached
+        ? `the bound reads ${what} differently`
+        : `the bound left ${what} as it was: it reached no construct there`
+    );
   }
 
   const bound = Date.now();
@@ -704,22 +892,34 @@ if (settings.phase !== "patches") {
     `  ${boundRead} documents, ${boundComparisons} comparisons, ` +
       `${changed.length} documents read differently`
   );
-  if (changed.length > 0) {
-    const verdicts = refusedByGo(changed, settings.keep);
-    const stored = changed.filter(({ label }) => (verdicts.get(label)?.parse ?? "") === "");
-    const written = changed.filter(({ label }) => (verdicts.get(label)?.write ?? "") === "");
-    console.log(`  pmdoc.Parse refuses ${changed.length - stored.length} of ${changed.length}`);
-    console.log(
-      `  pmdoc.ParseForWrite refuses ${changed.length - written.length} of ${changed.length}`
-    );
-    const first = changed[0];
-    console.log(`  the first of them, ${first.label}: ${verdicts.get(first.label)?.parse}`);
-    for (const { label, body } of stored.slice(0, 10)) {
-      console.log(
-        `----\n${label} reads differently and pmdoc stores it\n  in: ${JSON.stringify(body.slice(0, 300))}`
+  const goCheck = "go-refuses-each-document-the-bound-changed";
+  const [first] = changed;
+  if (first === undefined) {
+    check(goCheck, true, "the bound changed the reading of no generated document");
+  } else {
+    let verdicts: Map<string, Verdict> | undefined;
+    try {
+      verdicts = refusedByGo(changed, settings.keep);
+    } catch (error) {
+      check(goCheck, false, error instanceof Error ? error.message : String(error));
+    }
+    if (verdicts !== undefined) {
+      const judged = verdicts;
+      const stored = changed.filter(({ label }) => (judged.get(label)?.parse ?? "") === "");
+      const written = changed.filter(({ label }) => (judged.get(label)?.write ?? "") === "");
+      console.log(`  the first of them, ${first.label}: ${judged.get(first.label)?.parse}`);
+      for (const { label, body } of stored.slice(0, 10)) {
+        console.log(
+          `----\n${label} reads differently and pmdoc stores it\n  in: ${JSON.stringify(body.slice(0, 300))}`
+        );
+      }
+      check(
+        goCheck,
+        stored.length === 0 && written.length === 0,
+        `pmdoc.Parse refuses ${changed.length - stored.length} of ${changed.length}, ` +
+          `pmdoc.ParseForWrite ${changed.length - written.length} of ${changed.length}`
       );
     }
-    failed ||= stored.length > 0 || written.length > 0;
   }
 }
 

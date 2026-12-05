@@ -219,11 +219,12 @@ export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 // Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
 // the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
 // the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`
-// holds the pattern, and so does every other project that sets its own `testIgnore`, since
-// that overrides the top-level setting. A moved row lives in such a file rather than carrying an
-// annotation, because a real-stack spec takes its `test` from e2e/test.ts, which resets the
-// database before every row and signs the default context in: a stubbed row left among them would
-// pay that fixture for nothing (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+// holds the pattern, and so does every other project that sets its own `testIgnore` and no
+// `testMatch` of its own, since that overrides the top-level setting. A moved row lives in such
+// a file rather than carrying an annotation, because a real-stack spec takes its `test` from
+// e2e/test.ts, which resets the database before every row and signs the default context in: a
+// stubbed row left among them would pay that fixture for nothing
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 // Specs of two Dispatch processes behind the round-robin proxy (e2e/round-robin-proxy.ts), each
@@ -234,8 +235,9 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
+ *  lane is these four and the `@pr` tag; every other project but the tool projects
+ *  (`toolProjectNames` below), which no CI job runs, and every row without the tag, runs on the
+ *  full lane at the merge queue. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",
@@ -265,8 +267,8 @@ export function tagged(tag: string): RegExp {
  *  project, so it is given the server and its stacks alike.
  *
  *  An empty list is a run that names no project, which is every DEFAULT project of its mode:
- *  the three wall-clock projects below carry `default: false` and are outside it, measured at
- *  this head as 1,373 rows in 191 files against the whole suite's 1,427 in 194. Every
+ *  the wall-clock, bus and tool projects below carry `default: false` and are outside it,
+ *  measured at this head as 3,043 rows in 286 files against the whole suite's 3,100 in 293. Every
  *  `--project` of the whole line is read, and the values of every OTHER option are skipped over
  *  (`e2e/playwright-argv.ts`), because a token that reads like a flag of this run may be some
  *  option's value: `--output --project=stub` hands Playwright `--project=stub` as the output
@@ -314,13 +316,24 @@ export const clockProjectNames: readonly string[] = [
 
 /** A wall-clock file is spelled once here and read twice: by the pattern below, which the
  *  projects use to select files, and by `clockFileOnCommandLine`, which refuses a command that
- *  names one of these files without a project. */
+ *  names one of these files without a project. `failed-room.e2e.ts` measures nothing itself,
+ *  but what it asserts rests on the clock all the same - a writer queued behind a room that
+ *  fails is told before its client gives up at 30 s, while a trigger holds the room's append for
+ *  20 s - so it takes the quiet machine too. */
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
+  "failed-room",
   "heavy-bodies",
   "nested-directive",
 ];
+
+/** The files a list of spec names selects: each name with its dots escaped, so a name such as
+ *  `answer-parties.bus` matches that file alone, and then `.e2e.ts`. The wall-clock, bus and tool
+ *  patterns below are each this of their own list. */
+function specFilePattern(names: readonly string[]): RegExp {
+  return new RegExp(`(${names.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`);
+}
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
  *  `e2e/playwright.config.ts` and the `testIgnore` of the four parallel projects that would
@@ -328,7 +341,7 @@ export const clockSpecNames: readonly string[] = [
  *  `clockSpecNames` rather than written a second time, so the two cannot drift apart. The
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
-export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+export const clockSpecPattern = specFilePattern(clockSpecNames);
 
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
@@ -346,7 +359,8 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *  e2e:clock`. The accountings that read the projects out of the default selection - the
  *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
  *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name both lists in one listing. */
+ *  (`e2e/tools/row-map.ts`) - name these lists and `toolProjectNames` below in one listing
+ *  (`outOfDefaultProjectNames`). */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
@@ -360,9 +374,33 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
  *  other takes. Each name's dots are escaped, so `answer-parties.bus` matches that file alone. A
  *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
  *  project that took one would fail it rather than skip it. */
-export const busSpecPattern = new RegExp(
-  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
-);
+export const busSpecPattern = specFilePattern(busSpecNames);
+
+/** The projects of the tools among these specs: rows that time a deployment the person running
+ *  them hands them, which no project a CI job runs may list. They carry `default: false`, as the
+ *  wall-clock and bus projects do, so a run that names no project holds no row of theirs, and a
+ *  person names the project to run one. A list of their own, beside `busProjectNames`, because
+ *  the accountings above read every spec file's rows, a tool's among them. */
+const toolProjectNames: readonly string[] = ["picker-speed"];
+
+/** The projects out of the default selection whose rows the accountings above read: the
+ *  wall-clock, bus and tool projects, in that order, which is the one listing each of those
+ *  accountings names them in. */
+export const outOfDefaultProjectNames: readonly string[] = [
+  ...clockProjectNames,
+  ...busProjectNames,
+  ...toolProjectNames,
+];
+
+/** The specs the tool projects run, each by the part of its file name that is its own:
+ *  `reference-picker-speed.e2e.ts`, whose one row times the reference picker of a signed-in
+ *  deployed Dispatch. */
+const toolSpecNames: readonly string[] = ["reference-picker-speed"];
+
+/** The files no project but a tool project may run: the `testIgnore` of the config and of
+ *  `chromium`, `iphone`, `webkit` and `firefox`, which would otherwise see them, and the
+ *  `testMatch` of `picker-speed`, both this one value built from `toolSpecNames`. */
+export const toolSpecPattern = specFilePattern(toolSpecNames);
 
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project
@@ -459,7 +497,7 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  took that `--` as its value (`const dashDashIndex = process.argv.indexOf("--")`,
  *  `playwright/lib/program.js:51-53`). With one token after the `--` and one filter, as here,
  *  that keeps no filter. So `--list --output -- e2e/claim.e2e.ts` lists the whole default
- *  selection, 1,373 rows in 191 files, where `--list --output /tmp/o e2e/claim.e2e.ts` lists 1 -
+ *  selection, 3,043 rows in 286 files, where `--list --output /tmp/o e2e/claim.e2e.ts` lists 2 -
  *  the filter is dropped although `--output` swallowed the `--`, which `--list --output --
  *  --not-a-flag` shows it did, that line exiting 1 with `error: unknown option '--not-a-flag'`
  *  rather than the `error: option '--output <dir>' argument missing` of `--list --output`. What
@@ -467,7 +505,7 @@ export function busRunOf(projects: readonly string[]): boolean {
  *  'e2e/heavy.bodies.e2e.ts'`, written as a regex this reader does not answer for, reached the
  *  runner with no filter and a grep of `--` and exited 1 with `Error: No tests found` above
  *  `Total: 0 tests in 0 files`, and `--list --output -- 'e2e/heavy.bodies.e2e.ts'` lists the
- *  1,373 rows of the default selection. Neither run reaches the wall-clock file the person
+ *  3,043 rows of the default selection. Neither run reaches the wall-clock file the person
  *  named, so the refusal, and the command it prints, is the useful answer to both.
  *
  *  A reader that took any `--ui` of the whole argv for the mode would answer `undefined` for

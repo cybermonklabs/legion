@@ -747,8 +747,7 @@ func (w *Watcher) closed(sub *subscription, generation uint64) {
 }
 
 // reportEnd logs the watcher's own end, which recordEnd recorded, at WARN, and releases readiness,
-// once the caller has let mu go. The refill rig matches the line's text
-// (internal/testnats/cmd/refillrig, judge_interrupt.go and judge_recreate_live.go).
+// once the caller has let mu go.
 func (w *Watcher) reportEnd(err error) {
 	w.logger().Warn(w.name+" watcher stopped", slog.String("error", err.Error()))
 	w.signalReady()

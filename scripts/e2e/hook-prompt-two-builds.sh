@@ -214,11 +214,7 @@ if [ "$base_given" != true ] || [ -z "$base_commit" ]; then
 fi
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is unset: it names the loopback PostgreSQL the test creates its databases on"
-unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-db_host=''
-require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
-  refuse "$db_host"
-for tool in go git tar grep; do
+for tool in go git tar grep python3; do
   command -v "$tool" >/dev/null || refuse "no $tool on PATH"
 done
 case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
@@ -234,6 +230,10 @@ case "${LEGION_TEST_NATS_URL:+set}:${LEGION_TEST_NATS_MONITOR_URL:+set}" in
     ;;
   *) refuse "set both LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, or neither" ;;
 esac
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+db_host=''
+require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
+  refuse "$db_host"
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   refuse "--base-commit '$base_commit' names no commit of this repository"
 if [ -n "$legacy_case" ] && [ "$base_sha" != "$legacy_sha" ]; then

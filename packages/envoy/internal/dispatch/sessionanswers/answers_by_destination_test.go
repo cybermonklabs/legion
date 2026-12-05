@@ -296,7 +296,7 @@ func (r answerRows) without(index int) answerRows {
 
 // readAnswerRows runs statement for session since since, bound as List binds the read, and fails
 // t where the read fails.
-func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
+func readAnswerRows(t testing.TB, database *store.Store, statement, session string, since time.Time) answerRows {
 	t.Helper()
 	answered, err := queryAnswerRows(database, statement, session, since)
 	if err != nil {

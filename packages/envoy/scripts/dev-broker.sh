@@ -94,15 +94,15 @@
 # (BROKER_AIRLOCK_TEST_DIAL_ALLOW) and that it is the GitHub API host, the one host the App's own
 # token goes to (BROKER_AIRLOCK_TEST_GITHUB_API_HOST). Binding port 443 needs a machine that lets
 # this user bind it, so the stack leaves it out unless asked, and a call through the proxy to
-# api.github.test is then refused, since the name resolves nowhere. github-profile-check.sh sets
-# it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more
-# space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
+# api.github.test is then refused, since the name resolves nowhere. DEV_BROKER_GITHUB_PERMISSIONS
+# sets what the App's installations hold, as one or more space-separated
+# <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
 # --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
-# place of building one, which is how a check's control swaps the broker. A binary from before the
-# namespaces list reads no file that declares it (its profiles check refuses the member), so the
-# control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
-# any non-empty value, the profiles file is written without the namespaces list and without
-# github.demo.app, the profile of the App's own token.
+# place of building one, so a run swaps the broker for another build and nothing else of the stack.
+# A binary from before the namespaces list reads no file that declares it (its profiles check
+# refuses the member), so a run that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as
+# well: with it, set to any non-empty value, the profiles file is written without the namespaces
+# list and without github.demo.app, the profile of the App's own token.
 #
 # The broker's approval routes, and its introspection route, take the calling service's own
 # Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
@@ -129,10 +129,8 @@
 # (BROKER_EXCHANGE_ACCOUNTS). The token its pod exchanges for holds the scope read alone, the
 # project scope none, the service READ_SERVICE and the session READ_SESSION, and names no person
 # and no project. Dispatch serves such a token on every GET route it classes as a read and
-# answers it 403 READ_ONLY_TOKEN on every other route, which
-# packages/dispatch/e2e/read-token-live.ts drives against this stack and a
-# `bun run dispatch:local` Dispatch. A read entry fixes its session, so its pod needs no
-# registration below, and the broker refuses one with 409 SESSION_FIXED.
+# answers it 403 READ_ONLY_TOKEN on every other route. A read entry fixes its session, so its pod
+# needs no registration below, and the broker refuses one with 409 SESSION_FIXED.
 #
 # Two job entries are listed beside them, each a job that writes for no person. JOB_ACCOUNT is a job
 # pod (BROKER_EXCHANGE_JOB_ACCOUNTS): its pod token, job-token, exchanges under JOB_SESSION for a
@@ -486,8 +484,8 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
   fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
-# The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
-# cold build cache the six builds take far longer than the start of what they built.
+# The end of the build, so a reader of the log sees where it ends: on a cold build cache the six
+# builds take far longer than the start of what they built.
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
 else
@@ -1063,10 +1061,10 @@ dev-broker: ready.
   exchanges the same way for a token that only reads: service $READ_SERVICE, session
   $READ_SESSION, no person and no project (BROKER_EXCHANGE_READ_ACCOUNTS). Its entry fixes that
   session, so its pod needs no registration and a registration of it is refused 409
-  SESSION_FIXED. To drive it against a Dispatch, start one from packages/dispatch with
+  SESSION_FIXED. A Dispatch started from packages/dispatch with
   DISPATCH_E2E_AGENT_SECRETS_URL=$PUBLIC_URL and
-  DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE before bun run dispatch:local,
-  and run e2e/read-token-live.ts as its header says.
+  DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$ACCOUNT_TOKEN_FILE before bun run dispatch:local
+  reads this broker and serves that token.
 
   The job token exchanges the same way, naming no session, under $JOB_SESSION for a token that
   names $JOB_ACCOUNT as its service, no person, and the project $EXCHANGE_PROJECT

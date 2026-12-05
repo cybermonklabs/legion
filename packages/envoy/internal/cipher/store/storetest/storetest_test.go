@@ -7,6 +7,9 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // containerModule is the import prefix every testcontainers package shares.
@@ -39,4 +42,42 @@ func TestStoretestLinksNoContainerRuntime(t *testing.T) {
 			t.Errorf("storetest links %s: every broker test binary would run testcontainers' process walk at start", dep)
 		}
 	}
+}
+
+// With BROKER_TEST_DATABASE_URL unset, requireServerURL fails the test on GitHub Actions, naming
+// the variable and the jobs that must set it, and skips it, naming the variable, where
+// GITHUB_ACTIONS is unset; with it set, it answers the URL and does neither. It calls the helper
+// alone, never serverURL, which would bound an empty URL's connects by the recorder's deadline.
+// What the helper asked of the test is read out of a testprereq.Recorder, which keeps it instead
+// of ending this one. Not parallel: it sets the process's variables.
+func TestRequireServerURLFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	const server = "postgres://storetest@127.0.0.1:1/postgres"
+	t.Run("on GitHub Actions", func(t *testing.T) {
+		t.Setenv("GITHUB_ACTIONS", "true")
+		fixtureenv.Unset(t, DatabaseURLEnv)
+		missing := &testprereq.Recorder{TB: t}
+		requireServerURL(missing)
+		if !strings.Contains(missing.FailedWith, DatabaseURLEnv+" must be set") || !strings.Contains(missing.FailedWith, "broker-multiprocess") || missing.SkippedWith != "" {
+			t.Errorf("with %s unset under GITHUB_ACTIONS=true the helper failed with %q and skipped with %q, want a failure naming the variable and the jobs, and no skip", DatabaseURLEnv, missing.FailedWith, missing.SkippedWith)
+		}
+		t.Setenv(DatabaseURLEnv, server)
+		present := &testprereq.Recorder{TB: t}
+		if got := requireServerURL(present); got != server || present.FailedWith != "" || present.SkippedWith != "" {
+			t.Errorf("with %s set the helper answered %q, failed with %q and skipped with %q, want the URL and neither", DatabaseURLEnv, got, present.FailedWith, present.SkippedWith)
+		}
+	})
+	t.Run("off GitHub Actions", func(t *testing.T) {
+		fixtureenv.Unset(t, "GITHUB_ACTIONS", DatabaseURLEnv)
+		missing := &testprereq.Recorder{TB: t}
+		requireServerURL(missing)
+		want := DatabaseURLEnv + " must be set"
+		if !strings.Contains(missing.SkippedWith, want) || missing.FailedWith != "" {
+			t.Errorf("with %s and GITHUB_ACTIONS unset the helper skipped with %q and failed with %q, want a skip naming the variable and no failure", DatabaseURLEnv, missing.SkippedWith, missing.FailedWith)
+		}
+		t.Setenv(DatabaseURLEnv, server)
+		present := &testprereq.Recorder{TB: t}
+		if got := requireServerURL(present); got != server || present.FailedWith != "" || present.SkippedWith != "" {
+			t.Errorf("with %s set the helper answered %q, failed with %q and skipped with %q, want the URL and neither", DatabaseURLEnv, got, present.FailedWith, present.SkippedWith)
+		}
+	})
 }

@@ -19,4 +19,7 @@ GATE = gate("envoy_go_race_api", "envoy-go-race-api", workflow=CI, runs=[ceiling
     (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from it"),
 ) + CI_SELF + job_self("envoy-go-race-api") + ceiling_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + service_settings_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
   + setup_go(RACE_API_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_API_FILE)
-  + go_test_events(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))
+  + edited_migrations_base_reads(RACE_API_LEGS_JOB, RACE_API_BASE_STEP,
+                                 "runs it on a dispatch of a branch, for the branch's merge base with main",
+                                 ENVOY_GO_RACE_API_FILE)
+  + go_test_runner(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))

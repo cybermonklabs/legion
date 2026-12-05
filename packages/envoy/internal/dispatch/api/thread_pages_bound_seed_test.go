@@ -131,7 +131,7 @@ func (item boundItem) to(target string) boundItem    { item.target = &target; re
 // seedBound builds the whole database: the two issues of R7, the 40 around them, every item's
 // blocks settled, and statistics as a production table has them. It asserts the counts before the
 // caller times anything, because a measurement over a seed that did not land is worse than none.
-func seedBound(t *testing.T, handler http.Handler, database *store.Store) *boundShape {
+func seedBound(t testing.TB, handler http.Handler, database *store.Store) *boundShape {
 	t.Helper()
 	started := time.Now()
 	large := createInteractionIssue(t, handler, boundProject, "The largest thread counts together", "A spec")
@@ -160,7 +160,7 @@ func seedBound(t *testing.T, handler http.Handler, database *store.Store) *bound
 // seedBoundLargeIssue writes R7's issue, oldest first: under everything, the threads a person
 // wrote in and the agents' own message threads; then the 213 asks; then the daemon's 1,022
 // threads; then the 9,252 agent posts, newest of all.
-func seedBoundLargeIssue(t *testing.T, shape *boundShape) {
+func seedBoundLargeIssue(t testing.TB, shape *boundShape) {
 	t.Helper()
 	var comments, messages, asks []boundItem
 	for i := range boundPersonThreads {
@@ -218,7 +218,7 @@ func seedBoundLargeIssue(t *testing.T, shape *boundShape) {
 // seedBoundSecondIssue writes the second issue of R7 with short bodies, which fitBoundRows then
 // sizes: 7 comment threads a person is in (an agent's review and three replies, two of them the
 // person's) and 20 asks, each with the person's reply and an agent's. It writes no message.
-func seedBoundSecondIssue(t *testing.T, shape *boundShape) (comments, asks []boundRow) {
+func seedBoundSecondIssue(t testing.TB, shape *boundShape) (comments, asks []boundRow) {
 	t.Helper()
 	var commentItems, askItems, askComments []boundItem
 	short := func(label string, n int) string { return boundText(label, n, boundShortBody) }
@@ -254,7 +254,7 @@ func seedBoundSecondIssue(t *testing.T, shape *boundShape) (comments, asks []bou
 
 // seedBoundOtherIssues files the 40 issues around R7's two, each with 1,000 comments in 500
 // threads, 300 message threads and 50 asks, dated before both.
-func seedBoundOtherIssues(t *testing.T, database *store.Store) {
+func seedBoundOtherIssues(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -312,7 +312,7 @@ func boundColumns(items []boundItem) (ids, authors, bodies []string, parents, as
 
 // writeBoundComments inserts comments in batches, parents before their replies. A reply answers
 // its root, as the create route records it.
-func writeBoundComments(t *testing.T, database *store.Store, issue string, items []boundItem) {
+func writeBoundComments(t testing.TB, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	for batch := range slices.Chunk(items, boundBatch) {
 		ids, authors, bodies, parents, asks, _, ats := boundColumns(batch)
@@ -329,7 +329,7 @@ func writeBoundComments(t *testing.T, database *store.Store, issue string, items
 }
 
 // writeBoundMessages inserts issue messages in batches, roots before their replies.
-func writeBoundMessages(t *testing.T, database *store.Store, issue string, items []boundItem) {
+func writeBoundMessages(t testing.TB, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	for batch := range slices.Chunk(items, boundBatch) {
 		ids, authors, bodies, parents, _, targets, ats := boundColumns(batch)
@@ -348,7 +348,7 @@ func writeBoundMessages(t *testing.T, database *store.Store, issue string, items
 // writeBoundAsks inserts asks in batches, each batch in one transaction with the ask.opened event
 // of each ask, which every read of an ask resolves (events.OpenedEventIDs). The events take their
 // sequences from issues.last_seq, as events.Append does, so the issue's counter stays the highest.
-func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []boundItem) {
+func writeBoundAsks(t testing.TB, database *store.Store, issue string, items []boundItem) {
 	t.Helper()
 	ctx := context.Background()
 	for batch := range slices.Chunk(items, boundBatch) {
@@ -398,7 +398,7 @@ type boundRow struct {
 // page per character, once as itself and once in its tree, so the first fit is read from the
 // page's weight at the short bodies and the last text then takes up what is left. It never fails:
 // a page whose rows do not grow as rows should is what the measurement reports.
-func fitBoundRows(t *testing.T, shape *boundShape, issue, route, filters string, want int, rows []boundRow) {
+func fitBoundRows(t testing.TB, shape *boundShape, issue, route, filters string, want int, rows []boundRow) {
 	t.Helper()
 	aim := want + want/400
 	weigh := func() int {
@@ -434,7 +434,7 @@ func fitBoundRows(t *testing.T, shape *boundShape, issue, route, filters string,
 
 // resizeBoundRows stores each row's text in its column. Each write marks its item's blocks owed,
 // which settleBoundItems settles with the rest.
-func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
+func resizeBoundRows(t testing.TB, database *store.Store, rows []boundRow) {
 	t.Helper()
 	for _, column := range [][2]string{{"comments", "body"}, {"asks", "question"}} {
 		var ids, texts []string
@@ -460,7 +460,7 @@ func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
 // refs.IndexItem for a comment's and a message's body, as cmd/dispatch-seed does, and for an ask
 // refs.IndexItemIfOwed, the drain of its parts - in batches of one transaction each, walking the
 // ids upwards so every pass moves on.
-func settleBoundItems(t *testing.T, database *store.Store) {
+func settleBoundItems(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	for _, owed := range []struct {
@@ -523,7 +523,7 @@ func settleBoundItems(t *testing.T, database *store.Store) {
 
 // assertBoundSeed holds the seed to R7's counts and to the state a settled server leaves, before
 // anything is timed.
-func assertBoundSeed(t *testing.T, shape *boundShape) {
+func assertBoundSeed(t testing.TB, shape *boundShape) {
 	t.Helper()
 	var posts, daemon, threads, asks, unopened, owed, neighbours int
 	if err := shape.database.Pool.QueryRow(context.Background(), `

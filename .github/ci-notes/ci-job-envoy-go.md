@@ -8,19 +8,21 @@ The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#wh
 
 ## What the unit step counts and skips
 
-Each leg's packages run in one `go test -json` through `database-skips.sh --count-table`, which
-also answers c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and
-that none skips: `go test` reports a skip as a pass, so the script counts the skips of the broker's
-packages among the leg's, `./internal/cipher/...`, its command, `./cmd/cipherd/`, and the writer
-hold's client, `./internal/holdrecord/`, and fails on any there but the airlock's model
-comparisons, which the script's `EXPECTED_SKIPS` names (each needs a built Lean model of the
-airlock, and the airlock-lean job runs them). The auth service's natscallout runs in a leg here
-too, beside its race run in envoy-go-race, since its hold rows open the broker's Postgres and skip
-without it: this run counts their skips (`.github/go-legs.yaml#twice`). A report that shows no run
-of one of those packages prints `database_skips=UNKNOWN` and fails too, a leg that holds none of
-them prints `database_skips=NONE`, and a failed test of any package of the leg fails it. The skips
-of the rest of the module are not counted; `hold_envoy_legs` holds every package of the broker's
-table to a leg here, so each is counted in one.
+Each leg's packages run in one go test under gotestsum, through `.github/scripts/go-test.sh`, by
+`database-skips.sh --count-table`, which also answers c8's ask that the database broker suites run
+with `BROKER_TEST_DATABASE_URL` set and that none skips: `go test` reports a skip as a pass, so the
+script counts the skips of the broker's packages among the leg's, `./internal/cipher/...`, its
+command, `./cmd/cipherd/`, and the writer
+hold's client, `./internal/holdrecord/`, and fails on any there. The auth service's
+natscallout runs in a leg here too, beside its race run in envoy-go-race, since its hold rows open
+the broker's Postgres and skip without it: this run counts their skips
+(`.github/go-legs.yaml#twice`). A report that shows no run of one of those packages prints
+`database_skips=UNKNOWN` and fails too, a leg that holds none of them prints `database_skips=NONE`,
+and a failed test of any package of the leg fails it. The skips of the rest of the module are not
+counted; `hold_envoy_legs` holds every package of the broker's table to a leg here, so each is
+counted in one. cmd/cipherd runs in legs 1 and 2, a group of its tests each, which go_legs.py pipes
+in as `-run=^(...)$` beside the package: the script counts the skips of the tests that -run
+selects, so each of its tests is counted in the one leg that runs it.
 
 The step's `-skip` takes out the tests other steps run, each list in
 `.github/scripts/ci_job_reads.py`, which the step's text and those steps' texts are both built
@@ -34,7 +36,14 @@ from:
   step runs in the same build and environment (`BACKEND_COUNT_TESTS`, and
   [What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
-  (`UNIT_ALONE_TESTS`).
+  (`UNIT_ALONE_TESTS`);
+- the pmdoc differential's two tests (`DIFFERENTIAL_TESTS`), which envoy-go-build's step
+  "Compare pmdoc's reading with the browser editor's" runs through
+  `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`: in a leg each would only
+  skip, since nothing there sets PMDOC_DIFF_BASE or PMDOC_DIFF_OUT;
+- the airlock's three comparisons with its Lean model (`AIRLOCK_MODEL_TESTS`), which airlock-lean
+  runs with `AIRLOCK_MODEL` naming the model it builds: a leg builds none, and without one each
+  fails on GitHub Actions (`packages/envoy/testprereq/testprereq.go#Require`).
 
 ## Why the unit leg samples its Postgres connections
 

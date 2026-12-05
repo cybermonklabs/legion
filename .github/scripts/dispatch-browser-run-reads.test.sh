@@ -380,7 +380,8 @@ happy_page() {
     "18|dispatch-browser / visual|failure" \
     "21|dispatch-browser / dashboard|failure" \
     "19|dispatch-browser-pr / shard (1)|failure" \
-    "20|dispatch-browser-pr / merge|null"
+    "20|dispatch-browser-pr / merge|null" \
+    "22|dispatch-browser / recordings|failure"
 }
 
 # outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
@@ -489,8 +490,8 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reports exactly this lane's eight job ids, each once" \
-  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
+check "reports exactly this lane's nine job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21,22]')"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -508,6 +509,9 @@ check "and its conclusion, which is null while it runs" "$(is "$(field 15 .concl
 check "the visual job is kept, with a null leg" "$(is "$(field 18 .leg)" null)"
 check "and keeps its conclusion, so reading three can name it when it is red" \
   "$(is "$(field 18 .conclusion)" failure)"
+check "the recordings job is kept, with a null leg" "$(is "$(field 22 .leg)" null)"
+check "and keeps its conclusion, so reading three can name it when it is red" \
+  "$(is "$(field 22 .conclusion)" failure)"
 check "the binaries job is kept, with a null leg" "$(is "$(field 10 .leg)" null)"
 check "and keeps its conclusion, so reading three can name a build that failed" \
   "$(is "$(field 10 .conclusion)" success)"

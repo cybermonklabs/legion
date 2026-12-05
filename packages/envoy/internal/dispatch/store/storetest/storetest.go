@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -93,7 +94,8 @@ var shared struct {
 const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends. It skips
-// t when DISPATCH_TEST_DATABASE_URL is unset.
+// t when DISPATCH_TEST_DATABASE_URL is unset, and fails it there on GitHub Actions, where each job
+// that runs a Postgres-backed Dispatch test names its Postgres service (requireServerURL).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
 	return openTemplate(t, openKey, makeOpen)
@@ -318,31 +320,30 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
-// unset, and opens the admin pool, once: here, in the first test that asks, unless RunEager opened
-// it before the tests. It makes no template: RunEager makes Open's and the filled templates its
-// TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled). The
-// server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
-// (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect string
-// this package hands out instead takes, when it is made, the seconds left until the test binary's
-// deadline less testwait's margin (testdb.WithConnectDeadline), not pgx's default (two minutes in
-// a pool, no bound through pgx.Connect): a clone's store, Empty's URL, and the URL each template's
-// migrate or Fill is given, made by whoever makes the template when it makes it (makeTemplate:
-// the test that asks, or RunEager, whose bound is testwait.MainGiveUpAt). The admin pool's
-// connections take that bound as each is made (openAdmin). A pool opened from such a string
-// measures its bound from when the string was made: a connection it makes s seconds later can end
-// s seconds past the binary's deadline less the margin, which a migrate, made and run at once, and
-// a test's own store keep within the margin unless the test runs on for longer than it. The admin
-// URL is read (serverFromEnv) before the Once, so a URL that cannot be read fails each test that
-// asks, and never leaves the Once done with no admin pool for a later test to call.
+// unset (failing it there on GitHub Actions: requireServerURL), and opens the admin pool, once:
+// here, in the first test that asks, unless RunEager opened it before the tests. It makes no
+// template: RunEager makes Open's and the filled templates its TestMain names, and the first test
+// that asks makes any other (OpenFrom, OpenFilled). The server's URL is kept as
+// DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's (shared.server), so no
+// connect inherits the bound of whoever opened the pool. Each connect string this package hands out
+// instead takes, when it is made, the seconds left until the test binary's deadline less testwait's
+// margin (testdb.WithConnectDeadline), not pgx's default (two minutes in a pool, no bound through
+// pgx.Connect): a clone's store, Empty's URL, and the URL each template's migrate or Fill is given,
+// made by whoever makes the template when it makes it (makeTemplate: the test that asks, or
+// RunEager, whose bound is testwait.MainGiveUpAt). The admin pool's connections take that bound as
+// each is made (openAdmin). A pool opened from such a string measures its bound from when the
+// string was made: a connection it makes s seconds later can end s seconds past the binary's
+// deadline less the margin, which a migrate, made and run at once, and a test's own store keep
+// within the margin unless the test runs on for longer than it. The admin URL is read
+// (serverFromEnv) before the Once, so a URL that cannot be read fails each test that asks, and
+// never leaves the Once done with no admin pool for a later test to call.
 func ready(t testing.TB) {
 	t.Helper()
 	if !shared.main {
 		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
 	}
-	raw, set, err := serverFromEnv()
-	if !set {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
+	requireServerURL(t)
+	raw, _, err := serverFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +352,20 @@ func ready(t testing.TB) {
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
 	}
+}
+
+// requireServerURL answers DISPATCH_TEST_DATABASE_URL. Where it is unset or empty it skips t off
+// GitHub Actions and fails it there, naming the variable and the jobs that must set it
+// (testprereq.Require): each job that runs a Postgres-backed Dispatch test names its Postgres
+// service, so a skip there would pass the job with the test's proof gone from it. It is apart
+// from ready, which runs the package's one admin pool open, so its own test can hold it to that
+// rule with no server.
+func requireServerURL(t testing.TB) string {
+	t.Helper()
+	raw := os.Getenv(DatabaseURLEnv)
+	testprereq.Require(t, raw != "", "envoy-go, envoy-go-claim-model, envoy-go-race, envoy-go-race-api, envoy-go-race-docs, dispatch-memory, dispatch-multiprocess or dispatch-two-builds",
+		"%s must be set to run Postgres-backed Dispatch tests", DatabaseURLEnv)
+	return raw
 }
 
 // serverFromEnv reads DISPATCH_TEST_DATABASE_URL for ready and eagerServer: raw is its value, set
@@ -787,11 +802,10 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 // connection's connect has a second of its own. A drop holds a connection for up to
 // testdb.NoDeadlineConnectTimeout while the server holds its login, so a statement whose wait had
 // no bound waited for four such drops past the connect end, into go test's alarm
-// (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool, and in CI
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
-// itself then runs with no bound of this package's, so a test that makes one after its connect
-// end, on a server that answers, still gets its database once its wait has a connection within
-// that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
+// (TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld holds the bound,
+// with every admin connection held in place of the drops). The statement itself then runs with no
+// bound of this package's, so a test that makes one after its connect end, on a server that
+// answers, still gets its database once its wait has a connection within that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
 // failed docs' leak-check child, whose template, under load, was still being made 5 s past its
 // connect end. So a statement that hangs once it has its connection, on a server that accepted it
 // and never answers, is bounded only by go test's alarm, as at main, and in TestMain, where m.Run
@@ -1017,6 +1031,8 @@ func makeEagerly(raw string, filled []Filled) {
 }
 
 // withDropFails prints each drop that failed and answers code, or 1 where code is 0 and one did.
+// Where one did, it prints a line that starts with `TestMain check failed: ` too, which keeps a
+// merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
 func withDropFails(code int) int {
 	shared.dropMu.Lock()
 	defer shared.dropMu.Unlock()
@@ -1025,6 +1041,9 @@ func withDropFails(code int) int {
 		if code == 0 {
 			code = 1
 		}
+	}
+	if len(shared.dropFails) > 0 {
+		fmt.Fprintf(os.Stderr, "TestMain check failed: storetest: %d of the tests' database drops failed\n", len(shared.dropFails))
 	}
 	return code
 }

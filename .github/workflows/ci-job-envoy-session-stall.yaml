@@ -7,9 +7,30 @@ name: CI job envoy-session-stall
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# The suites run in two legs at the same time: envoy-session-stall-legs runs once per leg, each
+# leg with the same rig (Postgres, the Bun install, Go and the contracts build) and the suites its
+# steps' `if: matrix.leg == <n>` give it, so each suite runs in exactly one leg, and each leg
+# queues its suites through .github/scripts/harness-pool.sh and judges them in its own wait step.
+# Leg 1 holds the seven suites that start only test/envoy-stack.ts's listener and natsd, which the
+# go-envoy cache builds; leg 2 holds the eleven that start a Dispatch server, the NATS auth service
+# or the CI-result stack, and alone compiles those commands first
+# (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+# gives each suite's time and why the split is this one). ci-ok reads the legs through the
+# caller's result, which GitHub makes out of every job of this file: a leg that failed or was
+# cancelled fails it, so no job here waits for the legs only to pass their result on.
+#
+# The third rig of packages/envoy-client/test/session-stall.ts runs in envoy-session-stall-hosts,
+# a job of its own of this file on ubuntu-24.04 (x64), because the pinned Oh My Pi
+# .github/actions/install-omp installs ships linux-x64 alone. ci.yaml's one envoy-session-stall job,
+# whose filter selects both, calls it with the legs; it reports as
+# `envoy-session-stall / envoy-session-stall-hosts`, a leg of envoy-session-stall with the
+# five-minute bound at the 90th percentile.
+#
+# Each leg's last step reports ci-ok for the caller: on a merge-group
+# run this job's own result decides, it posts the failing ci-ok at once
+# (.github/actions/ci-ok-report), as every job of ci.yaml ends, so a failing leg does not wait for
+# the other to end. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for
+# it.
 on:
   workflow_call:
     inputs:
@@ -30,8 +51,15 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  envoy-session-stall:
+  # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+  envoy-session-stall-legs:
+    name: envoy-session-stall (leg ${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
+    strategy:
+      # One leg's failure leaves the other running, so each reports its own suites.
+      fail-fast: false
+      matrix:
+        leg: [1, 2]
     timeout-minutes: 20
     services:
       postgres:
@@ -55,6 +83,8 @@ jobs:
       LEGION_E2E_ENVOY_STACK: "1"
       LEGION_E2E_DISPATCH_STACK: "1"
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+      HARNESS_POOL_SLOTS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,13 +123,15 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the eight Dispatch suites), the NATS auth service (the broker
+      # hold: the Dispatch server (the ten Dispatch suites), the NATS auth service (the broker
       # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
       # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
       # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
       # beside rows that read real clocks; each suite then links what it builds from this run's
-      # build cache. A go build of more than one main package links each and writes no binary.
+      # build cache. A go build of more than one main package links each and writes no binary. Every
+      # suite that builds one of them is in leg 2, so leg 1 skips the build.
       - name: Build once the Go commands the suites below build
+        if: matrix.leg == 2
         run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
         working-directory: packages/envoy
       # Link natsd and the listener once before the pool starts. The four Envoy-stack suites, the
@@ -108,17 +140,19 @@ jobs:
       # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
       # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
       - name: Build natsd and the listener the Envoy stacks start
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
         working-directory: packages/envoy
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The suites below, each a Bun suite or the shell smoke against a stack of its own, mostly
-      # wait out the real windows and timers they are about. Each step below keeps its name and
-      # hands its suite to .github/scripts/harness-pool.sh, which queues it and returns; the suites
-      # then run beside each other, no more at once than the runner has cores, queued longest
-      # first, and "Wait for the script harnesses and judge them" is their verdict and prints each
-      # one's log (.github/ci-notes/ci.md#the-harness-pool). Each stack keeps its state and any
+      # wait out the real windows and timers they are about. Each step below keeps its name, runs
+      # in the leg its `if:` names, and hands its suite to .github/scripts/harness-pool.sh, which
+      # queues it and returns; the leg's suites then run beside each other, no more at once than
+      # the runner has cores, queued longest first, and the leg's "Wait for the script harnesses
+      # and judge them" is their verdict and prints each one's log
+      # (.github/ci-notes/ci.md#the-harness-pool). Each stack keeps its state and any
       # binaries it builds in its own scratch directory, serves on ports the kernel chose, and
       # makes a database of its own for each Dispatch server and the CI-result stack's brokers.
       # The Envoy stacks share the prebuilt natsd and listener. The suites also share the checkout,
@@ -129,6 +163,7 @@ jobs:
       # It needs no model provider and no deployment, so unlike the other smokes in
       # packages/pi-envoy/scripts it runs here.
       - name: Role takeover smoke
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: .github/scripts/harness-pool.sh start packages/pi-envoy/scripts/smoke-role-takeover.sh bash packages/pi-envoy/scripts/smoke-role-takeover.sh
@@ -180,6 +215,7 @@ jobs:
       # -pnsb-lhn25, 72 and 90 busy loops, row A 33.0 s and 37.3 s); its hooks and Bun's start, at
       # most 22.6 s outside the rows of a run at 536860ed (run 4 of -pnsb-lhn25).
       - name: Stall test of envoy-client's NATS connection options
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun run test:stall:nats
@@ -190,17 +226,28 @@ jobs:
       # slot, in job 141089490204 of pull-request run 46178353077), less the link step's 2 s, less
       # 7 s: 999.5 s, more than the guard. Each row and hook, at its worst reading, ends before its
       # waits' deadline, 390 s less 19.5 s: 370.5 s.
-      # Readings: the file's three rows, 20 of 20, the slowest row of a run 63 435 ms, most of it the
-      # 60 s gone horizon the killed session's row waits out (infra-1580-r31ssa-5kddl,
+      # Readings: the first rig's three rows, 20 of 20, the slowest row of a run 63 435 ms, most of
+      # it the 60 s gone horizon the killed session's row waits out (infra-1580-r31ssa-5kddl,
       # -r31ssb-766d8, 140 busy loops each, row A 35.8 s and 38.0 s, at aa63d194), 62 913 ms at
       # 9f640966 (-r33ssa, -r33ssb), 62 194 ms at 29f87883 (infra-6556-ssa-qkc4l, -ssb-vdxdw) and
       # 62 592 ms at 536860ed (infra-6556-infra-6556-pssa-shq76, -pssb-4x9bm, 83 busy loops each,
       # row A 36.9 s and 34.0 s); its hooks and Bun's start, at most 54.0 s outside the rows of a
       # run at 536860ed (run 9 of -pssb-4x9bm).
+      # `bun run` hands `-t` to the script's bun test, and .github/scripts/bun_test_run.py reads it
+      # there too. `-t` matches a literal name against a test's whole name, the describe blocks and
+      # the test joined by spaces (.github/scripts/bun_test_record.py, which keeps the pattern
+      # beside the report and tells a test the pattern left out from a test.skip): a describe's
+      # title and a space is every test of that describe and no other. So this step runs the first
+      # rig of the file, the session states themselves, in leg 1, and the step "Session state rig
+      # across an outage of the bus" the second, in leg 2, whose Dispatch server it needs, so that
+      # the two stacks they start run at the same time rather than one after the other in one
+      # suite. The third rig is the envoy-session-stall-hosts job's, and neither step here loads a
+      # host.
       - name: Session state rig of a stalled session
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session -t "a session its box stalls "
         working-directory: packages/envoy-client
       # The script's --timeout is this step's one guard: six times the worst reading of a row it
       # runs, 131 200 ms, is 787.2 s, rounded up to 790 s. The room is 1 200 s less 191.5 s from the
@@ -216,6 +263,7 @@ jobs:
       # and 34.9 s); its hooks and Bun's start, at most 29.1 s outside the rows of a run at 536860ed
       # (run 1 of -pcea-dfjpn).
       - name: Stall test of claude-envoy
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
@@ -231,7 +279,22 @@ jobs:
       # ./cmd/dev-proxy-stands, ./cmd/cipher with -o agent-secrets, and the server, and runs them
       # on this job's Postgres; it needs no container and no fixed port.
       - name: A CI job's result through the real broker and a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-results.live.test.ts ../../.github/scripts/bun_test_run.py ci-results bun test src/__tests__/ci-results.live.test.ts
+        working-directory: packages/envoy-client
+      # The second rig: two stalled sessions, one holding a role and the other an issue in a real
+      # Dispatch on the stack's own bus, across an outage of that bus (test/envoy-stack.ts's
+      # restartNats). It needs the Dispatch stack, so it runs in leg 2 rather than in the hosts job.
+      # The pool takes it under a name of its own, the file and the word outage, as cluster.test.sh's
+      # entries are named, so its wall, its log's group and the wait's error name this rig and not
+      # the first rig; each keeps a log and a bun test report of its own (session-stall,
+      # session-stall-outage). It runs under test:stall:session, the file's one script and guard
+      # (390 s, above), as the first rig does: its row's slowest time in CI was 32.2 s (job
+      # 144095225370 of every-job run 47060105763), and six times that is 193 s. Its stack builds
+      # natsd and the listener itself, since the step that links them runs in leg 1 alone.
+      - name: Session state rig across an outage of the bus
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start 'packages/envoy-client/test/session-stall.ts outage' ../../.github/scripts/bun_test_run.py session-stall-outage bun run test:stall:session -t "what a stalled session keeps across an outage of the bus "
         working-directory: packages/envoy-client
       # A session's broker-token credential on a real natsd behind the real NATS auth service
       # (packages/envoy/internal/testnats/cmd/calloutd, built beside natsd): a token that lapses
@@ -239,6 +302,7 @@ jobs:
       # once a token is live (slice E2, t-e-9); and a session switch that subscribes
       # the new session's subject only once the connection is admitted with its token (t-e-10).
       - name: Broker credential tests on a hub behind the auth service
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-credential.test.ts ../../.github/scripts/bun_test_run.py nats-credential bun test src/__tests__/nats-credential.test.ts -t "a session's connection to a hub behind the auth service"
         working-directory: packages/envoy-client
       # The fixture CI job: packages/envoy's ci-report, the last step of a job, run
@@ -255,6 +319,7 @@ jobs:
       # counts from the start of its row: the gated rows' wait for the stack's log lines then ends
       # before Bun's kill of the row, and prints what it waited for.
       - name: The fixture CI job's results through ci-report, the real broker and a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-report.live.test.ts ../../.github/scripts/bun_test_run.py ci-report bun test --preload @legion/test-fixtures/row-deadline src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts
         working-directory: packages/envoy-client
       # The client sends a topic only a newer build's stream subject captures, and a real listener
@@ -273,6 +338,7 @@ jobs:
       # before this change, at most 3.0 s a run in the 17 envoy-session-stall jobs of this branch's
       # pull request from 2026-11-29 to 2026-12-03.
       - name: Delivery of a topic only a newer build's stream subject captures
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun run test:newer-subject
@@ -295,6 +361,7 @@ jobs:
       # (infra-6556-infra-6556-pfza-fsdnh, -pfzb-xkt98, 70 and 59 busy loops, row A 35.6 s and
       # 32.5 s), with at most 51.5 s outside the row (run 1 of -pfzb-xkt98).
       - name: Stall test of pi-envoy
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 310000
@@ -303,6 +370,7 @@ jobs:
       # target, which is what lets an agent write to the owner of a subject and leave the retry
       # to Dispatch.
       - name: Comment mention of the real CLI against a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/comment-mention.live.test.ts ../../.github/scripts/bun_test_run.py comment-mention bun test src/__tests__/comment-mention.live.test.ts
         working-directory: packages/envoy-client
       # The topics a deployment names for a role (ENVOY_ROLE_TOPICS), with real Oh My Pi client
@@ -311,6 +379,7 @@ jobs:
       # holds the role after its pod is killed and its session relaunched, and after a new session
       # claims the role, and never reaches a session holding another role.
       - name: Role topics across a relaunch
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/role-topics.test.ts ../../.github/scripts/bun_test_run.py role-topics bun run test extensions/role-topics.test.ts
@@ -319,12 +388,14 @@ jobs:
       # command: the real CLI prints Dispatch's refusal of that tree on one line, so no line of a
       # job's log that runs the command is a workflow command to its runner.
       - name: A CI job's refused result prints no workflow command
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts ../../.github/scripts/bun_test_run.py ci-result-refusal-log bun test src/__tests__/ci-result-refusal-log.live.test.ts
         working-directory: packages/envoy-client
       # The design-gate advice over the real CLI and a real Dispatch server (dispatch://INFRA-1727):
       # the server this suite starts is built from this tree, so what it asserts is the sentence a
       # person reads in a terminal rather than one rendered from a stub.
       - name: Design-gate advice of the real CLI against a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts ../../.github/scripts/bun_test_run.py design-gate-advice bun test src/__tests__/design-gate-advice.live.test.ts
         working-directory: packages/envoy-client
       # A keyed write a real Dispatch refused because it could not resolve the caller.
@@ -332,24 +403,34 @@ jobs:
       # started with an OIDC issuer nothing serves, and the issue holds the comment once.
       # It needs the same Postgres and Go this job already has.
       - name: A refused keyed write resent under its key against a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/dispatch-keyed-resend-live.test.ts ../../.github/scripts/bun_test_run.py dispatch-keyed-resend bun test src/__tests__/dispatch-keyed-resend-live.test.ts
         working-directory: packages/envoy-client
       # The moved-approval-request advice over the same real CLI and real Dispatch
       # (dispatch://INFRA-3096): it proves the field the server fills on a write that takes an
       # open approval request back from the person is the field the CLI reads and prints.
       - name: Moved-approval advice of the real CLI against a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts ../../.github/scripts/bun_test_run.py moved-approval-advice bun test src/__tests__/moved-approval-advice.live.test.ts
+        working-directory: packages/envoy-client
+      # The bytes a person's approval pins, over the same real CLI and real Dispatch: the approval
+      # names the SHA-256 of the approved version's UTF-8 bytes as a reader fetches them, keeps it
+      # after a new version, and `dispatch doc-read` prints the same hash a reader computes.
+      - name: Approved-version bytes of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/approved-version-bytes.live.test.ts ../../.github/scripts/bun_test_run.py approved-version-bytes bun test src/__tests__/approved-version-bytes.live.test.ts
         working-directory: packages/envoy-client
       # The role a recorded result stores, over the same real CLI and real Dispatch
       # (dispatch://INFRA-3994): Dispatch stores the role the recording session holds on the issue,
       # as the Legion daemon published it, never the role the call names, and the CLI prints what
       # it stored and what became of the role the call named.
       - name: The role of a recorded result over the real CLI against a real Dispatch
+        if: matrix.leg == 2
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/result-role.live.test.ts ../../.github/scripts/bun_test_run.py result-role bun test src/__tests__/result-role.live.test.ts
         working-directory: packages/envoy-client
-      # The verdict on the suites the steps above queued: it waits for the last of them, prints
+      # The verdict on the suites the steps above queued in this leg: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
-      # suite that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
+      # suite that failed (.github/scripts/harness-pool.sh). A leg that passed every step to here
       # queued all of its suites, so a wait that finds none fails it; one that failed before the
       # suite steps has nothing to judge, and --allow-none keeps that from adding a second error
       # to the first. `!cancelled()` rather than `always()`: the runner signals a running step on
@@ -392,6 +473,78 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./.github/actions/harness-times-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-session-stall
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The third rig of packages/envoy-client/test/session-stall.ts: what the two real hosts do with
+  # the session they leave (Oh My Pi's new_session, Claude Code's /clear and its resume), against
+  # a model stand-in and a listener and natsd built from this checkout. It needs no Postgres and
+  # no Dispatch, so it carries neither; it needs the two hosts, which the legs install nowhere,
+  # and an x64 runner for the pinned Oh My Pi.
+  envoy-session-stall-hosts:
+    runs-on: ubuntu-24.04
+    # The rig's two rows at their own bounds, 300 s and 420 s, plus the stack's build and the two
+    # installs: 15 minutes holds them with room, and the leg's bound is 5 minutes at the 90th
+    # percentile (the header above).
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_E2E_ENVOY_STACK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      # The rig runs the pinned Oh My Pi and Claude Code themselves, and fails on GitHub Actions
+      # without either (hostGate in the rig). The pins are .omp-pin and .claude-code-pin, the
+      # repository's one copy of each; the actions export LEGION_TEST_OMP and LEGION_TEST_CLAUDE,
+      # and install-claude-code needs the Bun above.
+      - uses: ./.github/actions/install-omp
+      - uses: ./.github/actions/install-claude-code
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # go-envoy: the listener and natsd test/envoy-stack.ts builds, as the legs do.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      # Both plugins the rig loads import @legion/contracts: packages/pi-envoy/extensions/envoy.ts,
+      # which Oh My Pi loads from the checkout, and the claude-envoy bundle the rig builds for
+      # Claude Code with packages/claude-envoy/scripts/build.ts.
+      - name: Build contracts for the host rigs
+        run: bun run build
+        working-directory: packages/contracts
+      # The rig alone, by name: the file's other two rigs are the legs', and this run loads
+      # them without starting them (`-t` matches a literal name against a test's whole name, the
+      # describe blocks and the test joined by spaces, so a describe's title and a space is every
+      # test of that describe and no other). The listener and natsd are built by
+      # test/envoy-stack.ts on the Go above. It runs under test:stall:session, the file's one
+      # script and guard (390 s, the legs' step "Session state rig of a stalled session" says why):
+      # its rows' slowest time in CI was 17.9 s (job 144116838915 of every-job run 47066832585),
+      # and six times that is 108 s.
+      - name: Session state rig of the real hosts' own sessions
+        run: ../../.github/scripts/bun_test_run.py session-stall-hosts bun run test:stall:session -t "the real hosts' own sessions on a listener with short windows "
+        working-directory: packages/envoy-client
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run

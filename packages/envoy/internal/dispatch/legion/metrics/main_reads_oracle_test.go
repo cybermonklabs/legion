@@ -52,7 +52,7 @@ func normalizedSQL(statement string) string {
 }
 
 // readMainStatement reads one frozen SQL text of main from mainStatementsDir.
-func readMainStatement(t *testing.T, name string) string {
+func readMainStatement(t testing.TB, name string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(mainStatementsDir, name))
 	if err != nil {
@@ -82,7 +82,7 @@ func (r *metricsStatementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Con
 
 func (r *metricsStatementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized string) tracedStatement {
+func (r *metricsStatementTracer) find(t testing.TB, caller, wantNormalized string) tracedStatement {
 	t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -97,7 +97,7 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 
 // versionBeforeIssueSessions is the version of the migration that sorts immediately before
 // firstIssueSessionsMigration.
-func versionBeforeIssueSessions(t *testing.T) int {
+func versionBeforeIssueSessions(t testing.TB) int {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
 	if err != nil {
@@ -166,7 +166,7 @@ type statusMarkRow struct {
 	status    string
 }
 
-func scanSessionIssues(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []sessionIssueRow {
+func scanSessionIssues(t testing.TB, ctx context.Context, q rowsQueryer, sql string, args ...any) []sessionIssueRow {
 	t.Helper()
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
@@ -187,7 +187,7 @@ func scanSessionIssues(t *testing.T, ctx context.Context, q rowsQueryer, sql str
 	return out
 }
 
-func scanRoleEvents(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []roleEventRow {
+func scanRoleEvents(t testing.TB, ctx context.Context, q rowsQueryer, sql string, args ...any) []roleEventRow {
 	t.Helper()
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
@@ -209,7 +209,7 @@ func scanRoleEvents(t *testing.T, ctx context.Context, q rowsQueryer, sql string
 	return out
 }
 
-func scanAskTurns(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []askTurnRow {
+func scanAskTurns(t testing.TB, ctx context.Context, q rowsQueryer, sql string, args ...any) []askTurnRow {
 	t.Helper()
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
@@ -231,7 +231,7 @@ func scanAskTurns(t *testing.T, ctx context.Context, q rowsQueryer, sql string, 
 	return out
 }
 
-func scanStatusMarks(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []statusMarkRow {
+func scanStatusMarks(t testing.TB, ctx context.Context, q rowsQueryer, sql string, args ...any) []statusMarkRow {
 	t.Helper()
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {

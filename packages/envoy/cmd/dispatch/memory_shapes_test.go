@@ -228,7 +228,7 @@ var admittedDocuments = sync.OnceValues(func() (map[string]string, error) {
 
 // heaviestAdmittedNamed is the heaviest admitted document of the build named name
 // (admittedDocuments).
-func heaviestAdmittedNamed(t *testing.T, name string) string {
+func heaviestAdmittedNamed(t testing.TB, name string) string {
 	t.Helper()
 	documents, err := admittedDocuments()
 	if err != nil {
@@ -242,7 +242,7 @@ func heaviestAdmittedNamed(t *testing.T, name string) string {
 }
 
 // admittedShapesOf are the heaviest admitted documents of builds, in their order.
-func admittedShapesOf(t *testing.T, builds []admittedBuild) []admittedShape {
+func admittedShapesOf(t testing.TB, builds []admittedBuild) []admittedShape {
 	t.Helper()
 	shapes := make([]admittedShape, 0, len(builds))
 	for _, build := range builds {
@@ -253,7 +253,7 @@ func admittedShapesOf(t *testing.T, builds []admittedBuild) []admittedShape {
 
 // heaviestAdmittedShapes are the heaviest documents of heaviestAdmittedBuilds' shapes that the
 // element limit admits, each found by the parser the server writes with.
-func heaviestAdmittedShapes(t *testing.T) []admittedShape {
+func heaviestAdmittedShapes(t testing.TB) []admittedShape {
 	t.Helper()
 	return admittedShapesOf(t, heaviestAdmittedBuilds())
 }

@@ -4,9 +4,10 @@
 # took the request. What it measures is the answer each request gets through that address: its
 # status, and the response header X-Outside-Edge-Backend, which every route of the edge sets to
 # the backend it reached, so an answer without it came through none of them. A TCP check such as
-# outside-path-reach.sh sees which ports answer and cannot see this: an address that answers on
-# 443 forwards by path and by Host there, and a request it refuses connects as well as one it
-# forwards.
+# the deployment's outside-path-reach.sh (its copy is legion/checks/outside-path-reach.sh in
+# theorem-labs/agent-infra; this repository holds none) sees which ports answer and cannot see
+# this: an address that answers on 443 forwards by path and by Host there, and a request it
+# refuses connects as well as one it forwards.
 #
 # It is one file that sources nothing, and needs bash (3.2, as macOS ships it, or later), curl
 # 8.4.0 or later (from October 2023), mktemp, and sha256sum or shasum to hash each answer's body.
@@ -53,8 +54,11 @@
 # planted for such a line.
 # OUTSIDE_EDGE_CONNECT_SECONDS and OUTSIDE_EDGE_READ_SECONDS bound each probe, as curl's
 # --connect-timeout and --max-time: 3 and 10 s when unset or empty. Each must be a whole number of
-# seconds from 2 to 999999, in digits, as outside-path-reach.sh's own bounds are, for the reasons
-# its header gives; any other value refuses the run, naming the setting.
+# seconds from 2 to 999999, in digits; any other value refuses the run, naming the setting. A
+# curl built with the synchronous resolver (neither threaded nor c-ares) gives up before it
+# resolves a name, 127.0.0.1 included, with under 1000 ms of the bound left, which a 1 s bound
+# reaches once 1 ms has passed; curl reads 0 as no bound; and curl 7.55 and later refuse a bound
+# past 2147483 s where a long has 32 bits, which six digits stay under.
 # OUTSIDE_EDGE_ALLOW_HTTP=1 lets OUTSIDE_EDGE_ADDRESS be http://127.0.0.1:<port>, and nothing
 # else, for this script's own tests: each probe then goes over HTTP to that port.
 #
@@ -232,8 +236,10 @@ is_expected() {
   case ${1#405:} in none | *[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
-# byte_hex BYTE: sets `hex` to the two hexadecimal digits of BYTE, one byte other than NUL, as
-# outside-path-reach.sh's byte_hex does (its comment says why the mask).
+# byte_hex BYTE: sets `hex` to the two hexadecimal digits of BYTE, one byte other than NUL. printf
+# gives 'c for a byte above 0x7F as a signed char in bash 3.2 (builtins/printf.def, asciicode()),
+# -123 for 0x85, and as U+DF85 in bash 5.2 on musl's C locale; each keeps the byte in its low eight
+# bits, hence the mask.
 byte_hex() {
   local n
   printf -v n '%d' "'$1"

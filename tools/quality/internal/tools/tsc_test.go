@@ -37,7 +37,9 @@ import (
 //	bun <npm>/node_modules/typescript/lib/tsc.js --showConfig -p <config> > <name>
 //
 // whose name ends in .out so that Biome, which formats every .json file of the tree, keeps what tsc
-// printed. Each test names its program and the exit status.
+// printed. Each test names its program and the exit status. tscFlags gained
+// --noErrorTruncation after the tsNNNN.out captures were made; none of them prints a type tsc
+// cuts, so their bytes are the same with it.
 func tscCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "tsc", name))
@@ -93,6 +95,63 @@ func TestTscErrorThatTwoProgramsPrintCountsOnce(t *testing.T) {
 	}
 	if delta := diag.Compare(nil, tscUnique([][]tscDiagnostic{first, first}), nil); len(delta.New) != 1 {
 		t.Fatalf("an error two programs print counts New %d, want 1", len(delta.New))
+	}
+}
+
+func TestTscFindingThatNamesItsSidesRootIsUnchanged(t *testing.T) {
+	// A message that names a type by its module's absolute path holds a root: the side's own for
+	// a module of the side's tree, and the head's on either side for a file of the head's
+	// compiler, which both sides run. The head's root is a symlink: tsc prints one module through
+	// its resolved form and the other through the link.
+	dir := t.TempDir()
+	base, head, link := filepath.Join(dir, "base"), filepath.Join(dir, "head"), filepath.Join(dir, "link")
+	for _, d := range []string{base, head} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(head, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := func(b, c string) []byte {
+		return []byte(`p/src/a.ts(3,7): error TS2322: Type 'import("` + b + `/p/src/b").B' is not assignable to type 'number'.` + "\n" +
+			`p/src/a.ts(4,7): error TS2322: Type 'import("` + c + `/p/src/c").C' is not assignable to type 'string'.` + "\n" +
+			`p/src/a.ts(5,7): error TS2322: Type 'import("` + resolved + `/node_modules/typescript/lib/lib.es5").D' is not assignable to type 'string'.` + "\n")
+	}
+	findings := func(out []byte) []diag.Finding {
+		t.Helper()
+		diagnostics, err := tscParse(output{Stdout: out, Exit: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := [][]tscDiagnostic{diagnostics}
+		if err := tscUnroot(found, base, link); err != nil {
+			t.Fatal(err)
+		}
+		return tscUnique(found)
+	}
+	before := findings(stdout(base, base))
+	after := findings(stdout(resolved, link))
+	if delta := diag.Compare(before, after, nil); len(delta.New) != 0 || len(delta.Fixed) != 0 || len(delta.Unchanged) != 3 {
+		t.Errorf("Compare = %d new, %d fixed, %d unchanged, want 0, 0 and 3: the same findings on both sides\nbase %#v\nhead %#v",
+			len(delta.New), len(delta.Fixed), len(delta.Unchanged), before, after)
+	}
+	want := []diag.Finding{
+		{Tool: census.Tsc, Rule: "TS2322", Path: "p/src/a.ts", Line: 3, Message: `Type 'import("<root>/p/src/b").B' is not assignable to type 'number'.`},
+		{Tool: census.Tsc, Rule: "TS2322", Path: "p/src/a.ts", Line: 4, Message: `Type 'import("<root>/p/src/c").C' is not assignable to type 'string'.`},
+		{Tool: census.Tsc, Rule: "TS2322", Path: "p/src/a.ts", Line: 5, Message: `Type 'import("<root>/node_modules/typescript/lib/lib.es5").D' is not assignable to type 'string'.`},
+	}
+	for _, side := range []struct {
+		name     string
+		findings []diag.Finding
+	}{{"base", before}, {"head", after}} {
+		if !reflect.DeepEqual(side.findings, want) {
+			t.Errorf("%s findings =\n%#v\nwant\n%#v", side.name, side.findings, want)
+		}
 	}
 }
 
@@ -271,9 +330,26 @@ func TestIntegrationTsc(t *testing.T) {
   "include": ["src"]
 }
 `
+	// b.ts's TS2322 is on both sides: the type make() returns and the type c declares print alike
+	// but for two interfaces named Seed, so tsc names lib.ts's Seed by its module's absolute path,
+	// which holds the side's root, and the base's root is longer than the head's. That path comes
+	// first, and the long names after it make the printed type longer than tsc's default cut, which
+	// ends a printed type at a fixed length, so at another character of each side's text after its root.
+	// So the finding is unchanged only where the report reads the whole message, with each root as
+	// tscRootToken.
+	var libProps, typeProps []string
+	for i := 1; i <= 8; i++ {
+		name := fmt.Sprintf("property%d%s", i, strings.Repeat("WithALongName", 6))
+		libProps = append(libProps, name+`: "value"`)
+		typeProps = append(typeProps, name+": string")
+	}
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json": program,
 		"packages/app/src/a.ts":      "const a: number[] = [];\nexport const b: number = a.length;\n",
+		"packages/app/src/lib.ts": "export interface Seed { readonly a: number }\nexport function make() {\n" +
+			"  return { path: (seed: Seed) => seed.a, " + strings.Join(libProps, ", ") + " };\n}\n",
+		"packages/app/src/b.ts": "import { make } from \"./lib\";\ninterface Seed { readonly a: string }\n" +
+			"export const c: { path: (seed: Seed) => number; " + strings.Join(typeProps, "; ") + " } = make();\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
 	testgit.Commit(t, repo, map[string]string{
@@ -306,6 +382,18 @@ func TestIntegrationTsc(t *testing.T) {
 	added := prepareJSNew(before.Findings, after.Findings)
 	if len(added) != 1 || added[0].Rule != "TS2322" || added[0].Path != "packages/app/src/a.ts" || added[0].Line != 2 {
 		t.Fatalf("new findings %#v, want exactly TS2322 at packages/app/src/a.ts:2", added)
+	}
+	var long []diag.Finding
+	for _, side := range [][]diag.Finding{before.Findings, after.Findings} {
+		for _, f := range side {
+			if f.Path == "packages/app/src/b.ts" {
+				long = append(long, f)
+			}
+		}
+	}
+	if len(long) != 2 || !strings.Contains(long[1].Message, `import("`+tscRootToken+`packages/app/src/lib").Seed`) ||
+		strings.Contains(long[1].Message, "...") {
+		t.Fatalf("b.ts findings %#v, want one on each side, whose message names Seed under %s and is whole", long, tscRootToken)
 	}
 }
 

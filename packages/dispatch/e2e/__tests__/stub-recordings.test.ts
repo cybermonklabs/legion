@@ -3,9 +3,9 @@
  *  dispatch://INFRA-1406's generated types make a response shape a compiler reads, so a shape
  *  that changes breaks the client in the same commit. A recording is not code: its bodies are
  *  JSON in a file nothing compiles, so a changed shape would leave every recording stale and
- *  every stubbed row green until the nightly re-records. This test is what closes that window -
- *  it runs on every pull request that touches packages/dispatch, and the drift fails on the
- *  commit that causes it rather than hours later.
+ *  every stubbed row green until the full lane's recordings job re-records. This test is what
+ *  closes that window - it runs on every pull request that touches packages/dispatch, and the
+ *  drift fails on the commit that causes it rather than at the merge queue.
  *
  *  What it refuses, per entry: a path that matches no route of
  *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a

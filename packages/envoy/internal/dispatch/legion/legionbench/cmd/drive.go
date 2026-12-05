@@ -61,7 +61,7 @@ import (
 //     board's body, raw and under gzip at its default level, which fails over 300 KB with -facts.
 //  5. With -facts it takes the board's two reads of the stored facts from Postgres's statement log
 //     (captureFactsReads) and writes them to <out>/facts-read.json, the statements the facts
-//     reads' measurement (TestFarmBoardFactsRead) explains.
+//     reads' measurement (BenchmarkFarmBoardFactsRead) explains.
 //
 // It writes the arm's summary to <out>/<arm>-summary.json, which compare judges against the other
 // arm's.

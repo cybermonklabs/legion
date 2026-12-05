@@ -10,8 +10,7 @@
 # (/proc/<pid>/exe).
 #
 # Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
-# It needs nothing of its caller's.
+# proc_walk_complaint). It needs nothing of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
 # `sh -c "$record_pid_sh" record-pid FILE COMMAND…`: it writes its own pid and its start time (stat
@@ -252,9 +251,8 @@ stop_pid() {
 # no recorded start, one recorded `gone`, or one that has gone since, is left alone, and so is what
 # is left of its group: with no leader to hold to its start, nothing tells that group from another,
 # so a signal_group after stop_pid of the same leader sends nothing. A rig that must end a member
-# that outlived its leader reads the leader's descendants while it is held stopped and ends each by
-# its start (the Envoy session-states stop_agent), or runs the run's sweep (stop_marked_processes),
-# as the Envoy session-states and clean-session-stop cleanups do. It always succeeds.
+# that outlived its leader runs the run's sweep (stop_marked_processes), as the clean-session-stop
+# cleanup does. It always succeeds.
 signal_group() {
   local pid=${1:-} start
   [ -n "$pid" ] || return 0

@@ -10,6 +10,15 @@ name: CI job airlock-lean
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+#
+# The mutants step, the Postgres its request-state mutants need and the go-envoy-test restore its
+# packages' tests read run behind a filter of their own, airlock_mutants, which names the mutant
+# patches, the script and the packages their tests are in: a mutant can fail for a real reason
+# only when one of those changes, and the step is the longest run of the job. A step of a called
+# workflow cannot read `needs.changes.outputs.<name>`, so ci.yaml's calling job hands this file the
+# list of the filters that matched, `matched-filters`
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and each gated step reads its
+# own filter out of it.
 on:
   workflow_call:
     inputs:
@@ -17,6 +26,20 @@ on:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+        type: string
+        required: true
+      changes-result:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.result`: the gated steps below run when
+          `changes` did not succeed, as every gated step of ci-job-test.yaml does.
+        type: string
+        required: true
+      matched-filters:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's
+          list of the filters that matched, as JSON (`["airlock_lean","airlock_mutants"]`), or
+          `all` on a run that selects every job and on one whose filters fell open. The mutants
+          steps below run when `airlock_mutants` is in it.
         type: string
         required: true
 
@@ -32,31 +55,47 @@ env:
 jobs:
   airlock-lean:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
-      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The built model the two runs below compare the Go code against. Naming no file makes
-      # FuzzAirlock, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry skip
-      # (modelPath in internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the
-      # build step checks the binary is there before those runs read this.
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The built model the two runs below and the mutants step's Go mutants compare the Go code
+      # against. Naming no file makes FuzzAirlock, TestModelAgreesOnHostShapes and
+      # TestTheModelRefusesAHostlessEntry fail on GitHub Actions, naming this job (modelPath and
+      # requireModel in internal/cipher/proxyrules/airlock_fuzz_test.go, through testprereq.Require),
+      # and the build step checks the binary is there before those runs read this.
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The go tests below, the mutants step's among them, run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # No Go test cache family: the proxyrules package imports only the standard library and
-      # internal/fold, which imports only the standard library. The job downloads no Go module.
-      # The gotestsum install uses no Actions cache.
-      # It fetches the release tarball its .github/ci-tools.yaml row pins.
-      #
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
+      # go-envoy-test, the envoy module's family ci-caches.yaml fills, restores only for the
+      # mutants step, under that step's own `if:`, since that step is the one that needs the
+      # third-party modules: it tests internal/cipher/proxy, policy and requests, which import pgx,
+      # the AWS SDK and go-jose, in a copy of the module per mutant. The proxyrules runs import only
+      # the standard library, internal/fold and testprereq. The gotestsum install uses no Actions
+      # cache: it fetches the release tarball its .github/ci-tools.yaml row pins.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"airlock_mutants"')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # elan and the Lean toolchain it installs, under the ELAN_HOME
       # .github/actions/install-elan sets ($RUNNER_TEMP/elan, under the runner's work directory),
       # keyed on the runner's architecture, since elan and the toolchain are binaries of it, and on
@@ -77,8 +116,7 @@ jobs:
           test -x .lake/build/bin/airlock-model
         working-directory: packages/envoy/internal/cipher/proxyrules/lean
       # What the three axioms are, and why fewer theorems printed than the model has is a
-      # failure, is in the script. Check k15 of packages/envoy/scripts/airlock-check.sh runs the
-      # same one, so the rule and the count it holds are written once.
+      # failure, is in the script, so the rule and the count it holds are written once.
       - name: Print the theorems' axioms
         run: bash packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
       # The committed seed corpus (testdata/fuzz/FuzzAirlock): every seed through both sides; the
@@ -86,12 +124,59 @@ jobs:
       # a host-less entry, which both validations refuse and a proxy request for which both
       # refuse as a secret not behind the airlock.
       - name: Compare the Go airlock with the model over the seed corpus
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/airlock-seed.jsonl" --format standard-verbose --raw-command -- go test -json -v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/
+        run: ../../.github/scripts/go-test.sh go test -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/
         working-directory: packages/envoy
       - name: Fuzz the Go airlock against the model
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/airlock-fuzz.jsonl" --format standard-quiet --raw-command -- go test -json -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/
+        run: ../../.github/scripts/go-test.sh go test -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/
         working-directory: packages/envoy
-
+      # The request-state mutants' named tests need a Postgres. A service: would start one in
+      # every run of this job, so the database is a step of its own behind the mutants' filter,
+      # started as envoy-go's step "Start a Postgres that preloads pg_stat_statements" starts its
+      # own, from the repository's copy of the pgvector image (.github/ci-images.yaml).
+      - name: Start a Postgres for the request-state mutants
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"airlock_mutants"')
+        timeout-minutes: 3
+        run: |
+          docker run -d --name airlock-mutants-pg -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          for _ in $(seq 1 60); do docker exec airlock-mutants-pg pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
+          docker exec airlock-mutants-pg pg_isready -U postgres -h 127.0.0.1
+      # Each mutant patch of the four testdata/mutants directories, applied to a copy of
+      # packages/envoy and required to fail there. BROKER_TEST_DATABASE_URL names the Postgres
+      # above, so no request-state mutant reads SKIPPED or UNKNOWN: a mutant nobody ran is
+      # neither caught nor missed, and the script exits 3 for one.
+      # Each named test of a proxy, policy or request-state mutant runs in a test binary run of its
+      # own, in each run of TestMain it is held to, under the script's deadline
+      # (AIRLOCK_MUTANT_RUN_TIMEOUT) and a kill a minute past it, and the comparison fuzz test of a
+      # go-* or lean-* mutant under a -timeout of a minute, so a mutant that makes a test wait ends
+      # at its deadline, where go test's default ten minutes once ran this step 27 minutes and past
+      # the job's timeout above (dispatch://INFRA-5796).
+      # The deadline here is 40 s, not the script's 90 s. A named test that a mutant makes wait gives
+      # up at internal/testwait's margin, 30 s before the binary's deadline: under 90 s, at 60.06 s.
+      # In job 143165894912 (every-job run 46794456777) four proxy mutants spent 812 s of the step
+      # on such waits (proxy-no-call-watcher 368 s, proxy-carry-ignores-slot 248 s,
+      # proxy-cut-leaves-command-open 128 s, proxy-cut-leaves-upload-open 68 s), the step took
+      # 1,134 s and the job 22.18 minutes. Under 40 s they give up at 10 s. The slowest of the job's
+      # 97 unpatched runs of a named test took 0.87 s; an unpatched run past 40 s fails the baseline
+      # and reads UNKNOWN, never caught, and the script refuses 30 s or less
+      # (dispatch://INFRA-5796/comment/559ce94b-8411-4a60-8f1c-a77e73d66cb2).
+      - id: mutants
+        name: Mutants of the airlock, its proxy, its policy and its request states
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"airlock_mutants"')
+        env:
+          AIRLOCK_MUTANT_RUN_TIMEOUT: 40s
+          BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+        run: bash packages/envoy/scripts/airlock-mutants.sh
+      # The mutants' test runs keep their test2json events apart, in untraced-test-events: each
+      # runs in a copy of the tree that go-test.sh's tracer does not see, and the upload below
+      # holds the go test events to what the tracer saw. Kept including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the untraced test events
+        if: always() && steps.mutants.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: untraced-test-events-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/untraced-test-events/
+          if-no-files-found: error
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Upload the go test events

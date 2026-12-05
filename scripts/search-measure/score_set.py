@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# legion: tool - scores Dispatch search's relevance against a frozen labelled set, for a person who changes search and reads the scores against an earlier run's; no CI step runs it.
 """Inspect and score frozen Dispatch search-quality sets."""
 
 import argparse

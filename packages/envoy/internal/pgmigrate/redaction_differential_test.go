@@ -43,8 +43,9 @@ package pgmigrate
 // bytes being what they are, so they were not a token of its own and redactedQuery may not print
 // them. If the answers differ under both settings, the marker was a token of its own under
 // both, and nothing may swallow it: that half asks our own reading nothing either, so a reading
-// that hides too much is caught by the same oracle as one that hides too little. The leg skips
-// without DISPATCH_TEST_DATABASE_URL, which CI's envoy-go lane sets.
+// that hides too much is caught by the same oracle as one that hides too little. Without
+// DISPATCH_TEST_DATABASE_URL the leg skips off GitHub Actions and fails on it (testprereq.Require):
+// CI's envoy-go lane sets it.
 //
 // Two kinds of text the oracle cannot settle, both counted and reported rather than dropped
 // quietly: one whose error sits before the marker, where the parser stopped and nothing the

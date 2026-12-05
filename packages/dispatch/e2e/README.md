@@ -363,9 +363,9 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
+takes (below), the one `picker-speed` takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
@@ -378,9 +378,10 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
-`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. A deployed
+same projects but the two stubbed ones, the three `-alone` ones, `chromium-bus` and
+`picker-speed`, so its `iphone` project also runs only the `@phone` tests, and it holds no
+wall-clock row: that command names no project, and the three wall-clock projects are out of the
+default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
@@ -392,8 +393,8 @@ runs before its own Playwright command. The stubbed layer is left out of a deplo
 it replays a recording
 against a build this checkout made, which says nothing about a deployed image, and because that
 command builds no `web/dist` for its server to serve. `webkit` and `firefox` select by tag as
-well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour the comment above
-the project in `e2e/playwright.config.ts` names, and a comment beside the tag names which.
+well, `@webkit` and `@firefox`: each tagged row exercises one engine behaviour the paragraphs of
+`webkit` and `firefox` under "The Playwright configuration" list, and a comment beside the tag names which.
 `webkit` covers where a caret lands beside a collaborator's cursor, and `firefox` covers text
 typed over what follows a block's last line break, which that engine's own editing mishandles.
 Both run `e2e/download-names.e2e.ts`, which reads how the engine names a download from the
@@ -423,12 +424,14 @@ tab holds the person's writes for another tab's sign-out on a renewed lease rath
 tab's lock.
 The last three projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
-(a card draws without holding the main thread for a second)
-and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
+(a card draws without holding the main thread for a second),
+`e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
 back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
-thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
+thread under 150 ms, the first load inside both of those bounds of up to twenty taken) and
+`e2e/failed-room.e2e.ts` (a writer queued behind a failing live room is told before its client
+gives up at 30 s, while a trigger holds the room's append for 20 s).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
@@ -437,7 +440,8 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
-read their own clocks and take the one worker from the command that runs them.
+and `e2e/failed-room.e2e.ts` read their own clocks and take the one worker from the command
+that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -456,6 +460,8 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`picker-speed` runs `e2e/reference-picker-speed.e2e.ts`, a tool and no test: its one row times the reference picker of a signed-in deployed Dispatch that the person running it hands it, with the variables the row's first lines name.
+It sets `default: false`, every other project ignores its file (`toolSpecPattern`, `e2e/configurations.ts`), and no CI job names it: `bunx playwright test --config e2e/playwright.config.ts --project=picker-speed` runs it.
 `bun run e2e:install` installs all three browsers.
 
 ## The Playwright configuration
@@ -663,6 +669,10 @@ e2e/__tests__/row-configurations.test.ts refuses. `iphone` is that project for `
 which spreads the same device, and the three other projects that name a `testIgnore` name
 this one too for the reason given in the paragraph of `webkit`: without a `testMatch` a project sees every
 spec in this directory, so the ignore is what keeps this file to its own two projects.
+
+`parallelProjectIgnores`:
+The files `chromium`, `iphone`, `webkit` and `firefox` each leave out, for the reasons given in
+the paragraphs of `chromium` and `webkit`; each project takes a copy of its own.
 
 `parallelProjects`:
 Every project that runs as wide as the run's own workers.
@@ -1024,12 +1034,15 @@ Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `fir
 `nested-directive.e2e.ts` ran in `chromium` alone and runs in `chromium-alone` alone, as does
 `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
 engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
-and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`), and as does
+`failed-room.e2e.ts`, whose one row was opt-in until it came here: a writer queued behind a
+failing room is told before its client gives up at 30 s, while a trigger holds the room's
+append for 20 s, which is a claim on the clock that three other workers would move.
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
 These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
-asserts, because what puts it here is that its claim is a wall-clock time, and
+asserts, because what puts it here is that its claim rests on a wall-clock time, and
 `heavy-bodies.e2e.ts` carries no engine tag at all - the two tagged projects ignore it.
 Each also sets `retries: 0`, which Playwright takes per project as it takes `workers`,
 against the one retry the run takes on CI. The reason is these rows' own, and holds whatever
@@ -1054,6 +1067,11 @@ rows on one stack would empty each other's frames as they empty each other's dat
 `retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
 once and present on a second attempt is a copy the outbox lost or sent late, which is the
 defect they exist to find, and a retry would report it `flaky` and leave the run green.
+
+`toolProjects`:
+The project of the tools among these specs (`toolProjectNames`, e2e/configurations.ts): `reference-picker-speed.e2e.ts`, whose one row times the reference picker of a signed-in deployed Dispatch that the person running it hands it, so no project a CI job runs may list it.
+`default: false`, so a run that names no project holds no row of it, and every project in `parallelProjects` (`e2e/playwright.config.ts`) that would otherwise see its file ignores it (`toolSpecPattern`); a person runs it with `--project=picker-speed` and the variables its row's first lines name.
+`testIgnore: []`, because `e2e/playwright.config.ts`'s own `testIgnore` holds the pattern too, and a project's replaces it.
 
 `VISUAL_CAPTURE`:
 `--disable-partial-raster`, on both visual projects: Chromium then draws every tile it redraws
@@ -1152,6 +1170,7 @@ invert. Those rows used to say it in their own bodies instead, with a `test.skip
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
 here so that a project which names neither selector never picks a stubbed row up: the `stub`
 project names `testIgnore: []`, which is what lets those rows reach it.
+`toolSpecPattern` is here for the same reason, and `picker-speed` names `testIgnore: []` too.
 
 `fullyParallel`:
 Every row is independent: it empties its stack's database and fake listeners itself

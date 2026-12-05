@@ -11,7 +11,7 @@ condition on the incoming request: `check`'s own last refusal — a request that
 the real value — is what buys that, so a theorem about the rewrite needs no freshness
 hypothesis. `check_ok`, `ite_ok_iff`, `swapHeader_fst`, `swapHeader_of_not_allowed` and
 `filter_keepHeader` are the lemmas those are read through. `Axioms.lean` prints the axioms of
-every one of them, and check k15 prints their statements.
+every one of them.
 
 `no_widen` is proved from `check` itself and comes first, and `check_ok` reads its two `allow`
 conjuncts from it, so a model that skips one of the two lists fails the build on `no_widen`.

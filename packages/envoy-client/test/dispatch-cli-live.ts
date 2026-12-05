@@ -8,9 +8,10 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // Dispatch server of this checkout, and the writes over the server's own routes that make what a
 // row writes about. The files are design-gate-advice.live.test.ts and
 // moved-approval-advice.live.test.ts, on a document write's advice, comment-mention.live.test.ts,
-// on a comment's --mention, and result-role.live.test.ts, on the role a recorded result stores;
-// each keeps the constants, the writes and the sentences that are its own, and reads the harness
-// they share from here.
+// on a comment's --mention, result-role.live.test.ts, on the role a recorded result stores, and
+// approved-version-bytes.live.test.ts, on the bytes a person's approval names; each keeps the
+// constants, the writes and the sentences that are its own, and reads the harness they share from
+// here.
 
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
 
@@ -112,6 +113,13 @@ export interface DispatchCliLive {
    * standard error, fails the row that called it.
    */
   read(issue: string, artifact: string): Promise<string>;
+  /**
+   * One version of one of the issue's documents, read through the real CLI entry as `docEdit`
+   * runs, and what it printed: the version's text, its `Content: sha256:` line, and the
+   * document's `Approval:` line. A refusal, or anything on standard error, fails the row that
+   * called it.
+   */
+  docRead(issue: string, artifact: string, version: number): Promise<string>;
   /**
    * The real CLI entry run as an agent's shell runs it in that session, `dispatch <command>` and
    * `args` (DISPATCH_SESSION_ID is `session`), and what the run ended with. A refusal is an
@@ -233,6 +241,9 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const read = (issue: string, artifact: string): Promise<string> =>
     cli("read", issue, ["--artifact", artifact]);
 
+  const docRead = (issue: string, artifact: string, version: number): Promise<string> =>
+    cli("doc-read", issue, ["--artifact", artifact, "--version", String(version)]);
+
   const holdRoles = async (
     issue: string,
     holders: Readonly<Record<string, string>>
@@ -244,5 +255,5 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     });
   };
 
-  return { asPerson, asMachine, createIssue, upload, docEdit, read, runAs, holdRoles };
+  return { asPerson, asMachine, createIssue, upload, docEdit, read, docRead, runAs, holdRoles };
 }

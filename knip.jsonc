@@ -30,14 +30,11 @@
         // scripts/dispatch/README.md gives its command.
         "scripts/dispatch/comment-delivery/report.ts",
         // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh and
-        // verification-results.sh.
+        // owner-steps-client.sh and plan-pointer-drive.sh.
         "scripts/e2e/completion-head.ts",
         "scripts/e2e/dispatch-broker-clients.ts",
-        "scripts/e2e/dispatch-claimant-delivery.ts",
         "scripts/e2e/owner-steps-client.ts",
         "scripts/e2e/plan-pointer-drive.ts",
-        "scripts/e2e/verification-results.ts",
         // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
         // packages/envoy/scripts/e2e-api.sh.
@@ -63,8 +60,6 @@
         "packages/daemon/internal/daemon/agents-probe.mjs",
         // tools/moves/cmd/specifier-corpus/main.go embeds it with //go:embed and runs it with bun.
         "tools/moves/cmd/specifier-corpus/walk.ts",
-        // packages/envoy/scripts/airlock-check.sh.
-        "packages/envoy/scripts/airlock/slack.ts",
         // .github/workflows/ci-job-envoy-go-checks.yaml runs `bun test scripts/approve/` there.
         "packages/envoy/scripts/approve/*.test.ts",
         // packages/envoy/scripts/approve-check.sh.
@@ -83,9 +78,10 @@
         // media/README.md gives its command; it loads walkthroughs/<name>.ts by name.
         "media/walkthrough.ts",
         "media/walkthroughs/*.ts",
-        // media/broker/screenshots.sh and media/broker/walkthrough.sh run Playwright with it, and
-        // walkthrough.sh runs walkthrough.record.ts.
+        // media/broker/screenshots.sh and media/broker/walkthrough.sh run Playwright with it,
+        // screenshots.sh runs screenshots.record.ts, and walkthrough.sh runs walkthrough.record.ts.
         "media/broker/playwright.config.ts",
+        "media/broker/screenshots.record.ts",
         "media/broker/walkthrough.record.ts",
         // media/broker/rig.sh.
         "media/broker/seed.ts",
@@ -106,17 +102,13 @@
     },
     "packages/dispatch/e2e": {
       "entry": [
-        // acceptance/graph-store.sh.
-        "acceptance/broker-session.ts",
-        // acceptance/ci-check.sh.
-        "acceptance/socket-scope.ts",
+        // docs/site/media/broker/rig.sh.
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",
         "visual-seed.ts",
         // packages/envoy/scripts/dev-broker.sh.
         "job-token-live.ts",
-        "read-token-live.ts",
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.

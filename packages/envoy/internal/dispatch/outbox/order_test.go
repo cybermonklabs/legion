@@ -1784,23 +1784,26 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 }
 
 // TestTheClaimSkipsPendingCommandsAndBackedOffRows skips, and does not panic, in a run with no
-// database. Each size it measures opens a database through storetest.Open, which skips that size
-// when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does not fail its parent. A
-// panic in the row ends the whole test binary, so in a run without a database every other test
-// of the package would lose its result too. CI sets the variable, so no other test runs the row
-// without one.
+// database off GitHub Actions. Each size it measures opens a database through storetest.Open,
+// which skips that size there when DISPATCH_TEST_DATABASE_URL is unset, and a skipped subtest does
+// not fail its parent. A panic in the row ends the whole test binary, so in a run without a
+// database every other test of the package would lose its result too. On GitHub Actions a missing
+// database fails the row by design (testprereq.Require through storetest.Open): each job that runs
+// it names its Postgres service, and CI sets the variable, so no other test runs the row without one.
 //
 // The row runs again alone, in a run of this test binary of its own with the variable taken out
 // of that run's environment: the variable belongs to the process, and unsetting it here would
-// unset it for every test running beside this one. alonetest.Run starts such a run too, but it
-// adds a variable and wants the run to pass with measurements, where this one takes a variable
+// unset it for every test running beside this one. That run is a run off GitHub Actions, so
+// GITHUB_ACTIONS comes out of its environment too: it shows the off-Actions rule (a skip, no
+// panic) whether or not this test runs on GitHub Actions. alonetest.Run starts such a run too, but
+// it adds a variable and wants the run to pass with measurements, where this one takes variables
 // away and wants a skip.
 func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
 	t.Parallel()
 	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
 	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") {
+		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") && !strings.HasPrefix(entry, "GITHUB_ACTIONS=") {
 			child.Env = append(child.Env, entry)
 		}
 	}

@@ -1,11 +1,13 @@
 /** `bun e2e/tools/compare-recordings.ts <fresh>`: whether a fresh recording of every stubbed
  *  row still says what the committed one says.
  *
- *  The re-record job of `.github/workflows/dispatch-browser-nightly.yaml` runs it. That job
- *  points the record mode at an empty directory of its own
+ *  The `recordings` job of `.github/workflows/dispatch-browser.yaml` runs it on the full lane,
+ *  and a person re-recording the set runs it too (`packages/dispatch/e2e/stub/README.md`, "The
+ *  stubbed layer"). Both point the record mode at an empty directory of their own
  *  (`DISPATCH_E2E_STUB_RECORDINGS`, `e2e/stub/recordings.ts`) rather than letting it write over
- *  the committed set, so this can see a recording the tree holds that no row writes any more -
- *  which it could not when the fresh set was the committed set.
+ *  the committed set, so this can
+ *  see a recording the tree holds that no row writes any more - which it could not when the
+ *  fresh set was the committed set.
  *
  *  What it compares is the status of each route, and only that: `statusDrift`
  *  (`e2e/stub/recording.ts`) is the whole of the judgement and its header says why, and
@@ -110,9 +112,10 @@ for (const name of uncommitted) {
   console.error(`  ${name}: the re-recording wrote this, and the tree holds no committed copy`);
 }
 console.error(
-  "\nThe re-recorded set is this run's `dispatch-browser-recordings` artifact. Replace " +
+  `\nThe re-recorded set is ${fresh}, which CI uploads as its own ` +
+    "`<job>-recordings-<attempt>` artifact (.github/workflows/dispatch-browser.yaml). Replace " +
     "packages/dispatch/e2e/__recordings__ with it - delete the directory first and put the " +
-    "artifact in its place - and read the diff. A copy over the directory would leave behind " +
+    "fresh set in its place - and read the diff. A copy over the directory would leave behind " +
     "every recording named above as written by no row any more, and the next run would report " +
     "them again.\n\nRead the recording step first, because this comparison runs even where it " +
     "failed, and a row that failed leaves one of two things. A row that threw while seeding " +

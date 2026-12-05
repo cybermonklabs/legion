@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -86,38 +84,10 @@ func equivalenceCommentID(number int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", number)
 }
 
-// equivalenceSource is one document's markdown; private marks a corpus spec, whose content no
-// message may carry.
+// equivalenceSource is one document's markdown.
 type equivalenceSource struct {
 	name     string
 	markdown string
-	private  bool
-}
-
-// corpusSpecs is every *.md in DISPATCH_TEST_SPEC_CORPUS, or none when it is unset.
-func corpusSpecs(t *testing.T) []equivalenceSource {
-	t.Helper()
-	directory := os.Getenv("DISPATCH_TEST_SPEC_CORPUS")
-	if directory == "" {
-		t.Log("DISPATCH_TEST_SPEC_CORPUS is unset: the generated documents alone are compared")
-		return nil
-	}
-	paths, err := filepath.Glob(filepath.Join(directory, "*.md"))
-	if err != nil {
-		t.Fatalf("list the spec corpus: %v", err)
-	}
-	if len(paths) == 0 {
-		t.Fatalf("DISPATCH_TEST_SPEC_CORPUS=%s holds no *.md", directory)
-	}
-	sources := make([]equivalenceSource, 0, len(paths))
-	for _, path := range paths {
-		content, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read corpus spec %s: %v", filepath.Base(path), err)
-		}
-		sources = append(sources, equivalenceSource{name: filepath.Base(path), markdown: string(content), private: true})
-	}
-	return sources
 }
 
 // generatedSpec is a spec of at least size bytes: numbered sections of prose whose sentences are
@@ -180,8 +150,7 @@ func generatedSpec(size int) string {
 // equivalenceDocument is one source made ready for the flows: the seed both sides store, the
 // anchors it holds, and the two browser edits.
 type equivalenceDocument struct {
-	name    string
-	private bool
+	name string
 	// markdown is the seed's rendering, its first version.
 	markdown string
 	seed     []byte
@@ -220,34 +189,25 @@ func (a seedAnchor) record() MarkRecord {
 	return record
 }
 
-// shown is text as a message may carry it: whole for a generated document, its length and sha256
-// for a private one.
-func (d *equivalenceDocument) shown(text string) string {
-	if d.private {
-		return fmt.Sprintf("<%d bytes, sha256 %x>", len(text), sha256.Sum256([]byte(text)))
-	}
-	return text
-}
-
 // prepareEquivalenceDocument seeds source's tree with its anchors, written in-process as
 // MarkQuote writes them (pmdoc.MarkRange at pmdoc.FindQuote's range, MarkSpec's mark) beside
 // their margin records, and builds the two browser edits from the seed.
 func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equivalenceDocument {
 	t.Helper()
-	document := &equivalenceDocument{name: source.name, private: source.private}
+	document := &equivalenceDocument{name: source.name}
 	tree, err := pmdoc.Parse(source.markdown)
 	if err != nil {
-		t.Fatalf("parse the document: %s", document.shown(err.Error()))
+		t.Fatalf("parse the document: %v", err)
 	}
 	doc := crdt.New(crdt.WithClientID(seedClient))
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
 	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
-		t.Fatalf("write the document: %s", document.shown(err.Error()))
+		t.Fatalf("write the document: %v", err)
 	}
 	written, err := treeOf(doc)
 	if err != nil {
-		t.Fatalf("read the written document: %s", document.shown(err.Error()))
+		t.Fatalf("read the written document: %v", err)
 	}
 	quotes, err := pickQuotes(written, anchorCount+1)
 	if err != nil {
@@ -285,11 +245,11 @@ func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equival
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("anchor the seeded comments: %s", document.shown(err.Error()))
+		t.Fatalf("anchor the seeded comments: %v", err)
 	}
 	marked, err := treeOf(doc)
 	if err != nil {
-		t.Fatalf("read the anchored document: %s", document.shown(err.Error()))
+		t.Fatalf("read the anchored document: %v", err)
 	}
 	for index := range document.anchors {
 		anchor := &document.anchors[index]
@@ -298,16 +258,16 @@ func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equival
 			t.Fatalf("seeded anchor %s is not in the document", anchor.id)
 		}
 		if anchor.blockID, err = pmdoc.BlockIDForRange(marked, at); err != nil {
-			t.Fatalf("place seeded anchor %s: %s", anchor.id, document.shown(err.Error()))
+			t.Fatalf("place seeded anchor %s: %v", anchor.id, err)
 		}
 		anchor.quote = quote
 	}
 	if document.markdown, err = documentMarkdown(marked); err != nil {
-		t.Fatalf("render the seeded document: %s", document.shown(err.Error()))
+		t.Fatalf("render the seeded document: %v", err)
 	}
 	document.seed = crdt.EncodeStateAsUpdateV1(doc, nil)
 	var edited []byte
-	document.edit, edited = browserEdit(t, document, document.seed, editClient, func(tree *pmdoc.Node) {
+	document.edit, edited = browserEdit(t, document.seed, editClient, func(tree *pmdoc.Node) {
 		for _, index := range revisedAnchors {
 			document.reviseAnchor(t, tree, index, "Revised: ")
 		}
@@ -338,7 +298,7 @@ func prepareEquivalenceDocument(t *testing.T, source equivalenceSource) *equival
 		}
 		tree.Children = slices.Insert(tree.Children, to, block)
 	})
-	document.lateEdit, _ = browserEdit(t, document, edited, lateEditClient, func(tree *pmdoc.Node) {
+	document.lateEdit, _ = browserEdit(t, edited, lateEditClient, func(tree *pmdoc.Node) {
 		document.reviseAnchor(t, tree, lateEditAnchor, "Amended: ")
 	})
 	t.Logf("%s: %d bytes, sha256 %x, %d anchors (one of them the suggestion)",
@@ -380,7 +340,7 @@ func findMarked(node *pmdoc.Node, kind MarkKind, id string) (*pmdoc.Node, int) {
 // browserEdit makes edit in a browser's own document, client, synced from state, and returns the
 // update the browser sends its room and the browser's whole state after it. Both sides' rooms are
 // sent these same bytes.
-func browserEdit(t *testing.T, document *equivalenceDocument, state []byte, client crdt.ClientID, edit func(*pmdoc.Node)) (update, after []byte) {
+func browserEdit(t *testing.T, state []byte, client crdt.ClientID, edit func(*pmdoc.Node)) (update, after []byte) {
 	t.Helper()
 	peer := newDocumentCopy(crdt.WithClientID(client))
 	if err := crdt.ApplyUpdateV1(peer, state, nil); err != nil {
@@ -389,12 +349,12 @@ func browserEdit(t *testing.T, document *equivalenceDocument, state []byte, clie
 	synced := peer.StateVector()
 	tree, err := treeOf(peer)
 	if err != nil {
-		t.Fatalf("read the browser's document: %s", document.shown(err.Error()))
+		t.Fatalf("read the browser's document: %v", err)
 	}
 	edit(tree)
 	fragment := peer.GetXmlFragment(fragmentName)
 	if err := peer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
-		t.Fatalf("make the browser's edit: %s", document.shown(err.Error()))
+		t.Fatalf("make the browser's edit: %v", err)
 	}
 	return crdt.EncodeStateAsUpdateV1(peer, synced), crdt.EncodeStateAsUpdateV1(peer, nil)
 }

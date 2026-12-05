@@ -971,7 +971,11 @@ func TestPrepareAirlockRefusesAParentThatIsASymbolicLink(t *testing.T) {
 // package's fake broker: a grant whose answer carries an airlock name and no value for it is not
 // the "released no value" refusal, the command runs, its source line is the one it has always
 // been, and its environment holds the placeholder, the proxy and a NO_PROXY that keeps the
-// cluster API server of the pod it runs in off the proxy.
+// cluster API server of the pod it runs in off the proxy. Its last row reads the command itself
+// while it runs, on Linux (scanTheRunningCommand, airlock_scan_linux_test.go): nothing of the
+// session key the CLI signed its requests with is in its /proc environ, its readable memory or
+// any file under its working directory and the grant's runtime directory, and the placeholder is
+// in its environ, its memory and the env.txt it writes.
 func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1045,4 +1049,6 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 	if env["AGENT_SECRETS_URL"] != broker.URL {
 		t.Errorf("the command's AGENT_SECRETS_URL is %q, want the session's broker %q", env["AGENT_SECRETS_URL"], broker.URL)
 	}
+
+	scanTheRunningCommand(t, binary, broker.URL, keyDir, runtimeDir)
 }

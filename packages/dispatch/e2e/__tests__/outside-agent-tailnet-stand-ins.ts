@@ -22,7 +22,7 @@ import {
   tailnetLeg,
   textToolPath,
 } from "./outside-agent-fixture";
-import { closedPort } from "./outside-path-reach-fixtures";
+import { closedPort } from "./outside-edge-refusals-fixtures";
 
 /* The tailnet leg against stand-ins of what it drives, so the rows it judges by its own controls
  * can be read PASS, FAIL and UNKNOWN: a git checkout whose commits the pins name; a deployment

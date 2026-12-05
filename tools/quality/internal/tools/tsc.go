@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,9 +36,12 @@ var tscExcluded = map[string]string{
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count
 // while every program is strict, and keeps a head tsconfig that sets "strict": false from turning
-// the other three flags' findings into fixed ones.
+// the other three flags' findings into fixed ones. --noErrorTruncation prints each type whole: by
+// default tsc cuts a long type at a fixed length, so where the type names a module by its path,
+// which holds the side's root, the two sides' cuts fall at other characters after the root, and
+// one finding would read as new and fixed although tscUnroot writes each root alike.
 var tscFlags = []string{
-	"--noEmit", "--pretty", "false", "--incremental", "false",
+	"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 	"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 }
 
@@ -160,7 +164,8 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 // not end (tscCleanTimeout), so a side tsc could not read, or one its deadline ended, leaves none
 // of their output behind either. The first error of the first clean, the build and the checks is
 // Run's; the last clean's is Run's only where they returned none. A side that holds none of the
-// plan's programs, such as an empty base, reads nothing and installs nothing.
+// plan's programs, such as an empty base, reads nothing and installs nothing. In each message the
+// base's root and the head's read as tscRootToken (tscUnroot).
 func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	var programs []string
 	for _, p := range plan.Units {
@@ -216,6 +221,9 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 	if err != nil {
 		return run.Result{}, err
 	}
+	if err := tscUnroot(found, env.BaseRoot, env.HeadRoot); err != nil {
+		return run.Result{}, err
+	}
 	return run.Result{Version: strings.TrimPrefix(version, "Version "), Inputs: len(steps.Check), Findings: tscUnique(found)}, nil
 }
 
@@ -223,6 +231,44 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 type tscDiagnostic struct {
 	diag.Finding
 	Column int
+}
+
+// tscRootToken stands for a root in a message. A message that names a type by its module's
+// absolute path, as `import("/home/runner/work/legion/legion/packages/a/src/x").X`, holds a root:
+// the base worktree's or the head checkout's for a module of the side tsc ran in, and the head's
+// on either side for a file of the head's compiler (tscCompiler), which both sides run. A
+// finding's Key holds its message, so with a root in it the same finding reads as new on the head
+// and fixed on the base.
+const tscRootToken = "<root>/"
+
+// tscUnroot replaces, in each diagnostic's message, each form tsc prints of each root, the root as
+// given and its filepath.EvalSymlinks form, each followed by a slash, with tscRootToken. An empty
+// root, the base of a run with no base worktree, is skipped. The longer forms are tried first, so
+// where one form starts with another the longer is replaced whole.
+func tscUnroot(perProgram [][]tscDiagnostic, roots ...string) error {
+	var forms []string
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return err
+		}
+		forms = append(forms, filepath.ToSlash(root)+"/", filepath.ToSlash(real)+"/")
+	}
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	pairs := make([]string, 0, 2*len(forms))
+	for _, form := range forms {
+		pairs = append(pairs, form, tscRootToken)
+	}
+	unroot := strings.NewReplacer(pairs...)
+	for _, diagnostics := range perProgram {
+		for i := range diagnostics {
+			diagnostics[i].Message = unroot.Replace(diagnostics[i].Message)
+		}
+	}
+	return nil
 }
 
 // tscUnique is the findings of every program, each diagnostic once: two programs whose file lists

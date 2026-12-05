@@ -726,7 +726,7 @@ func databaseClock(t *testing.T, database *store.Store) time.Time {
 // awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
 // starts once it returns is stamped later than at: a write the test sends after a cut is stamped
 // after the cut.
-func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
+func awaitDatabasePast(t testing.TB, database *store.Store, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the database's clock to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
 		var clock time.Time
@@ -749,13 +749,13 @@ func awaitGoClockPast(t *testing.T, reader string, at time.Time) {
 }
 
 // withAsOf is target with as_of set to cut.
-func withAsOf(t *testing.T, target string, cut asof.Cut) string {
+func withAsOf(t testing.TB, target string, cut asof.Cut) string {
 	t.Helper()
 	return withAsOfValue(t, target, cut.String())
 }
 
 // withAsOfValue is target with as_of set to value as it is written, a time or not.
-func withAsOfValue(t *testing.T, target, value string) string {
+func withAsOfValue(t testing.TB, target, value string) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
 	if err != nil {

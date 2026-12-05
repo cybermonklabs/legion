@@ -31,9 +31,10 @@ import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "./reserve";
  * `reserve.ts`, which is pinned, imports it, so a closure that loads no `claim.ts` is refused as
  * one that cannot be resolved.
  *
- * Against 651db8d5, `reserve-ask.ts` and `stats.ts` are byte for byte the same, and the pinned
- * `reserve.ts`, `corpus-io.ts` and `dispatch-read.ts` differ only in what the decision never
- * calls: the `--draw`, `--inputs` and `--claim-s10` path options of `runDigestOf` and the file
+ * Against 651db8d5, `reserve-ask.ts` differs only in its tool line, a comment that no code reads,
+ * `stats.ts` is byte for byte the same, and the pinned `reserve.ts`, `corpus-io.ts` and
+ * `dispatch-read.ts` differ only in what the decision never calls: the `--draw`, `--inputs` and
+ * `--claim-s10` path options of `runDigestOf` and the file
  * options of `s10_judge.py`, the two sha256s `readCorpus` records and the four field readers the
  * claim's stage readers share (`parsed`, `countAt`, `textAt`, `sha256At`), and `pageEventLog`'s
  * `after` and the new `readBytes`, and `claimRunOf`'s rule for a start reply its author deleted
@@ -64,7 +65,7 @@ export const RESERVE_ASK_CLOSURE: Readonly<Record<string, string>> = {
   "corpus-io.ts": "fa89727871dcf12c849756f84a888e52c6141c81467a353277fbaf98aba03198",
   "decision-preload.ts": "50ff3dd835d4345aac95c64df7a3e820a30c625b1e1e63e1c0277ea278dccad3",
   "dispatch-read.ts": "ba50fc251d372017d565a24b9f45690aa0b4370cb8d33d8ef757f608a85e05c3",
-  "reserve-ask.ts": "604e2f943ed71f6d43761f594d333e083d9d2811f28df779673b32a2fefdde42",
+  "reserve-ask.ts": "8e6bec4cbc6bf8a31238ad1305499dc01944ef000dc988791ae1b1edd79a74e5",
   "reserve.ts": "f79418badd319caedd37c0ecd725af86c54c76521e10786e66ce8e0153d0df5c",
   "stats.ts": "aaf9b5a598436d3ae5be4173b659f5889a24dd4d8b8afef0be9b5852eec6ffe9",
 };

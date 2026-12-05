@@ -32,12 +32,10 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
                                                                  "compiles daemon-pane.ts, which `scripts/e2e/plan-pointer-drive.ts#workerPane` imports"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path, and "
                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
-    ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` "
-                                                  f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
-                                                  "compiles that test"),
-    ("packages/envoy-client/test/route-answers.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#routeAnswer` "
-                                                    f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
-                                                    "compiles that test"),
+    ("packages/envoy-client/test/keyed-layer.ts", "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#keyedLayer` imports it by path, and "
+                                                  f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
+    ("packages/envoy-client/test/route-answers.ts", "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` imports it by path, and "
+                                                    f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
     ("packages/pi-shared/src/**", "packages/claude-envoy's build bundles it; scripts/sessions and scripts/dispatch typecheck against it; "
                                   "`scripts/e2e/completion-head.ts#paneHandoffReport` imports packages/pi-shared/src/handoff-record.ts, "
                                   f"which {at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles"),

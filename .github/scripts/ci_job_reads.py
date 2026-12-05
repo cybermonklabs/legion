@@ -83,7 +83,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
-from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
+from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
@@ -104,13 +104,12 @@ NOTICES_LOOPS = ".github/scripts/go-release-notices.sh"
 CI = ".github/workflows/ci.yaml"
 DOCS_SITE = ".github/workflows/docs-site.yaml"
 BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
-BROWSER_NIGHTLY = ".github/workflows/dispatch-browser-nightly.yaml"
 BUILD_TAGS = ".github/scripts/go_build_tags.py"
 
 
 # A ci.yaml job's `uses:` is the one place that says which file holds its steps: the halves of a
-# job that was split so a pull request runs one and the merge queue the other, envoy-refill and
-# step-models-chain each call another job's file there, because ci.yaml already calls as many
+# job that was split so a pull request runs one and the merge queue the other, and
+# step-models-chain, each call another job's file there, because ci.yaml already calls as many
 # reusable workflows as .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and each job of the file runs under its
 # own caller alone (ci_filter_coverage.check_called_jobs). A job added beside them writes its file
@@ -150,10 +149,10 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
-    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
-    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
-    own - declare what they read themselves, CI_SELF among it."""
+    its own. The nine gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
+    and the six whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
+    envoy_go_race_api, envoy_go_race_docs and envoy_session_stall), whose called
+    workflows carry job ids of their own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -185,19 +184,23 @@ def pinned_step(job, step, workdir, script, runs, workflow=""):
                                          for where, pkgs, what, options in runs])
 
 
+def up_to_root(workdir):
+    """The relative path from `workdir`, a directory of the repository, up to its root."""
+    return "/".join([".."] * len(Path(workdir).parts))
+
+
 def darwin_vet_script(workdir):
     """The run of a darwin vet step in `workdir`: the tag sets BUILD_TAGS prints for the module,
     each as a whole `-tags=` flag so no line is empty, taken into a variable first so a failure
     of the script fails the step before go runs, then one vet of every package per set."""
-    up = "/".join([".."] * len(Path(workdir).parts))
-    return (f"flags=$(python3 {up}/{BUILD_TAGS} . darwin arm64)\n"
+    return (f"flags=$(python3 {up_to_root(workdir)}/{BUILD_TAGS} . darwin arm64)\n"
             "while IFS= read -r flag; do\n"
             '  echo "Vetting for darwin with $flag"\n'
             '  GOOS=darwin GOARCH=arm64 go vet "$flag" ./...\n'
             'done <<< "$flags"')
 
 
-def darwin_vet(job, step, workdir):
+def darwin_vet(job, step, workdir, workflow=""):
     """A step that vets every package of a module, its tests and every tagged file included, as
     darwin/arm64 compiles them: the vet each Go module's job runs so that a file compiling on
     linux alone fails the pull request, not a Mac. The step loops over the tag sets BUILD_TAGS
@@ -207,19 +210,23 @@ def darwin_vet(job, step, workdir):
     set, which makes the closure the one darwin compiles. check-ci-filters.sh's rule 20 then asks
     go list whether those vets between them pass over any file darwin builds under some tags.
 
+    `job` and `workflow` are the job and the file the citation names (pinned_step), the envoy
+    module's vet in DARWIN_VET_JOB of ENVOY_GO_BUILD_FILE beside that file's job envoy-go-build,
+    the daemon's and envoy-infra's in their own job's file.
+
     The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans;
     darwin_vet_reads names both for the gate's `reads`."""
     return pinned_step(job, step, workdir, darwin_vet_script(workdir), [
         (workdir, ["./..."], f"GOOS=darwin GOARCH=arm64 go vet -tags {','.join(tags) or '(none)'} ./...",
          {"tags": ",".join(tags), "mode": "vet", "env": {"GOOS": "darwin", "GOARCH": "arm64"}})
         for tags in tag_sets(Path(workdir), "darwin", "arm64")
-    ])
+    ], workflow)
 
 
-def darwin_vet_reads(job, step, workdir):
+def darwin_vet_reads(job, step, workdir, workflow=""):
     return reads(
-        (BUILD_TAGS, f"{at(job, step)} runs it for the vet's tag sets"),
-        (f"{workdir}/**/*.go", f"{at(job, step)}: {BUILD_TAGS} reads the build constraint of each"),
+        (BUILD_TAGS, f"{at(job, step, workflow)} runs it for the vet's tag sets"),
+        (f"{workdir}/**/*.go", f"{at(job, step, workflow)}: {BUILD_TAGS} reads the build constraint of each"),
     )
 
 
@@ -227,6 +234,15 @@ def darwin_vet_reads(job, step, workdir):
 DAEMON_DARWIN_VET = "Vet the Go daemon for darwin, its e2e-tagged live proofs included"
 ENVOY_DARWIN_VET = "Vet envoy for darwin, its tagged tests included"
 INFRA_DARWIN_VET = "Vet envoy-infra for darwin, its live-test tags included"
+
+
+# ci.yaml's job envoy-go-build calls ENVOY_GO_BUILD_FILE, which holds the darwin vet of the envoy
+# module in DARWIN_VET_JOB, a job beside the file's job envoy-go-build
+# (.github/ci-notes/ci.md#the-darwin-vet-job-beside-envoy-go-build). Its gate stays on ci.yaml's
+# envoy-go-build, and each citation of that step names DARWIN_VET_JOB and that file, as the notices
+# step names NOTICES_JOB of LINT_FILE.
+ENVOY_GO_BUILD_FILE = job_file("envoy-go-build")
+DARWIN_VET_JOB = "darwin-vet"
 
 
 def reads(*entries):
@@ -414,6 +430,25 @@ def install_omp(job, workflow=""):
     )
 
 
+def install_claude_code(job, release, workflow=""):
+    """The install-claude-code action's reads, cited at the step of job that runs it: the action
+    itself and the pin it reads. release is the tail of the pin's why, what runs the release it
+    names (the rig, the chain's tester panes, a named test)."""
+    return reads(
+        (".github/actions/install-claude-code/**", at(job, "./.github/actions/install-claude-code", workflow)),
+        (".claude-code-pin", f"`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release {release}"),
+    )
+
+
+def install_codex(job, release, workflow=""):
+    """The install-codex action's reads, cited at the step of job that runs it: the action itself
+    and the pin it reads. release is the tail of the pin's why, what runs the release it names."""
+    return reads(
+        (".github/actions/install-codex/**", at(job, "./.github/actions/install-codex", workflow)),
+        (".codex-pin", f"`.github/actions/install-codex/action.yml#pin=$(<.codex-pin)`, the release {release}"),
+    )
+
+
 def setup_go(job, gomod, workflow=""):
     return reads((gomod, f"{at(job, 'actions/setup-go', workflow)} go-version-file"))
 
@@ -428,16 +463,57 @@ def install_gotestsum(job, workflow=""):
     )
 
 
-def install_model_tools(job, workflow=""):
+def install_model_tools(job, workflow="", step="Install pinned Quint for model replay"):
+    """The install-model-tools action's reads, cited at the job's step that uses it: envoy-go's leg 6
+    installs Quint alone, and the lint job's Apalache server test the Java runtime and Apalache too."""
     return reads(
-        (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
-        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
+        (".github/actions/install-model-tools/**", at(job, step, workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the pins of the rows it "
+                                  "installs: Quint and its evaluator, and with --java the Java runtime and Apalache"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
     )
 
 
+def edited_migrations_base_reads(job, step, why, workflow=""):
+    """The reads of a step of job that runs EDITED_MIGRATIONS_BASE, cited at that step: the script,
+    which the step runs for the reason why gives, and the fetch the script takes the base through."""
+    return reads(
+        (EDITED_MIGRATIONS_BASE, f"{at(job, step, workflow)} {why}"),
+        (".github/scripts/fetch-depth-if-shallow.sh",
+         f"{at(job, step, workflow)}: edited-migrations-base.sh fetches the base through it"),
+    )
+
+
 def go_test_events(job, workflow=""):
-    return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
+    """The upload of the job's go test events and, after it, the check of each package's traced
+    reads (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary): the engine module whose
+    reads-check mode it runs, and the modules that module imports."""
+    return reads(
+        (".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)),
+        (".github/scripts/ci_filter_coverage.py", "`.github/actions/go-test-events-upload/action.yml#reads-check` runs "
+                                                  "its reads-check mode over the job's records"),
+        (".github/scripts/workflow_paths.py", "`.github/scripts/ci_filter_coverage.py#PathsFilter` matches each read "
+                                              "as the filters match"),
+        (".github/scripts/audited_scripts.py", "`.github/scripts/ci_filter_coverage.py#reading_of` is imported with it"),
+        (".github/scripts/go_test_steps.py", "`.github/scripts/ci_filter_coverage.py#script_lines` is imported with it"),
+        (".github/scripts/go_build_tags.py", "`.github/scripts/ci_filter_coverage.py#decode_stream` is imported with it"),
+    )
+
+
+def go_test_runner(job, workflow=""):
+    """What a job reads to run its go test commands under .github/scripts/go-test.sh: the install
+    of the gotestsum it runs (install_gotestsum), the runner and the jsonfile reader it includes,
+    the -exec program it runs each test binary under on a runner, and the upload of the job's go
+    test events (go_test_events), which carries each run's jsonfile, its rerun report and the
+    records of its traced reads, and checks those records. race_memory.py is read where a step
+    passes --race-memory, by that job's gate."""
+    return install_gotestsum(job, workflow) + go_test_events(job, workflow) + reads(
+        (".github/scripts/go-test.sh", f"{at(job, 'Install gotestsum', workflow)}: the job's go test "
+                                       "commands run under it"),
+        (".github/scripts/go-test.jq", "`.github/scripts/go-test.sh#no_test_failures` reads each jsonfile with it"),
+        (".github/scripts/go-test-trace.sh", "`.github/scripts/go-test.sh#wrapper` is the -exec program each test "
+                                             "binary runs under on a runner"),
+    )
 
 
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
@@ -469,8 +545,8 @@ def at_docs(step):
     return at(DOCS_JOB, step, DOCS_SITE)
 
 
-# ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs and
-# dispatch-browser-nightly.yaml's own job all call dispatch-browser.yaml, which holds the steps.
+# ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs all call
+# dispatch-browser.yaml, which holds the steps.
 # ci.yaml's dispatch-browser and dispatch-browser-pr each keep a gate, whose filter its if: tests
 # (dispatch-references' filter is EXCLUDED, so its steps are read under those two), and every step
 # citation names the job of dispatch-browser.yaml that holds the step.
@@ -480,6 +556,7 @@ BROWSER_BINARIES, BROWSER_SHARD = "binaries", "shard"
 BROWSER_ALONE, BROWSER_MP, BROWSER_MERGE = "alone", "multiprocess", "merge"
 BROWSER_EMBEDDER = "embedder"
 BROWSER_VISUAL = "visual"
+BROWSER_RECORDINGS = "recordings"
 BROWSER_DASHBOARD = "dashboard"
 BROWSER_SITE_SELF = reads((BROWSER_SITE, "the browser suite reads the definition of the steps it runs"))
 
@@ -586,11 +663,10 @@ CLAUDE_ENVOY_BUILD = reads(
 ) + envoy_client_dep("`packages/claude-envoy/src/envoy-channel-server.ts#@legion/envoy-client/transport` and `packages/claude-envoy/hooks/session-hook.ts#@legion/envoy-client/dispatch-http` import @legion/envoy-client/*")
 
 # The build above, and what only the claude-envoy job reads: the Claude Code its live answer test
-# runs, and the fixtures and modules of its other tests. The test job runs none of them.
+# runs, and the fixtures and modules of its other tests. The test job runs none of them. The Codex
+# CLI's install and the run of tests/codex-real.test.ts have a gate of their own
+# (.github/ci-gates/claude-envoy.codex_real.py), whose reads the job's filter takes too.
 CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
-        (".github/actions/install-claude-code/**", at("claude-envoy", "./.github/actions/install-claude-code")),
-        (".claude-code-pin", "`.github/actions/install-claude-code/action.yml#pin=$(<.claude-code-pin)`, the release "
-                             "`packages/claude-envoy/tests/answers-claude.test.ts#print` and `packages/claude-envoy/tests/answers-claude.test.ts#streamSession` runs"),
         ("packages/envoy-client/test/**", "`packages/claude-envoy/tests/envoy-channel-stall.test.ts#@legion/envoy-client/test/envoy-stack` and tests/agent-stream-reply-grant.test.ts import modules of that directory, `packages/claude-envoy/tests/envoy-channel-server.test.ts#keyedLayer` imports keyed-layer.ts, and tsc puts them in the claude-envoy program"),
         ("packages/pi-shared/test/image-manifest.ts", "`packages/claude-envoy/tests/legion-tool.test.ts#withImageManifest` imports it from @legion/pi-shared/test/image-manifest"),
         (f"{FIX}/daemon-api/**", "`packages/claude-envoy/tests/legion-claim.test.ts#daemonFixture`, `packages/claude-envoy/tests/legion-pane-mcp.test.ts#daemonFixture` "
@@ -636,7 +712,8 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
         (f"{FIX}/session-grant.json", "packages/claude-envoy/tests/agent-stream-reply-grant.test.ts runs sessionGrantConfig, and "
                                       "`packages/envoy-client/test/nats-server.ts#sessionGrantConfig` and `packages/envoy-client/test/nats-server.ts#sessionGrantFixture` builds that grant "
                                       "from this file, which it imports as sessionGrantFixture"),
-)
+) + install_claude_code("claude-envoy", "`packages/claude-envoy/tests/answers-claude.test.ts#print` and "
+                                        "`packages/claude-envoy/tests/answers-claude.test.ts#streamSession` runs")
 
 
 # ---------------------------------------------------------------- shared read sets
@@ -664,16 +741,22 @@ REFGEN_API = envoy_import_closure(f"{ENVOY}/internal/cipher/api", f"{ENVOY}/inte
 
 
 # ---------------------------------------------------------------- GATES
+# ci.yaml's job lint calls LINT_FILE, which holds the notices step, the release-path check and the
+# go-notices restore before them in NOTICES_JOB, a job beside the file's job lint
+# (.github/ci-notes/ci.md#the-go-notices-job-beside-lint). Their gates stay on ci.yaml's lint, and
+# each citation of those steps names NOTICES_JOB and that file.
+LINT_FILE = job_file("lint")
+NOTICES_JOB = "go-notices"
 NOTICES_STEP = "Check every Go release archive's third-party notices can be written and the cross-built commands compile"
 
 
 def go_notices_runs():
     """Every go command .github/scripts/go-release-notices.sh starts, one per release target of
-    each list it reads. The lines are the script's, not the step's: lint's notices step runs the
-    script, and ci-caches.yaml's notices job runs the same one to fill the cache lint restores. The
-    legion build is started through release-build-legion.sh's link mode, so its line is that
-    script's, with the environment its for_target gives the target."""
-    started_by = at("lint", NOTICES_STEP)
+    each list it reads. The lines are the script's, not the step's: the notices step of lint's
+    go-notices job runs the script, and ci-caches.yaml's notices job runs the same one to fill the
+    cache that job restores. The legion build is started through release-build-legion.sh's link
+    mode, so its line is that script's, with the environment its for_target gives the target."""
+    started_by = at(NOTICES_JOB, NOTICES_STEP, LINT_FILE)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
@@ -701,16 +784,29 @@ def go_notices_runs():
     return out
 
 
+def under_runner(workdir, command):
+    """`command`, a go test, or go-test.sh's --race-memory and a go test, as a step in `workdir`
+    runs it under .github/scripts/go-test.sh: the script's path from that directory, then the
+    command's own words."""
+    return f"{up_to_root(workdir)}/.github/scripts/go-test.sh {command}"
+
+
+def names_pattern(names):
+    """The anchored alternation of whole test names a step's -run or -skip writes, quoted for the
+    shell: `'^(Name|Name|…)$'`, the names sorted."""
+    return f"'^({'|'.join(sorted(names))})$'"
+
+
 RELEASE_PATHS_STEP = "Check the legion release's version paths cover every package the binary links"
 RELEASE_PATHS_CHECK = ".github/scripts/check-legion-release-paths.sh"
 RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
 
 
 def legion_release_paths_runs():
-    """The go list lint's release-path check runs for each legion target: the line is
-    release-build-legion.sh's list mode, which the check runs with -deps over ./cmd/legion, with
-    the environment that script's build gives the target."""
-    started_by = at("lint", RELEASE_PATHS_STEP)
+    """The go list the release-path check of lint's go-notices job runs for each legion target:
+    the line is release-build-legion.sh's list mode, which the check runs with -deps over
+    ./cmd/legion, with the environment that script's build gives the target."""
+    started_by = at(NOTICES_JOB, RELEASE_PATHS_STEP, LINT_FILE)
     out = []
     for target in targets(GO_TARGETS, "legion"):
         goos, goarch = target.split("/")
@@ -751,21 +847,31 @@ TAGGED_TESTS = ".github/scripts/go-tagged-tests.sh"
 NATS_MATRIX_STEP = "Test the container-backed NATS matrix (natslive)"
 NATS_MATRIX_SCRIPT = f"""\
 rig=$(../../{TAGGED_TESTS} natslive ./internal/testnats)
-{gotestsum_prefix('natslive-testnats')} -count=1 -tags natslive -run "$rig" ./internal/testnats/
+{under_runner(ENVOY, 'go test -count=1 -tags natslive -run "$rig" ./internal/testnats/')}
 cap=$(../../{TAGGED_TESTS} natslive ./internal/bus)
-{gotestsum_prefix('natslive-bus', verbose=True)} -count=1 -timeout 5m -tags natslive -run "$cap" -v ./internal/bus/
+{under_runner(ENVOY, 'go test -count=1 -timeout 5m -tags natslive -run "$cap" ./internal/bus/')}
 callout=$(../../{TAGGED_TESTS} natslive ./internal/cipher/natscallout)
-{gotestsum_prefix('natslive-natscallout', verbose=True)} -count=1 -timeout 5m -tags natslive -run "$callout" -v ./internal/cipher/natscallout/
+{under_runner(ENVOY, 'go test -count=1 -timeout 5m -tags natslive -run "$callout" ./internal/cipher/natscallout/')}
 grant=$(../../{TAGGED_TESTS} natslive ./natsgrant)
-{gotestsum_prefix('natslive-natsgrant', verbose=True)} -count=1 -timeout 5m -tags natslive -run "$grant" -v ./natsgrant/
+{under_runner(ENVOY, 'go test -count=1 -timeout 5m -tags natslive -run "$grant" ./natsgrant/')}
 edge=$(../../{TAGGED_TESTS} natslive ./cmd/listener)
-{gotestsum_prefix('natslive-listener', verbose=True)} -count=1 -timeout 10m -tags natslive -run "$edge" -v ./cmd/listener/"""
+{under_runner(ENVOY, 'go test -count=1 -timeout 10m -tags natslive -run "$edge" ./cmd/listener/')}"""
+MOTO_STEP = "Run the built agent-secrets against moto (moto)"
+MOTO_SCRIPT = f"""\
+moto=$(../../{TAGGED_TESTS} moto ./cmd/cipher)
+{under_runner(ENVOY, 'go test -count=1 -timeout 10m -tags moto -run "$moto" ./cmd/cipher/')}"""
+# cmd/dispatch's basebuild files, the store census tool and the cost helpers INFRA-1098's branches
+# build on, which no step runs: the step builds the package's tests under the tag and runs none
+# (-run '^$'), so the files compile in CI and their package's untagged tests stay a unit leg's.
+BASEBUILD_COMPILE_STEP = "Compile the basebuild tools and helpers of the Dispatch server (basebuild)"
+BASEBUILD_COMPILE_SCRIPT = under_runner(ENVOY, "go test -count=1 -timeout 5m -tags basebuild -run '^$' ./cmd/dispatch/")
 # One call per package, never one union -run over the three: a name an untagged test of one
 # package shares with a natslive test of another would then run a second time unremarked. The
-# step runs the three at once through scripts/natslive.sh, which takes them as its arguments, so
-# the pin below holds the step's packages as it held them when the step ran them itself; the
-# script's own text is pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, and both readers
-# of what this step runs take that entry's reading
+# step runs the three at once through scripts/natslive.sh, which takes them as its arguments and
+# runs each one's go test under .github/scripts/go-test.sh, so the pin below holds the step's
+# packages as it held them when the step ran them itself; the script's own text is pinned by its
+# SHA-256 in audited_scripts.AUDITED_SCRIPTS, and every reader of what this step runs takes that
+# entry's reading
 # (.github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests).
 INFRA_NATSLIVE_STEP = "Live tests of envoy-infra against nats-server (natslive)"
 INFRA_NATSLIVE_PACKAGES = ["./core", "./seed", "./gcp"]
@@ -773,15 +879,15 @@ INFRA_NATSLIVE_SCRIPT = f"scripts/natslive.sh {' '.join(INFRA_NATSLIVE_PACKAGES)
 MEMORY_STEP = "Memory tests of the Dispatch server"
 MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
-{gotestsum_prefix('dispatch-memory', verbose=True)} -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch"""
+{under_runner(ENVOY, 'go test -tags memory -count=1 -timeout 60m -run "$pattern" ./cmd/dispatch')}"""
 CISTORE_MEMORY_STEP = "Memory tests of the CI store"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
-{gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
+{under_runner(ENVOY, 'go test -tags memory -count=1 -timeout 40m -run "$pattern" ./internal/cistore')}"""
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
 DISPATCH_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)
-{gotestsum_prefix('dispatch-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/dispatch"""
+{under_runner(ENVOY, 'go test -tags multiprocess -count=1 -timeout 20m -run "$pattern" ./cmd/dispatch')}"""
 # The two-build job's Go step, which runs only what the twobuild tag adds, as the two above do:
 # envoy-go's unit step runs ./cmd/dispatch's untagged tests, so a run of them here would be a
 # second one. The step is a gate of its own (dispatch_two_builds_go), so the TAG_RUNS entry of
@@ -790,7 +896,7 @@ TWO_BUILDS_JOB = "dispatch-two-builds"
 TWO_BUILDS_STEP = "Two-build tests of the Dispatch server"
 TWO_BUILDS_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
-{gotestsum_prefix('dispatch-two-builds')} -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch"""
+{under_runner(ENVOY, 'go test -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch')}"""
 # The same suite in the same file's dispatch-two-builds-same job, with this tree's own build as
 # the previous build, on the runs that job's `if:` admits (its comment says why). Its gates and its
 # TAG_RUNS entry are the Go step's.
@@ -799,37 +905,88 @@ TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own b
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
-{gotestsum_prefix('broker-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/cipherd"""
+{under_runner(ENVOY, 'go test -tags multiprocess -count=1 -timeout 20m -run "$pattern" ./cmd/cipherd')}"""
 SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
-{gotestsum_prefix('listener-server-change', verbose=True)} -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener"""
+{under_runner(ENVOY, 'go test -tags serverchange -count=1 -timeout 15m -run "$pattern" ./cmd/listener')}"""
 # The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
 # flags the simple form reduces, so each step is pinned whole; they move no closure, since both
 # runs compile the proxyrules package's tests, whichever cases they then drive.
 AIRLOCK_JOB = "airlock-lean"
 AIRLOCK_LEAN = f"{ENVOY}/internal/cipher/proxyrules/lean"
 AIRLOCK_PKGS = ["./internal/cipher/proxyrules/"]
+# The tests that compare the Go airlock with the built Lean model, which airlock-lean alone builds
+# and names in AIRLOCK_MODEL: its seed step runs them by name, and envoy-go's unit legs leave them
+# out by name (UNIT_SKIP_TESTS), where without the model each would fail on GitHub Actions
+# (testprereq.Require). Both step texts are built from this one list, and check-ci-filters.sh pins
+# each step's whole script, so the -run and the -skip cannot come to name different tests. Each
+# name is declared in internal/cipher/proxyrules alone, so the legs' -skip, which every package of
+# a leg reads, leaves out no other package's test.
+AIRLOCK_MODEL_TESTS = ["FuzzAirlock", "TestModelAgreesOnHostShapes", "TestTheModelRefusesAHostlessEntry"]
 AIRLOCK_SEED_STEP = "Compare the Go airlock with the model over the seed corpus"
-AIRLOCK_SEED_SCRIPT = (f"{gotestsum_prefix('airlock-seed', verbose=True)} "
-                       "-v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/")
+AIRLOCK_SEED_SCRIPT = under_runner(ENVOY, f"go test -run {names_pattern(AIRLOCK_MODEL_TESTS)} ./internal/cipher/proxyrules/")
 AIRLOCK_FUZZ_STEP = "Fuzz the Go airlock against the model"
-AIRLOCK_FUZZ_SCRIPT = f"{gotestsum_prefix('airlock-fuzz')} -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/"
+AIRLOCK_FUZZ_SCRIPT = under_runner(ENVOY, "go test -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/")
 AIRLOCK_BUILD_STEP = "Build the Lean model"
 AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
 AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
+# The airlock-lean job's mutants step, behind a narrow filter of its own (airlock_mutants), so it
+# runs only when the airlock's own files change. The script applies one patch at a time inside a
+# copy of packages/envoy and requires that copy to fail, each go command of it with the package
+# written out, and the four runs below are the four packages whose tests a mutant is held to.
+# Their test closures hold each package's testdata, the mutant patches and the fuzz seed corpus
+# among it.
+AIRLOCK_MUTANTS_STEP = "Mutants of the airlock, its proxy, its policy and its request states"
+AIRLOCK_MUTANTS_SCRIPT_PATH = f"{ENVOY}/scripts/airlock-mutants.sh"
+# Each package of the script, with the go command that compiles its tests: the comparison fuzz
+# test for the model's own package, run under .github/scripts/go-test.sh with a -timeout of a
+# minute, and build_tests' `go test -c` of one test binary per package for the rest, whose each
+# named test the script runs alone, in each run of TestMain it is held to, under the deadline
+# AIRLOCK_MUTANT_RUN_TIMEOUT gives (40s in that step, the script's 90s by default) and a kill a
+# minute past it, so a mutant that makes a test wait ends at that deadline rather than at go
+# test's default ten minutes, which once ran this step past the job's timeout
+# (dispatch://INFRA-5796); the script's header says more.
+AIRLOCK_MUTANTS_RUNS = {
+    "./internal/cipher/proxyrules/": '"$GO_TEST" go test -count=1 -timeout "$COMPARE_TIMEOUT" -run FuzzAirlock ./internal/cipher/proxyrules/',
+    "./internal/cipher/proxy/": 'go test -c -o "$bin" ./internal/cipher/proxy/',
+    "./internal/cipher/policy/": 'go test -c -o "$bin" ./internal/cipher/policy/',
+    "./internal/cipher/requests/": 'go test -c -o "$bin" ./internal/cipher/requests/',
+}
+
+
+def airlock_mutants_runs():
+    """Every go command packages/envoy/scripts/airlock-mutants.sh starts, one per package."""
+    return [script_run(AIRLOCK_MUTANTS_SCRIPT_PATH, text,
+                       f"its run of the {package} mutants, started by {at(AIRLOCK_JOB, AIRLOCK_MUTANTS_STEP)}",
+                       ENVOY, [package], mode="test")
+            for package, text in AIRLOCK_MUTANTS_RUNS.items()]
+
+
+def airlock_mutants_reads():
+    """What the mutants step reads beside the closures of the four runs above: the script itself
+    and the Lean project a lean-* mutant builds in its copy. Each mutant patch and the fuzz seed
+    corpus are testdata of a package a run names, so the runs carry them."""
+    return reads(
+        (AIRLOCK_MUTANTS_SCRIPT_PATH, f"{at(AIRLOCK_JOB, AIRLOCK_MUTANTS_STEP)} runs it"),
+        (f"{AIRLOCK_LEAN}/**", f"{at(AIRLOCK_JOB, AIRLOCK_MUTANTS_STEP)}: a lean-* mutant is applied to a copy of "
+                               "the project and `lake build` is run there"),
+    ) + go_test_runner(AIRLOCK_JOB)
+
+
 # Go's cleanup detector: at each collection the runtime reports a cleanup or a finalizer whose
 # closure or argument reaches the object it is attached to. internal/dispatch/docs is the only
 # package of the repository that registers a cleanup (runtime.AddCleanup in roomcursor.go and
 # tree.go), so every run of its tests runs under it: envoy-go-race-docs' race run below, and the
 # plain run of what the race build cannot run (race_impossible_script), and no job runs the
 # package a third time for the detector alone.
-CLEANUP_DETECTOR = "GODEBUG=checkfinalizers=1"
+# The detector goes to the test binary alone, as go test's -exec: `-exec 'env GODEBUG=...'` runs each
+# test binary under env. GODEBUG on the go command itself makes the go tool run the detector too,
+# and it prints its own `checkfinalizers: queue: ...` lines to its standard error, which gotestsum
+# lists under `=== Errors` and .github/scripts/go-test.sh reads as a reason not to retry a failed
+# test (go-test.test.sh's case "a line on go test's own standard error blocks the retry").
+CLEANUP_DETECTOR = "-exec 'env GODEBUG=checkfinalizers=1'"
 CLEANUP_DETECTOR_PACKAGES = ("internal/dispatch/docs",)
-# The document service's race step runs under .github/scripts/race_memory.py, which fails it with
-# a log when the race binary's memory passes RACE_MEM_LIMIT_KB (the step's comment in
-# ci-job-envoy-go-race-docs.yaml says why), and under the cleanup detector, so its line is shell
-# assignments and a script, not a go command the simple form reduces. GODEBUG is a GO* name,
 # ---------------------------------------------------------------- a job whose steps run in legs
 # .github/go-legs.yaml lists the packages each leg of a Go job runs, and, for a package too long
 # for one leg, the group of its tests each leg runs; .github/scripts/go_legs.py prints them for
@@ -856,22 +1013,24 @@ def legs_script(module, job, command):
     build = "".join(" -race" if word in ("-race", "--race") else f" {word}"
                     for word in words if word in ("-race", "--race") or word.startswith("-tags="))
     build += "".join(f" -tags={words[i + 1]}" for i, word in enumerate(words[:-1]) if word == "-tags")
-    up = "/".join([".."] * len(Path(module).parts))
     return ("set -o pipefail\n"
-            f"python3 {up}/{GO_LEGS_SCRIPT} {module} {job} ${{{{ matrix.leg }}}} ${{{{ strategy.job-total }}}}{build} "
+            f"python3 {up_to_root(module)}/{GO_LEGS_SCRIPT} {module} {job} ${{{{ matrix.leg }}}} ${{{{ strategy.job-total }}}}{build} "
             f"| xargs -r {command}")
 
 
-# which is outside ENV_ALLOWED wherever it is set, so the step is pinned whole.
 RACE_DOCS_STEP = "Race-test the document service"
 # The document service's legs: as the API's, with the memory sampler and the cleanup detector the
-# one job carried. xargs runs a program and not a shell, so `env` is what carries the two
-# variables to the sampler.
+# one job carried. The step runs under .github/scripts/go-test.sh --race-memory, whose
+# race_memory.py fails it with a log when the race binary's memory passes RACE_MEM_LIMIT_KB (the
+# step's comment in ci-job-envoy-go-race-docs.yaml says why), and under the cleanup detector, so
+# its line is a pipe into xargs and `env`, not a go command the simple form reduces, and the step
+# is pinned whole. xargs runs a program and not a shell, so `env` is what carries RACE_MEM_LIMIT_KB
+# to the runner and its sampler; the detector is not an `env` of the go command but go test's
+# -exec, which hands it to the test binary alone (CLEANUP_DETECTOR says why).
 RACE_DOCS_LEGS_JOB = "envoy-go-race-docs-legs"
 RACE_DOCS_SCRIPT = legs_script(ENVOY, "envoy-go-race-docs",
-                               f"env {CLEANUP_DETECTOR} RACE_MEM_LIMIT_KB=8388608 "
-                               "../../.github/scripts/race_memory.py "
-                               "go test -json -race -count=1 -timeout 60m")
+                               "env RACE_MEM_LIMIT_KB=8388608 "
+                               + under_runner(ENVOY, f"--race-memory go test -race -count=1 {CLEANUP_DETECTOR} -timeout 60m"))
 # Every lane whose tests start a Dispatch process checks its Postgres service's max_connections in
 # its CEILING_STEP, which runs .github/scripts/pg-connection-ceiling.sh. The check reads the step's
 # run: line, not what the script runs, so each such gate declares the script, and the go run on the
@@ -917,11 +1076,13 @@ def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
 # copy of the workspace file or of the module's go.mod: a replacement outside the repository, of a
 # third-party module, so the first-party closure is the plain one under those tags. The check reads the step's run: line,
 # not what the script runs, so each such gate declares the script and the hooks it applies, and
-# the go test on the script's line FORCED_ORDER_GO_TEST, pinned as a Run per step.
+# the go test on the script's line FORCED_ORDER_GO_TEST, pinned as a Run per step. That go test
+# runs under .github/scripts/go-test.sh, which the job's go_test_runner reads declare.
 FORCED_ORDER = f"{ENVOY}/scripts/forced-order.sh"
 FORCED_ORDER_HOOKS = f"{ENVOY}/internal/testnats/testdata/hooked/**"
 FORCED_ORDER_GO_TEST = (
-    '"${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" '
+    '"${go_env[@]}" "GO_TEST_JSONFILE=$jsonfile" "$scripts/go-test.sh" go test "${flags[@]}" '
+    '-count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" '
     "-run '^TestForcedOrder' \"$@\"")
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
@@ -938,9 +1099,10 @@ ENVOY_FORCED_ORDER_PKGS = {
 # The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
 # daemon refuses 2.10.29 (natsversion.Refusal).
 DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
-# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
-# case, and three interleaved streams. The summary case runs go test -race in a temporary module
-# against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
+# The harness runs ten cases before envoy-go-race's forced-order steps: five refusals, a summary
+# case and the same in a merge group, and three interleaved streams. The summary case runs go test
+# -race in a temporary module against hooked nats-server v2.15.1 and checks that the log has no
+# gotestsum summary.
 # The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
 FORCED_ORDER_TEST = f"{ENVOY}/scripts/forced-order.test.sh"
 ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
@@ -995,11 +1157,6 @@ def two_builds_go_reads():
     twobuild files: the script its -run comes from, the script that wrote the previous build it
     runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
     test runs this tree's dispatch command with."""
-    event_reads = (
-        install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
-        + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
-        + go_test_events(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
-    )
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),
         (f"{ENVOY}/scripts/build-dispatch-build.sh",
@@ -1008,7 +1165,8 @@ def two_builds_go_reads():
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
          "writes the one its own Go step runs against"),
-    ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
+    ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) \
+        + go_test_runner(TWO_BUILDS_JOB) + go_test_runner(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
 
 
 # ---------------------------------------------------------------- reading a Go file as text
@@ -1318,13 +1476,6 @@ hold_daemon_legs(DAEMON_LEGS)
 DAEMON_PLAIN_PACKAGES = leg_run_packages(DAEMON_LEGS, DAEMON_PLAIN_JOB, go_legs.go_packages(DAEMON))
 DAEMON_RACE_LEG_PACKAGES = go_legs.job_packages(DAEMON_LEGS[DAEMON_RACE_JOB])
 
-
-def names_pattern(names):
-    """The anchored alternation of whole test names a step's -run or -skip writes, quoted for the
-    shell: `'^(Name|Name|…)$'`, the names sorted."""
-    return f"'^({'|'.join(sorted(names))})$'"
-
-
 # The tests of this module the plugin-pack job runs: the plugin pack test and the tests
 # of agentmodels_omp_test.go (another that loads a plugin on the real Oh My Pi,
 # promptreferences_omp_test.go's prompt reference probe, reads no file of the repository and stays
@@ -1356,7 +1507,7 @@ PLUGIN_PACK_PACKAGE = "internal/daemon"
 PLUGIN_PACK_JOB = "plugin-pack"
 PLUGIN_PACK_STEP = "Pack the plugin releases and run the prompt probes on the real Oh My Pi"
 PLUGIN_PACK_PATTERN = names_pattern(PLUGIN_PACK_TESTS)
-PLUGIN_PACK_SCRIPT = f"{gotestsum_prefix('plugin-pack')} -count=1 -timeout 15m -run {PLUGIN_PACK_PATTERN} ./{PLUGIN_PACK_PACKAGE}/"
+PLUGIN_PACK_SCRIPT = under_runner(DAEMON, f"go test -count=1 -timeout 15m -run {PLUGIN_PACK_PATTERN} ./{PLUGIN_PACK_PACKAGE}/")
 # The skip belongs to the step that would otherwise run these tests, so the two lists are held
 # together here rather than by a reader noticing: a package moved out of the race step while the
 # pack tests stayed in it would run them twice and read the lockfile in both jobs.
@@ -1453,8 +1604,8 @@ STEP_MODELS_CHAIN_PACKAGE = "internal/daemon"
 STEP_MODELS_CHAIN_JOB = "step-models-chain"
 STEP_MODELS_CHAIN_STEP = "Run the step-models chain on the real harnesses"
 STEP_MODELS_CHAIN_PATTERN = names_pattern(STEP_MODELS_CHAIN_TESTS)
-STEP_MODELS_CHAIN_SCRIPT = (f"go test -tags e2e -count=1 -timeout 40m -v -run {STEP_MODELS_CHAIN_PATTERN} "
-                            f"./{STEP_MODELS_CHAIN_PACKAGE}/")
+STEP_MODELS_CHAIN_SCRIPT = under_runner(DAEMON, f"go test -tags e2e -count=1 -timeout 40m -run {STEP_MODELS_CHAIN_PATTERN} "
+                                                 f"./{STEP_MODELS_CHAIN_PACKAGE}/")
 
 
 # ---------------------------------------------------------------- the session client under left settings
@@ -1465,13 +1616,15 @@ STEP_MODELS_CHAIN_SCRIPT = (f"go test -tags e2e -count=1 -timeout 40m -v -run {S
 # (`packages/daemon/internal/ompsessions/searchpath_test.go#PoolImage`), and a pull step of its own
 # in the one leg that runs this test pulls the PostgreSQL 16 one
 # (`packages/daemon/internal/ompsessions/searchpath_test.go#Postgres16Image`). It reads no
-# LEGION_TEST_* variable. The verbose step prints the summary line, which counts each server's
-# cases and the client's logged statements. The plain legs' standard-quiet format keeps passing
-# output in the events file but not in the job log. Using the verbose format there would print
-# every test of every package it runs. The plain step skips this test by name, so it runs once per run of
-# the router. The step runs in the plain leg that runs its package (SESSION_CLIENT_LEFT_LEG), so
-# its build is the test build that leg's plain step compiled, and it reads nothing that step does
-# not read.
+# LEGION_TEST_* variable. It runs in a step of its own, for its log: the test's last log line, its
+# count of each server's cases and of the client's logged statements, is a line
+# .github/scripts/go-test.sh's standard-verbose format prints for a passing test without -v, since
+# gotestsum's go test -json runs the test binary verbose already (the step carries no -v, which
+# go-test.sh refuses), and in a step of its own that line stands in the step's own log rather than
+# among the lines of every test of every package the plain legs' step runs. That step, which runs
+# the test's package, skips it by name, so it runs once per run of the router. The step runs in the
+# plain leg that runs its package (SESSION_CLIENT_LEFT_LEG), so its build is the test build that
+# leg's plain step compiled, and it reads nothing that step does not read.
 # Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
 # script, so the -skip and the -run cannot come to name different tests.
 SESSION_CLIENT_LEFT_TESTS = ["TestTheClientHoldsUnderEveryLeftSetting"]
@@ -1483,8 +1636,8 @@ SESSION_CLIENT_LEFT_LEG = "2"
 SESSION_CLIENT_LEFT_STEP = "Test the session client under left settings"
 SESSION_CLIENT_LEFT_PATTERN = names_pattern(SESSION_CLIENT_LEFT_TESTS)
 # The 10-minute -timeout is Go's own default written out, so the job's timeout-minutes counts it.
-SESSION_CLIENT_LEFT_SCRIPT = (f"{gotestsum_prefix('session-client-left-settings', verbose=True)} "
-                              f"-count=1 -v -timeout 10m -run {SESSION_CLIENT_LEFT_PATTERN} ./{SESSION_CLIENT_LEFT_PACKAGE}/")
+SESSION_CLIENT_LEFT_SCRIPT = under_runner(DAEMON, f"go test -count=1 -timeout 10m -run {SESSION_CLIENT_LEFT_PATTERN} "
+                                                  f"./{SESSION_CLIENT_LEFT_PACKAGE}/")
 # The skip belongs to the step that would otherwise run this test, and the step that runs it by
 # name to the leg that runs its package, so both are held here rather than by a reader noticing:
 # the package moved into a race leg would run the test there too, since only the plain step skips
@@ -1508,14 +1661,14 @@ def hold_session_client_left_tests():
     compiles declares as a test `go test` runs.
     Held to nothing, a rename passes every other check green: the left-setting step's -run matches
     nothing, which is a pass, and the plain step's -skip then skips nothing, so the renamed test runs
-    in the plain step without -v, where its summary line reaches no log, while the step named for it
-    runs no test at all. A test is what hold_supervise_table_tests() reads one as (declared_tests),
-    and only in a file the two steps' runner (daemon-go-legs, ubuntu-24.04, amd64) compiles with no
-    -tags, since neither step passes -tags. As that hold does, it reads only the package's files
-    that write one of these names, and it does not see a test of one of these names that another
-    package of the module declares, which the plain step's -skip, the module's, would skip and this
-    step's -run of ./internal/ompsessions/ would not run: go-test-step-expansion.py's unrun verdict
-    is what finds that."""
+    in the plain step, its summary line among the lines of every test of every package that step
+    runs, while the step named for it runs no test at all. A test is what
+    hold_supervise_table_tests() reads one as (declared_tests), and only in a file the two steps'
+    runner (daemon-go-legs, ubuntu-24.04, amd64) compiles with no -tags, since neither step passes
+    -tags. As that hold does, it reads only the package's files that write one of these names, and
+    it does not see a test of one of these names that another package of the module declares, which
+    the plain step's -skip, the module's, would skip and this step's -run of ./internal/ompsessions/
+    would not run: go-test-step-expansion.py's unrun verdict is what finds that."""
     files = declared_tests(DAEMON, [SESSION_CLIENT_LEFT_SOURCE], SESSION_CLIENT_LEFT_TESTS, (AMD64,))
     declared = {name for names in files.values() for name in names}
     gone = ", ".join(name for name in sorted(SESSION_CLIENT_LEFT_TESTS) if name not in declared)
@@ -1524,10 +1677,10 @@ def hold_session_client_left_tests():
                          f"the daemon-go legs' linux/amd64 build compiles declares as a test `go test` runs (a "
                          f"top-level `func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the step "
                          f"\"{SESSION_CLIENT_LEFT_STEP}\"'s -run matches nothing of that name and passes green, and "
-                         f"the plain step's -skip skips nothing, so the test runs in the plain step without -v, where "
-                         f"its summary line reaches no log. Neither step passes -tags, so a declaration in a file that "
-                         f"build leaves out, behind a tag or for another platform, is none here. Follow the rename, or "
-                         f"move the test to a file that build compiles")
+                         f"the plain step's -skip skips nothing, so the test runs in the plain step, its summary line "
+                         f"among the lines of every test that step runs. Neither step passes -tags, so a declaration "
+                         f"in a file that build leaves out, behind a tag or for another platform, is none here. Follow "
+                         f"the rename, or move the test to a file that build compiles")
 
 
 hold_session_client_left_tests()
@@ -1559,7 +1712,7 @@ SUPERVISE_TABLE_PACKAGE = "internal/supervise"
 SUPERVISE_TABLE_SOURCE = f"{DAEMON}/{SUPERVISE_TABLE_PACKAGE}"
 SUPERVISE_TABLE_STEP = "Test the supervise table's two pure pins (no database)"
 SUPERVISE_TABLE_PATTERN = names_pattern(SUPERVISE_TABLE_TESTS)
-SUPERVISE_TABLE_SCRIPT = f"{gotestsum_prefix('supervise-table')} -count=1 -run {SUPERVISE_TABLE_PATTERN} ./{SUPERVISE_TABLE_PACKAGE}/"
+SUPERVISE_TABLE_SCRIPT = under_runner(DAEMON, f"go test -count=1 -run {SUPERVISE_TABLE_PATTERN} ./{SUPERVISE_TABLE_PACKAGE}/")
 # The skip belongs to the step that would otherwise run these tests, so the two lists are held
 # together here rather than by a reader noticing: the plain legs' step skips them, and this package
 # moved out of the plain legs, into a race leg or the text checks, while these tests stayed here
@@ -1572,9 +1725,9 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
 # left-setting test, as one anchored pattern of their names, sorted as each list's own pattern is.
 DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
-                                  f"{gotestsum_prefix('daemon-unit')} -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}")
+                                  under_runner(DAEMON, f"go test -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}"))
 DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
-                                 f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m -skip {PLUGIN_PACK_PATTERN}")
+                                 under_runner(DAEMON, f"go test -count=1 -race -timeout 30m -skip {PLUGIN_PACK_PATTERN}"))
 
 
 def hold_supervise_table_tests():
@@ -1747,20 +1900,22 @@ LISTENERWIRE_TEXT = "go test -count=1 " + " ".join(LISTENERWIRE_PKGS)
 
 # The route adopter, cmd/dispatch-route-adopt, runs its rows under git and under jj, so
 # envoy-go-skips installs jj (./.github/actions/install-jj) and tests the package in a step of its
-# own with -v, which names each row in the log: a leg's go test -json report names no test that
-# passed, so a jj row that skipped would read as green there. The rows that need jj fail rather
-# than skip on GitHub Actions without it. As with the packages above, that step's package list
-# and the package's `elsewhere` line in .github/go-legs.yaml (hold_envoy_legs) are built from this
-# one list. The tool is deleted once the branches open when routes moved into files have adopted,
-# and this list and its step with it.
+# own, under .github/scripts/go-test.sh, whose standard-verbose format names each row and its
+# result in the log, so a jj row that skipped shows as skipped there; the step carries no -v, which
+# go-test.sh refuses, since gotestsum's go test -json runs the test binary verbose already. The
+# rows that need jj fail rather than skip on GitHub Actions without it. As with the packages
+# above, that step's package list and the package's `elsewhere` line in .github/go-legs.yaml
+# (hold_envoy_legs) are built from this one list. The tool is deleted once the branches open when
+# routes moved into files have adopted, and this list and its step with it.
 ADOPTER_PACKAGES = ["cmd/dispatch-route-adopt"]
 ADOPTER_STEP = "Test the route adopter under git and jj"
 ADOPTER_PKGS = [f"./{p}/" for p in ADOPTER_PACKAGES]
-ADOPTER_TEXT = "go test -count=1 -v -timeout 4m " + " ".join(ADOPTER_PKGS)
+ADOPTER_TEXT = "go test -count=1 -timeout 4m " + " ".join(ADOPTER_PKGS)
 
 # The packages whose skips envoy-go's unit step counts: each leg runs its packages through
-# packages/envoy/scripts/database-skips.sh --count-table, one `go test -json`, and the script
-# counts the skips of the packages of its default table (DEFAULT_PACKAGES there) among them: the
+# packages/envoy/scripts/database-skips.sh --count-table, one go test under
+# .github/scripts/go-test.sh, and the script counts the skips in that run's jsonfile of the
+# packages of its default table (DEFAULT_PACKAGES there) among them: the
 # broker's tree, internal/cipher and every package under it, its command, cmd/cipherd, and
 # DATABASE_SKIPS_PACKAGES, each the package alone: the writer hold's client, internal/holdrecord,
 # whose journal tests run on the broker's own routes over its Postgres. It fails on any skip there
@@ -1852,10 +2007,12 @@ hold_database_skips_packages()
 # ci-job-envoy-go.yaml, and the job's other steps run beside them, each kind on a runner of its
 # own: envoy-go-alone runs the rows whose bound is on time and the xid window rows, which need a
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
-# cannot make; envoy-go-skips the skip counter's test, the store-form count and the two vets; and
-# envoy-go-natslive the container-backed matrix, the integration suite and the callout check. The
-# race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. ci-ok reads the jobs of
-# each file through ci.yaml's envoy-go and envoy-go-race, which call them.
+# cannot make; envoy-go-skips the skip counter's test, the store-form count, the moto run, the
+# compile of cmd/dispatch's basebuild files, the three vets of the build with one identity provider
+# left out and the route adopter; and envoy-go-natslive the container-backed matrix, the
+# integration suite and the callout check. The race step's legs are envoy-go-race-legs, of
+# ci-job-envoy-go-race.yaml. ci-ok reads the jobs of each file through ci.yaml's envoy-go and
+# envoy-go-race, which call them.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"
@@ -1974,22 +2131,22 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
 
 hold_envoy_legs(ENVOY_LEGS)
 # The packages the unit legs run: what they list, a package split by test across legs once
-# (`- cmd/listener: 1`, though only race legs split one today), and each package `go list ./...`
-# prints that no place names, which envoy-go's last leg runs (leg_run_packages), read from the
-# module rather than from the file, so the gate's Run covers a new package's test files before
-# anyone lists it.
+# (`- cmd/cipherd: 1`, as cmd/cipherd and internal/dispatch/legion are), and each package
+# `go list ./...` prints that no place names, which envoy-go's last leg runs (leg_run_packages),
+# read from the module rather than from the file, so the gate's Run covers a new package's test
+# files before anyone lists it.
 ENVOY_GO_PACKAGES = go_legs.go_packages(ENVOY)
 ENVOY_UNIT_PACKAGES = leg_run_packages(ENVOY_LEGS, ENVOY_PLAIN_JOB, ENVOY_GO_PACKAGES)
 ENVOY_RACE_LEG_PACKAGES = go_legs.job_packages(ENVOY_LEGS[ENVOY_RACE_JOB])
 ENVOY_RACE_STEP = RACE_JOBS[ENVOY_RACE_JOB].step
-ENVOY_RACE_SCRIPT = legs_script(
-    ENVOY, ENVOY_RACE_JOB,
-    f"{gotestsum_prefix('envoy-race')} -count=1 -race -timeout {RACE_JOBS[ENVOY_RACE_JOB].timeout}")
+ENVOY_RACE_SCRIPT = legs_script(ENVOY, ENVOY_RACE_JOB,
+                                under_runner(ENVOY, f"go test -count=1 -race -timeout {RACE_JOBS[ENVOY_RACE_JOB].timeout}"))
 
 # envoy-go-race-api's step runs its package through database-skips.sh, which counts the skips of
 # that same run, so the package's contract tests, which skip without BROKER_TEST_DATABASE_URL, and
-# the rest, which skip without DISPATCH_TEST_DATABASE_URL, cannot skip unseen in a step that runs
-# without -v. Its text is built from the lane's declaration: the race job's packages, and its
+# the rest, which skip without DISPATCH_TEST_DATABASE_URL, cannot skip unseen: go test counts a
+# skip as a pass, and nobody reads the `--- SKIP` lines in the log of a green step. Its text is
+# built from the lane's declaration: the race job's packages, and its
 # -timeout as the counter's --timeout.
 RACE_API = RACE_JOBS["envoy-go-race-api"]
 # The API's legs: each runs a group of internal/dispatch/api's tests, so the packages and the
@@ -1999,6 +2156,8 @@ RACE_API_LEGS_JOB = "envoy-go-race-api-legs"
 RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
                               "scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL "
                               f"--var BROKER_TEST_DATABASE_URL --race --timeout {RACE_API.timeout}")
+# The legs job's step that fetches the fork point TestNoRouteOrFieldTheForkPointServedIsGone reads.
+RACE_API_BASE_STEP = "Fetch the base the API's route and field comparison reads"
 
 
 # ---------------------------------------------------------------- the web app's display fixture
@@ -2025,7 +2184,7 @@ FIXTURE_STEP = "Check the web app's display-tree fixture is up to date"
 WEB_FIXTURE_PATTERN = names_pattern(WEB_FIXTURE_TESTS)
 # The fixture check's `-run` and its `-args --check` are not flags the simple form reduces, and
 # they move no closure: the whole pmdoc package compiles, whichever test the run selects.
-FIXTURE_SCRIPT = f"{gotestsum_prefix('web-display-fixture')} -count=1 -run {WEB_FIXTURE_PATTERN} ./{WEB_FIXTURE_PACKAGE}/ -args --check"
+FIXTURE_SCRIPT = under_runner(ENVOY, f"go test -count=1 -run {WEB_FIXTURE_PATTERN} ./{WEB_FIXTURE_PACKAGE}/ -args --check")
 # pmdoc's readers on tables in a build made without inlining (-gcflags=all=-l), envoy-go-build's
 # step of its own: goldmark builds pmdoc's readers through an interface, which Go's initialization
 # order does not look through, so a reader that copies a variable of pmdoc can be handed nil in
@@ -2033,8 +2192,8 @@ FIXTURE_SCRIPT = f"{gotestsum_prefix('web-display-fixture')} -count=1 -run {WEB_
 # through the display reader. Its `-run` and `-gcflags` are not flags the simple form reduces, and
 # they move no closure: the whole pmdoc package compiles, whichever test the run selects.
 NO_INLINE_TABLE_STEP = "Test pmdoc's tables in a build without inlining"
-NO_INLINE_TABLE_SCRIPT = (f"{gotestsum_prefix('pmdoc-tables-no-inline')} -count=1 -gcflags=all=-l "
-                          f"-run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./{WEB_FIXTURE_PACKAGE}/")
+NO_INLINE_TABLE_SCRIPT = under_runner(ENVOY, f"go test -count=1 -gcflags=all=-l "
+                                      f"-run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./{WEB_FIXTURE_PACKAGE}/")
 # The skip belongs to the step that would otherwise run these tests, so the two are held together
 # here rather than by a reader noticing: the unit legs run the packages go-legs.yaml lists under
 # envoy-go, and pmdoc taken out of them - moved into the race lane, say - while the skip stayed
@@ -2051,6 +2210,18 @@ for backend_package in BACKEND_COUNT_TESTS:
         raise ValueError(f"the backend count's tests of {backend_package} are skipped by the unit step, and no "
                          f"{ENVOY_PLAIN_JOB} leg of {GO_LEGS} runs that package, so the -skip below skips nothing; "
                          f"name the step that runs that package now and move the skip to it")
+# The pmdoc differential, which envoy-go-build's step "Compare pmdoc's reading with the browser
+# editor's" runs through packages/envoy/internal/dispatch/pmdoc/gen/differential.sh: the script
+# builds a test binary per revision with `go test -c` and runs each by name with -test.run,
+# setting PMDOC_DIFF_BASE and PMDOC_DIFF_OUT inline, so the unit legs leave both tests out by
+# name - run there each would only skip, which c-no-skip refuses - and that step is their one run.
+# why: .github/ci-notes/ci.md#the-pmdoc-differentials-two-tests-run-in-envoy-go-build
+DIFFERENTIAL_TESTS = ["TestDifferentialCompare", "TestDifferentialDump"]
+DIFFERENTIAL_PACKAGE = "internal/dispatch/pmdoc"
+if DIFFERENTIAL_PACKAGE not in ENVOY_UNIT_PACKAGES:
+    raise ValueError(f"the pmdoc differential's tests are in {DIFFERENTIAL_PACKAGE}, which no {ENVOY_PLAIN_JOB} leg "
+                     f"of {GO_LEGS} runs, so the unit step does not run them and the -skip below skips nothing; "
+                     f"name the step that runs that package now and move the -skip to it")
 # The tests whose assertion is a bound on how long something takes, measured from the test's own
 # clock, under twice its slowest reading (the rule of dispatch://INFRA-1075, which #2733 applied to
 # every package of the unit step over its paired runs): beside a leg's other packages they measure
@@ -2177,11 +2348,10 @@ def hold_unit_alone_tests(alone=None, packages=None, module=ENVOY):
 
 hold_unit_alone_tests()
 UNIT_ALONE_SCRIPT = "\n".join(
-    f"{gotestsum_prefix('alone-' + package.replace('/', '-'))} "
-    f"-count=1 -parallel 1 -timeout 10m -run {names_pattern(names)} ./{package}/"
+    under_runner(ENVOY, f"go test -count=1 -parallel 1 -timeout 10m -run {names_pattern(names)} ./{package}/")
     for package, names in sorted(UNIT_ALONE_TESTS.items()))
-UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
-                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
+UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + DIFFERENTIAL_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
+                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts] + AIRLOCK_MODEL_TESTS)
 # Each leg's packages in one go test through the skip counter, which counts the skips of the
 # table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).
 UNIT_TEST_SCRIPT = legs_script(
@@ -2334,12 +2504,14 @@ TEXT_CHECK_TESTS = {
 }
 
 # The mention sender's claim model (internal/dispatch/api), keyed by path as TEXT_CHECK_TESTS is:
-# the search over every interleaving of the sender's own code, and the test that holds the rules
-# it restates to their SQL. Both carry `//go:build !race`, since the detector slows the search
-# about sevenfold, so the walk below would put them in envoy-go's plain step; they are left out of
-# it because the envoy-go-claim-model job runs them by name, alone on its runner, where the search
-# has every core and a deadline measured for it. They are held to the files they are about as
-# TEXT_CHECK_TESTS' are, by the same three refusals.
+# the search of the sender as built over every interleaving of its own code, and the test that
+# holds the rules it restates to their SQL. Both carry `//go:build !race`, since the detector slows
+# the search about sevenfold, so the walk below would put them in envoy-go's plain step; they are
+# left out of it because the envoy-go-claim-model job runs them by name, alone on its runner, where
+# the search has every core and a deadline measured for it. They are held to the files they are
+# about as TEXT_CHECK_TESTS' are, by the same three refusals. The model's controls
+# (comment_mention_claim_model_control_test.go) are not here: the walk puts them in the plain
+# step, envoy-go-race-impossible's, which runs at the same time as the claim model's job.
 CLAIM_MODEL_TESTS = {
     f"{ENVOY}/internal/dispatch/api/comment_mention_claim_model_search_test.go": {
         "TestTheMentionSenderClaimModel"},
@@ -2507,36 +2679,37 @@ def race_impossible_tests(root, packages=None) -> dict:
     return found
 
 
-def race_impossible_script(packages, preloaded=None, pool=None) -> str:
-    """A plain run of the tests the detector makes impossible: one `go test` per package
-    of `packages` (race_impossible_tests), each naming that package's own tests, anchored and
-    sorted, in its -run, under a 10-minute timeout. A package of CLEANUP_DETECTOR_PACKAGES runs
-    under the cleanup detector, with -v and the verbose gotestsum format so the job log shows
-    the document service's TestMain count of services left alive and the xid window rig's logs
-    of which branch a load test reached (xid_window_load_linux_test.go,
-    xid_window_ownps_linux_test.go), as the job previously did for the package's plain run
-    under the detector. `preloaded` maps a package to its tests that run on PG_STAT_STATEMENTS_URL
-    (pg_stat_statements_packages): they have their own `go test` with DISPATCH_TEST_DATABASE_URL
-    naming that Postgres.
+def race_impossible_script(workdir, packages, preloaded=None, pool=None) -> str:
+    """A plain run of the tests the detector makes impossible, from the module at `workdir`: one
+    `go test` per package of `packages` (race_impossible_tests) under .github/scripts/go-test.sh,
+    each naming that package's own tests, anchored and sorted, in its -run, under a 10-minute
+    timeout. A package of CLEANUP_DETECTOR_PACKAGES runs its test binary under the cleanup detector,
+    through go test's -exec (CLEANUP_DETECTOR says why). gotestsum's
+    standard-verbose format prints a passing package's own output, and the document service's is
+    evidence - its TestMain's count of services left alive, and the xid window rig's logs of which
+    branch a load test reached (xid_window_load_linux_test.go, xid_window_ownps_linux_test.go) -
+    which the job that ran the package plain under the detector alone printed with -v for the same
+    reason. `preloaded` maps a package to those of its tests that run on PG_STAT_STATEMENTS_URL
+    (pg_stat_statements_packages): they are a `go test` of their own, after the package's other
+    tests, under the same detector as those, with DISPATCH_TEST_DATABASE_URL naming that Postgres
+    set before go-test.sh, so the go test it runs and the test binary read it.
 
     `pool` is the path to the harness pool from the step's working directory. Pass it when none
-    of the tests holds a bound on the wall clock, so the commands can run beside each other.
-    The pool's wait is the step's verdict and names each command that failed.
-    """
+    of the tests holds a bound on the wall clock, so the commands can run beside each other:
+    each line is `pool start <name>` before go-test.sh, named as the package and, for the
+    preloaded tests, `-pg-stat`, and the step ends on `exec pool wait`, the step's verdict,
+    which names each command that failed."""
     preloaded = preloaded or {}
     lines = []
     for under, names in packages.items():
         own = names & preloaded.get(under, set())
-        detector = under in CLEANUP_DETECTOR_PACKAGES
+        detector = f"{CLEANUP_DETECTOR} " if under in CLEANUP_DETECTOR_PACKAGES else ""
         for selected, database in ((names - own, ""), (own, f"DISPATCH_TEST_DATABASE_URL='{PG_STAT_STATEMENTS_URL}' ")):
             if selected:
-                name = "race-impossible-" + under.replace("/", "-")
-                if database:
-                    name += "-pg-stat"
+                name = "race-impossible-" + under.replace("/", "-") + ("-pg-stat" if database else "")
                 start = f"{pool} start {name} " if pool else ""
-                lines.append(f"{database}{CLEANUP_DETECTOR + ' ' if detector else ''}{start}"
-                             f"{gotestsum_prefix(name, verbose=detector)}{' -v' if detector else ''} -count=1 -timeout 10m "
-                             f"-run '^({'|'.join(sorted(selected))})$' ./{under}")
+                lines.append(database + start + under_runner(workdir, f"go test -count=1 {detector}-timeout 10m "
+                                                                      f"-run '^({'|'.join(sorted(selected))})$' ./{under}"))
     if pool:
         lines.append(f"exec {pool} wait")
     return "\n".join(lines)
@@ -2551,7 +2724,8 @@ def race_impossible_script(packages, preloaded=None, pool=None) -> str:
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest hold no
 # bound on the wall clock, so envoy-go-race-impossible starts their go tests at once through the
-# harness pool. They include the bus's allocation count, the priorities read's tests
+# harness pool. They include the bus's allocation count, the claim model's control
+# (TestTheClaimModelCatchesEachBrokenSender), the priorities read's tests
 # (PG_STAT_STATEMENTS_TESTS), the API's two counts of the work of the walks of the list of terms
 # (spec_form_terms_work_test.go) and its 1 MB bound on the read route's
 # judgment (spec_form_bound_plain_test.go), and the documents package's memory bounds, render
@@ -2593,10 +2767,10 @@ RACE_IMPOSSIBLE_PACKAGES = {under: {n for n in names if not race_impossible_alon
                             for under, names in RACE_IMPOSSIBLE_ALL.items()
                             if any(not race_impossible_alone(under, n) for n in names)}
 RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(
-    RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages(),
-    pool=f"{'/'.join(['..'] * len(Path(ENVOY).parts))}/.github/scripts/harness-pool.sh",
+    ENVOY, RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages(),
+    pool=f"{up_to_root(ENVOY)}/.github/scripts/harness-pool.sh",
 )
-RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(RACE_IMPOSSIBLE_ALONE_RUN)
+RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(ENVOY, RACE_IMPOSSIBLE_ALONE_RUN)
 
 
 def daemon_race_packages() -> list:
@@ -2618,22 +2792,23 @@ def daemon_race_packages() -> list:
 # changes this text and ci-job-daemon-go.yaml stops matching it.
 DAEMON_RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run"
 DAEMON_RACE_IMPOSSIBLE_PACKAGES = race_impossible_tests(DAEMON, daemon_race_packages())
-DAEMON_RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(DAEMON_RACE_IMPOSSIBLE_PACKAGES)
+DAEMON_RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(DAEMON, DAEMON_RACE_IMPOSSIBLE_PACKAGES)
 
 
 # daemon-go's second run of internal/api's shape gate, stamped with HEAD's contract entries in
 # main's merge order (scripts/daemon-contract-order.sh), in two steps. The first,
 # DAEMON_CONTRACT_ORDER_STEP, fetches the history that script reads and writes the stamp as its
 # output; the gate, DAEMON_STAMPED_GATE_STEP, is one go test of the gate's two tests linked with
-# that output. The gate is one line because go-test-step-expansion.py's step reader refuses a
-# step whose $(…) call is not of go-tagged-tests.sh. -ldflags and -run are no form
-# check-ci-filters.sh reduces, so the gate step's whole script is pinned.
+# that output. The gate is one line because the step reader go-test-step-expansion.py reads a step
+# with (go_test_steps.py) refuses a step whose $(…) call is neither go-tagged-tests.sh's nor a go
+# list lister. -ldflags and -run are no form check-ci-filters.sh reduces, so the gate step's whole
+# script is pinned.
 DAEMON_CONTRACT_ORDER_STEP = "Stamp HEAD's contract entries in main's merge order"
 DAEMON_STAMPED_GATE_STEP = "Test the shape gate in main's merge order"
-DAEMON_STAMPED_GATE_SCRIPT = (
-    f"{gotestsum_prefix('shape-gate-merge-order')} -count=1 -timeout 1m ./internal/api/ "
+DAEMON_STAMPED_GATE_SCRIPT = under_runner(DAEMON, (
+    "go test -count=1 -timeout 1m ./internal/api/ "
     "\"-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}\" "
-    "-run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'")
+    "-run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'"))
 
 
 # The text-check job: the three modules' text checks, and the tests of the Dispatch API's
@@ -2653,17 +2828,187 @@ TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
-# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
-# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+# runs its unit tests in one step (.github/ci-gates/text-checks.py), the lint job builds the
+# quality report's command from it in another (.github/ci-gates/lint.go_notices.py), and the lint
+# job runs its integration tests, behind a filter of their own, in a third
+# (.github/ci-gates/lint.quality_tools.py), and the models runner's Apalache server test, behind
+# another, in a fourth (.github/ci-gates/lint.apalache_server.py).
 TOOLS_TEST_STEP = "Test the tools module"
 # The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
 TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
-GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "
-                f"'^({'|'.join(sorted(name for names in TEXT_CHECK_TESTS.values() for name in names))})$' "
-                f"{GUARD_PACKAGE}")
+GUARD_SCRIPT = under_runner(ENVOY, "go test -count=1 -run "
+                           f"'^({'|'.join(sorted(name for names in TEXT_CHECK_TESTS.values() for name in names))})$' "
+                           f"{GUARD_PACKAGE}")
+
+# The lint job's run of the tools module's integration tests, QUALITY_TOOLS_TESTS: each puts one
+# tool of the quality report to the real tool at its pin, and each needs QUALITY_REQUIRE_TOOLS=1,
+# which the step's env sets. Without it each skips, and on GitHub Actions fails
+# (`tools/quality/internal/tools/exec_test.go#requireTools`), so this step is the one place they
+# run, and text-checks' step of the module's tests leaves them out with a -skip of the same names
+# (TOOLS_TEST_SCRIPT). Both step texts are built from this one list, and check-ci-filters.sh pins
+# each step's whole script, so the -run and the -skip cannot come to name different tests. The
+# names are written out rather than read as the prefix `^TestIntegration` because the step reader
+# the test-reach search reads every -skip with refuses any -skip but the anchored alternation of
+# whole names (`.github/scripts/go_test_steps.py#SKIP_ALTERNATION` says why), and
+# hold_quality_tools_tests() below holds the list to every test of the package that the prefix
+# names. A -run and a -skip are outside the simple form, so both steps are pinned whole. Neither
+# moves a closure - each step compiles every test file of its packages whichever tests it then
+# runs - so each Run is the plain go test of its packages, which is why each of the two gates reads
+# what every test of those packages reads.
+QUALITY_TOOLS_TESTS = [
+    "TestIntegrationCommandKeepsAllOfBunsOutputAtExit",
+    "TestIntegrationDepcruise",
+    "TestIntegrationDockerMountReadsARootHoldingAColon",
+    "TestIntegrationGolangci",
+    "TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt",
+    "TestIntegrationKnip",
+    "TestIntegrationMarkdownlint",
+    "TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig",
+    "TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral",
+    "TestIntegrationNpmToolsInstallsOnceIntoTheCache",
+    "TestIntegrationRyl",
+    "TestIntegrationRylPathWithGlobCharactersIsLiteral",
+    "TestIntegrationShellCheck",
+    "TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone",
+    "TestIntegrationSqruff",
+    "TestIntegrationTsc",
+    "TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft",
+    "TestIntegrationTscBuildThatCannotStartIsUnreadable",
+    "TestIntegrationTscCleanRunsAfterTheContextEnds",
+    "TestIntegrationTscCompositeProgramWithAReference",
+    "TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound",
+    "TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences",
+    "TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged",
+]
+QUALITY_TOOLS_PREFIX = "TestIntegration"
+QUALITY_TOOLS_JOB = "lint"
+QUALITY_TOOLS_MODULE = "tools"
+QUALITY_TOOLS_SOURCE = f"{QUALITY_TOOLS_MODULE}/quality/internal/tools"
+QUALITY_TOOLS_PACKAGE = "./quality/internal/tools/..."
+QUALITY_TOOLS_STEP = "Test each tool of the quality report against the real program at its pin"
+QUALITY_TOOLS_PATTERN = names_pattern(QUALITY_TOOLS_TESTS)
+QUALITY_TOOLS_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run {QUALITY_TOOLS_PATTERN} {QUALITY_TOOLS_PACKAGE}")
+
+# The lint job's run of the models runner's Apalache server test, APALACHE_SERVER_TESTS: it holds
+# the run's one Apalache server to a server per transpile, byte for byte, over each exhaustive
+# entry of the repository's Quint models at ci, with the pinned Quint and Apalache. It skips
+# unless MODELS_JAVA=1, which this step alone sets, beside MODELS_TOOLS_DIR, the directory the
+# step before it installs the tools into (`.github/actions/install-model-tools/action.yml#tools_dir`),
+# so the test's own install (`tools/models/internal/modeltools/install.go#Tools`) finds them there.
+# Both are exported on the script's first line rather than set in the step's env: a name outside
+# ci_filter_coverage.py's ENV_ALLOWED there would make every other go command of the job count as
+# unreduced (around_job), and the step reader of check-test-reach.sh takes no `$` in a
+# `NAME=value` before the command. Without MODELS_JAVA the test skips, so text-checks' step of the
+# module leaves it out with a -skip of the same name, beside QUALITY_TOOLS_TESTS, and both step
+# texts are built from this one list, as the integration tests' are.
+APALACHE_SERVER_TESTS = ["TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile"]
+APALACHE_SERVER_JOB = "lint"
+APALACHE_SERVER_SOURCE = f"{QUALITY_TOOLS_MODULE}/models/internal/runner"
+APALACHE_SERVER_PACKAGE = "./models/internal/runner/"
+APALACHE_SERVER_INSTALL_STEP = "Install the pinned Quint, Java runtime and Apalache"
+APALACHE_SERVER_STEP = "Test the models runner's one Apalache server against a server per transpile"
+APALACHE_SERVER_SCRIPT = ('export MODELS_JAVA=1 MODELS_TOOLS_DIR="$RUNNER_TEMP/model-tools"\n'
+                          + under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run {names_pattern(APALACHE_SERVER_TESTS)} "
+                                                               f"{APALACHE_SERVER_PACKAGE}"))
+# text-checks' step of the tools module: every test of every package of it but the integration
+# tests and the Apalache server test above.
+TOOLS_TEST_SCRIPT = under_runner(QUALITY_TOOLS_MODULE,
+                                 f"go test -count=1 -skip {names_pattern(QUALITY_TOOLS_TESTS + APALACHE_SERVER_TESTS)} ./...")
+
+
+def hold_quality_tools_tests():
+    """Refuse a QUALITY_TOOLS_TESTS that is no longer the truth about the tests of
+    tools/quality/internal/tools whose name begins QUALITY_TOOLS_PREFIX: a name this list holds
+    that no file of the package declares as a test `go test` runs, and such a test this list does
+    not name. The list stands for the prefix, so it must name exactly the tests the prefix names.
+    A test renamed or added outside the list is in neither the lint step's -run nor text-checks'
+    -skip, so text-checks runs it without the tools and requireTools fails it on GitHub Actions,
+    while lint, which gives it the tools, never runs it; and a name whose test is gone keeps both
+    steps green while it names nothing. A test is what hold_plugin_pack_tests() reads one as
+    (declared_tests), in a file the two steps' runner (ubuntu-24.04-arm, arm64) compiles with no
+    -tags, since neither step passes -tags. What this does not see is a test of one of these names
+    in another package of the module: text-checks' -skip is read in every package of the module,
+    while the lint step runs this package alone, so such a test would run in no step, which is
+    what check-test-reach.sh's skip rule finds. Only the files that write the prefix are read,
+    since each of these names holds it."""
+    files = declared_tests(QUALITY_TOOLS_MODULE, [QUALITY_TOOLS_SOURCE], [QUALITY_TOOLS_PREFIX], (ARM64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(QUALITY_TOOLS_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"QUALITY_TOOLS_TESTS names {gone}, which no file of {QUALITY_TOOLS_SOURCE} that the "
+                         f"runner's linux/arm64 build compiles declares as a test `go test` runs (a top-level "
+                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the lint step's -run "
+                         f"matches nothing of that name and text-checks' -skip skips nothing. Follow the rename, or "
+                         f"take the name out")
+    unnamed = ", ".join(sorted(name for name in declared
+                               if name.startswith(QUALITY_TOOLS_PREFIX) and name not in QUALITY_TOOLS_TESTS))
+    if unnamed:
+        raise ValueError(f"{QUALITY_TOOLS_SOURCE} declares {unnamed}, which QUALITY_TOOLS_TESTS does not name: a "
+                         f"test whose name begins {QUALITY_TOOLS_PREFIX} needs the real tools, which the lint step "
+                         f"alone gives, and a test this list leaves out runs in text-checks instead, where "
+                         f"requireTools fails it on GitHub Actions. Add the name to this list and to both steps' "
+                         f"text, or rename the test")
+
+
+hold_quality_tools_tests()
+
+
+def hold_apalache_server_tests():
+    """Refuse an APALACHE_SERVER_TESTS name that no file of tools/models/internal/runner declares as
+    a test `go test` runs, in a file the two steps' runner (ubuntu-24.04-arm, arm64) compiles with
+    no -tags (declared_tests, as hold_quality_tools_tests() reads it). A renamed test would match
+    nothing in the lint step's -run, which passes green, and text-checks' -skip would skip nothing,
+    where the test skips without MODELS_JAVA: the two steps would go on saying the test runs where
+    it runs in no step."""
+    files = declared_tests(QUALITY_TOOLS_MODULE, [APALACHE_SERVER_SOURCE], APALACHE_SERVER_TESTS, (ARM64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(APALACHE_SERVER_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"APALACHE_SERVER_TESTS names {gone}, which no file of {APALACHE_SERVER_SOURCE} that the "
+                         f"runner's linux/arm64 build compiles declares as a test `go test` runs (a top-level "
+                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the lint step's -run "
+                         f"matches nothing of that name and text-checks' -skip skips nothing. Follow the rename, or "
+                         f"take the name out")
+
+
+hold_apalache_server_tests()
+
+
+def quality_tools_reads():
+    """What the integration-test step reads beside its go command's closure and the //ci:reads
+    lines of the test files that closure compiles (the root .sqruff, .golangci.yml,
+    .dependency-cruiser.json, .markdownlint.jsonc, .ryl.toml and bun.lock, and the npm tools'
+    own project): the quality report's whole tree, which holds that project, the fixtures and the
+    captured outputs the tests compare with, the root lockfile the npm tools' pins are held to,
+    and the runner the step's go test runs under."""
+    return reads(
+        ("tools/quality/**", f"{at(QUALITY_TOOLS_JOB, QUALITY_TOOLS_STEP)}: the quality report's own files, the npm "
+                             "project its fixtures install and the captured outputs they read among them"),
+        ("bun.lock", "`tools/quality/internal/tools/tsc.go#Plan` takes the tsc pin from the root lockfile, which "
+                     "`tools/quality/internal/tools/tsc_test.go#TestNpmTypeScriptIsTheRootLockfiles` holds the npm "
+                     "tools' typescript pin to"),
+    ) + go_test_runner(QUALITY_TOOLS_JOB)
+
+
+def apalache_server_reads():
+    """What the Apalache server test's step reads beside its go command's closure: the models
+    tool's whole tree, the repository manifest and the Quint models the test transpiles, the paths
+    the manifest's load validates, the install of the pinned Quint, Java runtime and Apalache,
+    which the test's own install then finds in place, and the runner the step's go test runs under."""
+    test = "`tools/models/internal/runner/apalache_test.go#TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile`"
+    return reads(
+        ("tools/models/**", f"{at(APALACHE_SERVER_JOB, APALACHE_SERVER_STEP)}: the models tool's own files, whose "
+                            "runner keeps the one Apalache server the test holds to a server per transpile"),
+        ("tests/models/**", f"{test} loads the repository manifest and transpiles each exhaustive entry of its Quint "
+                            "models at ci"),
+    ) + model_validation_reads(f"{test} loads the repository manifest, and "
+                               "`tools/models/internal/manifest/manifest.go#load` validates the paths it names") \
+      + install_model_tools(APALACHE_SERVER_JOB, step=APALACHE_SERVER_INSTALL_STEP) \
+      + go_test_runner(APALACHE_SERVER_JOB)
+
 
 # The claim model's job: the mention sender's claim model and the test of the rules it restates,
 # by name (CLAIM_MODEL_TESTS), the same declaration that leaves exactly those two out of envoy-go's
@@ -2676,9 +3021,9 @@ CLAIM_MODEL_STEP = "Search every order of the mention sender's claims"
 # Twice the 19 min 18 s the step took on an ubuntu-24.04 runner at three periods; the job's
 # timeout-minutes is this and ten.
 CLAIM_MODEL_TIMEOUT = "40m"
-CLAIM_MODEL_SCRIPT = (f"{gotestsum_prefix('claim-model', verbose=True)} -count=1 -timeout {CLAIM_MODEL_TIMEOUT} -v -run "
-                      f"'^({'|'.join(sorted(name for names in CLAIM_MODEL_TESTS.values() for name in names))})$' "
-                      f"{CLAIM_MODEL_PACKAGE}")
+CLAIM_MODEL_SCRIPT = under_runner(ENVOY, f"go test -count=1 -timeout {CLAIM_MODEL_TIMEOUT} -run "
+                                  f"'^({'|'.join(sorted(name for names in CLAIM_MODEL_TESTS.values() for name in names))})$' "
+                                  f"{CLAIM_MODEL_PACKAGE}")
 
 
 RUN_SERVER = "packages/dispatch/e2e/run-server.sh"
@@ -2749,7 +3094,7 @@ BROWSER_BLOBS_REFUSED_STEP = "Report a refused blob download as a refused read"
 BROWSER_PG_STEP = "Read the lanes' PostgreSQL and time its provider"
 BROWSER_WAIT_STORE_STEP = "Wait for the S3-compatible server"
 BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
-# One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
+# One name, three steps: the shard, alone and recordings jobs' second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
 BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first attempt that did not complete"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
@@ -2760,17 +3105,40 @@ BROWSER_RECORD_STEP = "What the run left behind"
 # in the pinned container. That build compiles ./cmd/dispatch, which the multiprocess job's
 # pinned build step in the gate below names already, so this job adds no command of its own.
 BROWSER_VISUAL_SPECS = "Browser-test dispatch dashboard against its baselines"
-# The steps that run the browser suite, named together wherever a Run or a read cites the
-# whole suite: one list, so a step renamed above reaches every citation of it. It is declared
-# here, below their names, rather than beside the first of them.
+# The recordings job's three steps that run rows of packages/dispatch: the Bun rows that need a
+# PostgreSQL, through .github/scripts/dispatch-browser-postgres-rows.sh, the re-record of every
+# stubbed row against the real harness, and the comparison of what it recorded with the committed
+# set.
+BROWSER_PG_ROWS_STEP = "Test the dashboard's rows that need a PostgreSQL"
+BROWSER_RERECORD_STEP = "Re-record every stubbed row against the real harness"
+BROWSER_COMPARE_STEP = "Fail where a route no longer answers as its recording holds"
+# The steps that run the browser suite and the recordings job's rows, named together wherever a
+# Run or a read cites the whole suite: one list, so a step renamed above reaches every citation of
+# it. It is declared here, below their names, rather than beside the first of them.
 BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_SHARD_SPECS)}, {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}, "
     f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)}, "
     f"{at_browser(BROWSER_MP_SPECS, BROWSER_MP)}, {at_browser(BROWSER_MP_SIGNIN, BROWSER_MP)}, "
-    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
-    f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
+    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)}, "
+    f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}, "
+    f"{at_browser(BROWSER_PG_ROWS_STEP, BROWSER_RECORDINGS)}, "
+    f"{at_browser(BROWSER_RERECORD_STEP, BROWSER_RECORDINGS)} and "
+    f"{at_browser(BROWSER_COMPARE_STEP, BROWSER_RECORDINGS)}"
 )
 STALL = "envoy-session-stall"
+# The second job of envoy-session-stall's own called file, which runs the session-stall rig of the
+# two real hosts' own sessions on x64. ci.yaml's envoy-session-stall job calls that file and runs
+# both jobs, so both are read under that one gate; a citation of a step of this job names this job
+# and that file (at_stall_hosts), as a citation of a dispatch-browser.yaml step names its job.
+STALL_HOSTS = "envoy-session-stall-hosts"
+STALL_FILE = job_file(STALL)
+STALL_HOSTS_STEP = "Session state rig of the real hosts' own sessions"
+
+
+def at_stall_hosts(step):
+    return at(STALL_HOSTS, step, STALL_FILE)
+
+
 STALL_CLIENT = "Stall test of envoy-client's NATS connection options"
 CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch"
 CI_RESULTS_REFUSAL_STEP = "A CI job's refused result prints no workflow command"
@@ -2784,6 +3152,99 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # The step that waits for the script harnesses a job queued through .github/scripts/harness-pool.sh
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+# The envoy-go-checks step that fuzzes the proof editor's markdown engine against the unpatched
+# packages, behind a narrow filter of its own (parity_fuzz), so it runs only when a file it reads
+# changes: it is the longest harness of the job when it runs and the one step of it whose script
+# compiles Go. The job's own filter takes this step's reads too, as it takes every step gate's
+# (ci_filter_coverage.gate_read_sets).
+PARITY_FUZZ_JOB = "envoy-go-checks"
+PARITY_FUZZ_STEP = "Parity fuzz of the proof editor's markdown patches and nesting bound"
+PROOF_EDITOR = "packages/proof-editor"
+PARITY_FUZZ_SCRIPT = f"{PROOF_EDITOR}/scripts/parity-fuzz.ts"
+# The patch of each of the four packages the fuzz holds this workspace to and the oracle against
+# (`packages/proof-editor/scripts/parity-fuzz.ts#packages`).
+PARITY_FUZZ_PATCHES = (
+    "patches/micromark@4.0.2.patch",
+    "patches/micromark-core-commonmark@2.0.3.patch",
+    "patches/micromark-extension-gfm-footnote@2.1.0.patch",
+    "patches/mdast-util-from-markdown@2.0.3.patch",
+)
+PMDOC = f"{ENVOY}/internal/dispatch/pmdoc"
+# Every first-party package but pmdoc's own that pmdoc's test binary compiles, as
+# `cd packages/envoy/internal/dispatch/pmdoc && GOWORK=off go list -deps -test .` names it;
+# pmdoc and pmdoc/heavybodies stand under the pmdoc glob below. A package's own test files are
+# no part of that binary, so each one is read as its non-test .go files, beside each file a
+# non-test file of them embeds (`grep '^//go:embed'` over them finds text's one).
+PARITY_FUZZ_PMDOC_PACKAGES = (
+    "httpoutage",
+    "internal/cipher/oauthwire",
+    "internal/contracts",
+    "internal/cputest",
+    "internal/dispatch/bytelru",
+    "internal/dispatch/docs/crafted",
+    "internal/dispatch/docs/docstest",
+    "internal/dispatch/model",
+    "internal/dispatch/text",
+    "internal/fold",
+    "internal/id",
+    "internal/stacktest",
+    "internal/testcleanup",
+    "internal/testwait",
+    "internal/weborigin",
+    "listenerwire",
+)
+
+
+def parity_fuzz_reads():
+    """What the parity fuzz step reads: the script, the three sources of packages/proof-editor it
+    loads, the CommonMark examples committed beside it, the four patches, the pmdoc package whose
+    test binary it builds and the first-party packages that binary compiles with the file one of
+    them embeds, and the manifests the two installs read. The step starts no go command of its
+    own: its script does, inside the pmdoc directory and with GOWORK=off, so the closure is named
+    here rather than reduced."""
+    step = at(PARITY_FUZZ_JOB, PARITY_FUZZ_STEP)
+    builds = (f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#refusedByGo` builds the "
+              "pmdoc test binary and runs TestDifferentialDump out of it")
+    return reads(
+        (PARITY_FUZZ_SCRIPT, f"{step} runs it"),
+        (f"{PROOF_EDITOR}/scripts/commonmark-spec-0.31.2.json",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#specPath` reads the committed CommonMark examples, "
+         "the first family of documents the fuzz puts through both trees"),
+        (f"{PROOF_EDITOR}/src/block-nesting.ts",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#boundBlockNesting` is imported from it, "
+         "and installing that bound is the second half of the run"),
+        (f"{PROOF_EDITOR}/src/directive-container.ts",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#directiveContainerSyntax` is imported from it"),
+        (f"{PROOF_EDITOR}/src/directive-factories.ts",
+         "`packages/proof-editor/src/directive-container.ts#factoryAttributes`, "
+         "`packages/proof-editor/src/directive-container.ts#factoryLabel` and "
+         "`packages/proof-editor/src/directive-container.ts#factoryName` are imported from it"),
+        *[(patch, f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#patchState` holds each package of this "
+                  "workspace to the marker of its patch and each of the oracle's to none of them")
+          for patch in PARITY_FUZZ_PATCHES],
+        (f"{PMDOC}/**",
+         f"{builds}, and `packages/proof-editor/scripts/parity-fuzz.ts#documents` reads this package's corpus, its "
+         "refused corpus and its fixtures as three of the families it compares; the test files are part of the "
+         "binary, so they are on the read too"),
+        *[(path, f"{builds}, which compiles this file")
+          for directory in PARITY_FUZZ_PMDOC_PACKAGES
+          for path in files_but_tests(f"{ENVOY}/{directory}")],
+        (f"{ENVOY}/internal/dispatch/text/dashboard-pages.json",
+         f"{builds}, which embeds this file "
+         "(`packages/envoy/internal/dispatch/text/dashboard_pages.go#dashboardPagesFile`) and decodes it when the "
+         "package starts"),
+        (f"{ENVOY}/go.mod", f"{builds}, under this module"),
+        (f"{ENVOY}/go.sum", f"{builds}, under this module"),
+        ("package.json", f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#resolvedVersions` reads the version "
+                         "this workspace resolved for every package the oracle's install then pins, and the root "
+                         "manifest's `package.json#patchedDependencies` is what patched them"),
+        ("bun.lock", f"{step}: the lockfile decides those resolved versions, so the oracle's tree moves with it"),
+        (f"{PROOF_EDITOR}/package.json",
+         f"{step}: `packages/proof-editor/scripts/parity-fuzz.ts#locate` resolves remark-parse and remark-gfm from "
+         "this package, so its dependencies decide which trees the fuzz compares"),
+    )
+
+
 # The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
 # envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
 GO_CPU_START = "Record the runner's facts and start its CPU sample"
@@ -2921,10 +3382,11 @@ def browser_gate(filter, job):
     of it runs under every caller (ci_filter_coverage.called_job_owners) and each gate reads all
     of it, the jobs a lane skips by its `lane` input among them: which jobs run is a literal each
     caller passes, not a gate."""
-    # The browser suite, every row of it: the binaries job, the shard legs, the three `-alone`
-    # projects and the bus project's leg, the two-process job, the visual job and the merge job,
-    # all in dispatch-browser.yaml, which ci.yaml's dispatch-browser, dispatch-browser-pr and
-    # dispatch-references jobs and the nightly call (at_browser cites their steps).
+    # The browser suite, every row of it: the binaries job, the dashboard job, the shard legs, the
+    # three `-alone` projects and the bus project's leg, the recordings job, the two-process job,
+    # the fake-embedder job, the visual job and the merge job, all in dispatch-browser.yaml, which
+    # ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs call
+    # (at_browser cites their steps).
     #
     # ci_filter_coverage.py's check_table reads a gate whose ci.yaml job calls a local workflow
     # over the jobs of that workflow, so dispatch-browser.yaml's go commands, `env:` blocks and
@@ -2933,16 +3395,17 @@ def browser_gate(filter, job):
     # ENV_ALLOWED, or a `shell:`, in either job or in the file around it drops that step out of
     # the check's reduction, which then counts it as reading every Go file of the repository.
     # The gate keeps `workflow=CI`, as the docs gate does and for the same reason:
-    # dispatch-browser.yaml carries job ids of its own (binaries, shard, alone, multiprocess,
-    # merge) rather than one named for the caller, so ci.yaml is the file that holds a job named
-    # for the caller, and each citation names the browser job it is in.
+    # dispatch-browser.yaml carries job ids of its own (binaries, dashboard, shard, alone,
+    # recordings, multiprocess, embedder, visual, merge) rather than one named for the caller, so
+    # ci.yaml is the file that holds a job named for the caller, and each citation names the
+    # browser job it is in.
     #
     # This gate lists no script Run, and cannot: a Run pinned to a script's text is reduced only
     # where nothing around the ci.yaml job can move what the script compiles, and around_job
-    # reads that over every job of the called workflow. The shard and alone jobs run in a
-    # container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so a
-    # script Run here would fall to reading every Go file of the repository. It costs this
-    # filter nothing. Those two jobs run no go command at all - run-server.sh and run-broker.sh
+    # reads that over every job of the called workflow. The shard, alone and recordings jobs run
+    # in a container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so
+    # a script Run here would fall to reading every Go file of the repository. It costs this
+    # filter nothing. Those three jobs run no go command at all - run-server.sh and run-broker.sh
     # execute the binaries the first entry below builds - and the scripts the multiprocess job
     # and the visual job still start compile closures this filter already carries:
     # run-server.sh, which both of them start, builds ./cmd/dispatch, which the multiprocess
@@ -3035,10 +3498,15 @@ def browser_gate(filter, job):
          "run it for the reading of the image's PostgreSQL their stacks start"),
         (".github/scripts/dispatch-browser-latest-blobs.sh", at_browser(BROWSER_SELECT_STEP, BROWSER_MERGE)),
         (".github/scripts/dispatch-browser-fetch-artifact.sh",
-         f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
+         f"{at_browser(BROWSER_FETCH_STEP)}, {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} and "
+         f"{at_browser(BROWSER_FETCH_STEP, BROWSER_RECORDINGS)} retry the binaries; "
          + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
-                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
+                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL,
+                      BROWSER_RECORDINGS))
          + " retry the dashboard when the first download did not complete"),
+        (".github/scripts/dispatch-browser-postgres-rows.sh",
+         f"{at_browser(BROWSER_PG_ROWS_STEP, BROWSER_RECORDINGS)} runs it to start the image's "
+         "PostgreSQL and run packages/dispatch's `bun run test:postgres` against it"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs its jobs mode over this run's "
          f"own attempt's jobs, and {at_browser(BROWSER_BLOBS_REFUSED_STEP, BROWSER_MERGE)} its "
@@ -3088,25 +3556,26 @@ def browser_gate(filter, job):
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),
-        # The container the shard and alone jobs run in, and what decides which bytes it is.
-        # No step reads these three: the `container:` key does, before the first step runs, so
-        # the citation is the two jobs that carry that key rather than a step of either.
+        # The container the shard, alone and recordings jobs run in, and what decides which bytes
+        # it is. No step reads these three: the `container:` key does, before the first step runs,
+        # so the citation is the three jobs that carry that key rather than a step of any.
         (".github/ci-images.yaml",
-         "dispatch-browser.yaml's shard and alone jobs run in the image at the digest the "
-         "one `built:` row of this file carries, so a row that moves moves what those two jobs "
-         "run inside"),
+         "dispatch-browser.yaml's shard, alone and recordings jobs run in the image at the digest "
+         "the one `built:` row of this file carries, so a row that moves moves what those three "
+         "jobs run inside"),
         (".github/docker/browser.Dockerfile",
          "the Dockerfile that image is built from: its bytes are the browsers, their host "
-         "packages and the PostgreSQL the lanes of dispatch-browser.yaml's shard and alone jobs "
-         "start"),
+         "packages and the PostgreSQL the lanes of dispatch-browser.yaml's shard, alone and "
+         "recordings jobs start"),
         (".github/workflows/browser-image.yaml",
          "the build that publishes that image: its labels, platforms and action pins decide the "
-         "bytes of the image dispatch-browser.yaml's shard and alone jobs pin"),
+         "bytes of the image dispatch-browser.yaml's shard, alone and recordings jobs pin"),
         ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),
     ) + envoy_client_dep("imported by packages/envoy-client/bin/dispatch.ts, which "
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
       + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)
+      + bun_test_run(BROWSER_RECORDINGS, BROWSER_PG_ROWS_STEP, BROWSER_SITE)
       + CI_SELF + BROWSER_SITE_SELF, workflow=CI)
     # Three package trees the suite's filter named by hand before the filters were computed,
     # beyond what the gate's reads above select: both callers' filters keep them, each tree's

@@ -65,7 +65,6 @@ USAGE
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
 harness=""
-# shellcheck disable=SC2031 # the DISPATCH_URL lib.sh's `cli` exports is its own; this one is the caller's
 if [[ -z "${DISPATCH_URL:-}" && -n "${DISPATCH_E2E_PORT:-}" && -n "${FAKE_ENVOY_PORT:-}" ]]; then
   harness=1
   DISPATCH_URL="http://127.0.0.1:$DISPATCH_E2E_PORT"
@@ -148,7 +147,6 @@ if [[ -n "$harness" ]]; then
   mkdir "$work/bin"
   go -C "$script_dir/../../../envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch 2>"$work/build" ||
     fail setup "build envoy-dispatch from this checkout" "$(tail -n 5 "$work/build")"
-  # shellcheck disable=SC2031 # this shell's own PATH, which every command after it reads
   PATH="$work/bin:$PATH"
   [[ "$(command -v envoy-dispatch)" == "$work/bin/envoy-dispatch" ]] ||
     fail setup "run this checkout's envoy-dispatch" "PATH finds $(command -v envoy-dispatch)"

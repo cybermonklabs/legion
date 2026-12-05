@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -463,10 +464,16 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 // removes the subscription on the client's side only (nats.go:5504-5554, checkDrained). A Close that then
 // waited out its decisions on that connection left the hub routing requests to a replica with no
 // subscriber for as long as the longest of them ran, and each of those clients waited out the
-// hub's whole authorization timeout. Here the closing replica holds a decision of five seconds,
-// started before anything else, and a request at the hold keeps its drain from ending until the
-// hub has restarted and the replica has reconnected; once the drain ends, every connection is
-// admitted at once by the other replica.
+// hub's whole authorization timeout. Here the closing replica holds a decision, started before
+// anything else, until every session after the drain has been admitted, so a replica that stayed
+// in the group until its decisions ended would still be in it when the wait before those sessions
+// gives up; and a request at the hold keeps its drain from ending until the hub has restarted
+// and the replica has reconnected. The connections begin once the hub's group holds the other
+// replica alone, and each is admitted at once by it. They wait for that, not for the drain's end:
+// the drain ends on the client's side, and the hub keeps the closing replica in the group until
+// it has read the close of its connection that follows and dropped its subscription (nats-server
+// v2.15.1 closeConnection, client.go:6283-6410), so a connection made in between can be routed to
+// the closing replica, which answers nothing, and is refused at the hub's authorization timeout.
 func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	// Not parallel: holdDeliveries writes holdDelivery, a package variable a replica reads
 	target, entered, release := holdDeliveries(t)
@@ -477,13 +484,18 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	sessions := sessionsNamed(t, "ses_after", 20)
 	deps := Deps{Introspect: introspector(append(append(probes, sessions...), long)...)}
 	deciding := make(chan struct{})
+	decided := make(chan struct{})
+	endDecision := sync.OnceFunc(func() { close(decided) })
 	closing := startService(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if req.Token == long.token {
 			close(deciding)
-			time.Sleep(5 * time.Second)
+			<-decided
 		}
 		return Decide(ctx, deps, services, req)
 	})
+	// Registered after the closing replica, so it runs before that replica's own Close, which
+	// waits for this decision, on a test that ends before the decision does.
+	t.Cleanup(endDecision)
 	// The closing replica is the only one in the group yet, so it takes this request.
 	go func() { _, _ = connectSession(t, url, long, nil) }()
 	<-deciding
@@ -523,16 +535,22 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	// the reconnect has reached the hub.
 	require.NoError(t, closing.conn.FlushTimeout(5*time.Second))
 	release()
-	testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "the closing replica's drain to end", func() bool {
-		return !closing.sub.IsValid()
-	})
+	testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond,
+		"the hub dropping the closing replica from the queue group, which its connection's close does once the drain has ended",
+		func() bool {
+			// A reconnect gives the staying replica's connection a new client id, so it is read here.
+			id, err := staying.conn.GetClientID()
+			return err == nil && slices.Equal(server.QueueSubscribers(t, config.GlobalNATSAccount, authSubject, queueGroup), []uint64{id})
+		})
 
 	for _, s := range sessions {
 		began := time.Now()
 		_, err := connectSession(t, url, s, nil)
-		require.NoError(t, err, "%s was refused after the drain ended: the hub routed its request to the closing replica", s.id)
+		require.NoError(t, err, "%s was refused while the hub's queue group held the staying replica alone", s.id)
 		require.Less(t, time.Since(began), time.Second, "%s waited %s to be admitted", s.id, time.Since(began))
 	}
+	// The long decision ends only now, so the closing replica's Close can return.
+	endDecision()
 	select {
 	case <-closed:
 	case <-time.After(10 * time.Second):

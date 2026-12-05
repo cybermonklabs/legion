@@ -27,14 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/migrationid"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
+// testDatabaseURL answers DISPATCH_TEST_DATABASE_URL, skipping t off GitHub Actions where it is
+// unset and failing it there (testprereq.Require): envoy-go-race's legs run this package with
+// their Postgres service named.
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
-	}
+	testprereq.Require(t, databaseURL != "", "envoy-go-race", "DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
 	return databaseURL
 }
 
@@ -60,7 +62,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	return store
 }
 
-func randomDatabaseSuffix(t *testing.T) string {
+func randomDatabaseSuffix(t testing.TB) string {
 	t.Helper()
 	var bytes [8]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
@@ -1079,7 +1081,7 @@ var shipped struct {
 	err        error
 }
 
-func shippedMigrations(t *testing.T) []pgmigrate.Migration {
+func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
 	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
 	if shipped.err != nil {
@@ -1226,7 +1228,9 @@ func execOnAdmin(admin url.URL, statement string) error {
 const storeTestParallelism = 8
 
 // TestMain sets the package's default -parallel, runs its tests, then drops every template
-// openMigratedTestStore built.
+// openMigratedTestStore built. A drop that fails fails the run, with a line that starts with
+// `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh) from
+// rerunning a failed test alone.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -1238,13 +1242,18 @@ func TestMain(m *testing.M) {
 	if len(made) > 0 {
 		if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 			admin.Path = "/postgres"
+			dropFailed := false
 			for _, name := range made {
 				if err := execOnAdmin(*admin, "drop database if exists "+name+" with (force)"); err != nil {
 					fmt.Fprintf(os.Stderr, "drop template database %s: %v\n", name, err)
+					dropFailed = true
 					if code == 0 {
 						code = 1
 					}
 				}
+			}
+			if dropFailed {
+				fmt.Fprintln(os.Stderr, "TestMain check failed: a template database's drop failed")
 			}
 		}
 	}

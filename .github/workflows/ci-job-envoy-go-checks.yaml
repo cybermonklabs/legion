@@ -7,7 +7,8 @@ name: CI job envoy-go-checks
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# envoy's script tests, each a bash harness over fakes. The job runs in the merge queue only:
+# envoy's script tests, each a bash harness over fakes, beside the parity fuzz, a Bun script
+# whose run builds pmdoc's test binary with go. The job runs in the merge queue only:
 # ci.yaml's envoy_go_checks output carries the event term
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and its
 # build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
@@ -20,6 +21,15 @@ name: CI job envoy-go-checks
 # time of each of its lines in the artifact the upload keeps
 # (.github/ci-notes/ci.md#the-harness-pool).
 #
+# The parity fuzz of the proof editor's markdown engine runs behind a filter of its own,
+# parity_fuzz, which names the script, the sources it loads, the four patches it holds the
+# workspace to and the pmdoc package it puts its readings to: it is the longest harness of the
+# job when it runs, and it can fail for a real reason only when one of those changes. A step of
+# a called workflow cannot read `needs.changes.outputs.<name>`, so ci.yaml's calling job hands
+# this file the list of the filters that matched, `matched-filters`
+# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates), and the gated step reads its
+# own filter out of it.
+#
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -30,6 +40,20 @@ on:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+        type: string
+        required: true
+      changes-result:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.result`: the gated step below runs when
+          `changes` did not succeed, as every gated step of ci-job-test.yaml does.
+        type: string
+        required: true
+      matched-filters:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's
+          list of the filters that matched, as JSON (`["envoy_go_checks","parity_fuzz"]`), or
+          `all` on a run that selects every job and on one whose filters fell open. The parity
+          fuzz step below runs when `parity_fuzz` is in it.
         type: string
         required: true
 
@@ -87,6 +111,14 @@ jobs:
       # 137388344183. It is a step before the pool's first start, since a harness started in the
       # background takes the PATH the steps before it left.
       - uses: ./.github/actions/install-helm
+      # backend-count.test.sh's runs of scripts/backend-count.sh go through .github/scripts/go-test.sh,
+      # which runs the stub go test under the gotestsum .github/ci-tools.yaml pins. It is a step
+      # before the pool's first start for the same reason as the helm above.
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # The runner's load once a second, from before the first harness is queued until the step
       # "Stop sampling the runner's load" (.github/scripts/runner-load.sh): an entry whose CPU is far
       # below its wall waited, and the record the upload keeps then says on what over its interval.
@@ -165,15 +197,30 @@ jobs:
       - name: Test loadtest/cluster/cluster.sh, part refusals (fakes kubectl, gh and curl; no cluster)
         run: ../../.github/scripts/harness-pool.sh start --minutes 15 'loadtest/cluster/cluster.test.sh refusals' bash -c 'LEGION_PROOF_DEADLINE_MS=$HARNESS_POOL_DEADLINE_MS exec bash loadtest/cluster/cluster.test.sh refusals'
         working-directory: packages/envoy
+      # The parity fuzz of the proof editor's markdown engine: every document it generates and
+      # every document it reads, through the four patched packages and through the unpatched ones
+      # it installs under the runner's temporary directory, then again under the block-nesting
+      # bound, with each document the bound read differently put to pmdoc's own two readers. It
+      # prints one PASS or FAIL line per check and turns a missing go, a failed oracle install or
+      # missing CommonMark examples into a failed setup check, never a skip. The counts are a
+      # tenth of the script's own defaults. It is the longest entry of the pool when it runs and
+      # the one harness of this job that compiles Go, so it is queued before the vm parts; behind
+      # its own filter it is absent from every run but one that changes what it reads.
+      - id: parity-fuzz
+        name: Parity fuzz of the proof editor's markdown patches and nesting bound
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"parity_fuzz"')
+        run: ../../.github/scripts/harness-pool.sh start scripts/parity-fuzz.ts bun scripts/parity-fuzz.ts --documents 5200 --deep 800 --lazy 1200
+        working-directory: packages/proof-editor
       # The vm harness runs as fourteen parts, `vm.test.sh <part>`, each a pool entry of its own with
       # a temporary directory of its own, so they run beside the other harnesses and beside each
       # other. As one serial entry it took 337.2 s and 129.6 CPU-seconds in merge-group job
       # 140927396087 (268.0 to 586.7 s over 11 green merge-group runs of 2026-11-27 and 2026-11-28);
       # as parts, in pull-request job 140965312130 (2026-11-28), each took 14.3 to 59.0 s, and all
       # fourteen 128.4 CPU-seconds; the parts are queued longest first by those walls. The pool counts
-      # each entry as one slot however many cores it uses, so the block is queued right after the
-      # cluster parts, its parts taking each slot a cluster part frees, and the minter parts, the
-      # CPU-heavy daemon-release-gate (about 1.1 cores) and legacy-subjects-gate start after it.
+      # each entry as one slot however many cores it uses, so the block is queued after the
+      # cluster parts and the parity fuzz, its parts taking each slot a cluster part frees, and
+      # the minter parts, the CPU-heavy daemon-release-gate (about 1.1 cores) and
+      # legacy-subjects-gate start after it.
       # Queued longest first, all of these before the block (the minters then one entry of about 2.2
       # cores), the job asked for more cores than the runner has: two parts took 97.0 and 64.7 s and
       # the job 756 s (job 140971945901, 2026-11-28).
@@ -326,9 +373,6 @@ jobs:
             ../../.github/scripts/harness-pool.sh start "scripts/legacy-subjects-gate.test.sh $group" bash scripts/legacy-subjects-gate.test.sh "$group"
           done
         working-directory: packages/envoy
-      - name: Verdict test for listener-deploy-probe.sh (two fake listener tasks on 127.0.0.1 and 127.0.0.2)
-        run: ../../.github/scripts/harness-pool.sh start scripts/listener-deploy-probe.test.sh bash scripts/listener-deploy-probe.test.sh
-        working-directory: packages/envoy
       - name: Verdict test for legacy-subjects-purge.sh (fakes kubectl and nats; no cluster or bus)
         run: ../../.github/scripts/harness-pool.sh start scripts/legacy-subjects-purge.test.sh bash scripts/legacy-subjects-purge.test.sh
         working-directory: packages/envoy
@@ -347,9 +391,6 @@ jobs:
       - name: Isolation test for dev-airlock.sh (fakes psql/go/curl; no real Postgres, network or Go build)
         run: ../../.github/scripts/harness-pool.sh start scripts/dev-airlock.test.sh bash scripts/dev-airlock.test.sh
         working-directory: packages/envoy
-      - name: Isolation test for store-live-check.sh (a stub go; no live store and no network)
-        run: ../../.github/scripts/harness-pool.sh start scripts/store-live-check.test.sh bash scripts/store-live-check.test.sh
-        working-directory: packages/envoy
       - name: Count test for backend-count.sh (a stub go; no Go test runs)
         run: ../../.github/scripts/harness-pool.sh start scripts/backend-count.test.sh bash scripts/backend-count.test.sh
         working-directory: packages/envoy
@@ -362,7 +403,7 @@ jobs:
       - name: Reuse test for dev-postgres.sh (a fake docker; refuses a dispatch-pg off the pinned image)
         run: ../../.github/scripts/harness-pool.sh start scripts/dev-postgres.test.sh bash scripts/dev-postgres.test.sh
         working-directory: packages/envoy
-      - name: Required-input and result test for airlock-check.sh (no stack or network)
+      - name: Usage, result and reader test for airlock-check.sh (no stack or network)
         run: ../../.github/scripts/harness-pool.sh start scripts/airlock-check.test.sh bash scripts/airlock-check.test.sh
         working-directory: packages/envoy
       - name: Verdict test for proxy-chain-check.sh (its arguments, call's reading of an s_client-shaped transcript, the clock file, the report; no stack)
@@ -377,8 +418,11 @@ jobs:
       - name: One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and uv; no stack)
         run: ../../.github/scripts/harness-pool.sh start loadtest/run-step.test.sh bash loadtest/run-step.test.sh
         working-directory: packages/envoy
-      - name: Stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no stack)
-        run: ../../.github/scripts/harness-pool.sh start scripts/judge-check.test.sh bash scripts/judge-check.test.sh
+      - name: Stack and broker-start test for lib/check-stack.sh, which proxy-chain-check.sh sources (a stand-in broker; no stack)
+        run: ../../.github/scripts/harness-pool.sh start scripts/check-stack.test.sh bash scripts/check-stack.test.sh
+        working-directory: packages/envoy
+      - name: Start test for lib/exec-env.sh, which the checks and dev-stack.sh start each process with (no stack)
+        run: ../../.github/scripts/harness-pool.sh start scripts/exec-env.test.sh bash scripts/exec-env.test.sh
         working-directory: packages/envoy
       - name: Test loadtest/vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs)
         run: ../../.github/scripts/harness-pool.sh start loadtest/vm/sample.test.sh bash loadtest/vm/sample.test.sh
@@ -432,6 +476,30 @@ jobs:
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      # The parity fuzz runs pmdoc's test binary itself and keeps that run's test2json events
+      # apart, in untraced-test-events: go-test.sh's tracer does not see the run, and the upload
+      # after this one holds the go test events to what the tracer saw. It stands after the wait,
+      # since the fuzz runs in the harness pool and writes its events as it ends. The fuzz runs
+      # the binary only when the bound changed a document's reading, so no file is no lost record:
+      # a run of the binary that fails, or whose events it cannot write, fails the fuzz's check.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the untraced test events
+        if: always() && steps.parity-fuzz.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: untraced-test-events-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/untraced-test-events/
+          if-no-files-found: ignore
+      # The backend-count harness's runs of its stub go through go-test.sh leave their test2json
+      # events where go-test.sh keeps every job's, so this keeps the job's record of which tests
+      # ran, including on failure. It stands after the wait: the harness runs in the pool and
+      # writes its events as it ends.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
       # When each of those harnesses ran each of its cases: the pool stamps every line of every

@@ -30,7 +30,7 @@ import (
 // TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound proves the bound itself, on a fake
 // clock it moves.
 
-func createIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
+func createIssueRequest(t testing.TB, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
 }

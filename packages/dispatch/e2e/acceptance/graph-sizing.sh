@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# legion: tool - reads the node and tuple store's growth, the census sizing of a server's test database on this machine and production's Cloud SQL disk use from Cloud Monitoring, for the tester who decides the check c-growth; it reads production, so no CI job runs it.
 # Drives the growth pass of the node and tuple store's census against a running server's own
 # database (the check c-growth). It runs `envoy-dispatch census --store --sizing`
 # and reads every figure that check names out of the report: the write rate by kind, the row count
@@ -135,7 +136,6 @@ if [[ ! "$production_days" =~ ^[0-9]+$ ]] || [[ "$production_days" -lt 14 ]]; th
   exit 2
 fi
 
-# shellcheck disable=SC2031 # the DISPATCH_URL lib.sh's `cli` exports is its own subshell's; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 # The dashboard's origin, the scheme and host of DISPATCH_URL: a write the person's cookie
 # authenticates must name it (enforceCookieOrigin).

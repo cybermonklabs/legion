@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/contracts/fixtures/daemon-api/state-last-pause.json TestTheStateRouteServesAPodItsPluginContractsPause reads it (composedFixture, path from apifixture.Path)
+
 import (
 	"context"
 	"encoding/json"

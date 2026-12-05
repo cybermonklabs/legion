@@ -68,7 +68,7 @@ func TestRylMalformedOutputAndExit2AreUnreadable(t *testing.T) {
 	}
 }
 
-func TestRylPathWithGlobCharactersIsLiteral(t *testing.T) {
+func TestIntegrationRylPathWithGlobCharactersIsLiteral(t *testing.T) {
 	requireTools(t, "bun", "git")
 	rylIntegration(t, "docs/a[1] b.yaml")
 }

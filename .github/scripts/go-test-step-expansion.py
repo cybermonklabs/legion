@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# legion: tool - measures which go test steps run a test twice; a person runs it by hand at two commits
 """The test functions each `go test` step of ci.yaml's router runs, which two run and which none.
 
 This is the tool check k1 of dispatch://INFRA-1408 asks for (its A1): it expands every `go test`
@@ -45,11 +46,11 @@ the step and the first line that differs, and on that line each test its -run or
 the pin does not, or the other way round) and the two cannot come to name different tests.
 ci_job_reads.py's hold_plugin_pack_tests() refuses, at import, a name in that list that the
 package no longer declares and a test of agentmodels_omp_test.go the list does not name. And
-go-test-step-expansion.test.sh runs this script's step reader, with no `go` command, over every
-`go test` step of the head, so a step this script would refuse fails the pull request that makes
-it unreadable rather than the next hand run. What CI does not see is what this script decides: a
-(package, function) pair two steps of one run run without a declared reason, and one some step
-compiles while no step runs it.
+go-test-step-expansion.test.sh runs the step reader this script reads a step with, with no `go`
+command, over every `go test` step of the head this script picks, so a step it would refuse fails
+the pull request that makes it unreadable rather than the next hand run. What CI does not see is
+what this script decides: a (package, function) pair two steps of one run run without a declared
+reason, and one some step compiles while no step runs it.
 
 It starts no service and needs no Postgres, no NATS, no Docker and no Pulumi: it never runs a
 test. `go test -list` builds the test binary and asks it for its names, and each `TestMain` of the
@@ -67,7 +68,9 @@ merge base in a clone under a temporary directory:
     python3 .github/scripts/go-test-step-expansion.py > "$TMPDIR/head.txt"; echo "head: $?"
     git clone --no-local "$(cd "$store" && realpath "$(cat git_target)")" "$TMPDIR/base"
     git -C "$TMPDIR/base" checkout <merge base>
-    cp .github/scripts/go-test-step-expansion.py .github/scripts/audited_scripts.py .github/scripts/go_test_step_exceptions.py "$TMPDIR/base/.github/scripts/"
+    cp .github/scripts/go-test-step-expansion.py .github/scripts/go_test_steps.py \
+      .github/scripts/audited_scripts.py .github/scripts/go_test_step_exceptions.py \
+      "$TMPDIR/base/.github/scripts/"
     (cd "$TMPDIR/base" && python3 .github/scripts/go-test-step-expansion.py) > "$TMPDIR/base.txt"
     echo "base: $?"
     grep '^PAIR' "$TMPDIR/head.txt" > "$TMPDIR/head.pairs"
@@ -75,49 +78,67 @@ merge base in a clone under a temporary directory:
     diff "$TMPDIR/base.pairs" "$TMPDIR/head.pairs"   # empty: the change loses no test
 
 It reads the repository root off its own path, so the copy under the temporary directory checks
-itself and not the workspace it was copied from, and it reads a step's directory and its
-comment-free lines with `ci_filter_coverage`'s own helpers, which sit beside it in both trees.
-Which steps run an audited script, and what they then run, it reads from `audited_scripts.py`,
-which it imports; a merge base older than that module does not hold it, so the recipe copies it
-beside the tool, with this head's AUDITED_SCRIPTS and the base's scripts, whose digests it checks.
-It imports the declared exceptions from `go_test_step_exceptions.py`, which the recipe copies too,
-for a merge base older than that module: the `PAIR` lines the diff compares do not read them.
-Each job of ci.yaml holds its steps in a `ci-job-<id>.yaml` of its own, so the set of documents
-it reads is ci.yaml and every workflow a job of it calls, which it derives with that module's
-`called_workflows` (`documents()` below says why it loads them itself).
+itself and not the workspace it was copied from. It reads each step with `go_test_steps.py`, the
+step reader the test-reach search reads its steps with too: the step's directory, its
+comment-free lines, the `go test` commands of its script (`commands_of`) and, through
+`audited_scripts.py`, which that module imports, which steps run an audited script and what they
+then run; both files sit beside it. This script holds no reader of its own. It picks the steps of
+its three modules, writes each matrix row's values into its step, answers the reader's questions
+by running the step's own lines (`answer`), and lists what each command the reader gives it runs.
+A merge base older than either file lacks that file, so the recipe copies both beside the tool:
+the copy runs with the reader it was written against and this head's AUDITED_SCRIPTS, and checks
+the base's scripts against their digests. It imports the declared exceptions from
+`go_test_step_exceptions.py`, which the recipe copies too, for a merge base older than that
+module: the `PAIR` lines the diff compares do not read them. Each job of ci.yaml holds its steps
+in a `ci-job-<id>.yaml` of its own, so the set of documents it reads is ci.yaml and every workflow
+a job of it calls, which it derives with go_test_steps' `called_workflows` (`documents()` below
+says why it loads them itself).
 Keep `GOMODCACHE` and `GOCACHE` the same for both runs: the second run then reuses the first
 run's compile.
 
-How it reads a step:
+How a step is read, which is go_test_steps' reading of it:
 
   * the working directory is the step's own `working-directory`, else the job's, else the
     workflow's `defaults.run.working-directory`, else the repository root, as GitHub reads it and
-    as check-ci-filters.sh reads it (`ci_filter_coverage.step_workdir`);
-  * a `go vet`, `go build`, `go list` or `go install` line runs no test and is skipped; a line it
-    cannot read stops the run, since silently skipping a `go test` would hide both a duplicate
-    and a function that step is the only one to compile;
-  * `-run "$pattern"` assigned from a `$(…)` call of `.github/scripts/go-tagged-tests.sh` is run,
-    in the step's own directory, and its output used; a step looping over packages
-    (`for pkg in ./core ./seed ./gcp`) is one `go test` per package, each with its own call;
+    as check-ci-filters.sh reads it (`go_test_steps.step_workdir`, which that check's engine
+    imports);
+  * a `go vet`, `go build`, `go list` or `go install` line runs no test and is skipped, unless it
+    chains a command that could start one (`go vet ./... && go test ./...`); a line that holds no
+    `go` word and names no command a go test could start through (go_test_steps.NOT_PASSED_OVER:
+    `timeout`, `env`, `bash`, `xargs`; a path to a program or a script) starts none, and is passed
+    over; any other line the reader cannot read stops the run, since silently skipping a `go test`
+    would hide both a duplicate and a function that step is the only one to compile;
+  * a line a `\\` continues is read as one line with the next, as bash reads it;
+  * a variable assigned from a `$(…)` call of `.github/scripts/go-tagged-tests.sh` or of a
+    `go list … | grep …` lister, bare or in double quotes, is what that call prints: the call is
+    run, in the step's own directory, and its output used, as a `-run "$pattern"` or as the
+    command's packages; a step looping over packages (`for pkg in ./core ./seed ./gcp`) is one
+    `go test` per package, each with its own call;
   * a `-skip '^(Name|Name|…)$'` names tests the step leaves out, which are subtracted from what
     the step runs and left in what it compiles, since the binary holds a skipped test and never
-    runs it; every other `-skip` pattern is refused rather than read (SKIP_ALTERNATION says why);
+    runs it; every other `-skip` pattern is refused rather than read
+    (go_test_steps.SKIP_ALTERNATION says why);
   * what a step compiles is a second `go test -list` over the same packages under the same build
     flags and the pattern `.*`, run where the step carries a `-run`, because `-list` answers the
     pattern it is given and a `-run` listing names only the functions the step runs. The second
     listing reuses the first's build, so it costs the test binaries' own run and no compile;
   * `go list … | grep -Ev '…' | xargs go test …` is run as written, in the step's own directory,
     and the packages it prints are the command's packages;
-  * a line that sets variables before its command (`GODEBUG=checkfinalizers=1 go test …`) or runs
-    it under one of the wrappers GO_WRAPPERS names (`race_memory.py go test …`) is the go command
-    behind them: neither changes which test functions run. A value holding `$` and a wrapper that
-    tuple does not name are refused rather than guessed at;
-  * the CI gotestsum form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
-    --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
-    `go test …` by `ci_filter_coverage.as_go_test`, also after assignments or in an xargs tail;
-  * envoy-go-race-impossible's step queues its tests with `harness-pool.sh start`. Read the
-    command after the name and optional `--minutes <n>`, and pass over the pool's `wait`, with
-    or without `exec`, since it runs no test;
+  * the words after a `-args` are the test binary's own, and name no package;
+  * a gotestsum command beside a `go test` is the `go test` it wraps: the packages its
+    `--packages` lists and the `go test` flags after its `--`. A step is picked only where its
+    run: holds a `go test` or names an audited script, so one that runs gotestsum alone is not
+    read;
+  * a line that sets variables before its command (`NAME=value go test …`) or runs it under the
+    wrapper go_test_steps.GO_WRAPPERS names (`go-test.sh --race-memory go test …`, the form every
+    Go test step of ci.yaml's run writes) is the go command behind them, and so is what a step
+    pipes into `xargs env NAME=value …`, since xargs runs a program and not a shell: none of them
+    changes which test functions run, nor does an `-exec 'env GODEBUG=…'` among the go test flags,
+    which hands a variable to the test binary alone. A value holding `$`, a wrapper that tuple does
+    not name and an `env` that no xargs runs are refused rather than guessed at;
+  * a line that queues its command with `harness-pool.sh start [--minutes <n>] <name>` (the form
+    envoy-go-race-impossible's step writes) is the command it queues, and the pool's `wait`,
+    with or without `exec`, is passed over, since it runs no test;
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |
@@ -142,9 +163,12 @@ How it reads a step:
     `if false`, a `cd` in a branch, a test run inside `$(…)`), so each entry is a person's reading
     of the script, pinned by the script's SHA-256. An edit to the script makes the entry stale,
     and this script refuses the step, naming the file, until someone reads the script again and
-    updates the entry. A step that runs any other script is read as before, from its own run:
-    alone, so a `go test` inside that script is not seen: a step that runs a script from the
-    repository root and holds no `go test` of its own is skipped, which is how envoy-go's
+    updates the entry. An entry the test-reach search alone reads (audited_scripts.py's
+    search_only: forced-order.sh and its test) names no script here, since its go test builds
+    -tags odatrace against the hooked nats-server the script builds first, which this script's
+    `go test -list` cannot compile. A step that runs any other script is read as before, from its
+    own run: alone, so a `go test` inside that script is not seen: a step that runs a script from
+    the repository root and holds no `go test` of its own is skipped, which is how envoy-go's
     "Count the store-form rows on each backend" (backend-count.sh) was read as running nothing
     until its entry in .github/scripts/audited_scripts.py, and its five tests' second run was in
     neither verdict;
@@ -161,23 +185,22 @@ pair is run twice undeclared and none is unrun, 1 when one is, 2 when it cannot 
 
 from __future__ import annotations
 
-import hashlib
 import itertools
 import re
 import shlex
 import subprocess
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
-from audited_scripts import Unreadable, names_audited, reading_of
-from ci_filter_coverage import as_go_test, called_workflows, script_lines, step_workdir
+from audited_scripts import names_audited
+from go_test_steps import (NAME, WORKFLOW, GoTest, Refused, Step, audited_step, called_workflows, commands_of,
+                           script_lines, skip_names, step_workdir)
 from go_test_step_exceptions import EXCEPTIONS, Exception_
 
+# The repository this script reads: the one that holds it. go_test_steps.py, beside it, reads an
+# audited script's digest under its own ROOT, which is this directory.
 ROOT = Path(__file__).resolve().parents[2]
-# Repository-relative, as the documents below are keyed and as every message names them.
-WORKFLOW = ".github/workflows/ci.yaml"
 # The three Go modules this check covers. packages/daemon joined them with the first pair of
 # steps in this repository that share a package through a `-run` and a `-skip` naming the same
 # three tests (ci-job-plugin-pack.yaml and ci-job-daemon-go.yaml's race step): the pairing is
@@ -186,100 +209,12 @@ WORKFLOW = ".github/workflows/ci.yaml"
 MODULE_DIRS = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
 
 
-# `go test -list` prints one name per line, then a status line per package.
-NAME = re.compile(r"^(Test|Fuzz|Example|Benchmark)[A-Za-z0-9_]*$")
+# `go test -list` prints one name per line (NAME), then a status line per package.
 STATUS = re.compile(r"^(ok|FAIL|\?)\s+(\S+)")
-# A shell variable, as the steps write it: $pkg or ${pkg}.
-SHELL_VAR = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
-FOR_LINE = re.compile(r"^for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+?)\s*;\s*do$")
-ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\$\((.+)\)$")
-# `… | xargs <command>`: the command is resolved through AUDITED_SCRIPTS where it is a script the
-# table names (the API's legs: `xargs scripts/database-skips.sh …`), then read as any other line
-# is (go_command below), and refused unless what is left is a go test. So a step that pipes a
-# lister into a go test under `env`, variables and a wrapper (the document service's legs:
-# `xargs env GODEBUG=… RACE_MEM_LIMIT_KB=… race_memory.py go test …`) is read as that go test,
-# and `xargs timeout 60 go test`, `xargs env -C dir go test` or `xargs go vet` are refused.
-# `xargs -r` (`--no-run-if-empty`) runs nothing on empty input, which changes no test the command
-# runs when it runs, so it is read past.
-XARGS = re.compile(r"^(?P<lister>.+?)\s*\|\s*xargs\s+(?:(?:-r|--no-run-if-empty)\s+)?(?P<test>\S.*)$")
 # A matrix value as a run: writes it, which GitHub replaces before the shell reads the line.
 MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}")
 # How many jobs the matrix makes, as a run: writes it (a legs step hands it to go_legs.py).
 JOB_TOTAL = re.compile(r"\$\{\{\s*strategy\.job-total\s*\}\}")
-TAGGED_TESTS = ".github/scripts/go-tagged-tests.sh"
-
-
-# A variable a step sets before its command, as the steps write it: GODEBUG=checkfinalizers=1.
-# A value holding `$` is left for the caller to refuse, since what it expands to is the shell's.
-ENV_PREFIX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[^$]*$")
-# The wrappers a step runs a go command under. Each bounds how the test binary runs and changes
-# which tests it runs in no way, so the command behind it is read as though it stood alone; one
-# this tuple does not name is refused rather than guessed at. Matched by the end of the word,
-# since a step writes the path from its own working directory.
-GO_WRAPPERS = (".github/scripts/race_memory.py",)
-# go commands that run no test, so a step may hold one and this script need not read it.
-NO_TEST_GO = ("build", "vet", "list", "install", "mod", "work", "env", "generate", "tool", "run")
-# go test flags whose value is the next argument.
-VALUE_FLAGS = ("-run", "-skip", "-tags", "-timeout", "-count", "-parallel", "-cpu", "-bench",
-               "-o", "-fuzz", "-fuzztime", "-shuffle", "-exec", "-coverprofile", "-covermode",
-               "-p")
-# The one `-skip` shape this script reads: the anchored alternation of whole test names
-# ci_job_reads.py builds for both steps of this repository that carry one, `^(Name|Name|…)$`.
-# Its names are read off the pattern's own text, and every other pattern is refused by name,
-# because `go test` runs the real `-skip` through Go's regexp: a Python `re` matched against a
-# listing would be a second engine, and two engines that agree on every pattern anyone wrote
-# down disagree on the one nobody tried, leaving this script wrong about what a step runs.
-SKIP_ALTERNATION = re.compile(r"^\^\(([^()|]+(?:\|[^()|]+)*)\)\$$")
-
-
-class Refused(Exception):
-    """A shape this script will not guess at."""
-
-
-@dataclass
-class Step:
-    workflow: str  # repository-relative: the file that holds this step
-    job: str
-    name: str
-    workdir: str  # repository-relative, as the file writes it
-    script: str
-    # The matrix row this copy of the step is, `leg 2`, or "" for a step of no matrix. Each row
-    # is a job of its own with the row's values written into the run:, so each is read apart, but
-    # all of them are the one step the file writes.
-    row: str = ""
-
-    @property
-    def label(self) -> str:
-        shown = f"{self.name} ({self.row})" if self.row else self.name
-        return f"{self.workflow}'s {self.job} / {shown}"
-
-    # The file and the step's name, which is what an EXCEPTIONS entry declares: a step name is
-    # unique within the file that holds it, while a job id is ci.yaml's and the name of the step
-    # may be another file's too (release-envoy-infra.yaml has its own "Unit test envoy-infra").
-    # A matrix row is keyed on its step's own name, not the row: the rows of a legs step run
-    # disjoint shares of one step's tests, so a pair one row runs is a pair that step runs, and an
-    # entry declared on the step holds for whichever row its tests fall in.
-    @property
-    def key(self) -> tuple[str, str]:
-        return (self.workflow, self.name)
-
-    @property
-    def directory(self) -> Path:
-        return ROOT / self.workdir
-
-
-@dataclass
-class GoTest:
-    """One `go test` command of one step."""
-
-    step: Step
-    text: str
-    packages: list[str]
-    tags: str = ""
-    race: bool = False
-    run: str = ""
-    skip: str = ""  # the pattern as the step writes it; skip_names reads the names out of it
-    resolved: list[str] = field(default_factory=list)  # import paths
 
 
 def shell(script: str, cwd: Path, what: str) -> str:
@@ -306,25 +241,15 @@ def indent(text: str) -> str:
     return "".join(f"    | {line}\n" for line in (text or "").strip().splitlines())
 
 
-def expand(text: str, variables: dict[str, str]) -> str:
-    def one(match: re.Match[str]) -> str:
-        name = match.group(1) or match.group(2)
-        if name not in variables:
-            raise Refused(f"the shell variable ${name} is set outside the step, or not at all")
-        return variables[name]
-
-    return SHELL_VAR.sub(one, text)
-
-
 def documents() -> dict:
     """ci.yaml and every workflow a job of it calls, keyed by repository-relative path. A job of
     ci.yaml keeps its id, its `needs: changes` and its whole `if:` there and holds its steps in
     the `ci-job-<id>.yaml` its `uses:` names, so ci.yaml alone holds none of the `go test` steps
-    below. The set is the one check-ci-filters.sh reads, derived with that check's own
-    `called_workflows`; it is loaded here rather than through `ci_filter_coverage`'s
-    `workflow_documents`, which roots itself at the current working directory and appends to the
-    checker's problem list, because this script roots itself at its own path (the module header
-    says why) and refuses instead."""
+    below. The set is the one check-ci-filters.sh reads, derived with go_test_steps'
+    `called_workflows`, which that check's engine imports; it is loaded here rather than
+    through `ci_filter_coverage`'s `workflow_documents`, which roots itself at the current working
+    directory and appends to the checker's problem list, because this script roots itself at its
+    own path (the module header says why) and refuses instead."""
     found = {WORKFLOW: yaml.safe_load((ROOT / WORKFLOW).read_text()) or {}}
     for path, job_id in called_workflows(found[WORKFLOW]).items():
         if not (ROOT / path).is_file():
@@ -338,9 +263,9 @@ def steps_of(found: dict) -> list[Step]:
     """Every step of those documents whose run: holds a `go test`, or names an AUDITED_SCRIPTS
     script, and whose directory is one of the three modules. A step of a matrix job that writes a
     matrix value is one step per row, read with the row's values written in. The directory and the
-    comment-free lines are read with check-ci-filters.sh's own helpers
-    (ci_filter_coverage.step_workdir, script_lines), so this tool and the gate agree on what a
-    step runs and where."""
+    comment-free lines are read with go_test_steps' step_workdir and script_lines, which
+    check-ci-filters.sh's engine (ci_filter_coverage.py) imports, so this tool and the gate agree
+    on what a step runs and where."""
     steps = []
     for path, document in found.items():
         for job, body in (document.get("jobs") or {}).items():
@@ -352,7 +277,7 @@ def steps_of(found: dict) -> list[Step]:
                 name = step.get("name") or f"step {index + 1}"
                 # The one test of whether a run: names an audited script, which reading_of starts
                 # from too, so a step that reaches it here is one that test names.
-                audited = bool(names_audited(as_go_test(script)))
+                audited = bool(names_audited(script))
                 if not audited and (workdir not in MODULE_DIRS
                                     or not re.search(r"\bgo\s+test\b", "\n".join(script_lines(script)))):
                     continue
@@ -401,196 +326,15 @@ def matrix_rows(label: str, body: dict) -> list[dict]:
     return [dict(zip(keys, values)) for values in itertools.product(*(matrix[key] for key in keys))]
 
 
-def audited_step(workflow: str, job: str, name: str, workdir: str, script: str, row: str = "") -> Step | None:
-    """The step a run: that is an AUDITED_SCRIPTS script makes: audited_scripts.reading_of's
-    reading of it, in its entry's module - the one reading of such a step, which check-ci-filters.sh's
-    TAG_RUNS rule takes too - or None where the run's text holds no such script's file name. A
-    run: that names one in a form no entry reads (reading_of's Unreadable) is refused by step, as is a
-    script whose text no longer has its entry's SHA-256. For a legs step the reading is the lister
-    piped into the entry's go test, which read_block's xargs branch then reads, with the packages
-    the lister prints. `row` is the matrix row the run: is, kept on the step."""
-    label = f"{workflow}'s {job} / {name}" + (f" ({row})" if row else "")
-    try:
-        reading = reading_of(workdir, as_go_test(script))
-    except Unreadable as unreadable:
-        raise Refused(f"{label}: {unreadable}") from None
-    if reading is None:
-        return None
-    digest = hashlib.sha256((ROOT / reading.path).read_bytes()).hexdigest()
-    if digest != reading.entry.sha256:
-        raise Refused(f"{label}: {reading.path} has SHA-256 {digest}, and its entry in "
-                      f".github/scripts/audited_scripts.py's AUDITED_SCRIPTS was read from "
-                      f"{reading.entry.sha256}; read the script again and update the entry's "
-                      "commands and digest")
-    return Step(workflow=workflow, job=job, name=name, workdir=reading.entry.module, row=row,
-                script=reading.script)
+def directory(step: Step) -> Path:
+    """The step's own directory, in the repository this script reads."""
+    return ROOT / step.workdir
 
 
-def commands_of(step: Step) -> list[GoTest]:
-    """Every `go test` a step's script starts, each with its packages, tags, -race and -run."""
-    found: list[GoTest] = []
-    read_block(step, step.script.splitlines(), {}, found)
-    if not found:
-        raise Refused(f"{step.label}: its run: holds `go test` and no command this script can read")
-    return found
-
-
-def read_block(step: Step, lines: list[str], variables: dict[str, str],
-               found: list[GoTest]) -> None:
-    index = 0
-    while index < len(lines):
-        line = lines[index].strip()
-        index += 1
-        if not line or line.startswith("#") or line.startswith("set "):
-            continue
-        if re.fullmatch(r"(?:exec\s+)?\S*\.github/scripts/harness-pool\.sh\s+wait(?:\s+--[\w-]+)*", line):
-            continue
-
-        loop = FOR_LINE.match(line)
-        if loop:
-            body, index = loop_body(step, lines, index)
-            for value in shlex.split(expand(loop.group(2), variables)):
-                read_block(step, body, {**variables, loop.group(1): value}, found)
-            continue
-
-        assignment = ASSIGNMENT.match(line)
-        if assignment:
-            name, inner = assignment.group(1), expand(assignment.group(2), variables)
-            if TAGGED_TESTS not in inner:
-                raise Refused(f"{step.label}: this script runs only a $(…) call of "
-                              f"{TAGGED_TESTS}, not `{inner}`")
-            variables[name] = shell(inner, step.directory, f"{step.label}: {inner}").strip()
-            continue
-
-        piped = XARGS.match(line)
-        if piped:
-            lister = expand(piped.group("lister"), variables)
-            printed = shell(lister, step.directory, f"{step.label}: {lister}").split()
-            if not printed:
-                raise Refused(f"{step.label}: `{lister}` printed no package")
-            # An AUDITED_SCRIPTS script piped into here was resolved to its go test by audited_step
-            # before this step was made. go_command reads the tail past `env`, assignments and
-            # the supported wrappers.
-            # The jsonfile path is not a test argument. Remove it before expanding shell variables.
-            tail = expand(as_go_test(piped.group("test")), variables)
-            words, command = go_command(tail)
-            if not (len(words) > 1 and words[0] == "go" and words[1] == "test"):
-                raise Refused(f"{step.label}: `{tail}`, what this step pipes into xargs, is no go test")
-            found.append(parse_go_test(step, command, printed))
-            continue
-
-        words, command = go_command(line)
-        if len(words) > 1 and words[0] == "go" and words[1] in NO_TEST_GO:
-            continue
-        if len(words) > 1 and words[0] == "go" and words[1] == "test":
-            found.append(parse_go_test(step, expand(command, variables), []))
-            continue
-        raise Refused(f"{step.label}: this script cannot read `{line}`")
-
-
-def go_command(line: str) -> tuple[list[str], str]:
-    """The command a line runs, with the variables it sets before it and the wrapper it runs it
-    under dropped: its words, and its text with those words removed.
-
-    A step writes `GODEBUG=checkfinalizers=1 go test …` and
-    `RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test …`. Neither the
-    variables nor the wrapper changes which test functions the command runs, which is all this
-    script reads, so both are dropped. The CI gotestsum form likewise reads as its go test.
-    A pool `start` reads as the command it queues, after its optional timeout and harness name.
-    A value holding `$` and an unknown wrapper are left for the caller to refuse. The text is
-    cut word by word off the line itself, so the quoting of the arguments is the line's own.
-    """
-    rest = line.strip()
-    # `xargs env NAME=value … <command>`: xargs runs a program, not a shell, so a step that must
-    # set a variable for the command it pipes into writes `env`. It changes no test the command
-    # runs, so it is dropped as the variables themselves are.
-    if rest.split(None, 1)[:1] == ["env"] and len(rest.split(None, 1)) == 2:
-        rest = rest.split(None, 1)[1]
-    while True:
-        head = rest.split(None, 1)
-        if len(head) == 2 and ENV_PREFIX.match(head[0]):
-            rest = head[1]
-            continue
-        break
-    head = rest.split(None, 2)
-    if len(head) == 3 and head[0].endswith(".github/scripts/harness-pool.sh") and head[1] == "start":
-        args = head[2]
-        if args.split(None, 1)[0] == "--minutes":
-            minutes = re.fullmatch(r"--minutes\s+[0-9]+\s+(.+)", args)
-            if not minutes:
-                return rest.split(), rest
-            args = minutes[1]
-        # Drop one shell word for the name, leaving the queued command's own quoting intact.
-        queued = re.fullmatch(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+\s+(.+)""", args)
-        if queued:
-            return go_command(queued[1])
-    rest = as_go_test(rest)
-    head = rest.split(None, 1)
-    if len(head) == 2 and head[0].endswith(GO_WRAPPERS) and head[1].split(None, 1)[0] == "go":
-        rest = head[1]
-    return rest.split(), rest
-
-
-def loop_body(step: Step, lines: list[str], index: int) -> tuple[list[str], int]:
-    body, depth = [], 1
-    while index < len(lines):
-        line = lines[index].strip()
-        index += 1
-        if FOR_LINE.match(line) or line.startswith("while ") or line.startswith("until "):
-            depth += 1
-        elif line == "done":
-            depth -= 1
-            if depth == 0:
-                return body, index
-        body.append(line)
-    raise Refused(f"{step.label}: a `for` loop with no `done`")
-
-
-def skip_names(pattern: str) -> list[str] | None:
-    """The test names an anchored alternation leaves out, or None for a pattern of any other
-    shape, which the caller refuses by name rather than guessing at."""
-    match = SKIP_ALTERNATION.match(pattern)
-    if not match:
-        return None
-    names = match.group(1).split("|")
-    return names if all(NAME.match(name) for name in names) else None
-
-
-def parse_go_test(step: Step, text: str, appended: list[str]) -> GoTest:
-    """The packages, -tags, -race, -run and -skip of one `go test` command, read with the words
-    `appended` after its own, as xargs appends what its lister printed: a packages list, and, for
-    a leg that runs a group of a package's tests, an anchored `-run=^(…)$` before the package."""
-    command = GoTest(step=step, text=text, packages=[])
-    words = shlex.split(text) + list(appended)
-    position = words.index("test") + 1
-    while position < len(words):
-        word = words[position]
-        position += 1
-        if word == "-race":
-            command.race = True
-        elif word.startswith("-"):
-            flag, _, value = word.partition("=")
-            if not value and flag in VALUE_FLAGS:
-                value = words[position]
-                position += 1
-            if flag == "-run":
-                command.run = value
-            elif flag == "-skip":
-                if skip_names(value) is None:
-                    raise Refused(f"{step.label}: `{text}` skips by `{value}`, and this script "
-                                  "reads only the anchored alternation of whole test names, "
-                                  "`^(Name|Name|…)$`, that ci_job_reads.py writes")
-                command.skip = value
-            elif flag == "-tags":
-                command.tags = value
-            elif flag == "-bench":
-                raise Refused(f"{step.label}: `{text}` runs benchmarks, which this script "
-                              "does not expand")
-        else:
-            command.packages.append(word)
-    if not command.packages:
-        raise Refused(f"{step.label}: `{text}` names no package")
-    return command
+def answer(step: Step, text: str) -> str:
+    """What a line of a step's script prints that go_test_steps' reader cannot read off the text
+    (its Answer): a `$(…)` call's text or a lister's, run in the step's own directory."""
+    return shell(text, directory(step), f"{step.label}: {text}")
 
 
 def build_flags(command: GoTest) -> list[str]:
@@ -602,17 +346,19 @@ def build_flags(command: GoTest) -> list[str]:
     return flags
 
 
-def resolve(command: GoTest) -> None:
+def resolve(command: GoTest) -> list[str]:
+    """The import paths of a command's packages, as go list gives them under its build flags."""
     out = go(["go", "list", "-f", "{{.ImportPath}}", *build_flags(command), *command.packages],
-             command.step.directory, f"{command.step.label}: go list of `{command.text}`")
-    command.resolved = out.split()
-    if not command.resolved:
+             directory(command.step), f"{command.step.label}: go list of `{command.text}`")
+    resolved = out.split()
+    if not resolved:
         raise Refused(f"{command.step.label}: `{command.text}` lists no package")
+    return resolved
 
 
-def listing(command: GoTest, pattern: str) -> dict[str, list[str]]:
-    out = go(["go", "test", "-count=1", "-list", pattern, *build_flags(command), *command.resolved],
-             command.step.directory,
+def listing(command: GoTest, resolved: list[str], pattern: str) -> dict[str, list[str]]:
+    out = go(["go", "test", "-count=1", "-list", pattern, *build_flags(command), *resolved],
+             directory(command.step),
              f"{command.step.label}: go test -list {pattern} of `{command.text}`")
     names: dict[str, list[str]] = {}
     pending: list[str] = []
@@ -629,15 +375,16 @@ def listing(command: GoTest, pattern: str) -> dict[str, list[str]]:
             raise Refused(f"{command.step.label}: `go test -list` failed on {package}\n{indent(out)}")
         names[package] = pending
         pending = []
-    missing = [p for p in command.resolved if p not in names]
+    missing = [p for p in resolved if p not in names]
     if missing:
         raise Refused(f"{command.step.label}: `go test -list` printed no result line for "
                       f"{', '.join(missing)}\n{indent(out)}")
     return names
 
 
-def list_tests(command: GoTest) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """What each package of one command runs, and what it compiles.
+def list_tests(command: GoTest, resolved: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """What each package of one command runs, and what it compiles, given the import paths its
+    packages resolve to.
 
     `go test -list` answers the pattern it is given, so what the step runs is a listing under the
     step's own `-run` and what its test binary holds is a listing under `.*`: the same packages
@@ -648,9 +395,9 @@ def list_tests(command: GoTest) -> tuple[dict[str, list[str]], dict[str, list[st
     running, so it is subtracted from what the step runs and left in what it compiles - which is
     what a skipped test is: built into the binary and never run by it.
     """
-    compiled = listing(command, ".*")
+    compiled = listing(command, resolved, ".*")
     skipped = set(skip_names(command.skip) or ())  # the parse refused every other shape
-    run = compiled if not command.run else listing(command, command.run)
+    run = compiled if not command.run else listing(command, resolved, command.run)
     return ({package: [name for name in names if name not in skipped]
              for package, names in run.items()}, compiled)
 
@@ -672,13 +419,15 @@ def expansion() -> Expansion:
     built: dict[tuple[str, str], list[Step]] = {}
     report = []
     for step in steps:
-        commands = commands_of(step)
+        commands = commands_of(step, answer)
         functions = 0
         compiled_count = 0
         packages: set[str] = set()
+        resolved_counts = []  # how many import paths each command's packages resolve to, in order
         for command in commands:
-            resolve(command)
-            run, compiled = list_tests(command)
+            resolved = resolve(command)
+            resolved_counts.append(len(resolved))
+            run, compiled = list_tests(command, resolved)
             for package, names in compiled.items():
                 packages.add(package)
                 for name in names:
@@ -700,12 +449,12 @@ def expansion() -> Expansion:
         report.append(f"      in {step.workdir}: {len(commands)} go test command(s), "
                       f"{len(packages)} package(s), {functions} function(s) run of "
                       f"{compiled_count} compiled")
-        for command in commands:
+        for command, resolved_count in zip(commands, resolved_counts):
             report.append(f"      -run {command.run or '(none)'}"
                           f"{' -skip ' + command.skip if command.skip else ''}"
                           f"{' -tags ' + command.tags if command.tags else ''}"
                           f"{' -race' if command.race else ''}"
-                          f": {len(command.resolved)} package(s)")
+                          f": {resolved_count} package(s)")
     return steps, pairs, built, report
 
 

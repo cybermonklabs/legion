@@ -1,4 +1,6 @@
-# The claude_envoy filter's gate: what job claude-envoy reads.
+# The claude_envoy filter's gate: what job claude-envoy reads. The Codex CLI's install and the run
+# of tests/codex-real.test.ts have a gate of their own (claude-envoy.codex_real.py), and this
+# filter takes its reads too.
 BUN_INSTALL_STEP = "Run bun install --frozen-lockfile"
 
 GATE = gate("claude_envoy", "claude-envoy", reads=CLAUDE_ENVOY_JOB + reads(

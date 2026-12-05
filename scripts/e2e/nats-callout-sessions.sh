@@ -133,11 +133,10 @@
 #     LEGION_E2E_CODEX_PATH       the codex binary, or the @openai/codex launcher with node on PATH
 #     LEGION_E2E_CODEX_VERSION    the Codex CLI release the deployment pins (tested with 0.154.0),
 #                                 which `codex --version` must print as `codex-cli <version>`
-#                 the first six as envoy-session-states.sh takes them; a missing input refuses the
-#                 run, naming it, and this mode also needs tmux. It runs on a Legion pod, which
-#                 carries the pins and its model routes, or any box given them. The switch step
-#                 runs in the default mode alone: it drives each host's /new and /clear through
-#                 the stand-in.
+#                 a missing input refuses the run, naming it, and this mode also needs tmux. It
+#                 runs on a Legion pod, which carries the pins and its model routes, or any box
+#                 given them. The switch step runs in the default mode alone: it drives each
+#                 host's /new and /clear through the stand-in.
 #
 # NATS_CALLOUT_SESSIONS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
 # keeps the stack's logs, each client's output and every answer the checks read.

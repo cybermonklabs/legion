@@ -10,6 +10,7 @@ import {
   stubProjectNames,
   stubSpecs,
   tagged,
+  toolSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -126,34 +127,32 @@ const readersPlaceRows =
 // that `row-configurations.test.ts` refuses (e2e/README.md, "The Playwright configuration").
 const visualSpecs = /visual\.e2e\.ts$/;
 
+// The files `chromium`, `iphone`, `webkit` and `firefox` each leave out, each project taking a
+// copy of its own (e2e/README.md, "The Playwright configuration").
+const parallelProjectIgnores = [
+  plainHttpSpecs,
+  multiprocessSpecs,
+  clockSpecPattern,
+  busSpecPattern,
+  visualSpecs,
+  stubSpecs,
+  toolSpecPattern,
+];
+
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
-  // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, plain-HTTP, bus,
+  // clock, visual, multiprocess, stub and tool rows (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -161,14 +160,7 @@ const parallelProjects = [
   // spec groups so clock rows stay in `-alone` (e2e/README.md, "The Playwright configuration").
   {
     name: "webkit",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -205,14 +197,7 @@ const parallelProjects = [
   // `testIgnore` so special specs stay out (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: [...parallelProjectIgnores],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -290,6 +275,18 @@ const busProjects = [
   },
 ] satisfies Project[];
 
+/** Non-default tool project for `reference-picker-speed.e2e.ts`, which times a deployment a person
+ * hands it and no CI job runs (e2e/README.md, "The Playwright configuration"). */
+const toolProjects = [
+  {
+    name: "picker-speed",
+    default: false,
+    testMatch: toolSpecPattern,
+    testIgnore: [],
+    use: { ...devices["Desktop Chrome"] },
+  },
+] satisfies Project[];
+
 /** Disables Chromium partial raster on visual projects so tile redraws produce one deterministic
  * baseline rendering (e2e/README.md, "The Playwright configuration"). */
 const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
@@ -360,9 +357,13 @@ const stubProjects = [
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
-  // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
-  // projects that opt in with `testIgnore: []` (e2e/README.md, "The Playwright configuration").
-  testIgnore: harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs] : [stubSpecs],
+  // Default ignore list for projects without their own `testIgnore` so stubbed and tool specs
+  // run only in projects that opt in with `testIgnore: []` (e2e/README.md, "The Playwright
+  // configuration").
+  testIgnore:
+    harnessProcessCount === 1
+      ? [multiprocessSpecs, stubSpecs, toolSpecPattern]
+      : [stubSpecs, toolSpecPattern],
   outputDir: "test-results",
   // Runs rows across stacks in parallel because every row resets its own database and fake
   // listeners unless it marks itself serial (e2e/README.md, "The Playwright configuration").
@@ -422,6 +423,7 @@ export default defineConfig({
           ...parallelProjects,
           ...aloneProjects,
           ...busProjects,
+          ...toolProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,

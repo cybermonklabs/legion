@@ -1,7 +1,7 @@
 # The groups of packages/envoy/internal/dispatch/docs's top-level tests, one per leg of .github/go-legs.yaml that
 # runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,
 # and what is an error and what a warning, is in .github/ci-notes/ci-job-daemon-go.md, section
-# "Why internal/daemon's tests run in three legs"; .github/scripts/go_legs.py holds it, and prints
+# "Why internal/daemon's tests run in four legs"; .github/scripts/go_legs.py holds it, and prints
 # a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
@@ -397,7 +397,6 @@
   - TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce  # 0.9 s
   - TestSnapshotReusesTheTransactionsRenderedDocument  # 0.4 s
   - TestStampingBlockIDsChangesNoDocumentToken  # 0.0 s
-  - TestStatementTimings  # 0.0 s
   - TestStoredOrderAcceptWithABrowserEditBetweenItsOperations  # 0.5 s
   - TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice  # 0.7 s
   - TestStoredOrderChecker  # 8.0 s
@@ -436,7 +435,6 @@
   - TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess  # 0.0 s
   - TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens  # 1.4 s
   - TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk  # 1.6 s
-  - TestTokenCorpus  # 0.0 s
   - TestTransactionalApplySchedulesSettlementAfterCommit  # 0.9 s
   - TestTreeOfRefusesAnUnloadedDocument  # 0.0 s
   - TestTwoProcessesListEveryEditorOnExactlyOneVersionForSeedsThatFailed  # 4.7 s
@@ -449,8 +447,6 @@
   - TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation  # 0.0 s
   - TestVersionCaptureDoesNotClearAuthorsFromLaterEdits  # 0.8 s
   - TestVersionWriteRefreshesAnchorsByMark  # 0.7 s
-  - TestWriteCorpus  # 0.0 s
-  - TestWriteCorpusReadsOnce  # 0.0 s
   - TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold  # 1.1 s
   - TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone  # 2.7 s
   - TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace  # 0.8 s

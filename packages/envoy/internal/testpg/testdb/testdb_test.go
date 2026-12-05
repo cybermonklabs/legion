@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
@@ -70,13 +71,13 @@ func TestAServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset.
+// testServer is the BROKER_TEST_DATABASE_URL server. Where the variable is unset it skips t off
+// GitHub Actions and fails it there (testprereq.Require): envoy-go's leg that runs this package
+// names its Postgres service.
 func testServer(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("BROKER_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
-	}
+	testprereq.Require(t, admin != "", "envoy-go", "BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
 	return admin
 }
 

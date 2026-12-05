@@ -1,8 +1,11 @@
 package delivery
 
+// legion: tool - how long the intake takes to store a burst of 20 merged pull requests when every GitHub call takes 200 ms, for a person who changes the intake and compares the build before the change with the build after it; run with DISPATCH_INTAKE_BURST=1 go test -count=1 -v -run '^$' -bench '^BenchmarkIntakeBurstOfMergedPullRequests$' -benchtime 1x ./internal/dispatch/delivery
+
 // A measurement, not a check: how long the intake takes to handle a burst of merged pull requests
 // when every GitHub call takes 200 ms. It uses only what the package's tests had before the intake
 // ran its messages per key, so the same file measures the build before that change and after it.
+// No CI step passes -bench, so CI never runs it.
 
 import (
 	"context"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -50,13 +54,25 @@ func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string
 	return out[0].Interface().(func())
 }
 
-// TestIntakeBurstOfMergedPullRequests publishes 20 merged pull requests, each its own, and logs how
-// long the intake took to acknowledge them all with 200 ms added to every GitHub call. Run with
-// DISPATCH_INTAKE_BURST=1.
-func TestIntakeBurstOfMergedPullRequests(t *testing.T) {
+// BenchmarkIntakeBurstOfMergedPullRequests is the measurement, a tool and not a test.
+// DISPATCH_INTAKE_BURST=1 is its input, the runner's word that it means to spend the minute: it
+// skips without it. It needs the package's test database and NATS, as the package's tests do. Run
+// it once, with -benchtime 1x: each run of its body is the whole burst. The body runs as one test
+// of its own (benchtime.RunOnce, which says why), and a body that failed, or that skipped and so
+// measured nothing, fails the benchmark.
+func BenchmarkIntakeBurstOfMergedPullRequests(b *testing.B) {
 	if os.Getenv("DISPATCH_INTAKE_BURST") != "1" {
-		t.Skip("a measurement: set DISPATCH_INTAKE_BURST=1 to run it")
+		b.Skip("a measurement: set DISPATCH_INTAKE_BURST=1 to run it")
 	}
+	benchtime.RunOnce(b, "IntakeBurstOfMergedPullRequests",
+		"the burst failed; each failure is above",
+		"the burst skipped, so it measured nothing; its reason is above",
+		intakeBurstOfMergedPullRequests)
+}
+
+// intakeBurstOfMergedPullRequests publishes 20 merged pull requests, each its own, and logs how
+// long the intake took to acknowledge them all with 200 ms added to every GitHub call.
+func intakeBurstOfMergedPullRequests(t *testing.T) {
 	const burst = 20
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

@@ -2,6 +2,8 @@
 
 package core_test
 
+//ci:builds packages/envoy ./cmd/dispatch TestDispatchPermissionsOnRealServers's buildEnvoyCommand builds . in ../../cmd/dispatch (root go.work)
+
 import (
 	"context"
 	"encoding/base64"

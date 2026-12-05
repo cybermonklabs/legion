@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -237,9 +238,12 @@ def bundle_files(entry: str, problems: list) -> list | None:
 
 def listing(kind: str, path: str) -> tuple:
     """A program's files or a bundle's, by the kind ci_ts_programs.py pairs it as, with the
-    refusals its command raised; it records nothing."""
+    refusals its command raised; it records no resolution (RESOLVED), only when it ended (ENDS)."""
     refused: list = []
-    files = program_files(path, refused) if kind == "program" else bundle_files(path, refused)
+    try:
+        files = program_files(path, refused) if kind == "program" else bundle_files(path, refused)
+    finally:
+        ENDS.append(time.monotonic())
     return files, refused
 
 
@@ -261,6 +265,11 @@ def pairs() -> list:
 
 # The listings start() began, each the future of a listing()'s answer, by (kind, path).
 STARTED: dict = {}
+# When start() began the listings, and when each listing ended, begun by start() or not
+# (time.monotonic()), for the generate step's phase log: the TypeScript listing's phase runs from
+# the one to the last of the others.
+STARTED_AT: float = 0.0
+ENDS: list = []
 
 
 def started_summary() -> str:
@@ -279,6 +288,8 @@ def start() -> None:
     load leaves. It records nothing: listed_files() records what a listing resolved with, and the
     refusals it raised, for the entries it is asked for, as it does for a listing it starts itself,
     so the filters, their inputs and the refusals are the same."""
+    global STARTED_AT
+    STARTED_AT = time.monotonic()
     from ci_ts_programs import LISTED
     sources = {source for _name, _tree, given, _why in LISTED for source in given}
     asked = dict.fromkeys((kind, path) for kind, pair, path, _ in pairs()

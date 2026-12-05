@@ -1,8 +1,9 @@
 // The Codex plugin's package, `@sjawhar/codex-envoy`, as scripts/build.ts writes it:
 // the rules of Codex's own plugin validator (`validate_plugin.py` of the `plugin-creator` skill
-// Codex CLI 0.154.0 installs), which CI cannot run since nothing in CI installs Codex, held here on
-// a build of this tree. The real validator and the real binary are run by hand and by
-// tests/codex-real.test.ts.
+// Codex CLI 0.154.0 installs), which no CI job runs, since the claude-envoy job installs the
+// pinned Codex binary (.github/actions/install-codex) and not that skill, held here on a build of
+// this tree. The real validator is run by hand; the real binary is run by tests/codex-real.test.ts,
+// which that job installs it for.
 
 import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"

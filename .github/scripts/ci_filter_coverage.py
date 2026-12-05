@@ -34,14 +34,18 @@ import functools
 import hashlib
 import itertools
 import json
+import multiprocessing
 import os
+import posixpath
 import re
 import shutil
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -51,6 +55,11 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
+# The helpers that read a step's lines, its directory and the workflows a job calls, and the
+# wrapper a Go test step runs its command under, are go_test_steps.py's: the step reader the
+# test-reach search and go-test-step-expansion.py read a step with, so each has one definition.
+from go_test_steps import (GO_WRAPPER_OPTIONS, GO_WRAPPERS, LOCAL_WORKFLOW, called_workflows, run_default, script_lines,
+                           squash, step_workdir)
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
                             UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
 
@@ -252,7 +261,8 @@ class Gate:
     step) it gates reads. `workflow` is the file that holds that job's steps: ci.yaml, or a
     workflow ci.yaml calls, since a job that calls a reusable workflow keeps its id, its
     `needs: changes` and the whole `if:` that tests the filter in ci.yaml and holds its steps in
-    the called file under the same id."""
+    the called file, under the same id or, for a step's gate, in any job of that file the caller
+    runs (gated_steps)."""
 
     filter: str
     job: str
@@ -264,7 +274,17 @@ class Gate:
 
 
 def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=WORKFLOW):
-    return Gate(filter, job, tuple(runs), tuple(reads), step, tuple(exact), workflow)
+    made = Gate(filter, job, tuple(runs), tuple(reads), step, tuple(exact), workflow)
+    if EARLY is not None:
+        skipped = []
+        for r in gate_runs(made):
+            if listing_skipped(made, r):
+                skipped.append(r)
+            else:
+                EARLY.keep(r)
+        for r in skipped:
+            EARLY.withdraw(r)
+    return made
 
 
 def gate_runs(g: Gate) -> list:
@@ -332,13 +352,12 @@ def at(job: str, step: str, workflow: str = WORKFLOW) -> str:
 
 
 # ---------------------------------------------------------------- the workflow documents
-# The prefix of a `uses:` that names a reusable workflow of this repository. A job of ci.yaml
-# that carries one keeps its id, its `needs: changes` and its whole if: condition and holds
-# its steps in the called file, which runs them inside the caller's own run. So the rules that
-# read a job's steps, its go commands or its cache restores read a set of documents - ci.yaml
-# and every file its jobs call - rather than ci.yaml alone, and each of them names the file it
-# found a job in rather than the constant WORKFLOW.
-LOCAL_WORKFLOW = "./.github/workflows/"
+# LOCAL_WORKFLOW, go_test_steps.py's, is the prefix of a `uses:` that names a reusable workflow of
+# this repository. A job of ci.yaml that carries one keeps its id, its `needs: changes` and its
+# whole if: condition and holds its steps in the called file, which runs them inside the caller's
+# own run. So the rules that read a job's steps, its go commands or its cache restores read a set
+# of documents - ci.yaml and every file its jobs call - rather than ci.yaml alone, and each of them
+# names the file it found a job in rather than the constant WORKFLOW.
 
 
 def workflow_callers(document: dict) -> dict:
@@ -353,37 +372,52 @@ def workflow_callers(document: dict) -> dict:
     return callers
 
 
-def called_workflows(document: dict) -> dict:
-    """Every reusable workflow of this repository a job of `document` calls, as {its
-    repository-relative path: the first job that calls it}, in the order the jobs name them."""
-    return {path: jobs[0] for path, jobs in workflow_callers(document).items()}
-
-
-# The input a workflow several jobs of ci.yaml call reads to run, under each caller, the job of it
-# named for that caller and no other: ci-job-test.yaml holds `test` and `tooling-checks`, the
-# two halves of what was one job, and ci.yaml's job of each id passes its own id. A file that
-# several jobs call and that holds no job named for any of them (dispatch-browser.yaml, which
-# dispatch-browser, dispatch-browser-pr and dispatch-references call with a lane each) runs every
-# job under every caller.
+# The input a workflow several jobs of ci.yaml call reads to run, under each caller, the jobs of it
+# for that caller and no other: ci-job-test.yaml holds `test` and `tooling-checks`, the two halves
+# of what was one job, and ci.yaml's job of each id passes its own id. A file that several jobs
+# call and that holds no job named for any of them (dispatch-browser.yaml, which dispatch-browser,
+# dispatch-browser-pr and dispatch-references call with a lane each) runs every job under every
+# caller.
 CALLER_INPUT = "job"
 
 
-def called_job_owners(callers: list, name: str) -> list:
-    """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
-    job calls runs every job of it under that one. A file several call runs a job named for one of
-    them under that one alone, since its `if:` admits only that caller's CALLER_INPUT
-    (check_called_jobs holds both halves of that), and any other job under every caller."""
-    return [name] if len(callers) > 1 and name in callers else list(callers)
+def caller_ifs(name: str) -> str:
+    """The `if:` that runs a job of a file several ci.yaml jobs call under job `name` alone: the
+    bare comparison of CALLER_INPUT with that id. No other form is read as admitting one caller,
+    however GitHub would read it: a term beside the comparison, such as an `||`, could admit
+    another."""
+    return f"inputs.{CALLER_INPUT} == '{name}'"
+
+
+def called_job_owners(callers: list, name: str, jobs: dict) -> list:
+    """The ci.yaml jobs among `callers` that run job `name` of `jobs`, the jobs of the workflow they
+    call. A file one job calls runs every job of it under that one. A file several call runs a job
+    named for one of them under that one alone, since its `if:` admits only that caller's
+    CALLER_INPUT (check_called_jobs holds both halves of that). Once the file holds a job named for
+    any of its callers, so that each caller passes its own id, another job whose `if:` is one
+    caller's caller_ifs runs under that caller alone too, as legs of that caller with no job named
+    for it do; any other job runs under every caller."""
+    if len(callers) < 2:
+        return list(callers)
+    if name in callers:
+        return [name]
+    if any(caller in jobs for caller in callers):
+        have_if = squash(str((jobs.get(name) or {}).get("if", "")))
+        alone = [caller for caller in callers if have_if == caller_ifs(caller)]
+        if alone:
+            return alone
+    return list(callers)
 
 
 def check_called_jobs(documents: dict, problems: list[Annotation]) -> None:
     """A workflow several ci.yaml jobs call is read job by job: each job named for one of its
-    callers is read as that caller's alone (called_job_owners), so the rules that hold a job's go
-    commands, its environment and its gated steps to its own gate hold it to that caller's. That
-    reading is sound only while the job really runs under that caller alone. So, once the file
-    holds a job named for any of its callers: each caller must have a job of the file named for
-    it, else no job of the file runs under that caller for this check to hold to its gate; that
-    job's `if:` must be exactly `inputs.job == '<its id>'`; and the caller must pass
+    callers, and each other job whose `if:` admits one of them alone, is read as that caller's
+    alone (called_job_owners), so the rules that hold a job's go commands, its environment and its
+    gated steps to its own gate hold it to that caller's. That reading is sound only while the job
+    really runs under that caller alone. So, once the file holds a job named for any of its
+    callers: each caller must have a job of the file that runs under it alone, one named for it or
+    one whose `if:` admits it alone (legs of a caller with no job named for it run so); a job named
+    for a caller must carry exactly `inputs.job == '<its id>'`; and the caller must pass
     `job: <its own id>`. A job that ran under a second caller would run go commands and read files
     that caller's filter is never held to."""
     for path, callers in workflow_callers(documents[WORKFLOW]).items():
@@ -393,19 +427,22 @@ def check_called_jobs(documents: dict, problems: list[Annotation]) -> None:
         named = [name for name in callers if name in called_jobs]
         if not named:
             continue
+        owners = {job: called_job_owners(callers, job, called_jobs) for job in called_jobs}
         for name in callers:
-            if name not in called_jobs:
+            want_if = caller_ifs(name)
+            if name in called_jobs:
+                have_if = squash(str((called_jobs[name] or {}).get("if", "")))
+                if have_if != want_if:
+                    problems.append(error(path, f"job {name} of {path}, which jobs {', '.join(callers)} of {WORKFLOW} all "
+                                                f"call, carries `if: {have_if}`: give it `if: {want_if}`, so it runs under "
+                                                f"job {name} alone, which is the one caller this check holds its steps to"))
+            elif not any(owner == [name] for owner in owners.values()):
                 problems.append(error(WORKFLOW, f"job {name} calls {path}, which holds jobs named for its other "
-                                                f"callers ({', '.join(named)}) and none named {name}, so no job of it "
-                                                f"runs under {name} that this check can hold to {name}'s gate; give the "
-                                                f"file a job named {name}, or call another file"))
+                                                f"callers ({', '.join(named)}) and no job that runs under {name} alone, so "
+                                                f"no job of it runs under {name} that this check can hold to {name}'s gate; "
+                                                f"give the file a job named {name} or one with `if: {want_if}`, or call "
+                                                f"another file"))
                 continue
-            want_if = f"inputs.{CALLER_INPUT} == '{name}'"
-            have_if = squash(str((called_jobs[name] or {}).get("if", "")))
-            if have_if != want_if:
-                problems.append(error(path, f"job {name} of {path}, which jobs {', '.join(callers)} of {WORKFLOW} all "
-                                            f"call, carries `if: {have_if}`: give it `if: {want_if}`, so it runs under "
-                                            f"job {name} alone, which is the one caller this check holds its steps to"))
             passed = str((((documents[WORKFLOW].get("jobs") or {}).get(name) or {}).get("with") or {}).get(CALLER_INPUT, ""))
             if passed != name:
                 problems.append(error(WORKFLOW, f"job {name} calls {path}, which other jobs of this file call too, and "
@@ -448,6 +485,11 @@ class Session:
     problems: list[Annotation] = field(default_factory=list)
     cache: dict = field(default_factory=dict)
     toolchains: dict = field(default_factory=dict)
+    # unreduced_reads's memos, one per run of the check, so one tree's `files`: what a go command
+    # this check does not reduce leaves out and reads, by (a Run's workdir, the command and all that
+    # can move it), and what a command that leaves those modules out reads, by the modules.
+    unreduced: dict = field(default_factory=dict)
+    left_out_reads: dict = field(default_factory=dict)
     tmp: str = ""
     # The future of the CompletedProcess of each run's listing start() began, by the key the cache
     # keeps the listing under, until listing() drops it once the answer is cached; the pool that
@@ -455,8 +497,10 @@ class Session:
     # alone, which start() fills on the table's thread while listing() empties it on the walk's and
     # prefetch()'s threads.
     early: dict = field(default_factory=dict)
+    kept: set = field(default_factory=set)
     pool: ThreadPoolExecutor | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
+    early_ends: list = field(default_factory=list)
 
     def __post_init__(self):
         self.tmp = tempfile.mkdtemp(prefix="check-ci-filters-")
@@ -591,7 +635,34 @@ class Session:
         with self.lock:
             if key in self.cache or key in self.early:
                 return
-            self.early[key] = self.pool.submit(self.command, run_, args)
+            self.early[key] = self.pool.submit(self._run_early, run_, args)
+
+    def keep(self, run_: Run) -> None:
+        """Mark the run's early listing as needed by an unskipped gate so a later skipped gate
+        does not withdraw it."""
+        key, _ = self.listing_command(run_)
+        with self.lock:
+            self.kept.add(key)
+
+    def withdraw(self, run_: Run) -> bool:
+        """Cancel a queued early listing of `run_` and drop it from `early`, unless an unskipped
+        gate needs the same listing command; a future already running is left to finish."""
+        key, _ = self.listing_command(run_)
+        with self.lock:
+            if key in self.kept:
+                return False
+            future = self.early.get(key)
+            if future is None or not future.cancel():
+                return False
+            self.early.pop(key, None)
+            return True
+
+    def _run_early(self, run_: Run, args: list) -> subprocess.CompletedProcess:
+        """Run an early listing's go command and record when it ended, so the step's phase log can
+        show the window of the `go list -deps` commands begun while the table loaded."""
+        result = self.command(run_, args)
+        self.early_ends.append(time.monotonic())
+        return result
 
     def prefetch(self, runs) -> int:
         """Run, at once, the go commands closure() asks of each of `runs` - its listings and its
@@ -646,6 +717,33 @@ def background_priority() -> None:
             os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
         except OSError:
             pass
+
+# ---------------------------------------------------------------- phase timing
+# The changes job's generate step prints one line per phase of its work, so a run's log shows
+# where its 26-to-36 s go (dispatch://INFRA-5794, the architect's decision). PHASE_T0 is the start
+# of the process that prints the lines, set by the driver (check-ci-filters.sh); each phase is
+# recorded as (name, start, end) in time.monotonic() seconds, and phase_lines() renders them
+# relative to PHASE_T0. It is instrumentation that adds no work the run waits on and leaves every
+# output file unchanged.
+PHASE_T0: float | None = None
+PHASES: list = []
+PHASES_LOCK = threading.Lock()
+
+
+def record_phase(name: str, start: float, end: float) -> None:
+    """Record a phase's wall-clock window for the step's log."""
+    with PHASES_LOCK:
+        PHASES.append((name, start, end))
+
+
+def phase_lines() -> list:
+    """Each recorded phase as a `ci-filters phase:` line, relative to PHASE_T0 and in start order;
+    none until the driver sets PHASE_T0."""
+    if PHASE_T0 is None:
+        return []
+    return [f"ci-filters phase: {name}: {end - start:.1f} s, from {start - PHASE_T0:.1f} s "
+            f"to {end - PHASE_T0:.1f} s"
+            for name, start, end in sorted(PHASES, key=lambda phase: phase[1])]
 
 
 # The session whose pool begins each Run's `go list -deps` as run() declares it (start_early);
@@ -921,6 +1019,21 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
     if run_ in seen:
         return []
     seen.add(run_)
+    reads = build_reads(session, rules, run_, seen)
+    if run_.mode in ("test", "vet"):
+        # The packages the command names, which are the ones whose test files it compiles: a
+        # package reached only as a dependency is in the listing build_reads walks and not among
+        # these.
+        for pkg in session.named(run_):
+            reads += tested_reads(session, rules, run_, pkg, seen)
+    return reads
+
+
+def build_reads(session: Session, rules: dict, run_: Run, seen: set) -> list:
+    """The part of a run's closure every package it names shares: the module files, what a
+    `<root>/...` pattern reads, the overlay's replacements, and for each first-party package of
+    its `go list -deps` its directory's files but the test files, its embedded files and, for a
+    run that runs tests, the RULES rows keyed on its non-test sources."""
     listed = session.listing(run_)
     tests = test_build_files(listed)
     reads = list(session.module_files(run_)) + pattern_dirs(run_, tests)
@@ -943,22 +1056,26 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
         if run_.mode == "test" and not pkg.get("ForTest"):
             for name in (pkg.get("GoFiles") or []) + (pkg.get("CgoFiles") or []):
                 reads += apply_rules(session, rules, f"{d}/{name}", seen)
-    if run_.mode in ("test", "vet"):
-        # The packages the command names, which are the ones whose test files it compiles: a
-        # package reached only as a dependency is in the listing above and not among these.
-        for pkg in session.named(run_):
-            d = rel(pkg["Dir"]) if pkg.get("Dir") else None
-            if d is None:
-                continue
-            test_files = (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or [])
-            reads += [Read(f"{d}/{name}", f"{run_.why} (tests)") for name in test_files]
-            embeds = (pkg.get("TestEmbedPatterns") or []) + (pkg.get("XTestEmbedPatterns") or [])
-            reads += embed_reads(d, embeds, f"{run_.why} (tests)")
-            if run_.mode == "test":
-                if (REPO / d / "testdata").is_dir():
-                    reads.append(Read(f"{d}/testdata/**", f"{run_.why} (the testdata of a package it tests)"))
-                for name in test_files:
-                    reads += apply_rules(session, rules, f"{d}/{name}", seen)
+    return reads
+
+
+def tested_reads(session: Session, rules: dict, run_: Run, pkg: dict, seen: set) -> list:
+    """The part of a test or vet run's closure one package it names (pkg, an entry of
+    session.named) adds: its test files and their embedded files, and for a run that runs them
+    its testdata and the RULES rows keyed on its test files - the //ci:reads, //ci:reads-set and
+    //ci:builds lines of each, a //ci:builds line's own closure with it."""
+    d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+    if d is None:
+        return []
+    test_files = (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or [])
+    reads = [Read(f"{d}/{name}", f"{run_.why} (tests)") for name in test_files]
+    embeds = (pkg.get("TestEmbedPatterns") or []) + (pkg.get("XTestEmbedPatterns") or [])
+    reads += embed_reads(d, embeds, f"{run_.why} (tests)")
+    if run_.mode == "test":
+        if (REPO / d / "testdata").is_dir():
+            reads.append(Read(f"{d}/testdata/**", f"{run_.why} (the testdata of a package it tests)"))
+        for name in test_files:
+            reads += apply_rules(session, rules, f"{d}/{name}", seen)
     return reads
 
 
@@ -968,6 +1085,225 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
         reads += closure(session, rules, action, seen) if isinstance(action, Run) else [action]
     return reads
 
+
+_SKIP_STATE: tuple | None = None
+
+
+@functools.lru_cache(maxsize=None)
+def _go_edit_json(kind: str, path: Path) -> dict | None:
+    """go's own reading of a go.work or go.mod file, with `go work edit -json` or `go mod edit -json`
+    (`kind` is "work" or "mod"), which writes nothing, as Session.module_files reads a go.work; None
+    where go refuses the file or cannot run, which listing_skipped reads as a scope it cannot bound.
+    Cached: a run reads each file once, however many scopes name it, and the tree does not change
+    during a run (check-ci-filters.sh fails one that does)."""
+    try:
+        done = subprocess.run(["go", kind, "edit", "-json", str(path)], capture_output=True, text=True,
+                              env=dict(os.environ, GOTOOLCHAIN="local", GOFLAGS="", GOWORK=""))
+        return json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _local_replace_dirs(edited: dict, base: Path) -> list:
+    """The directories of the local-path `replace` targets of a `go ... edit -json` answer: a
+    target with no version is a directory (go refuses a module path without one), relative to
+    the file's own directory."""
+    return [(base / r["New"]["Path"]).resolve() for r in edited.get("Replace") or []
+            if not r.get("New", {}).get("Version")]
+
+
+def _listing_scope(run_: Run) -> tuple | None:
+    """(sorted repository-relative directories, go.work relative path or None) bounding every
+    repository file `closure()` can yield for an eligible vet/build Run, or None if the Run is not
+    eligible or its scope cannot be bounded inside REPO without running go."""
+    if run_.mode not in ("vet", "build") or run_.overlay or not run_.pkgs:
+        return None
+    env_map = dict(run_.env)
+    if env_map.get("GO111MODULE") == "off":
+        return None
+    for var in ("GOFLAGS", "GOMODCACHE", "GOROOT", "GOPATH", "GOENV"):
+        if env_map.get(var):
+            return None
+    workdir_path = (REPO / run_.workdir).resolve()
+    if rel(str(workdir_path)) is None or not workdir_path.is_dir():
+        return None
+    gowork_env = env_map.get("GOWORK", "")
+    gowork: Path | None = None
+    if gowork_env == "off":
+        gowork = None
+    elif gowork_env and gowork_env != "auto":
+        if not os.path.isabs(gowork_env):
+            return None
+        candidate = Path(gowork_env).resolve()
+        if rel(str(candidate)) is None or not candidate.is_file():
+            return None
+        gowork = candidate
+    else:
+        current = workdir_path
+        while True:
+            candidate = current / "go.work"
+            if candidate.is_file():
+                gowork = candidate
+                break
+            if current == REPO or current.parent == current:
+                break
+            current = current.parent
+        if gowork is None:
+            # Go walks past REPO up to the filesystem root; an external go.work would apply.
+            ancestor = REPO.parent
+            while True:
+                if (ancestor / "go.work").is_file():
+                    return None
+                if ancestor.parent == ancestor:
+                    break
+                ancestor = ancestor.parent
+    if gowork is not None:
+        gowork_rel = rel(str(gowork))
+        if gowork_rel is None:
+            return None
+        edited = _go_edit_json("work", gowork)
+        if edited is None or not edited.get("Use"):
+            return None
+        main_modules = [(gowork.parent / u["DiskPath"]).resolve() for u in edited["Use"]]
+        extra_dirs = _local_replace_dirs(edited, gowork.parent)
+        if (gowork.parent / "vendor").is_dir():
+            extra_dirs.append((gowork.parent / "vendor").resolve())
+    else:
+        gowork_rel = None
+        mod_dir: Path | None = None
+        current = workdir_path
+        while True:
+            if (current / "go.mod").is_file():
+                mod_dir = current
+                break
+            if current == REPO or current.parent == current:
+                break
+            current = current.parent
+        if mod_dir is None:
+            return None
+        main_modules = [mod_dir]
+        extra_dirs = []
+    for mod_dir in main_modules:
+        if rel(str(mod_dir)) is None or not (mod_dir / "go.mod").is_file():
+            return None
+        edited = _go_edit_json("mod", mod_dir / "go.mod")
+        if edited is None:
+            return None
+        extra_dirs.extend(_local_replace_dirs(edited, mod_dir))
+    dir_rels_set: set = set()
+    for directory in main_modules + extra_dirs:
+        d_rel = rel(str(directory))
+        if d_rel is None or not directory.is_dir():
+            return None
+        dir_rels_set.add(d_rel)
+    dir_rels = tuple(sorted(dir_rels_set))
+    for pattern in run_.pkgs:
+        if not (pattern in (".", "..") or pattern.startswith(("./", "../"))):
+            return None
+        if "..." in pattern:
+            if pattern == "./...":
+                base = "."
+            elif pattern == "../...":
+                base = ".."
+            elif pattern.endswith("/...") and "..." not in pattern[:-4]:
+                base = pattern[:-4]
+            else:
+                return None
+        else:
+            base = pattern
+        target_rel = rel(str((workdir_path / base).resolve()))
+        if target_rel is None or not any(under(target_rel, d) for d in dir_rels):
+            return None
+    return dir_rels, gowork_rel
+
+
+def _skip_state(expander: Expander | None = None):
+    """Lazily built repository file list, Expander and caches shared across listing_skipped calls
+    (at table load and in the walk) and check(), keyed on REPO and TREE_FILES."""
+    global _SKIP_STATE
+    if TREE_FILES is not None:
+        key = (REPO, "tree", id(TREE_FILES))
+    elif expander is not None:
+        key = (REPO, "expander", id(expander))
+    else:
+        key = None
+    if key is not None and _SKIP_STATE is not None and _SKIP_STATE[0] == key:
+        return _SKIP_STATE[1:]
+    if TREE_FILES is not None:
+        raw_tree = TREE_FILES
+        files = sorted({f for f in raw_tree if f and (REPO / f).is_file()})
+        exp = expander if expander is not None else Expander(files)
+    elif expander is not None:
+        raw_tree = expander.files
+        files = expander.files
+        exp = expander
+    else:
+        raw_tree = git_files()
+        files = sorted({f for f in raw_tree if f and (REPO / f).is_file()})
+        exp = Expander(files)
+    state = (files, exp, raw_tree, {}, {}, {}, {}, {})
+    if key is not None:
+        _SKIP_STATE = (key, *state)
+    return state
+
+
+def listing_skipped(g: Gate, run_: Run, expander: Expander | None = None) -> bool:
+    """Whether `go list -deps` of `run_` for gate `g` can be skipped because every repository file
+    its closure could yield is already among `g.reads`. Only vet and build runs without an overlay
+    are eligible; test runs apply RULES and testdata and are never skipped. Cached so gate(),
+    gate_read_sets() and reads_inside_module() agree."""
+    if run_.mode not in ("vet", "build") or run_.overlay:
+        return False
+    files, default_exp, raw_tree, scope_cache, superset_cache, symlink_cache, declared_cache, skip_cache = _skip_state(expander)
+    exp = expander if expander is not None else default_exp
+    decision_key = (g.reads, run_.workdir, run_.pkgs, run_.mode, run_.env, run_.overlay)
+    cached = skip_cache.get(decision_key)
+    if cached is not None:
+        return cached
+    scope_key = (run_.workdir, run_.pkgs, run_.mode, run_.env, run_.overlay)
+    if scope_key not in scope_cache:
+        scope_cache[scope_key] = _listing_scope(run_)
+    scope = scope_cache[scope_key]
+    if scope is None:
+        skip_cache[decision_key] = False
+        return False
+    dir_rels, gowork_rel = scope
+    if scope not in superset_cache:
+        sup = {f for f in files if any(under(f, d) for d in dir_rels)}
+        if gowork_rel is not None:
+            if gowork_rel in exp.known:
+                sup.add(gowork_rel)
+            if f"{gowork_rel}.sum" in exp.known:
+                sup.add(f"{gowork_rel}.sum")
+        superset_cache[scope] = frozenset(sup)
+    sup = superset_cache[scope]
+    if g.reads not in declared_cache:
+        declared_cache[g.reads] = frozenset().union(*(read_files(read, exp) for read in g.reads))
+    if not sup <= declared_cache[g.reads]:
+        skip_cache[decision_key] = False
+        return False
+    if scope not in symlink_cache:
+        contained = True
+        for f in sup:
+            p = REPO / f
+            if p.is_symlink():
+                target = rel(str(p))
+                if target is None or target not in sup:
+                    contained = False
+                    break
+        if contained:
+            for f in raw_tree:
+                if f and f not in sup and any(under(f, d) for d in dir_rels):
+                    p = REPO / f
+                    if p.is_symlink():
+                        target = rel(str(p))
+                        if target is None or not any(under(target, d) for d in dir_rels):
+                            contained = False
+                            break
+        symlink_cache[scope] = contained
+    answer = symlink_cache[scope]
+    skip_cache[decision_key] = answer
+    return answer
 
 
 GO_FILE_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
@@ -1035,6 +1371,28 @@ def module_trees_and_go_files(files: list, left_out: frozenset) -> list:
 
     return [f for f in files if not f.startswith(prefixes)
             and (f.endswith(".go") or os.path.basename(f) in GO_FILE_NAMES or in_module(f))]
+
+
+@dataclass(frozen=True)
+class Unreduced:
+    """What a go command this check does not reduce leaves out, and what it counts as reading."""
+
+    left_out: frozenset
+    reads: set
+
+
+def unreduced_reads(session: Session, files: list, own_modules: list, workdir: str, text: str) -> Unreduced:
+    """The Unreduced of one go command this check does not reduce, `text` run in `workdir`:
+    modules_left_out and module_trees_and_go_files of it, each kept in the session, since each
+    walks every file of the repository while the gates ask the same command, and the same modules
+    left out, again and again. `files` is the one tree the session reads, which nothing changes."""
+    found = session.unreduced.get((workdir, text))
+    if found is None:
+        left_out = modules_left_out(files, own_modules, workdir, text)
+        if left_out not in session.left_out_reads:
+            session.left_out_reads[left_out] = set(module_trees_and_go_files(files, left_out))
+        found = session.unreduced[(workdir, text)] = Unreduced(left_out, session.left_out_reads[left_out])
+    return found
 
 
 # ---------------------------------------------------------------- files and filters
@@ -1153,6 +1511,10 @@ GENERATE_RUN = f'{GENERATE_SCRIPT} "$RUNNER_TEMP/ci-filters.yaml"'
 # filter `'**'`, so every job runs. A reader of the file (check-ts-filters.sh,
 # check-image-trigger-paths.sh) refuses one, since it holds nothing to check a filter against.
 FAIL_OPEN_HEAD = "# FAIL-OPEN:"
+# The file the generate mode writes beside its output: per Go package a test run of a gate tests,
+# what the computation attributes to that package's tests (package_attribution), which
+# .github/scripts/go-test-trace.sh's records are held to by this file's reads-check mode.
+PACKAGES_SUFFIX = ".packages.json"
 
 
 def filter_input_steps(job: dict) -> list:
@@ -1743,40 +2105,6 @@ def step_matches(step: dict, ref: str) -> bool:
                    str(step.get("run", "")).strip())
 
 
-def squash(text: str) -> str:
-    return " ".join(text.split())
-
-
-GOTESTSUM_RUN = re.compile(
-    r'(?<![^ \t\n])gotestsum[ \t]+--jsonfile[ \t]+"\$RUNNER_TEMP/go-test-events/[A-Za-z0-9._-]+\.jsonl"'
-    r'[ \t]+--format[ \t]+standard-(?:quiet|verbose)[ \t]+--raw-command[ \t]+--'
-    r'[ \t]+go[ \t]+test[ \t]+-json(?=[ \t\n]|$)'
-)
-
-
-def as_go_test(text: str) -> str:
-    """Read the CI gotestsum form as `go test`, without its added `-json`.
-
-    Keep the command's arguments and anything before the prefix, such as assignments or xargs.
-    Leave other forms alone for the caller to read or refuse.
-    """
-    return GOTESTSUM_RUN.sub("go test", text)
-
-
-def gotestsum_prefix(name: str, verbose: bool = False) -> str:
-    """The CI gotestsum command through `go test -json`, before the test arguments."""
-    format_ = "standard-verbose" if verbose else "standard-quiet"
-    return (f'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/{name}.jsonl" '
-            f'--format {format_} --raw-command -- go test -json')
-
-
-def script_lines(text: str) -> list:
-    """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
-    comments and blank lines aside, with CI gotestsum commands read as their go test."""
-    stripped = (line.strip(" \t") for line in text.split("\n"))
-    return [as_go_test(line) for line in stripped if line and not line.startswith("#")]
-
-
 @functools.lru_cache(maxsize=None)
 def composite_steps(folder: Path) -> tuple:
     """The steps of a composite action in a resolved directory, if present."""
@@ -1973,6 +2301,9 @@ PACKAGE = re.compile(r"\.\.?(/[A-Za-z0-9_./-]*)?")
 FLAG = re.compile(r"-v|-race|-count=[0-9]+|-timeout=[0-9]+[smh]|-buildvcs=false")
 DURATION = re.compile(r"[0-9]+[smh]")
 TAGS = re.compile(r"[A-Za-z0-9_,]+")
+# A wrapper go_test_steps.GO_WRAPPERS names (.github/scripts/go-test.sh), written from the
+# repository root or from a directory under it.
+GO_TEST_WRAPPER = re.compile(r"(?:\.\./)*(?:" + "|".join(re.escape(wrapper) for wrapper in GO_WRAPPERS) + ")")
 
 
 def reduce_line(line: str) -> tuple:
@@ -1980,7 +2311,6 @@ def reduce_line(line: str) -> tuple:
     with -race, the directory its `go -C` names or "", ""), any other as (None, None, None, None,
     None, the first reason it is not one of them)."""
     unreduced = (None, None, None, None, None)
-    line = as_go_test(line)
     special = next((c for c in line if c in NOT_SIMPLE), None)
     if special:
         return *unreduced, f"it has `{special}`"
@@ -1994,6 +2324,16 @@ def reduce_line(line: str) -> tuple:
         if assignment.group(1) not in ENV_ALLOWED:
             return *unreduced, f"it sets {assignment.group(1)}, which can change what go compiles"
         words = words[1:]
+    # .github/scripts/go-test.sh, the wrapper every Go test step runs its go test command under,
+    # takes the command as its own words after its one option (GO_WRAPPER_OPTIONS: --race-memory),
+    # and runs it under gotestsum with the same packages and flags: it compiles what the bare
+    # command compiles, so the wrapper is dropped as an ENV_ALLOWED assignment is. Its path is the
+    # one file of that name, written relative to the step's directory.
+    wrapped = bool(words) and GO_TEST_WRAPPER.fullmatch(words[0]) is not None
+    if wrapped:
+        words = words[1:]
+        if words and words[0] in GO_WRAPPER_OPTIONS:
+            words = words[1:]
     if not words or words[0] != "go":
         return *unreduced, f"it starts with `{words[0] if words else line}`, not go"
     # `go -C <directory>` is reduced where a `cd` is not because it names the directory outright,
@@ -2007,6 +2347,8 @@ def reduce_line(line: str) -> tuple:
         chdir, words = words[2], ["go", *words[3:]]
     if len(words) < 2 or words[1] not in ("test", "vet", "build"):
         return *unreduced, f"`{' '.join(words[:2])}` is not go test, vet or build"
+    if wrapped and words[1] != "test":
+        return *unreduced, f"go-test.sh runs go test alone, not `go {words[1]}`"
     pkgs, tags, index = set(), None, 2
     while index < len(words):
         word, value = words[index], words[index + 1] if index + 1 < len(words) else ""
@@ -2047,20 +2389,31 @@ def reduce_line(line: str) -> tuple:
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
     "AIRLOCK_MODEL",
+    # The deadline packages/envoy/scripts/airlock-mutants.sh gives each run of a test binary it
+    # built (-test.timeout, and a kill a minute past it), which airlock-lean's mutants step sets.
+    # The script reads it, and go reads it nowhere: its `go test -c` builds compile the same files
+    # with it set as without, and each binary run runs the same named tests.
+    "AIRLOCK_MUTANT_RUN_TIMEOUT",
+    # The commit a test of internal/testbaseline compares this build with, which envoy-go-race-api's
+    # fetch step hands its race step (TestNoRouteOrFieldTheForkPointServedIsGone reads that commit's
+    # committed OpenAPI document). testbaseline.Commit reads it at run time, and go reads it
+    # nowhere.
+    "BASELINE_SHA",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
-    # of the job that runs go-release-notices.sh, so without this name here every go command of
-    # that script would count as unreduced and go_notices would have to match every Go file of the
-    # repository again. go reads it nowhere.
+    # ci.yaml's job lint runs, its called file's job lint as much as the go-notices job beside it,
+    # which runs go-release-notices.sh, so without this name here every go command of that script
+    # would count as unreduced and go_notices would have to match every Go file of the repository
+    # again. go reads it nowhere.
     "CI_FILTERS_FILE",
     # The env of the lint job's later steps: BASE, the commit the ShellCheck gate diffs the change
     # with, and IMAGE and CHECK, the ShellCheck image it runs and the loop each container runs; and
     # the quality report's GH_TOKEN, HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and
     # EXTERNAL_ID, which .github/scripts/post-check-run.sh reads to post its check run. around_job
-    # reads the env of every step of the job that runs go-release-notices.sh, as for
-    # CI_FILTERS_FILE above, so without these names every go command of that script would count
-    # as unreduced, and go_notices would match every Go file again. go reads none of them.
+    # reads the env of every step ci.yaml's job lint runs, as for CI_FILTERS_FILE above, so without
+    # these names every go command of go-release-notices.sh would count as unreduced, and
+    # go_notices would match every Go file again. go reads none of them.
     "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
     "SUMMARY_FILE",
     "DATABASE_URL",
@@ -2078,6 +2431,13 @@ ENV_ALLOWED = frozenset({
     # land in a directory of their own, which the go-envoy-darwin-vet cache family holds.
     "GOCACHE",
     "GOPROXY",
+    # Read by .github/scripts/go-test.sh alone: whether a failed test runs once more. A rerun runs
+    # the same compiled test binary again, so go compiles the same files with it set as without.
+    # go reads it nowhere.
+    "GO_TEST_RETRY",
+    # How many harnesses .github/scripts/harness-pool.sh runs at once, set in the env of
+    # envoy-session-stall's job. go reads it nowhere.
+    "HARNESS_POOL_SLOTS",
     # The job's state, success, failure or cancelled, which the step "Wait for the script
     # harnesses and judge them" of envoy-go-checks and envoy-session-stall hands
     # .github/scripts/harness-pool.sh to choose --allow-none. go reads it nowhere.
@@ -2113,6 +2473,19 @@ ENV_ALLOWED = frozenset({
     # and they hold no secret, and this check reads every step of a called file beside the go
     # commands its other job runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
+    # Whether the tools module's integration tests put each tool of the quality report to the
+    # real tool or skip, and on GitHub Actions fail, read at run time by
+    # `tools/quality/internal/tools/exec_test.go#requireTools`: the lint job's step that runs them
+    # sets it in its env. go compiles the same files with it set as without, and go test runs the
+    # same tests - each of them is compiled and run either way, and without it each skips or fails
+    # in its first line. The lint job's other go commands are read under the env of every step of
+    # the job (around_job, job_up_to), so without this name here they would all count as unreduced.
+    "QUALITY_REQUIRE_TOOLS",
+    # How long the server holds each admin login of TestTheDropsTakeABoundOfTheirOwnNotTheTests's
+    # child once that child's test has returned, read at run time by that row (storetest's
+    # teardownHoldEnv): without it the row skips, and go compiles the same files and runs the same
+    # tests with it set as without.
+    "STORETEST_TEARDOWN_HOLD",
     # The workflow revision every step "Read the service's settings back" sets in its own env:,
     # which .github/scripts/postgres-service-settings.sh reads at run time to choose the settings
     # list it holds the job's Postgres service to (check-workflow-files.sh's rule 7 requires both).
@@ -2162,11 +2535,6 @@ def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = Fals
                 continue
             return f"{where} env sets {name}"
     return ""
-
-
-def run_default(holder: dict, key: str):
-    """The workflow's or a job's defaults.run.<key>, or None."""
-    return ((holder.get("defaults") or {}).get("run") or {}).get(key)
 
 
 def shell_reason(document: dict, job: dict, steps: list) -> str:
@@ -2222,13 +2590,6 @@ def around_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = F
     return env_reason(document, job, steps, exec_wrapped) or job_reason(job) or shell_reason(document, job, steps)
 
 
-def step_workdir(document: dict, job: dict, step: dict) -> str:
-    """The directory a run: step runs in: its own working-directory, else the job's or the
-    workflow's defaults.run.working-directory, else the repository root."""
-    given = step.get("working-directory") or run_default(job, "working-directory") or run_default(document, "working-directory") or "."
-    return clean_dir(str(given))
-
-
 def clean_dir(path: str) -> str:
     return path.strip().removeprefix("./").rstrip("/") or "."
 
@@ -2252,9 +2613,10 @@ def step_holders(documents: dict) -> list:
     units = [(job_id, WORKFLOW, job_id, ci, job or {}) for job_id, job in (ci.get("jobs") or {}).items()]
     for path, callers in workflow_callers(ci).items():
         called = documents.get(path) or {}
+        called_jobs = called.get("jobs") or {}
         units += [(owner, path, name, called, called_job or {})
-                  for name, called_job in (called.get("jobs") or {}).items()
-                  for owner in called_job_owners(callers, name)]
+                  for name, called_job in called_jobs.items()
+                  for owner in called_job_owners(callers, name, called_jobs)]
     return units
 
 
@@ -2271,6 +2633,26 @@ def where_job(path: str, name: str, owner: str) -> str:
 def owner_steps(units: list, owner: str) -> list:
     """Every step a ci.yaml job runs: its own, and those of the jobs of a workflow it calls."""
     return [s for own, _, _, _, job in units if own == owner for s in job.get("steps") or []]
+
+
+def gated_steps(units: list, g: Gate) -> list:
+    """(the job that holds it, the step) for each step named like a step gate's step in the gate's
+    file, over every job of that file ci.yaml's job g.job runs: the job of that id, or another job
+    of the file it calls (the go-notices job of ci-job-lint.yaml, beside its job lint). The gate
+    holds when exactly one is found, whichever job holds it."""
+    return [(name, s) for own, path, name, _, job in units if own == g.job and path == g.workflow
+            for s in job.get("steps") or [] if step_matches(s, g.step)]
+
+
+def held_in(found: list, g: Gate) -> str:
+    """How a step gate's refusal names the jobs holding the steps gated_steps found, where one of
+    them is not the job of the gate's own id; '' where none is, so the refusal reads as before."""
+    jobs = list(dict.fromkeys(name for name, _ in found))
+    if not set(jobs) - {g.job}:
+        return ""
+    names = f"job {jobs[0]}" if len(jobs) == 1 else f"jobs {', '.join(jobs[:-1])} and {jobs[-1]}"
+    steps = "the one step of that name is" if len(found) == 1 else f"the {len(found)} steps of that name are"
+    return f"; {steps} in {names} of {g.workflow}"
 
 
 def around_job(units: list, owner: str, wrapped: set) -> str:
@@ -2438,6 +2820,16 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     units = step_holders(documents)
     gated = defaultdict(set)  # (workflow, job) -> filters its job-level if: names
     refused = set()
+    # Rule 28: what claims each gated job and step. A filter's read set is computed from the
+    # gates that declare it, and each gate names one job (and, for a step's gate, one step), so a
+    # job gated on a filter that only another job's gate declares runs on a filter computed from
+    # that other job's reads: it passes every other rule while nothing holds its own reads, which
+    # is what deleting one of two gate files that declare one filter leaves (tool-fallback.py and
+    # tool-fallback-arm.py both declare tool_fallback). A gate of the filter names the job whether
+    # it holds the job or one step of it, and a step is held to a gate of its filter on its own job,
+    # not on itself: the steps that ready a gated step (a cache restore, a sysctl, a fetch) share
+    # its gate and read nothing the gated step's gate does not declare.
+    claimed_jobs = {(g.filter, g.job) for g in data.GATES}
     for own, path, job_id, _, job in units:
         for step, condition in conditions(job):
             resolved = resolve_condition(condition, inputs_of.get((path, own), {}))
@@ -2458,6 +2850,23 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                     problems.append(error(path, f"{where} is gated on filter {name}, which no file of "
                                                 f"{GATES_DIR} declares as a gate or as EXCLUDED; add the gate "
                                                 f"with its reads"))
+                    continue
+                if name not in gates or (path, where, name, "claim") in refused:
+                    continue
+                if step is None and path == WORKFLOW and (name, job_id) not in claimed_jobs:
+                    refused.add((path, where, name, "claim"))
+                    declaring = sorted({f"{g.job}" + (f' step "{g.step}"' if g.step else "")
+                                        for g in data.GATES if g.filter == name})
+                    problems.append(error(path, f"{where} is gated on filter {name}, but no file of {GATES_DIR} "
+                                                f"declares a gate of {name} for job {job_id} (the gates of {name} "
+                                                f"name {', '.join(declaring)}), so nothing holds what job {job_id} "
+                                                f"reads; add its gate file with its reads"))
+                elif step is not None and (name, own) not in claimed_jobs:
+                    refused.add((path, where, name, "claim"))
+                    problems.append(error(path, f"{where} is gated on filter {name}, but no file of {GATES_DIR} "
+                                                f"declares a gate of {name} for job {own}'s steps in {path}, so "
+                                                f"nothing holds what the step reads; add its gate file with its "
+                                                f"reads"))
             # A not-true test gates on no filter, but the output it reads must be one the changes
             # job writes: needs.changes.outputs of any other name is empty on every run, so the test
             # always holds. LIST_OUTPUT and filter_verdicts are left to their own refusals (rule 23
@@ -2487,10 +2896,11 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
     # to its one value): only a gate read as an output of its own needs that output.
     list_output = LIST_OUTPUT in (((caller_jobs.get("changes") or {}).get("outputs")) or {})
     for g in data.GATES:
-        via_list = list_output and bool(g.step) and any(
-            step_matches(s, g.step) and g.filter in LIST_GATE.findall(
+        found = gated_steps(units, g) if g.step else []
+        via_list = list_output and any(
+            g.filter in LIST_GATE.findall(
                 resolve_condition(str(s.get("if", "")), inputs_of.get((g.workflow, g.job), {})))
-            for s in (((documents.get(g.workflow) or {}).get("jobs") or {}).get(g.job) or {}).get("steps") or [])
+            for _, s in found)
         if g.filter not in outputs and not via_list:
             problems.append(error(WORKFLOW, f"{g.job} has no filter {g.filter} in the changes job: no output of it "
                                             f"hands on the paths-filter step's {g.filter}, so the job's if: reads an "
@@ -2505,18 +2915,16 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             problems.append(error(declared(g), f"gate {g.filter} holds job {g.job}'s steps in {g.workflow}, which "
                                                f"{WORKFLOW} neither is nor calls"))
             continue
-        job = (steps_document.get("jobs") or {}).get(g.job)
-        if job is None:
-            problems.append(error(declared(g), f"gate {g.filter} names job {g.job}, which {g.workflow} does not have"))
-            continue
         if g.step:
-            steps = [s for s in job.get("steps") or [] if step_matches(s, g.step)]
-            if len(steps) != 1 or g.filter not in gated_filters(
-                    resolve_condition(str(steps[0].get("if", "")), inputs_of.get((g.workflow, g.job), {}))):
+            if len(found) != 1 or g.filter not in gated_filters(
+                    resolve_condition(str(found[0][1].get("if", "")), inputs_of.get((g.workflow, g.job), {}))):
                 problems.append(error(g.workflow, f"gate {g.filter} names step \"{g.step}\" of {g.job}, but "
                                                   f"no single step of that name has an if: on "
                                                   f"needs.changes.outputs.{g.filter}, nor one reading "
-                                                  f"{g.filter} out of needs.changes.outputs.{LIST_OUTPUT}"))
+                                                  f"{g.filter} out of needs.changes.outputs.{LIST_OUTPUT}"
+                                                  f"{held_in(found, g)}"))
+        elif (steps_document.get("jobs") or {}).get(g.job) is None:
+            problems.append(error(declared(g), f"gate {g.filter} names job {g.job}, which {g.workflow} does not have"))
         elif g.filter not in gated[(WORKFLOW, g.job)]:
             problems.append(error(WORKFLOW, f"job {g.job}'s if: does not test needs.changes.outputs.{g.filter}"))
     for name, kept in excluded.items():
@@ -2580,7 +2988,7 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
             mine = [r for (j, ref), rs in claims.items() if j == own and step_matches(step, ref) for r in rs]
             for line in go_lines(script):
                 where = f"{where_job(path, name_there, own)} step \"{step_label(step)}\" runs `{line}`"
-                pinned = [r for r in mine if squash(as_go_test(r.text)) in squash(line)]
+                pinned = [r for r in mine if squash(r.text) in squash(line)]
                 if not pinned:
                     problems.append(error(path, f"{where}, which no Run of a gate in {GATES_DIR} lists; add it "
                                                  f"to the job's gate so its closure is computed"))
@@ -2629,9 +3037,9 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
                                                  f"which is not one run: step of it; update or remove the entry"))
     for (job_id, ref), rs in claims.items():
         steps = [s for s in owner_steps(units, job_id) if step_matches(s, ref)]
-        text = squash(" ".join(as_go_test(str(s.get("run", ""))) for s in steps))
+        text = squash(" ".join(str(s.get("run", "")) for s in steps))
         for r in rs:
-            if not steps or squash(as_go_test(r.text)) not in text:
+            if not steps or squash(r.text) not in text:
                 problems.append(error(GATES_DIR, f"job {job_id} step \"{ref}\" no longer runs `{r.text}`; update or "
                                                  f"remove the Run"))
     check_script_steps(data, units, caller_jobs, inputs_of, excluded, problems)
@@ -2990,9 +3398,10 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             called = documents.get(path) or {}
             callers = workflow_callers(document).get(path, [job_id])
             # Only the jobs of that file this caller runs (called_job_owners): a file several
-            # jobs call holds one job per caller, each reporting under its own caller's id.
-            called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
-                           if job_id in called_job_owners(callers, name)}
+            # jobs call holds the jobs of each caller, each reporting under its own caller's id.
+            every_job = called.get("jobs") or {}
+            called_jobs = {name: j for name, j in every_job.items()
+                           if job_id in called_job_owners(callers, name, every_job)}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
             # condition (docs-site.yaml's input, worker-image.yaml's event). Its `job:` is the
@@ -3100,15 +3509,15 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     """The `go test` lines a step runs, as this rule reads them: the comment-free lines of its
     run: that start a `go test`, or, for a run: that is an AUDITED_SCRIPTS script, those lines of
     audited_scripts.reading_of's reading of it. reading_of is the one function that says whether a run:
-    is such a script and what it runs, and go-test-step-expansion.py's audited_step calls it for
-    the same step, so the two read it alike (go-test-step-expansion.test.sh holds them to that over
+    is such a script and what it runs, and go_test_steps.py's audited_step, which
+    go-test-step-expansion.py reads a step through, calls it for the same step, so the two read
+    it alike (go-test-step-expansion.test.sh holds them to that over
     every step of this head). So a step that hands its go tests to a script (envoy-infra-go's
     natslive step runs packages/envoy/infra/scripts/natslive.sh) is read as the commands a person
     read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a
     script runs depends on its control flow, which a line-by-line reading cannot see. Raises
     audited_scripts.Unreadable for a run: that names such a script in a form no entry reads."""
-    # An events filename is not a reference to an audited script, even if it shares its name.
-    run = as_go_test(str(step.get("run", "")))
+    run = str(step.get("run", ""))
     reading = reading_of(step_workdir(document, job, step), run)
     return [line for line in script_lines(run if reading is None else reading.script) if TAG_RUN_TEST.search(line)]
 
@@ -3620,6 +4029,1603 @@ def check_dead_patterns(data, expander: Expander, problems: list[Annotation]) ->
                                           f"filter to nothing; correct the globs or drop the line"))
 
 
+# Rule 29, what a Go test reads through `..`. A string of a Go file: a double-quoted literal with
+# its escapes, or a raw one.
+GO_STRING = r'"(?:[^"\\\n]|\\.)*"|`[^`]*`'
+# A comment, a string or a rune of Go source, each taken whole: an unclosed string or rune ends at
+# its line's end, an unclosed comment or raw string at the text's.
+GO_TOKEN = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)|\"(?:[^\"\\\n]|\\.)*\"?|`[^`]*`?|'(?:[^'\\\n]|\\.)*'?", re.S)
+# A top-level function as gofmt writes it, at the start of a line: the receiver of a method, the
+# function's name, and the `(` its parameters open with.
+GO_FUNC = re.compile(r"^func[ \t]*(\([^)\n]*\)[ \t]*)?(\w+)[ \t]*(?:\[[^\]\n]*\][ \t]*)?(\()", re.M)
+# A function literal, and the `(` its parameters open with, where neither a name nor a `.` comes
+# right before its `func` (go_literals), which a lookbehind would make a slow search.
+GO_FUNC_LITERAL = re.compile(r"func[ \t]*(\()")
+# A package-level const or var of one name, alone or as a line of a group: its name; the match
+# ends where its value begins.
+GO_PACKAGE_VALUE = re.compile(r"^(?:(?:const|var)[ \t]+|\t)(\w+)(?:[ \t]+[^=\n]*?)?[ \t]*=(?!=)[ \t]*", re.M)
+# An assignment inside a function, `a := e`, `a, b = e` or `var a [T] = e`: the name a var
+# declares, or the names it assigns; the match ends where its value begins.
+GO_ASSIGN = re.compile(r"(?<![\w.)\]])(?:var[ \t]+(\w+)(?:[ \t]+[^=\n;]*?)?|((?:\w+[ \t]*,[ \t]*)*\w+))"
+                       r"[ \t]*(?::=|=(?!=))[ \t]*")
+GO_RETURN = re.compile(r"(?<![\w.])return\b")
+# A call by a name, or by a package's name and one of its names: the name, and the `(` the call's
+# arguments open with.
+GO_CALL = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)[ \t]*(\()")
+# A filepath.Join or path.Join, and the `(` its arguments open with.
+GO_JOIN_CALL = re.compile(r"(?<![\w.])(?:filepath|path)\.Join[ \t]*(\()")
+# A `+` before a string, found in the masked code, which blanks the string's contents, so built()
+# reads in the code whether the string opens with `/`; and the name or the call whose arguments
+# hold no bracket that ends the text of its line before it: `root + "/a"`, `repoRoot(t) + "/a"`.
+GO_PLUS_STRING = re.compile(r"\+[ \t]*[\"`]")
+GO_OPERAND = re.compile(r"(?<![\w.])[A-Za-z_]\w*(?:\.\w+)*(?:[ \t]*\([^()\n]*\))?[ \t]*$")
+# A string that reads as a path below a directory: no space, no `..` or `/` to open it.
+GO_RELATIVE = re.compile(r"(?!\.\.?/|/)[\w.@+-]+(?:/[\w.@*+-]+)*/?")
+# The functions a path goes through unchanged, for this reading.
+GO_PATH_KEPT = {"filepath.Clean", "filepath.FromSlash", "filepath.ToSlash", "path.Clean"}
+# How many paths one expression can be, and how many steps deep this reading follows one.
+GO_PATH_VALUES, GO_PATH_DEPTH = 64, 12
+# What a path out of a package's directory is built from: a string that opens with `..` (GO_UP),
+# or one of GO_UP_CALLS - the path of the file itself (runtime.Caller(0)) or the package's
+# directory a climb starts from (os.Getwd, filepath.Abs(".")). go_up_at finds each, faster than
+# one pattern that alternates them. In a function of another package, a `..` counts only as a
+# whole element (`".."`, `"../a"`, GO_ROOTED), not as the opening of `"..."`.
+GO_UP = re.compile(r"[\"`]\.\.")
+GO_UP_CALLS = ("runtime.Caller(0)", "os.Getwd(", 'filepath.Abs(".")')
+GO_ROOTED = re.compile(r"[\"`]\.\.[\"`/]")
+# The value of a call of runtime.Caller(0): the path of the file that makes it.
+GO_CALLER = re.compile(r"runtime\.Caller\(0\)")
+# A name, or a package's name and one of its names.
+GO_WORD = re.compile(r"(?<![\w.])([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?")
+# A stat of a filepath.Join: the `(` the Join's arguments open with. A climb tests with one
+# whether a directory holds a marker, or with a stat of a name (GO_STAT_NAME), the `(` its argument
+# opens with and the name, that it binds to such a Join first.
+GO_STAT_JOIN = re.compile(r"(?<![\w.])os\.L?[Ss]tat[ \t]*\([ \t]*filepath\.Join[ \t]*(\()")
+GO_STAT_NAME = re.compile(r"(?<![\w.])os\.L?[Ss]tat[ \t]*(\()[ \t]*([A-Za-z_]\w*)[ \t]*\)")
+# The markers of a checkout's root, which no listing of its files names.
+GO_CHECKOUT_MARKERS = {".git", ".jj"}
+# An import of a Go file: one `import [name] "path"`, or a group, each of whose lines
+# GO_IMPORT_SPEC reads; and a go.mod's module path.
+GO_IMPORT = re.compile(r"^import[ \t]*(?:\((.*?)^\)|((?:[\w.]+[ \t]+)?\"[^\"\n]+\"))", re.M | re.S)
+GO_IMPORT_SPEC = re.compile(r"^[ \t]*(?:([\w.]+)[ \t]+)?\"([^\"\n]+)\"", re.M)
+GO_MODULE = re.compile(r"^module[ \t]+\"?([^\s\"]+)", re.M)
+# A name a Go file declares at its top level, as gofmt writes it at the start of a line after the
+# first: a function, a const or a var, and a group of consts or vars, each line of whose text
+# after a newline GO_GROUPED reads. Each opens with its newline, which the search finds fast.
+GO_DECLARED = re.compile(r"\n(?:func[ \t]+(\w+)|(?:const|var)[ \t]+(\w+)|(?:const|var)[ \t]*\((.*?)\n\))", re.S)
+GO_GROUPED = re.compile(r"\n\t(\w+)")
+# A package clause.
+GO_PACKAGE = re.compile(r"^package[ \t]+(\w+)", re.M)
+
+
+def go_source(text: str) -> tuple:
+    """(the code, the masked code, its strings as (offset, value)) of a Go file. The code is the
+    text with every comment blanked to spaces and its strings, runes and newlines kept, so a path a
+    comment mentions is no read and a `//` inside a string is no comment; the masked code blanks
+    each string's and rune's contents too, so a bracket, a `+` or a `=` inside one is no code.
+    Both keep every offset of the text."""
+    code, masked, strings, last = [], [], [], 0
+    for match in GO_TOKEN.finditer(text):
+        token, between = match.group(0), text[last:match.start()]
+        blank = re.sub(r"[^\n]", " ", token) if "\n" in token else " " * len(token)
+        closed = len(token) > 1 and token[-1] == token[0]
+        if token[0] == "/":
+            code += [between, blank]
+            masked += [between, blank]
+        else:
+            code += [between, token]
+            masked += [between, f"{token[0]}{blank[1:-1]}{token[-1]}" if closed else token[0] + blank[1:]]
+            if closed and token[0] != "'":
+                strings.append((match.start(), token[1:-1]))
+        last = match.end()
+    code.append(text[last:])
+    masked.append(text[last:])
+    return "".join(code), "".join(masked), strings
+
+
+def go_pairs(masked: str) -> dict:
+    """{the offset of an opening bracket of masked Go code: the offset of the one that closes it}."""
+    pairs, stack = {}, []
+    for match in re.finditer(r"[(\[{}\])]", masked):
+        if match.group(0) in "([{":
+            stack.append(match.start())
+        elif stack:
+            pairs[stack.pop()] = match.start()
+    return pairs
+
+
+def go_clean(text: str) -> str:
+    """filepath.Clean of a path, the empty one left empty. A path from the repository's root (`/`)
+    keeps each `..` that climbs past that root (`/../a`): it names no path of the repository."""
+    if not text.startswith("/"):
+        return os.path.normpath(text) if text else text
+    parts = []
+    for part in text.split("/"):
+        if part == ".." and parts and parts[-1] != "..":
+            parts.pop()
+        elif part not in ("", "."):
+            parts.append(part)
+    return "/" + "/".join(parts)
+
+
+def go_join(left: str, right: str) -> str:
+    """Two elements of a filepath.Join, before it cleans them: an empty one adds nothing."""
+    return right if not left else left if not right else f"{left}/{right}"
+
+
+def go_dir(text: str) -> str:
+    """filepath.Dir of a path: all but its last element, `.` for one element, `/` for one at the
+    root, and one more `..` for the root or a path that climbs past it."""
+    text = go_clean(text)
+    if text == "/" or text.startswith("/") and text.endswith("/.."):
+        return text.rstrip("/") + "/.."
+    return (text[:text.rfind("/")] or "/") if "/" in text else "."
+
+
+def go_absolute(here: str, text: str, more: bool) -> tuple:
+    """filepath.Abs of a path a test in `here` builds: `/` and the path from the repository's root,
+    or the path as it is where it leaves the repository."""
+    inside = os.path.normpath(os.path.join(here, text))
+    if text.startswith("/") or inside == ".." or inside.startswith("../"):
+        return text, more
+    return f"/{inside}", more
+
+
+def go_resolved(here: str, text: str) -> str:
+    """The repository-relative path a path a test in `here` builds names, which opens with `..`
+    where it leaves the repository."""
+    if text.startswith("/"):
+        return go_clean(text)[1:] or "."
+    return os.path.normpath(os.path.join(here, text))
+
+
+def go_holds_up(text: str) -> bool:
+    """Whether a Go text holds what a path out of its package is built from (GO_UP, GO_UP_CALLS),
+    by a faster search."""
+    return '"..' in text or "`.." in text or any(call in text for call in GO_UP_CALLS)
+
+
+def go_up_at(code: str, start: int = 0, end: int | None = None, pattern=GO_UP) -> list:
+    """The offset of each thing in [start, end) of Go code that a path out of its package is built
+    from: what `pattern` finds (GO_UP, or GO_ROOTED), and each of GO_UP_CALLS."""
+    end = len(code) if end is None else end
+    return [m.start() for m in pattern.finditer(code, start, end)] + \
+        [at for call in GO_UP_CALLS for at in go_finds(code, call, start, end - len(call))]
+
+
+def go_up_in(code: str, start: int, end: int, pattern=GO_UP) -> bool:
+    """Whether [start, end) of Go code holds what a path out of its package is built from (go_up_at)."""
+    return bool(pattern.search(code, start, end)) or any(0 <= code.find(call, start, end) for call in GO_UP_CALLS)
+
+
+def go_literals(masked: str, start: int = 0, end: int | None = None):
+    """Each function literal in [start, end) of masked Go code (GO_FUNC_LITERAL): a `func` that
+    neither a name nor a `.` comes right before."""
+    for match in GO_FUNC_LITERAL.finditer(masked, start, len(masked) if end is None else end):
+        if not match.start() or not (masked[match.start() - 1].isalnum() or masked[match.start() - 1] in "_."):
+            yield match
+
+
+def go_rooted(text: str) -> bool:
+    """Whether a path reaches out of the directory it is built in: it opens with `..` or `/`."""
+    text = go_clean(text)
+    return text.startswith("/") or text == ".." or text.startswith("../")
+
+
+def go_key(given):
+    """A key of the values a call gives its parameters, or None for none."""
+    return tuple(sorted(given.items())) if given else None
+
+
+def go_naming(names: set):
+    """A pattern that finds a use of one of `names`, or None for no names."""
+    return re.compile(rf"(?<![\w.])(?:{'|'.join(map(re.escape, sorted(names)))})\b") if names else None
+
+
+def go_finds(text: str, part: str, start: int = 0, end: int | None = None) -> list:
+    """The offset of each place `part` is in `text`, from `start` and up to `end`."""
+    end = len(text) if end is None else end
+    found, at = [], text.find(part, start)
+    while 0 <= at <= end:
+        found.append(at)
+        at = text.find(part, at + 1)
+    return found
+
+
+def go_capped(paths) -> tuple:
+    """The paths, each once, or none where they are more than GO_PATH_VALUES."""
+    paths = tuple(dict.fromkeys(paths))
+    return paths if len(paths) <= GO_PATH_VALUES else ()
+
+
+def go_extended(paths: tuple, values: tuple, combine) -> tuple:
+    """Each of `paths` combined with each of `values`, where it does not already go on with a value
+    this reading cannot name; one combined with no value goes on with one."""
+    out = []
+    for text, more in paths:
+        if more or not values:
+            out.append((text, True))
+        else:
+            out += [(combine(text, value), goes_on) for value, goes_on in values]
+    return go_capped(out)
+
+
+@dataclass
+class GoFile:
+    """A Go file as rule 29 reads it: its code, masked code and strings (go_source), where each of
+    its brackets closes, and each top-level function as (its name, "" for a method or a function
+    literal outside them; its parameters' names, in order; the span of its body). The scope of a
+    function (scope) and the file's consts and vars (declared) are read when a name asks for them."""
+
+    path: str
+    here: str
+    code: str
+    masked: str
+    strings: list
+    pairs: dict
+    functions: list = field(default_factory=list)
+    starts: list = field(default_factory=list)
+    scopes: dict = field(default_factory=dict)
+    values: dict | None = None
+
+    def body(self, opened: int):
+        """The span of the body of the function whose parameters open at `opened`: the block whose
+        `{`, after a space as gofmt writes it, is on the line its parameters close on, after only
+        its results; None where the line holds none, as for a function type."""
+        close = self.pairs.get(opened)
+        if close is None:
+            return None
+        line_end = self.masked.find("\n", close)
+        start = self.masked.find(" {", close, len(self.masked) if line_end < 0 else line_end) + 1
+        results = self.masked[close + 1:start]
+        if not start or results.count("(") != results.count(")") or start not in self.pairs:
+            return None
+        return start, self.pairs[start]
+
+    def value_end(self, start: int, stops: str) -> int:
+        """Where a value that begins at `start` ends: at one of `stops`, a newline or a block's `{`
+        outside its brackets, or at a bracket that closes one it is inside. A `{` right after a word
+        or a bracket opens a composite literal (`[]string{...}`), part of the value; gofmt writes
+        a block's after a space (`range x {`)."""
+        i, n = start, len(self.masked)
+        while i < n:
+            c = self.masked[i]
+            if c in "([" or (c == "{" and self.masked[i - 1] not in " \t\n"):
+                if i not in self.pairs:
+                    return n
+                i = self.pairs[i] + 1
+            elif c in stops or c in "\n{)]}":
+                return i
+            else:
+                i += 1
+        return n
+
+    def split(self, start: int, end: int, separator: str) -> list:
+        """The spans of [start, end) between each `separator` outside its brackets."""
+        parts, i, begun = [], start, start
+        while i < end:
+            c = self.masked[i]
+            if c in "([{" and i in self.pairs:
+                i = self.pairs[i] + 1
+                continue
+            if c == separator:
+                parts.append((begun, i))
+                begun = i + 1
+            i += 1
+        return parts + [(begun, end)]
+
+    def trimmed(self, start: int, end: int) -> tuple:
+        """[start, end) without the spaces around it or the brackets around the whole of it."""
+        while True:
+            while start < end and self.masked[start].isspace():
+                start += 1
+            while end > start and self.masked[end - 1].isspace():
+                end -= 1
+            if start < end and self.masked[start] == "(" and self.pairs.get(start) == end - 1:
+                start, end = start + 1, end - 1
+            else:
+                return start, end
+
+    def text(self, start: int, end: int) -> str:
+        """The code of [start, end) on one line, as a refusal names its source."""
+        return re.sub(r",? \)", ")", re.sub(r"\( ", "(", re.sub(r"\s+", " ", self.code[start:end].strip())))
+
+    def compared(self, offset: int, value: str) -> bool:
+        """Whether the string `value` at `offset` is one the code compares a value with, a name it
+        matches rather than a path it builds: after or before an `==` or a `!=`, or on a `case`."""
+        line_start = self.masked.rfind("\n", 0, offset) + 1
+        line_end = self.masked.find("\n", offset)
+        before = self.masked[line_start:offset]
+        after = self.masked[offset + len(value) + 2:len(self.masked) if line_end < 0 else line_end]
+        return (before.rstrip().endswith(("==", "!=")) or after.lstrip().startswith(("==", "!="))
+                or before.lstrip().startswith("case "))
+
+    def function_at(self, at: int) -> int:
+        """The place among the file's functions of the one whose body holds offset `at`, or -1."""
+        place = bisect.bisect_right(self.starts, at) - 1
+        return place if place >= 0 and at < self.functions[place][2][1] else -1
+
+    def scope(self, place: int) -> tuple:
+        """(its function literals, its assignments) of the body of the file's function at `place`:
+        each literal as (its parameters' names; the span of its body), and each assignment by each
+        name it binds, as (its offset, the names it binds, the name's place among them, the span of
+        its value, whether it ranges over that value)."""
+        if place not in self.scopes:
+            start, end = self.functions[place][2]
+            literals, assignments = [], defaultdict(list)
+            for match in go_literals(self.masked, start, end):
+                body = self.body(match.start(1))
+                if body:
+                    literals.append((go_names(self.masked[match.start(1) + 1:self.pairs[match.start(1)]]), body))
+            for match in GO_ASSIGN.finditer(self.masked, start + 1, end):
+                names = [match.group(1)] if match.group(1) else [n.strip() for n in match.group(2).split(",")]
+                begins = match.end()
+                ranged = re.match(r"range\b[ \t]*", self.masked[begins:begins + 16])
+                begins += ranged.end() if ranged else 0
+                value_end = self.value_end(begins, ";")
+                for name_place, name in enumerate(names):
+                    assignments[name].append((match.start(), names, name_place, begins, value_end, bool(ranged)))
+            self.scopes[place] = literals, assignments
+        return self.scopes[place]
+
+    def declared(self) -> dict:
+        """{each const or var the file declares at its top level: the span of its value}."""
+        if self.values is None:
+            self.values = {}
+            for match in GO_PACKAGE_VALUE.finditer(self.masked):
+                if self.function_at(match.start()) < 0:
+                    self.values.setdefault(match.group(1), (match.end(), self.value_end(match.end(), ";")))
+        return self.values
+
+
+def go_file(path: str, text: str) -> GoFile:
+    """A Go file read for rule 29 (GoFile): its top-level functions, and each function literal
+    outside them (`var read = sync.OnceValues(func() ...)`) as a function of no name, in order."""
+    code, masked, strings = go_source(text)
+    f = GoFile(path, os.path.dirname(path), code, masked, strings, go_pairs(masked))
+    for match in GO_FUNC.finditer(masked):
+        body = f.body(match.start(3))
+        if body:
+            params = masked[match.start(3) + 1:f.pairs[match.start(3)]]
+            f.functions.append(("" if match.group(1) else match.group(2), go_names(params), body))
+    tops, place, covered = [body for _, _, body in f.functions], 0, -1
+    for match in go_literals(masked):
+        at = match.start()
+        while place < len(tops) and tops[place][1] <= at:
+            place += 1
+        if at < covered or at == 0 or masked[at - 1] == "\n" or place < len(tops) and tops[place][0] <= at:
+            continue
+        body = f.body(match.start(1))
+        if body:
+            f.functions.append(("", go_names(masked[match.start(1) + 1:f.pairs[match.start(1)]]), body))
+            covered = body[1]
+    f.functions.sort(key=lambda function: function[2][0])
+    f.starts = [body[0] for _, _, body in f.functions]
+    return f
+
+
+def go_names(params: str) -> tuple:
+    """The names a parameter list declares, in order: the first word of each of its items, so
+    `a, b string` declares a and b."""
+    return tuple(item.split()[0] for item in params.split(",") if item.split())
+
+
+class GoRepository:
+    """The Go source of the repository as rule 29 reads it across its packages: the Go files of
+    each directory, each read and parsed (go_file) once; the directory of each module by its path
+    (its go.mod's module line); the directory of the package of the repository a file imports by
+    each name; and each such package as a test that calls it reads it (package)."""
+
+    def __init__(self, files: list, present: set):
+        self.present = present
+        self.texts: dict = {}
+        self.parsed: dict = {}
+        self.imports: dict = {}
+        self.directories: dict = {}
+        self.libraries: dict = {}
+        self.holding: dict = {}
+        self.calling: dict = {}
+        self.packages: dict = {}
+        self.roots = go_module_roots(files)
+        self.by_directory = defaultdict(list)
+        for path in files:
+            if path.endswith(".go"):
+                self.by_directory[os.path.dirname(path)].append(path)
+        self.modules: dict = {}
+        for root in reversed(self.roots):
+            declared = GO_MODULE.search(self.text(os.path.join(root, "go.mod")) or "")
+            if declared:
+                self.modules.setdefault(declared.group(1), root)
+
+    def text(self, path: str):
+        """The text of a file of the repository, or None where it cannot be read."""
+        if path not in self.texts:
+            try:
+                self.texts[path] = (REPO / path).read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                self.texts[path] = None
+        return self.texts[path]
+
+    def file(self, path: str) -> GoFile:
+        if path not in self.parsed:
+            self.parsed[path] = go_file(path, self.text(path))
+        return self.parsed[path]
+
+    def directory(self, imported: str):
+        """The directory of the package of the repository an import path names, under the module
+        whose path is the longest that opens it, or None."""
+        if imported not in self.directories:
+            module = max((m for m in self.modules if imported == m or imported.startswith(m + "/")), key=len,
+                         default=None)
+            found = None if module is None else \
+                os.path.normpath(os.path.join(self.modules[module], imported[len(module):].lstrip("/")))
+            found = "" if found == "." else found
+            self.directories[imported] = found if found in self.by_directory else None
+        return self.directories[imported]
+
+    def library(self, directory: str) -> tuple:
+        """(the package clause, {each Go file: its text}) of the files of a directory that are no
+        test files, under the clause most of them share, or (None, {})."""
+        if directory not in self.libraries:
+            grouped = defaultdict(dict)
+            for path in self.by_directory.get(directory, ()):
+                text = None if path.endswith("_test.go") else self.text(path)
+                clause = GO_PACKAGE.search(text) if text else None
+                if clause:
+                    grouped[clause.group(1)][path] = text
+            self.libraries[directory] = max(grouped.items(), key=lambda item: len(item[1])) if grouped else (None, {})
+        return self.libraries[directory]
+
+    def imported(self, path: str) -> dict:
+        """{each name a Go file imports a package of the repository by: the package's directory},
+        read from the imports before its first declaration."""
+        if path not in self.imports:
+            text = self.text(path) or ""
+            first = min([at for keyword in ("\nfunc ", "\ntype ", "\nvar ", "\nconst ")
+                         if (at := text.find(keyword)) >= 0], default=len(text))
+            names = {}
+            for group, one in GO_IMPORT.findall(text[:first]):
+                for alias, imported in GO_IMPORT_SPEC.findall(group or one):
+                    directory = self.directory(imported)
+                    name = alias or (self.library(directory)[0] if directory else None)
+                    if directory and name not in ("_", "."):
+                        names[name] = directory
+            self.imports[path] = names
+        return self.imports[path]
+
+    def rooted(self, directory: str) -> set:
+        """The functions of a package whose own body holds what a path out of a directory is built
+        from - one of GO_UP_CALLS, or a `..` path string (`".."`, `"../a"`) the code does not compare
+        a value with (GoFile.compared), rather than any string that opens with `..` -, and each
+        whose body names one of them, through any number of such names: an exported function that
+        calls an unexported one that climbs from os.Getwd. A test that calls one reads through it."""
+        if directory not in self.holding:
+            library = self.library(directory)[1]
+            rooted = {
+                name for path, text in library.items() if go_up_in(text, 0, len(text), GO_ROOTED)
+                for f in [self.file(path)] for name, _, (start, end) in f.functions
+                if name and (any(0 <= f.code.find(call, start, end) for call in GO_UP_CALLS) or
+                             any(start <= offset < end and (value == ".." or value.startswith("../")) and
+                                 not f.compared(offset, value) for offset, value in f.strings))}
+            naming = go_naming(rooted)
+            while naming:
+                grown = {name for path, text in library.items() if naming.search(text)
+                         for f in [self.file(path)] for name, _, (start, end) in f.functions
+                         if name and name not in rooted and naming.search(f.masked, start, end)}
+                rooted |= grown
+                naming = go_naming(rooted) if grown else None
+            self.holding[directory] = rooted
+        return self.holding[directory]
+
+    def rooted_calls(self, path: str) -> list:
+        """Each call, as gofmt writes it (`name.Function(`), of a function that a package of the
+        repository a Go file imports roots (rooted)."""
+        if path not in self.calling:
+            self.calling[path] = [f"{name}.{function}(" for name, directory in self.imported(path).items()
+                                  for function in sorted(self.rooted(directory))]
+        return self.calling[path]
+
+    def reaches(self, path: str) -> bool:
+        """Whether a Go file calls a function a package of the repository it imports roots (rooted)."""
+        text = self.text(path) or ""
+        return any(call in text for call in self.rooted_calls(path))
+
+    def package(self, directory: str, here: str):
+        """The package of the repository in a directory, as a test in `here` that calls a function
+        of it reads it: a relative path it builds names one under `here`, and the functions it roots
+        (rooted) stand for paths out of it. None for no package."""
+        if (directory, here) not in self.packages:
+            texts = self.library(directory)[1]
+            self.packages[directory, here] = GoPackage(texts, module_of(directory, self.roots), here, self,
+                                                       self.rooted(directory)) if texts else None
+        return self.packages[directory, here]
+
+
+class GoPackage:
+    """The Go files of one package, by path, as rule 29 reads the paths they build from the
+    directory `here`, where a relative path names one: the package's own, or that of the test that
+    calls a function of it. A path out of that directory is built from what GO_UP finds, so only
+    the files that reach it are read (reaching), and a file is parsed (go_file) when it is one of
+    those or declares a name one of them names; each expression is read once for each set of
+    values its function's parameters are given."""
+
+    def __init__(self, texts: dict, module: str, here: str, repository: GoRepository, rooted: set | None = None):
+        self.module = module
+        self.texts = texts
+        self.here = here
+        self.repository = repository
+        self.present = repository.present
+        self.declarers: dict | None = None
+        self.located: dict = {}
+        self.returned: dict = {}
+        self.spans: dict = {}
+        self.evaluated: dict = {}
+        self.inner: dict = {}
+        self.climbs: dict = {}
+        self.rootings: dict = {}
+        self.opened: dict = {}
+        self.naming = None
+        # A package another one calls is read for that call alone: no file of it is read whole. A
+        # call of a function it roots from another of its functions is followed (calls) as that
+        # package's call of one is.
+        self.up, self.up_names = self.reaching() if rooted is None else (set(), rooted)
+        self.rooted = set() if rooted is None else rooted
+        self.helpers: dict | None = None
+
+    def declaring(self, name: str) -> list:
+        """The files of the package that declare a name at their top level (GO_DECLARED)."""
+        if self.declarers is None:
+            self.declarers = defaultdict(list)
+            for path, text in self.texts.items():
+                for function, single, group in GO_DECLARED.findall(text):
+                    for declared in [function, single] + (GO_GROUPED.findall(group) if group else []):
+                        if declared and path not in self.declarers[declared][-1:]:
+                            self.declarers[declared].append(path)
+        return self.declarers.get(name, [])
+
+    def file(self, path: str) -> GoFile:
+        return self.repository.file(path)
+
+    def reaching(self) -> tuple:
+        """(the files, the names of declarations) that reach what a path out of the directory is
+        built from (GO_UP): each file that holds it (go_holds_up) or calls a function a package of
+        the repository it imports roots (GoRepository.reaches), each top-level function, const or
+        var of those files whose own text holds it, and each file that names one of those."""
+        held = {path for path, text in self.texts.items() if go_holds_up(text) or self.repository.reaches(path)}
+        names = {name for f in map(self.file, sorted(held))
+                 for name, (start, end) in [(n, body) for n, _, body in f.functions if n] + list(f.declared().items())
+                 if go_up_in(f.code, start, end)}
+        naming = go_naming(names)
+        return held | {path for path, text in self.texts.items() if path not in held and naming and
+                       any(name in text for name in names) and naming.search(text)}, names
+
+    def function(self, name: str):
+        """(the file, the place among its functions) of the package's top-level function of that
+        name, or None."""
+        if name not in self.located:
+            self.located[name] = next(((f, place) for f in map(self.file, self.declaring(name))
+                                       for place, (declared, _, _) in enumerate(f.functions) if declared == name), None)
+        return self.located[name]
+
+    def value(self, name: str):
+        """("value", the file, the span of its value, None) of the package's const or var of that
+        name, or None."""
+        for f in map(self.file, self.declaring(name)):
+            if name in f.declared():
+                return ("value", f, *f.declared()[name], None)
+        return None
+
+    def callee(self, f: GoFile, name: str):
+        """(the package, the file, the place among its functions, the name) of the function a call
+        by `name` in f calls: one of this package, or one a package of the repository that f
+        imports exports. None for any other."""
+        if "." not in name:
+            located = self.function(name)
+            return (self, *located, name) if located else None
+        alias, function = name.split(".", 1)
+        directory = self.repository.imported(f.path).get(alias) if function[:1].isupper() else None
+        package = self.repository.package(directory, self.here) if directory else None
+        located = package.function(function) if package else None
+        return (package, *located, function) if located else None
+
+    def followed(self, f: GoFile, package, g: GoFile) -> bool:
+        """Whether a call in f of a function of g gives that function's parameters its arguments:
+        g is f, a file of the package that is no test file, or a file of another package. A
+        function of another test file of the package is read with its parameters naming none, as
+        it is where it builds the path: a path built there is that file's read."""
+        return package is not self or g.path == f.path or not g.path.endswith("_test.go")
+
+    def arguments(self, f: GoFile, args: list, params: tuple, depth: int, given):
+        """{each parameter of a function called with the arguments at the spans `args` of f: the
+        paths its argument can be}, for each argument this reading names, or None for none. Where
+        there are not as many arguments as parameters, none."""
+        if len(args) != len(params):
+            return None
+        values = {}
+        for param, arg in zip(params, args):
+            paths = self.evaluate(f, *arg, depth + 1, given)
+            if paths:
+                values[param] = paths
+        return values or None
+
+    def evaluate(self, f: GoFile, start: int, end: int, depth: int = 0, given=None) -> tuple:
+        """The paths the expression at [start, end) of f can be, each as (its text, whether it goes
+        on with a value this reading cannot name), the parameters of its function standing for
+        `given`: a string; a name (bound); a filepath.Join or path.Join of them, taken as far as
+        this reading names its arguments, its arguments the elements of `[]string{...}` where it
+        spreads `append([]string{...}, more...)...`; filepath.Abs, filepath.Dir, filepath.Clean,
+        filepath.FromSlash, filepath.ToSlash or path.Clean of one; os.Getwd(), which is `here`; a
+        `+` of them; or a call of a function of the package, or of a package of the repository f
+        imports, which is what it returns, its parameters standing for its arguments (followed). A
+        path from the repository's root opens with `/`. Anything else - a parameter no call gives,
+        a call of another package, a method - names none."""
+        start, end = f.trimmed(start, end)
+        if start >= end or depth > GO_PATH_DEPTH:
+            return ()
+        terms = f.split(start, end, "+")
+        if len(terms) > 1:
+            paths = self.evaluate(f, *terms[0], depth + 1, given)
+            for term in terms[1:]:
+                paths = go_extended(paths, self.evaluate(f, *term, depth + 1, given), str.__add__) if paths else ()
+            return paths
+        if re.fullmatch(GO_STRING, f.code[start:end]):
+            return ((f.code[start + 1:end - 1], False),)
+        call = GO_CALL.match(f.masked, start, end)
+        if call and f.pairs.get(call.start(2)) == end - 1:
+            name, args = call.group(1), f.split(call.end(2), end - 1, ",")
+            if name in ("filepath.Join", "path.Join"):
+                args = self.spread(f, *args[0]) if len(args) == 1 else args
+                paths = self.evaluate(f, *args[0], depth + 1, given)
+                for arg in args[1:]:
+                    paths = go_extended(paths, self.evaluate(f, *arg, depth + 1, given), go_join) if paths else ()
+                return tuple((go_clean(text), more) for text, more in paths)
+            if name in GO_PATH_KEPT:
+                return self.evaluate(f, *args[0], depth + 1, given)
+            if name == "filepath.Abs":
+                return tuple(go_absolute(self.here, *path) for path in self.evaluate(f, *args[0], depth + 1, given))
+            if name in ("filepath.Dir", "path.Dir"):
+                return go_capped((go_dir(text), False) for text, more in self.evaluate(f, *args[0], depth + 1, given)
+                                 if not more)
+            if name == "os.Getwd":
+                return ((go_clean(f"/{self.here}"), False),)
+            called = self.callee(f, name)
+            if called is None:
+                return ()
+            package, g, place, function = called
+            values = self.arguments(f, args, g.functions[place][1], depth, given) \
+                if self.followed(f, package, g) else None
+            return package.returns(function, depth + 1, values)
+        if re.fullmatch(r"[A-Za-z_]\w*", f.masked[start:end]):
+            bound = self.bound(f, f.masked[start:end], start, given)
+            return () if bound is None else self.stands(bound, depth + 1)
+        return ()
+
+    def stands(self, bound: tuple, depth: int) -> tuple:
+        """The paths what a name stands for (bound) can be."""
+        kind = bound[0]
+        if kind == "given":
+            return bound[1]
+        if kind == "caller":
+            return ((f"/{bound[1].path}", False),)
+        _, g, start, end, given = bound[:5]
+        if kind == "list":
+            return self.elements(g, start, end, depth, given)
+        paths = self.evaluate(g, start, end, depth, given)
+        return self.climbed(paths, g, bound[5], depth, given) if kind == "climb" else paths
+
+    def spread(self, f: GoFile, start: int, end: int) -> list:
+        """The arguments a Join's one argument at [start, end) of f stands for: the elements of the
+        list of `append([]string{...}, more...)...`, and an empty one for what it appends, or the
+        argument itself."""
+        start, end = f.trimmed(start, end)
+        call = GO_CALL.match(f.masked, start, end - 3) if f.masked.endswith("...", start, end) else None
+        if not call or call.group(1) != "append" or f.pairs.get(call.start(2)) != end - 4:
+            return [(start, end)]
+        appended = f.split(call.end(2), end - 4, ",")
+        listed, listed_end = f.trimmed(*appended[0])
+        head = re.match(r"\[\]string\{", f.masked[listed:listed_end])
+        if not head or f.pairs.get(listed + head.end() - 1) != listed_end - 1:
+            return [(start, end)]
+        return f.split(listed + head.end(), listed_end - 1, ",") + [(end, end)] * (len(appended) > 1)
+
+    def bound(self, f: GoFile, name: str, at: int, given=None):
+        """What a name used at offset `at` of f stands for, as (its kind, the file, the span of its
+        value, the values its function's parameters are given): its last assignment before `at`
+        in the innermost function around `at` that assigns it or declares it a parameter, or else
+        the package's const or var of that name, a "value". A parameter of the function stands for
+        what its call gives it, ("given", the paths), or for none. Of an assignment of several
+        names, the value at the name's place, where there are as many values; an assignment of one
+        call's values binds the first to the call, and the second of runtime.Caller(0)'s to the
+        path of the file that makes it, ("caller", the file). A name a range binds the second of
+        stands for each value of the list it ranges over, a "list". Inside a test of whether a
+        directory a loop climbs holds a marker (climb), the name stands for the directory the climb
+        finds from its value before the climb's steps, a "climb" with the marker's arguments last,
+        or the given paths the climb finds. None where it names nothing."""
+        place = f.function_at(at)
+        if place >= 0:
+            literals, assignments = f.scope(place)
+            scopes = sorted([(start, params) for params, (start, end) in literals if start < at < end],
+                            key=lambda scope: -scope[0]) + [(f.functions[place][2][0], f.functions[place][1])]
+            for index, (scope_start, params) in enumerate(scopes):
+                assigned = [a for a in assignments.get(name, ()) if scope_start < a[0] and a[4] <= at]
+                if not assigned and name not in params:
+                    continue
+                climb = self.climb(f, place, name, at)
+                if climb:  # the climb starts from the value before its steps
+                    assigned = [a for a in assigned if a[0] not in climb[1]]
+                if assigned:
+                    _, names, name_place, start, end, ranged = assigned[-1]
+                    values = f.split(start, end, ",")
+                    if ranged:
+                        return ("list", f, start, end, given) if len(names) == 2 and name_place == 1 else None
+                    if len(values) == len(names):
+                        start, end = values[name_place]
+                    elif len(values) == 1 and name_place == 1 and GO_CALLER.fullmatch(f.masked, *f.trimmed(start, end)):
+                        return "caller", f
+                    elif len(values) != 1 or name_place != 0:
+                        return None
+                    return ("climb", f, start, end, given, climb[0]) if climb else ("value", f, start, end, given)
+                if name in params:
+                    values = given.get(name) if given and index == len(scopes) - 1 else None
+                    if not values:
+                        return None
+                    return "given", self.climbed(values, f, climb[0], 0, given) if climb else values
+        return self.value(name)
+
+    def climb(self, f: GoFile, place: int, name: str, at: int):
+        """(the spans of the markers a climb tests at offset `at`, the offsets of its steps), where
+        the function at `place` of f climbs `name` - its steps assign it filepath.Dir of itself,
+        directly or through another name - and `at` is in the block a stat of filepath.Join(name,
+        marker...) opens on its line: `if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil
+        { return dir }`. Where the stat is of a name the function binds to that Join last before
+        it, and the block keeps that name or `name` - returns it, or assigns it to another -, `at`
+        is in the block or in that Join, whose value is then the marker's path at the directory the
+        climb finds: `candidate := filepath.Join(dir, ".github", "ci-tools.yaml")`, then `if _, err
+        := os.Stat(candidate); err == nil { path = candidate; break }`. None otherwise."""
+        if (f.path, place, name) not in self.climbs:
+            start, end = f.functions[place][2]
+            assignments = f.scope(place)[1]
+
+            def value_of(assignment):
+                return f.masked[slice(*f.trimmed(assignment[3], assignment[4]))]
+
+            def block_after(closed: int):
+                """The span of the block that opens on the line of the stat's `)` at `closed`, or None."""
+                line_end = f.masked.find("\n", closed)
+                block = f.masked.find(" {", closed, len(f.masked) if line_end < 0 else line_end) + 1
+                return (block, f.pairs[block]) if block and block in f.pairs else None
+
+            def keeps(block: tuple, kept: set) -> bool:
+                """Whether the block returns one of `kept` as its first value, or assigns one."""
+                return any(block[0] < a[0] < block[1] and value_of(a) in kept
+                           for entries in assignments.values() for a in entries) or \
+                    any(f.masked[slice(*f.trimmed(*f.split(r.end(), f.value_end(r.end(), ";"), ",")[0]))] in kept
+                        for r in GO_RETURN.finditer(f.masked, *block))
+
+            parent = (f"filepath.Dir({name})", f"path.Dir({name})")
+            steps = {a[0] for a in assignments.get(name, ()) if value_of(a) in parent or
+                     any(value_of(b) in parent for b in assignments.get(value_of(a), ()))}
+            tests = []
+            for match in GO_STAT_JOIN.finditer(f.masked, start, end) if steps else ():
+                opened = match.start(1)
+                args = f.split(opened + 1, f.pairs[opened], ",") if opened in f.pairs else []
+                if len(args) < 2 or f.masked[slice(*f.trimmed(*args[0]))] != name:
+                    continue
+                block = block_after(f.pairs[opened])
+                if block:
+                    tests.append((*block, args[1:]))
+            for match in GO_STAT_NAME.finditer(f.masked, start, end) if steps else ():
+                joined = match.group(2)
+                before = [a for a in assignments.get(joined, ()) if a[4] <= match.start()]
+                value = f.trimmed(before[-1][3], before[-1][4]) if before and len(before[-1][1]) == 1 else None
+                join = GO_JOIN_CALL.match(f.masked, *value) if value else None
+                if not join or f.pairs.get(join.start(1)) != value[1] - 1 or match.start(1) not in f.pairs:
+                    continue
+                args = f.split(join.start(1) + 1, value[1] - 1, ",")
+                if len(args) < 2 or f.masked[slice(*f.trimmed(*args[0]))] != name:
+                    continue
+                block = block_after(f.pairs[match.start(1)])
+                if block and keeps(block, {name, joined}):
+                    tests += [(*block, args[1:]), (*value, args[1:])]
+            self.climbs[f.path, place, name] = tests, steps
+        tests, steps = self.climbs[f.path, place, name]
+        return next(((markers, steps) for start, end, markers in tests if start < at < end), None)
+
+    def climbed(self, starts: tuple, f: GoFile, markers: list, depth: int, given) -> tuple:
+        """The directory a climb from each of `starts` finds: the first of it and the directories
+        above it, up to the repository's root, that holds one of the markers the arguments
+        `markers` of f join to - a file or a directory of the repository, or its root for `.git`
+        and `.jj`, which no listing names -, or none where none does."""
+        names = self.evaluate(f, *markers[0], depth + 1, given)
+        for arg in markers[1:]:
+            names = go_extended(names, self.evaluate(f, *arg, depth + 1, given), go_join) if names else ()
+        names = [go_clean(text) for text, more in names if not more]
+        found = []
+        for text, more in starts:
+            directory = go_clean(text if text.startswith("/") else go_absolute(self.here, text, more)[0])
+            while not more and directory.startswith("/") and directory != "/.." and not directory.startswith("/../"):
+                inside = directory[1:] or "."
+                if any(inside == "." if marker in GO_CHECKOUT_MARKERS else
+                       os.path.normpath(os.path.join(inside, marker)) in self.present for marker in names):
+                    found.append((directory, False))
+                    break
+                directory = go_dir(directory)
+        return go_capped(found)
+
+    def elements(self, f: GoFile, start: int, end: int, depth: int, given=None) -> tuple:
+        """The paths a value of the list at [start, end) of f can be: each element of a `[]T{...}`,
+        or of the list a name stands for."""
+        start, end = f.trimmed(start, end)
+        head = re.match(r"\[\][\w.*]*\{", f.masked[start:end])
+        if head and f.pairs.get(start + head.end() - 1) == end - 1:
+            return go_capped(path for element in f.split(start + head.end(), end - 1, ",")
+                             for path in self.evaluate(f, *element, depth + 1, given))
+        if re.fullmatch(r"[A-Za-z_]\w*", f.masked[start:end]) and depth <= GO_PATH_DEPTH:
+            bound = self.bound(f, f.masked[start:end], start, given)
+            return self.elements(*bound[1:4], depth + 1, bound[4]) if bound and bound[0] == "value" else ()
+        return ()
+
+    def returns(self, name: str, depth: int, given=None) -> tuple:
+        """What a function of the package returns, its parameters standing for `given`: the paths
+        the first value of each return of its body can be, but a return of a function literal
+        inside it."""
+        if (name, go_key(given)) not in self.returned:
+            self.returned[name, go_key(given)] = ()  # a function that returns a call of itself returns nothing more
+            f, place = self.function(name)
+            start, end = f.functions[place][2]
+            inner = [body for _, body in f.scope(place)[0]]
+            paths = []
+            for match in GO_RETURN.finditer(f.masked, start, end):
+                if not any(s < match.start() < e for s, e in inner):
+                    first = f.split(match.end(), f.value_end(match.end(), ";"), ",")[0]
+                    paths += self.evaluate(f, *first, depth, given)
+            self.returned[name, go_key(given)] = go_capped(paths)
+        return self.returned[name, go_key(given)]
+
+    def built(self, f: GoFile, start: int = 0, end: int | None = None, given=None, depth: int = 0) -> list:
+        """The paths f builds in [start, end), its function's parameters standing for `given`, as
+        (a path it can be, whether that goes on with a value this reading cannot name, the span of
+        its source): each filepath.Join and path.Join, each `+` of a name or a call and a string
+        that opens with `/` (GO_PLUS_STRING), each `+` of a string that opens with `../` and more,
+        and each string that opens with `../`."""
+        if f.path not in self.spans:
+            spans = [(m.start(), f.pairs[m.start(1)] + 1) for m in GO_JOIN_CALL.finditer(f.masked)
+                     if m.start(1) in f.pairs]
+            for plus in GO_PLUS_STRING.finditer(f.masked):
+                if not f.code.startswith("/", plus.end()):
+                    continue
+                operand = GO_OPERAND.search(f.masked, f.masked.rfind("\n", 0, plus.start()) + 1, plus.start())
+                if operand:
+                    spans.append((operand.start(), f.value_end(operand.start(), ";,")))
+            ups = [(offset, value) for offset, value in f.strings if value.startswith("../")]
+            spans += [(offset, f.value_end(offset, ";,")) for offset, value in ups
+                      if re.match(r"[ \t]*\+(?![+=])", f.masked[offset + len(value) + 2:offset + len(value) + 8])]
+            spans = sorted(set(spans))
+            self.spans[f.path] = spans, [span[0] for span in spans], ups
+        spans, starts, ups = self.spans[f.path]
+        end = len(f.masked) if end is None else end
+        found = []
+        for span in spans[bisect.bisect_left(starts, start):bisect.bisect_left(starts, end)]:
+            if given is not None:
+                found += [(text, more, span) for text, more in self.evaluate(f, *span, depth, given)]
+                continue
+            if (f.path, span) not in self.evaluated:
+                self.evaluated[f.path, span] = self.evaluate(f, *span)
+            found += [(text, more, span) for text, more in self.evaluated[f.path, span]]
+        return found + [(value, False, (offset, offset + len(value) + 2)) for offset, value in ups
+                        if start <= offset < end]
+
+    def calls(self, f: GoFile, start: int, end: int, given, depth: int) -> list:
+        """The calls in [start, end) of f whose function this reading reads with its arguments
+        (followed), the parameters of f's function standing for `given`: a call of a function that
+        a package of the repository f imports roots (GoRepository.rooted), or, in a package another
+        one calls, of one of its own it roots (rooted), or one an argument of which is a path out of
+        the directory (go_rooted). Only a function that may build such a path is searched
+        (open_to), and an argument is read only where its text may stand for one (reaches_out).
+        Each as (the match, the package, the file, the place, the function's name, what its
+        parameters stand for)."""
+        regions, last = [], start
+        for place, (_, _, (begins, ends)) in enumerate(f.functions):
+            if begins < end and ends > start:
+                regions += [(last, begins, -1)] * (last < begins) + [(max(begins, start), min(ends, end), place)]
+                last = max(last, min(ends, end))
+        regions += [(last, end, -1)] * (last < end)
+        found = []
+        imported = self.repository.imported(f.path)
+        declarations = {m.start(2) for m in GO_FUNC.finditer(f.masked, start, end)}
+        for begins, ends, at in regions:
+            if not self.open_to(f, at, given):
+                continue
+            for call in GO_CALL.finditer(f.masked, begins, ends):
+                name, opened = call.group(1), call.start(2)
+                alias, _, function = name.rpartition(".")
+                if alias and alias not in imported or not alias and not self.declaring(name) or \
+                        opened not in f.pairs or call.start() in declarations:
+                    continue
+                rooting = function in (self.repository.rooted(imported[alias]) if alias else self.rooted)
+                args = f.split(call.end(2), f.pairs[opened], ",")
+                if not rooting and not any(self.reaches_out(f, *arg, self.rooting(f, at, given)) for arg in args):
+                    continue
+                called = self.callee(f, name)
+                if called is None or not self.followed(f, called[0], called[1]):
+                    continue
+                package, g, place, function = called
+                values = self.arguments(f, args, g.functions[place][1], depth, given)
+                if rooting or any(go_rooted(text) for paths in (values or {}).values() for text, _ in paths):
+                    found.append((call, package, g, place, function, values))
+        return found
+
+    def open_to(self, f: GoFile, place: int, given) -> bool:
+        """Whether the function at `place` of f (-1 for the file outside its functions) may build a
+        path out of the directory, as a faster search than rooting tells: a parameter is given one,
+        or its text holds what one is built from (GO_UP), a name of up_names, or a call of a function
+        that a package of the repository f imports roots; outside the functions, the file's whole
+        text does."""
+        if any(go_rooted(text) for paths in (given or {}).values() for text, _ in paths):
+            return True
+        if f.path not in self.opened:
+            naming = go_naming({name for name in self.up_names if name in f.masked})
+            found = go_up_at(f.code) + \
+                ([m.start() for m in naming.finditer(f.masked)] if naming else []) + \
+                [at for call in self.repository.rooted_calls(f.path) for at in go_finds(f.masked, call)]
+            self.opened[f.path] = {f.function_at(at) for at in found} | ({-1} if found else set())
+        return place in self.opened[f.path]
+
+    def reaches_out(self, f: GoFile, start: int, end: int, names: set) -> bool:
+        """Whether the expression at [start, end) of f may stand for a path out of its directory:
+        it holds what one is built from (GO_UP), a name of `names`, or a call of a function that a
+        package of the repository f imports roots."""
+        if go_up_in(f.code, start, end):
+            return True
+        imported = self.repository.imported(f.path)
+        for word in GO_WORD.finditer(f.masked, start, end):
+            alias, function = word.groups()
+            if function is None and alias in names or \
+                    function and alias in imported and function in self.repository.rooted(imported[alias]):
+                return True
+        return False
+
+    def rooting(self, f: GoFile, place: int, given) -> set:
+        """The names that may stand for a path out of the directory in the function at `place` of f
+        (-1 for none), its parameters standing for `given`: the package's functions, consts and
+        vars whose own text holds what one is built from (up_names), each parameter given one, and
+        each name the function assigns an expression that may stand for one (reaches_out), through
+        any number of assignments."""
+        if (f.path, place, go_key(given)) not in self.rootings:
+            names = set(self.up_names) | {param for param, paths in (given or {}).items()
+                                          if any(go_rooted(text) for text, _ in paths)}
+            assignments = f.scope(place)[1] if place >= 0 else {}
+            grown = True
+            while grown:
+                grown = False
+                for name, entries in assignments.items():
+                    if name not in names and any(self.reaches_out(f, a[3], a[4], names) for a in entries):
+                        names.add(name)
+                        grown = True
+            self.rootings[f.path, place, go_key(given)] = names
+        return self.rootings[f.path, place, go_key(given)]
+
+    def inside(self, g: GoFile, place: int, given, depth: int, label: str) -> list:
+        """The paths the function at `place` of g builds (built) and those of each call in its body
+        that this reading follows (calls), what each returns and what it builds, its parameters
+        standing for `given`, as (a path it can be, whether it goes on, its source: `label`'s and
+        the text of the function it was read from)."""
+        if (g.path, place, go_key(given)) not in self.inner:
+            self.inner[g.path, place, go_key(given)] = []  # a function that calls itself builds nothing more
+            start, end = g.functions[place][2]
+            found = {}
+            if depth <= GO_PATH_DEPTH:
+                for text, more, span in self.built(g, start, end, given, depth):
+                    found.setdefault((text, more), f"{label}'s {g.text(*span)}")
+                for call, package, h, at, function, values in self.calls(g, start, end, given, depth):
+                    source = f"{label}'s {g.text(call.start(), g.pairs[call.start(2)] + 1)}"
+                    for text, more in package.returns(function, depth + 1, values):
+                        found.setdefault((text, more), source)
+                    for text, more, inner in package.inside(h, at, values, depth + 1, call.group(1)):
+                        found.setdefault((text, more), f"{label}'s {inner}")
+            self.inner[g.path, place, go_key(given)] = [(text, more, source) for (text, more), source in found.items()]
+        return self.inner[g.path, place, go_key(given)]
+
+    def called(self, f: GoFile) -> list:
+        """The paths f reads through the calls it makes that this reading follows (calls), as (a
+        path it can be, whether it goes on, the source text, the span of the call): what each
+        function returns, and what it builds (inside), its parameters standing for the call's
+        arguments."""
+        found = []
+        for call, package, g, place, function, given in self.calls(f, 0, len(f.masked), None, 0):
+            span = (call.start(), f.pairs[call.start(2)] + 1)
+            found += [(text, more, f.text(*span), span) for text, more in package.returns(function, 1, given)]
+            found += [(text, more, source, span)
+                      for text, more, source in package.inside(g, place, given, 1, call.group(1))]
+        return found
+
+    def helper_roots(self) -> dict:
+        """{each function of the package that reaches a `..`: the directories its body builds a path
+        in with a value this reading cannot name, each with its source}, for the functions that
+        build one."""
+        if self.helpers is None:
+            self.helpers = {}
+            for name in sorted(self.up_names):
+                located = self.function(name)
+                if located:
+                    g, place = located
+                    roots = [(go_resolved(g.here, text), f"{name}'s {g.text(*span)}")
+                             for text, more, span in self.built(g, *g.functions[place][2]) if more]
+                    if roots:
+                        self.helpers[name] = roots
+        return self.helpers
+
+    def reads(self, path: str) -> list:
+        """The paths a Go file of the package reads, as (the repository-relative path, the source
+        text it was read from): each path it builds (built), each path it reads through a function
+        it calls with its arguments (called), and each string of the file that reads as a path
+        below a directory (GO_RELATIVE, no `.` or `..` among its elements) under each directory
+        outside its own that it, or a function it calls, builds a path in with a value this reading
+        cannot name - a name from a list, a parameter -, the string being the value the source
+        names, where the path names a file or a directory of the repository, or is a glob. A string
+        of the path the directory comes from is part of that path, not one built under it. Under
+        the package's module's directory or one around it, one name alone names a tree as often as
+        a file the test reads (`envoy` under packages/), so there a string of two elements or more
+        counts. A file that reaches no `..` reads none."""
+        if path not in self.up:
+            return []
+        f = self.file(path)
+        own = [(text, more, f.text(*span), span) for text, more, span in self.built(f)] + self.called(f)
+        found = [(go_resolved(f.here, text), source) for text, _, source, _ in own]
+        roots: dict = {}
+        for text, more, source, span in own:
+            if more:
+                roots.setdefault(go_resolved(f.here, text), (source, span))
+        for name, held in self.helper_roots().items():
+            if self.function(name)[0] is not f and re.search(rf"(?<![\w.]){name}[ \t]*\(", f.masked):
+                for root, source in held:
+                    roots.setdefault(root, (source, (0, 0)))
+        names = [(offset, value) for offset, value in f.strings if GO_RELATIVE.fullmatch(value)
+                 and not {".", ".."} & set(value.split("/")) and not f.compared(offset, value)]
+        for root, (source, (start, end)) in roots.items():
+            if under(root, f.here) or root == ".." or root.startswith("../"):
+                continue
+            around = under(self.module, root)
+            for offset, value in names:
+                if start <= offset < end or (around and "/" not in value.strip("/")):
+                    continue
+                read = os.path.normpath(os.path.join(root, value))
+                if read in self.present or any(c in read for c in "*?["):
+                    found.append((read, f'"{value}" under {source}'))
+        return found
+
+
+# The go_test_reads parse of the Go test files is pure Python and takes no go command and no
+# filter, only the files and their text. The generation starts it (start_parse) before any
+# go-command thread runs, and it begins at once, on the files it can know before the table loads,
+# so it runs beside the table's load and the go commands rather than after them; main() hands it
+# the files the read check scans once the table has loaded, the read check joins it
+# (go_test_reads) where it needs the reads, and the fast path, which leaves the check to the
+# ci-filters job, drains or ends it. It runs in a process forked from a thread-free parent
+# (BackgroundParse), which builds the GoRepository and reads the directories one per task across a
+# pool of parse_jobs() workers it forks, itself thread-free, or, with CI_FILTERS_JOBS=1 or one
+# directory, one after another; the order they finish in is no part of the answer, which the read
+# check reads by path. The go.mod the parse opens are opened in that process, not the parent, so
+# the parent's inputs (engine_inputs) are the same whether the generation uses the parse or not;
+# the parse records them and the read check adds them to the parent's list only where it uses the
+# reads (BackgroundParse.result).
+_PARSE_REPOSITORY = None  # the repository the forked workers read, set before they fork
+_PARSE_SCANNED: set | None = None  # the files the forked workers return the reads of, set before they fork
+
+
+def go_dir_reads(repository, directory: str, scanned: set) -> dict:
+    """{each Go file of `scanned` in `directory` under a package clause: the paths it reads
+    (GoPackage.reads)}, read with the other Go files of the directory under the same clause, test
+    files or not. The directory holds no read, and this returns nothing, where none of its Go files
+    holds what a path out of it is built from (GO_UP) or calls a function a package of the
+    repository roots."""
+    module = module_of(directory, repository.roots)
+    if module is None:
+        return {}
+    packages = defaultdict(dict)
+    for path in repository.by_directory[directory]:
+        text = repository.text(path)
+        clause = GO_PACKAGE.search(text) if text is not None else None
+        if clause:
+            packages[clause.group(1)][path] = text
+    if not any(go_holds_up(text) or repository.reaches(path) for texts in packages.values()
+               for path, text in texts.items()):
+        return {}
+    found = {}
+    for texts in packages.values():
+        package = GoPackage(texts, module, directory, repository)
+        for path in texts:
+            if path in scanned:
+                found[path] = package.reads(path)
+    return found
+
+
+def _parse_directory(directory: str) -> dict:
+    """go_dir_reads in a forked worker, over the repository and files the fork gave it."""
+    return go_dir_reads(_PARSE_REPOSITORY, directory, _PARSE_SCANNED)
+
+
+def parse_directories(files: list, scanned: set) -> list:
+    """The directories of the scanned Go files, in the order they first appear, one task of the
+    parse each."""
+    return list(dict.fromkeys(os.path.dirname(path) for path in files if path in scanned))
+
+
+def build_repository(files: list) -> GoRepository:
+    """The GoRepository of the files, built in whatever process runs the parse, which reads every
+    go.mod; the workers it forks inherit it and read none."""
+    present = set(files)  # the files and the directories of the repository
+    for path in files:
+        directory = os.path.dirname(path)
+        while directory and directory not in present:
+            present.add(directory)
+            directory = os.path.dirname(directory)
+    return GoRepository(files, present)
+
+
+def parse_jobs() -> int:
+    """How many workers the Go test parse forks: CI_FILTERS_JOBS, as go_jobs() reads it, or one
+    fewer than the machine's processors, at least one, so a core is left to the go commands. The go
+    commands' own two thread pools keep go_jobs() threads each, which this does not touch: on a
+    4-core runner each go pool holds 4 threads and the parse forks 3 workers."""
+    override = os.environ.get("CI_FILTERS_JOBS")
+    return int(override) if override else max(1, (os.cpu_count() or 1) - 1)
+
+
+def _parse_reads(files: list, scanned: set) -> dict:
+    """The reads of the scanned Go files, built in this process: the GoRepository, then the
+    directories read one per task across a pool of parse_jobs() workers that share the repository
+    through the fork, or, with CI_FILTERS_JOBS=1 or one directory, one after another here."""
+    global _PARSE_REPOSITORY, _PARSE_SCANNED
+    repository = build_repository(files)
+    directories = parse_directories(files, scanned)
+    workers = min(parse_jobs(), len(directories))
+    if workers <= 1:
+        found = {}
+        for directory in directories:
+            found.update(go_dir_reads(repository, directory, scanned))
+        return found
+    _PARSE_REPOSITORY, _PARSE_SCANNED = repository, scanned
+    try:
+        with multiprocessing.get_context("fork").Pool(processes=workers) as pool:
+            parts = pool.map(_parse_directory, directories, chunksize=1)
+    finally:
+        _PARSE_REPOSITORY = _PARSE_SCANNED = None
+    found = {}
+    for part in parts:
+        found.update(part)
+    return found
+
+
+def scanned_go_files(data, files: list) -> set:
+    """The Go files the read check parses: every _test.go, and every Go file that holds a //ci:
+    line (one the table read into a directive)."""
+    directive = {d.path for d in getattr(data, "DIRECTIVES", ())}
+    return {path for path in files if path.endswith(".go")
+            and (path.endswith("_test.go") or path in directive)}
+
+
+def go_test_reads(files: list, scanned: set) -> dict:
+    """{each Go file of `scanned` in a Go module: the paths it reads (GoPackage.reads)}, each read
+    with the other Go files of its directory under the same package clause, test files or not,
+    whose consts, vars and functions it may build a path from, and the packages of the repository
+    they import (GoRepository). A directory none of whose Go files holds what a path out of it is
+    built from (GO_UP), or calls a function a package of the repository roots, holds no read. Where
+    the generation started the parse (start_parse), this joins it and takes its reads, adding the
+    go.mod it opened to this run's inputs; otherwise it runs the parse in this process."""
+    if _PARSE is not None:
+        return _PARSE.result()
+    return _parse_reads(files, scanned)
+
+
+class ParseError(Exception):
+    """The background Go test parse did not finish or raised in its process; the message names the
+    worker, so the step fails by name rather than hanging for it."""
+
+
+# The bound on the background parse: it takes a few seconds, so a worker still unfinished after
+# this is one that never ends, and the read check fails the step naming it rather than waiting on.
+PARSE_TIMEOUT = 300
+
+
+def scanned_before_table(files: list) -> set:
+    """The Go files scanned_go_files names, found without the table: every _test.go, and every
+    other Go file that holds a //ci: line, read as load_directives reads one (ci_filter_sources'
+    directive_files and DIRECTIVE), so the files the table's Directives are of whenever the table
+    loads. The background parse begins on these before the table has loaded."""
+    from ci_filter_sources import DIRECTIVE, directive_files
+    others = [path for path in files if path.endswith(".go") and not path.endswith("_test.go")]
+    held = {path for path, text in directive_files(others) if any(map(DIRECTIVE.match, text.split("\n")))}
+    return {path for path in files if path.endswith("_test.go")} | held
+
+
+def parse_digest(files: list, scanned) -> str:
+    """The files and the scanned ones the parse is asked about, as one short text: main() hands the
+    parse this in place of the lists, which a pipe takes at once while the parse runs and does not
+    read it, where the lists would fill the pipe and hold main() until the parse read them."""
+    digest = hashlib.sha256()
+    for part in (files, sorted(scanned)):
+        digest.update("\0".join(part).encode("utf-8", "surrogateescape") + b"\1")
+    return digest.hexdigest()
+
+
+class BackgroundParse:
+    """The Go test parse, run in a process the generation forks before any go-command thread
+    starts (start_parse), so its own pool forks a thread-free parent. It begins at once, beside the
+    table's load and the go commands, on the files it can know before the table loads
+    (repo_files and scanned_before_table), at nice 10 (background_priority) as the go commands
+    begun beside the load are, so the load, one interpreter thread, keeps its processor. main()
+    hands it the digest of the files the read check scans once the table has loaded (submit): the
+    answer it began is kept when they are the files it began on, and otherwise it asks for them and
+    parses again, so the reads are always those of the files the read check scans. The read check
+    joins it (result) where it uses the reads, the fast path decided at the end drains it (drain),
+    and one decided before the walk ends it (stop_parse). The parse records the files it opens and
+    hands them back, and result adds them to this run's inputs (OPENED), so the go.mod only the
+    parse reads land in the inputs exactly where the generation uses the parse."""
+
+    def __init__(self) -> None:
+        ctx = multiprocessing.get_context("fork")
+        # A pipe, not a queue: no background feeder thread and no semaphore, so the fork stays
+        # thread-free and interpreter exit leaves no resource for its tracker to warn about.
+        self._parent, self._child = ctx.Pipe()
+        # Not a daemon: a daemonic process may fork no pool of its own. stop_parse ends it on every
+        # way out, so none is left for interpreter exit to join.
+        self._process = ctx.Process(target=self._worker, args=(self._child, self._parent),
+                                    name="ci-filters-parse", daemon=False)
+        self._process.start()
+        # The parse leads a process group of its own, which its pool's workers join, so ending the
+        # group ends them too (_end): a pool worker the parse leaves behind would hold this run's
+        # output open. Both sides set it, so it holds whichever runs first.
+        try:
+            os.setpgid(self._process.pid, self._process.pid)
+        except OSError:
+            pass
+        self._child.close()  # the parent writes and reads its own end only
+        self._done = False
+        self._reads: dict = {}
+        self._submitted_at = None
+        self._asked = None
+
+    @staticmethod
+    def _worker(conn, parent_end) -> None:
+        # The parent's end, which the fork copied: closed here, so a parent that ends without
+        # submitting leaves this end at its end of file, and the parse exits instead of waiting.
+        parent_end.close()
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        background_priority()
+        opened: list = []
+        sys.addaudithook(lambda event, args: opened.append(args[0])
+                         if event == "open" and isinstance(args[0], str) else None)
+        began = time.monotonic()
+        files = repo_files()
+        scanned = scanned_before_table(files)
+        answer, ended = BackgroundParse._answer(files, scanned), time.monotonic()
+        try:
+            if conn.recv() != parse_digest(files, scanned):
+                conn.send(("again",))
+                files, scanned = conn.recv()
+                answer, ended = BackgroundParse._answer(files, set(scanned)), time.monotonic()
+        except EOFError:  # the generation ended without asking for the reads
+            return
+        conn.send((*answer, opened, began, ended))
+        conn.close()
+
+    @staticmethod
+    def _answer(files: list, scanned: set) -> tuple:
+        try:
+            return ("reads", _parse_reads(files, scanned))
+        except BaseException as exc:  # reported to the parent, which fails the step by name
+            return ("error", f"{type(exc).__name__}: {exc}")
+
+    def submit(self, files: list, scanned: set) -> None:
+        """Hand the parse the digest of the files the read check scans (parse_digest); main() calls
+        it once the table has loaded. The lists themselves cross only where the parse began on
+        other files and asks for them, which _collect answers."""
+        self._submitted_at = time.monotonic()
+        self._asked = (list(files), list(scanned))
+        self._parent.send(parse_digest(files, scanned))
+
+    def _end(self) -> None:
+        """End the parse and the pool it forked, its process group (__init__)."""
+        try:
+            os.killpg(self._process.pid, signal.SIGTERM)
+        except OSError:
+            self._process.terminate()
+
+    def _receive(self):
+        if not self._parent.poll(PARSE_TIMEOUT):
+            self._end()
+            raise ParseError(f"the Go test parse worker (pid {self._process.pid}) did not "
+                             f"finish within {PARSE_TIMEOUT} s and was ended")
+        return self._parent.recv()
+
+    def _collect(self, take_opens: bool) -> dict:
+        if not self._done:
+            wait_start = time.monotonic()
+            message = self._receive()
+            if message == ("again",):
+                self._parent.send(self._asked)
+                message = self._receive()
+            self._done = True
+            if message[0] == "error":
+                self._reap()
+                raise ParseError(f"the Go test parse failed in its worker: {message[1]}")
+            self._reads, opened, began, ended = message[1:]
+            if take_opens:
+                OPENED.extend(opened)
+            self._reap()
+            if self._submitted_at is not None:
+                end = time.monotonic()
+                # The parse's own window, from its process's start to its answer, which can come
+                # well before the read check joins it.
+                record_phase("the Go test parse", began, ended)
+                record_phase("the wait for the Go test parse", wait_start, end)
+        return self._reads
+
+    def result(self) -> dict:
+        """Join the parse and take its reads, adding the files it opened to this run's inputs; the
+        read check calls it where the generation uses the parse (the slow path, and the check
+        mode)."""
+        return self._collect(take_opens=True)
+
+    def drain(self) -> None:
+        """Read the parse's result and discard it, so its pool ends and nothing is left for
+        interpreter exit; the fast path calls it, where the generation leaves the check to the
+        ci-filters job and adds none of the parse's opens to its inputs."""
+        self._collect(take_opens=False)
+
+    def _reap(self) -> None:
+        self._process.join(PARSE_TIMEOUT)
+        if self._process.is_alive():
+            self._end()
+            self._process.join(PARSE_TIMEOUT)
+
+    def close(self) -> None:
+        """End the parse on every way out (stop_parse): a run that never joined it (a fault before
+        the read check, or a fast path decided before the walk) ends its process and its pool here,
+        so no pool is left for interpreter exit."""
+        if self._process is None:
+            return
+        if not self._done:
+            self._end()
+        self._reap()
+        self._parent.close()
+        self._process = None
+
+
+# The background parse of the generation, armed by start_parse before any go-command thread runs;
+# None where nothing armed it, so go_test_reads runs the parse in this process instead.
+_PARSE: "BackgroundParse | None" = None
+
+
+def start_parse() -> None:
+    """Arm the background Go test parse: check-ci-filters.sh calls it after this module's import
+    and before the go-command threads start (ci_ts_listing.start, start_early), in every mode, so
+    the parse's process forks from a thread-free parent and begins at once, beside the table's load
+    and the go commands. main() hands it the files once the table has loaded; the read check joins
+    it, or the fast path drains or ends it. stop_parse ends it on every way out. A generation whose
+    change creates no file arms none: it leaves the read check to the ci-filters job before the
+    walk (generate_early_fast_path) and never uses the parse."""
+    global _PARSE
+    if _PARSE is None and not (os.environ.get("CI_FILTERS_MODE", "check") == "generate"
+                               and generate_created_files() == []):
+        _PARSE = BackgroundParse()
+
+
+def stop_parse() -> None:
+    """End the background parse the way stop_early ends the go pool: on every way out after
+    start_parse, so a run that ended before the read check joined the parse leaves no pool for
+    interpreter exit."""
+    if _PARSE is not None:
+        _PARSE.close()
+
+
+def go_module_roots(files: list) -> list:
+    """The directory of every go.mod of the repository, the deepest first and a go.mod at the root
+    last, so a nested module (packages/envoy/infra) is found before the one around it."""
+    return sorted({os.path.dirname(f) or "." for f in files if os.path.basename(f) == "go.mod"},
+                  key=lambda d: (-(d.count("/") + (d != ".")), d))
+
+
+def under(path: str, directory: str) -> bool:
+    return directory == "." or path == directory or path.startswith(directory + "/")
+
+
+def module_of(path: str, roots: list):
+    """The Go module a path is in: the first of go_module_roots' roots it is under, which is the
+    deepest, or None."""
+    return next((root for root in roots if under(path, root)), None)
+
+
+def directive_covers(d, path: str, expander: Expander) -> bool:
+    """Whether one //ci: line of a file declares a read of `path`, a file or a directory: a reads
+    or reads-set line whose files include it or one under it, or a builds line whose go build
+    runs in it, builds a package at or above it, or builds a package under it (a directory the
+    source finishes with the name of the command it builds)."""
+    for entry in d.entries:
+        if isinstance(entry, Run):
+            for package in entry.pkgs:
+                built = os.path.normpath(os.path.join(entry.workdir, package.removesuffix("/...")))
+                if under(path, built) or under(built, path) or path == entry.workdir:
+                    return True
+        else:
+            declared = read_files(entry, expander)
+            if any(c in path for c in "*?["):
+                if declared & set(expander.expand(path)):
+                    return True
+            elif any(under(f, path) for f in declared):
+                return True
+    return False
+
+
+def directive_leaves_out(d, path: str, expander: Expander) -> bool:
+    """Whether a //ci:reads line of a file says the test does not read `path`, a file or a
+    directory: whether the files it names are all among those one `!` glob of the line leaves out
+    of its glob, as `//ci:reads ** !docs/plans/**` says of docs/plans."""
+    named = set(expander.expand(path if path in expander.known or any(c in path for c in "*?[") else f"{path}/**"))
+    return bool(named) and any(isinstance(entry, Read) and any(named <= set(expander.expand(glob)) for glob in entry.but)
+                               for entry in d.entries)
+
+
+def check_declared_reads(data, session: Session, expander: Expander, files: list, unreduced: dict,
+                         problems: list[Annotation]) -> None:
+    """Rule 29: a test that reads a file outside its package names it in a //ci: line of its own
+    file, when go list sees no such read, since the filters are computed from those lines: a line
+    taken out leaves the read in no filter, and a change to that file then starts no job that runs
+    the test (packages/daemon/internal/prompts/roles_test.go's three lines are the case this rule
+    was written for, and packages/envoy/internal/dispatch/api/delivery_test.go's read of the
+    delivery package's testdata the case of a read inside the test's module). It reads each Go test
+    file, and each Go file that holds a //ci: line, for the paths go_test_reads finds in its source
+    with the other Go files of its package - a filepath.Join, a path.Join, a `+` of a path and a
+    `/...` string and a `"../..."` string, through the names, the functions of its package, the
+    path functions, runtime.Caller(0) and the climbs GoPackage.evaluate follows, what a function of
+    its package or of another package of the repository builds for the arguments the test passes
+    it (GoPackage.called), and the strings of the file under a directory it builds a path in with a
+    value the source does not name (GoPackage.reads) - and keeps those that name a file or a
+    directory of the repository (a path the test makes up names none). A path a `!` glob of one of
+    the file's //ci:reads lines leaves out is one that line says the test does not read
+    (directive_leaves_out). A path is in the deepest module whose directory holds it, so a read
+    into a module nested in the file's (packages/envoy/infra in packages/envoy) is outside the
+    file's module. Outside the file's module, the module's own root and a directory around it are
+    passed over (a path the source finishes with a value it computes cannot be named from the
+    source), and a path none of the file's //ci: lines covers fails. Inside it, a path in the
+    file's own package directory, that directory and one around it are passed over, and so is one
+    every gate whose test runs compile the file holds through go list alone (reads_inside_module):
+    only one that some such gate's go commands do not reach, and none of the file's //ci: lines
+    covers, fails. Each names the file, the path and the source text it came from."""
+    roots = go_module_roots(files)
+    known = expander.known
+    lines = defaultdict(list)
+    for d in getattr(data, "DIRECTIVES", ()):
+        lines[d.path].append(d)
+    inside: dict = {}  # a file -> its reads inside its module and outside its package no line of it names
+    scanned = scanned_go_files(data, files)
+    try:
+        reads = go_test_reads(files, scanned)
+    except ParseError as exc:
+        problems.append(error(None, str(exc)))
+        return
+    for path in files:
+        module = module_of(path, roots) if path in reads else None
+        if module is None:
+            continue
+        here, seen = os.path.dirname(path), set()
+        for read, source in reads[path]:
+            if read in seen or read.startswith(".."):
+                continue
+            own = module_of(read, roots) == module
+            if (under(read, here) or under(here, read)) if own else under(module, read):
+                continue
+            seen.add(read)
+            if not (read in known or expander.expand(f"{read}/**") or
+                    (any(c in read for c in "*?[") and expander.expand(read))):
+                continue  # a path the test makes up (an escape it refuses, a fixture it writes)
+            if any(directive_covers(d, read, expander) or directive_leaves_out(d, read, expander) for d in lines[path]):
+                continue
+            if own:
+                inside.setdefault(path, []).append((read, source))
+                continue
+            problems.append(error(path, f"{path} reads {read} through {source}, outside its module {module}, and no "
+                                        f"//ci:reads, //ci:reads-set or //ci:builds line of the file names it, so a "
+                                        f"change to it starts no job that runs this test; add `//ci:reads "
+                                        f"{suggested_read(read, known)} <the test that reads it>` to the file's //ci: "
+                                        f"block"))
+    for (path, read, source), wheres in reads_inside_module(data, session, expander, files, unreduced, inside):
+        problems.append(error(path, f"{path} reads {read} through {source}, outside its package "
+                                    f"{os.path.dirname(path)}, which no package that "
+                                    f"{' or '.join(f'job {w}' for w in wheres)} builds holds, and no //ci:reads, "
+                                    f"//ci:reads-set or //ci:builds line of the file names it, so a change to it "
+                                    f"does not start the job that runs this test; add `//ci:reads "
+                                    f"{suggested_read(read, known)} <the test that reads it>` to the file's //ci: "
+                                    f"block"))
+
+
+def suggested_read(read: str, known: set) -> str:
+    """The glob a //ci:reads line that declares `read` names: the path of a file or a glob as it
+    is, and a directory's whole tree."""
+    return read if read in known or any(c in read for c in "*?[") else f"{read}/**"
+
+
+def reads_inside_module(data, session: Session, expander: Expander, files: list, unreduced: dict,
+                        inside: dict) -> list:
+    """Rule 29's reads inside a test's module, ((the file, the path, the source text), the gates
+    that miss it), in the order of `files` and of the reads: a read some gate misses, of the gates
+    whose test runs compile the file. A test run compiles a file its listing names as a test file
+    of a package it tests, or as a source of a package of its closure, which are the files whose
+    //ci: lines closure applies. A gate holds a read when it reads every file of held_files(read)
+    through go list alone: closure without the RULES of any file, so the package directories of
+    each `go list -deps`, the files they embed and the testdata of each package a test run tests,
+    with, for each go command of the gate that this check does not reduce, every Go file and every
+    file under a Go module's directory less the modules that command leaves out (modules_left_out),
+    as gate_read_sets counts it. A line of another test's file is no answer for this one: taking it
+    out would leave this read in no filter. Only a gate that compiles such a file walks its closure
+    again, taking unskipped runs first and walking runs that listing_skipped skipped only if an
+    asked read is not yet covered, so its answer holds only to what go list yields and never to
+    declared reads; the problems that walk raises were reported when gate_read_sets walked it first."""
+    if not inside:
+        return []
+    needed = {(path, read, source): held_files(read, expander)
+              for path in files for read, source in inside.get(path, ())}
+    missed: dict = {key: [] for key in needed}
+    walked: dict = {}  # a Run -> the files its closure reads through go list alone
+    own_modules = own_workspace_modules(files)
+    before = len(session.problems)
+    for g in data.GATES:
+        compiled = set()
+        for r in gate_runs(g):
+            if r.mode != "test":
+                continue
+            for pkg in session.listing(r):
+                d = rel(pkg["Dir"]) if pkg.get("Dir") and not pkg.get("Standard") else None
+                if d is not None and not pkg.get("ForTest"):
+                    compiled.update(f"{d}/{name}" for name in (pkg.get("GoFiles") or []) + (pkg.get("CgoFiles") or []))
+            for pkg in session.named(r):
+                d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+                if d is not None:
+                    compiled.update(f"{d}/{name}" for name in (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or []))
+        asked = [key for key in needed if key[0] in compiled]
+        if not asked:
+            continue
+        held = set()
+        skipped_runs = []
+        for r in gate_runs(g):
+            if listing_skipped(g, r, expander):
+                skipped_runs.append(r)
+                continue
+            if r not in walked:
+                walked[r] = set().union(*(read_files(read, expander) for read in closure(session, {}, r, set())))
+            held |= walked[r]
+        for r, command, _, moves in unreduced.get(g.filter, []):
+            held |= unreduced_reads(session, files, own_modules, r.workdir, f"{command}\n{moves}").reads
+        if skipped_runs and any(not needed[key] <= held for key in asked):
+            for r in skipped_runs:
+                if r not in walked:
+                    walked[r] = set().union(*(read_files(read, expander) for read in closure(session, {}, r, set())))
+                held |= walked[r]
+        for key in asked:
+            if not needed[key] <= held:
+                missed[key].append(g.job + (f' step "{g.step}"' if g.step else ""))
+    del session.problems[before:]
+    return [(key, list(dict.fromkeys(wheres))) for key, wheres in missed.items() if wheres]
+
+
+def held_files(read: str, expander: Expander) -> set:
+    """The files a gate's go commands must read for rule 29 to count a read inside a test's module
+    as one go list sees: the file a path names; the files a glob matches, its Go test files aside;
+    and the files directly in a directory, its Go test files aside, which are what go list reads
+    of the directory of a package a gate builds. Only where that leaves none - a glob of Go test
+    files alone, a directory holding nothing but directories - is it every file the path names."""
+    if read in expander.known:
+        return {read}
+    glob = any(c in read for c in "*?[")
+    named = expander.expand(read if glob else f"{read}/**")
+    sources = {f for f in named if not f.endswith(TEST_SUFFIX) and (glob or os.path.dirname(f) == read)}
+    return sources or set(named)
+
+
 def tag_step_files(entry, gate_files: dict, selection: Selection) -> tuple:
     """What the tag step of a TAG_RUNS entry reads, which rule 15 holds the filter of the job that
     runs the package's untagged tests to, as (the files, sorted; how the report counts them; how a
@@ -3874,29 +5880,35 @@ class Computed:
 def gate_read_sets(session: Session, data, files: list, expander: Expander, unreduced: dict) -> tuple:
     """(per filter, the GateFiles of the gates on it; the report lines). A gate reads the
     closure of each go command it runs, the RULES of the files those compile, and its declared
-    reads; a go command this check does not reduce counts as reading every Go file of the
-    repository and every file under a Go module's directory, but for a module with a workspace of
-    its own that it neither runs in nor names (module_trees_and_go_files), which the report names.
-    A gate on a job's own `if:` reads what each gate on one of that job's steps reads too: a step
-    runs only in a run its job's filter selected, so a change only the step reads must start the
-    job, which is why the test job's filter holds every harness its steps test."""
+    reads; a vet or build run whose sound file superset is already among the gate's declared reads
+    (listing_skipped) is skipped without running go list and reported. A go command this check does
+    not reduce counts as reading every Go file of the repository and every file under a Go module's
+    directory, but for a module with a workspace of its own that it neither runs in nor names
+    (module_trees_and_go_files), which the report names. A gate on a job's own `if:` reads what
+    each gate on one of that job's steps reads too: a step runs only in a run its job's filter
+    selected, so a change only the step reads must start the job, which is why the test job's
+    filter holds every harness its steps test."""
     gate_files: dict = defaultdict(GateFiles)
     own: dict = defaultdict(set)  # id of a gate -> the files it reads
     report = []
     # The go commands the walk below asks, run at once first: each gate's own and each one a
     # //ci:builds line starts, most of them begun already as the table declared their runs
     # (start_early). A command only a listing below reveals runs when the walk asks it.
-    runs = [r for g in data.GATES for r in gate_runs(g)]
+    runs = [r for g in data.GATES for r in gate_runs(g) if not listing_skipped(g, r, expander)]
     runs += [action for actions in data.RULES.values() for action in actions if isinstance(action, Run)]
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
                   f"{jobs} at a time")
-    fallback: dict = {}  # the modules left out -> what a command that leaves them out counts as reading
     own_modules = own_workspace_modules(files)
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
         seen: set = set()
+        where = g.job + (f' step "{g.step}"' if g.step else "")
         for r in gate_runs(g):
+            if listing_skipped(g, r, expander):
+                report.append(f"{where}: skipped go list -deps for {r.why}: every file its listing can yield is "
+                              f"among the gate's declared reads")
+                continue
             for read in closure(session, data.RULES, r, seen):
                 found.setdefault((read.glob, read.but), read)
         for read in g.reads:
@@ -3904,18 +5916,15 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
         reads = set().union(*(read_files(read, expander) for read in found.values()))
         widened = []
         for r, command, why_not, moves in unreduced.get(g.filter, []):
-            text = f"{command}\n{moves}"
-            left_out = modules_left_out(files, own_modules, r.workdir, text)
-            if left_out not in fallback:
-                fallback[left_out] = module_trees_and_go_files(files, left_out)
-            reads.update(fallback[left_out])
+            unreduced_by = unreduced_reads(session, files, own_modules, r.workdir, f"{command}\n{moves}")
+            reads.update(unreduced_by.reads)
+            left_out = unreduced_by.left_out
             less = ""
             if left_out:
                 kind = "a module with its own go.work" if len(left_out) == 1 else "modules with their own go.work"
                 less = f", reading nothing under {' and '.join(sorted(left_out))} ({kind} that the command neither runs in nor names)"
             widened.append(f"{command}, which this check does not reduce ({why_not}){less}")
         own[id(g)] = reads
-        where = g.job + (f' step "{g.step}"' if g.step else "")
         gate_files[g.filter].reads.update(reads)
         gate_files[g.filter].globs.update(verbatim_globs(g, own_modules))
         gate_files[g.filter].wheres.append(where)
@@ -3973,6 +5982,624 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
     for name, kept in data.EXCLUDED.items():
         computed[name] = Computed(tuple(kept.patterns))
     return computed
+
+
+def read_patterns(read: set, tree: Tree, expander: Expander, tests: list) -> list:
+    """A filter's patterns for exactly the files of `read`, written as compute_filters writes a
+    gate filter's: compressed(), then negation_patterns() for the Go test files those select and
+    `read` lacks, checked against `read` before it is returned."""
+    positives = compressed(read, tree)
+    picked = selected(positives, expander)
+    read_tests = {f for f in read if f.endswith(TEST_SUFFIX)}
+    patterns = positives + negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests,
+                                              read_tests, tests)
+    got = selected(patterns, expander)
+    if got != read:
+        raise ValueError(f"the patterns of a package map's shared read set select {sorted(got - read)[:3] or 'nothing more'} "
+                         f"beyond it and miss {sorted(read - got)[:3] or 'nothing'} of it")
+    return patterns
+
+
+def package_attribution(session: Session, data, files: list, expander: Expander, listed: dict) -> dict:
+    """Per Go package a test run of a gate tests, what the filter computation attributes to that
+    package's tests: the closure() of each such run, read in its two parts. A run's build_reads,
+    which every package it names shares - its module files, the directories and embedded files of
+    its `go list -deps -test`, what a `<root>/...` pattern of it reads, and the //ci: lines of the
+    non-test sources it compiles, as rule 29 counts a run's closure - is written once per
+    distinct read set, as read_patterns writes it, under `filters`. A package's tested_reads -
+    its test files, their embedded files, its testdata and the //ci:reads, //ci:reads-set and
+    //ci:builds lines of its test files, a //ci:builds line's closure with it - is written under
+    the package as each Read's glob and its `!` globs, as the line wrote them. It is also held the
+    listed block of each filter a gate that tests it is on (`listed`): the files that gate's tsc
+    programs and bundles compile and load, which a test of the package that runs bun reads and no
+    //ci:reads line declares (`packages/envoy/cmd/dispatch/twobuild_cli_test.go`). A gate's own
+    reads (its file of .github/ci-gates) are in neither: a gate file that declares a path does not
+    stand in for the test file's own line, and neither does another package's test file. A package
+    several runs test (another tag, -race, another job) is attributed what any of them attributes.
+    This file's reads-check mode reads the map from the run's ci-filters artifact."""
+    before = len(session.problems)
+    tree, known = Tree(files), set(files)
+    tests = [f for f in files if f.endswith(TEST_SUFFIX)]
+    shared: dict = {}  # Run -> the id of its build_reads' filter
+    ids: dict = {}  # frozenset of files -> the id of its filter
+    filters: dict = {}
+    packages: dict = defaultdict(lambda: ({}, {}))  # directory -> (filter ids, own (glob, but) entries)
+    for g in data.GATES:
+        for r in gate_runs(g):
+            if r.mode != "test":
+                continue
+            if r not in shared:
+                read: set = set()
+                for each in build_reads(session, data.RULES, r, {r}):
+                    read.update(read_files(each, expander))
+                key = frozenset(read & known)
+                if key not in ids:
+                    ids[key] = f"f{len(ids)}"
+                    filters[ids[key]] = read_patterns(set(key), tree, expander, tests)
+                shared[r] = ids[key]
+            for pkg in session.named(r):
+                d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+                if d is None:
+                    continue
+                used, own = packages[d]
+                used[shared[r]] = True
+                for each in tested_reads(session, data.RULES, r, pkg, {r}):
+                    own[(each.glob, each.but)] = True
+                for pattern in listed.get(g.filter, ()):
+                    own[(pattern, ())] = True
+    # Every problem a walk here meets, gate_read_sets met first and reported.
+    del session.problems[before:]
+    return {"filters": filters,
+            "packages": {d: {"filters": sorted(used), "own": [[glob, list(but)] for glob, but in sorted(own)]}
+                         for d, (used, own) in sorted(packages.items())}}
+
+
+# ---------------------------------------------------------------- traced reads
+# What each Go test binary of a CI job read of the repository, seen by the bpftrace that
+# .github/scripts/go-test-trace.sh keys on the binary's own cgroup, and the check that holds each
+# such read to package_attribution's map (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
+# Two modes of this file run them, apart from check-ci-filters.sh's: `reads-parse`, which reads one
+# binary's slice of the tracer's event stream and prints the run's record, and `reads-check`, the
+# step of .github/actions/go-test-events-upload that reads a job's records.
+#
+# THE EVENT STREAM. go-test-trace.bt prints one line per event the kernel's hooks see for a
+# process of the binary's cgroup, tab-separated, each line a kind letter and its fields.
+# go-test-trace.sh hands this reader its binary's slice, the lines of its own cgroup between the
+# canary mark and the end mark, with the cgroup field stripped. A read event carries comm, the
+# process's program name when it made the read, which names the read whatever order the events of
+# different CPUs reached the stream in (a child's read can arrive before its own exec event); comm
+# is cut to 15 bytes, so a read whose comm is a prefix of a program a process execed (an X line) is
+# named by that full program. The open, stat, truncate and exec hooks bear a struct path, so the
+# kernel resolves it and the line holds the absolute path:
+#   O <pid> <comm> <w> <path>  an open; w is 1 where its flags write (O_WRONLY, O_RDWR, O_CREAT,
+#                        O_TRUNC).
+#   S <pid> <comm> <path>  a stat (security_inode_getattr, which every stat flavour reaches).
+#   T <pid> <path>       a truncate: a write of the path.
+#   X <pid> <path>       an exec: the program a process runs, whose base name spells the full name
+#                        of a comm cut to 15 bytes.
+#   F <ppid> <cpid>      a fork: the process tree (kept for the stream's shape; comm names reads).
+# access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
+# path the kernel's path() allowlist covers, so the tracer walks the dentry's d_parent chain toward
+# the checkout root, breaking at the root, so its components are the names below the root (leaf
+# first), keyed by the thread id, then a terminator line. This reader groups a thread's components,
+# reverses them and joins them onto the checkout root into the absolute path for a walk that met the
+# root:
+#   C <tid> <name>       one path component, from the leaf up; a thread's run of them ends at a
+#                        terminator below, which names the call that walked the chain.
+#   A <tid> <pid> <comm> <s>  access: a read of the walked path. s is 1 where the walk met the
+#                        checkout root, 2 where it met the filesystem root first (a path outside the
+#                        checkout), 0 where it passed the depth bound; 2 and 0 emit nothing, counted.
+#   L <tid> <pid> <comm> <s>  readlink: a read of the symbolic link.
+#   U <tid> <pid> <comm> <s>  unlink: a write of the path removed.
+#   R <tid> <pid> <comm> <s>  rename: a write of the path; the two sides are two R terminators.
+#   H <tid> <pid> <comm> <s>  link or symlink: a write of the new path.
+# A line of any other shape is counted and kept (up to TRACE_SAMPLES of them), never dropped.
+TRACE_EVENT = re.compile(r"^([A-Z])\t(.*)$", re.S)
+# How many unresolved lines a record names, and how many misses per package the check names.
+TRACE_SAMPLES = 20
+# The kinds of read a trace sees that are not the test's, which a record leaves out and counts by
+# kind (trace_left_out says which a read is, and why each is not the test's).
+TRACE_LEFT_OUT = ("git", "go_build_files", "exec_programs")
+# The dentry walk's depth bound (go-test-trace.bt's DEPTH) and the margin kept below it. The walk
+# counts the names of a path below the checkout root and emits nothing past the bound, so a tracked
+# file that deep would go unrecorded. check_trace_depth fails the filters' generation closed if the
+# deepest tracked file ever comes within TRACE_DEPTH_MARGIN of the bound; the bound sits that margin
+# above the measured depth today, which .github/ci-notes/ci.md states beside it.
+TRACE_DEPTH_BOUND = 40
+TRACE_DEPTH_MARGIN = 11
+
+
+def trace_left_out(package: str, path: str, program: str, through: frozenset) -> str | None:
+    """The kind of TRACE_LEFT_OUT a read of the repository file `path` by `program`, in the trace
+    of the test binary of `package` (its directory), is; or None for a read the record keeps:
+      git            a read by git. git reads its index and objects, and stats or hashes each
+                     work-tree file to compare it with the index: what the test uses is git's
+                     output, and the test's own reads of the files git names count as any read.
+      go_build_files a `_test.go` file, or a `go.mod` of a module that is not the package's own,
+                     read by the go command: go/build opens every .go file of each directory it
+                     loads, for its build constraints and imports, and reads the go.mod of each
+                     nested module it walks past, to skip it. A build compiles none of the test
+                     files a tag leaves out, and reads no file of another module. The go command's
+                     other reads count: non-test .go files, the package's own module files,
+                     embedded files. A file the go command and the compiler (compile) or the test
+                     binary both read is kept by the other read, so a .go file the run's compile
+                     holds counts.
+      exec_programs  a read of the file of an -exec program the wrapper starts the binary through
+                     (`through`, from Trace.result: a tracked file that a word of the wrapper's
+                     command before the binary names and a process of the trace executed), such as
+                     GOFLAGS' go-cpu-exec.py, which its execve reads, and then its interpreter
+                     (python3, which its `#!` line has env run). It is the program's own file
+                     whoever reads it; every other read of the program's process counts, the files
+                     it is handed among them."""
+    if program == "git":
+        return "git"
+    if program == "go":
+        if path.endswith(TEST_SUFFIX):
+            return "go_build_files"
+        if posixpath.basename(path) == "go.mod":
+            module = posixpath.dirname(path)
+            if not (module == "" or package == module or package.startswith(module + "/")):
+                return "go_build_files"
+    if path in through:
+        return "exec_programs"
+    return None
+
+
+class Trace:
+    """What one binary's slice of go-test-trace.sh's event stream says, read a line at a time
+    (feed) in the order the kernel's hooks saw it: every read of a tracked file and the program
+    that made it, the paths written, and the lines no event could be read from.
+
+    A read is a path inside `root` that `tracked` holds (git ls-files), outside `.git/`, that a
+    process of the binary's cgroup opened, stat-ed, checked with access or read the link of or
+    executed, and that no process of the cgroup wrote: an open whose flags write, a truncate,
+    truncate and exec lines carry the absolute path the kernel resolved; access, readlink, unlink,
+    rename, link and symlink carry no struct path, so the tracer walks the dentry's d_parent chain
+    toward the checkout root, breaking at it, and prints the names below the root (C lines) which
+    this reader reverses and joins onto the root into the absolute path for a walk that met the
+    root; a walk that met the filesystem root
+    first (a path outside the checkout) or passed the depth bound emits nothing and is counted
+    (walk_outside, walk_deep). No name is read against a working directory. A read event carries
+    comm, the program a process ran when it made the read, which names it; comm is cut to 15 bytes,
+    so a read whose comm is a prefix of a program the process execed (an X line) is named by that
+    full program, else by comm, else by `program`. A line that names no path this reads is counted
+    and kept (up to TRACE_SAMPLES of them), never dropped.
+
+    Every process's read of a path is kept until the end, each by the program it ran then, so a
+    path is the test's where any of its reads is (trace_left_out): one git stat-ed before the
+    binary opened it is the binary's. `package` is the binary's directory, relative to `root`, and
+    `command` the wrapper's command, whose -exec programs are the files Trace.named names that a
+    process of the trace executed."""
+
+    def __init__(self, root: str, tracked: set, program: str, package: str, command: list):
+        self.roots = tuple(dict.fromkeys((root.rstrip("/"), os.path.realpath(root))))
+        self.tracked = tracked
+        self.program = program
+        self.package = package
+        self.lines = self.resolved = self.unresolved = 0
+        self.samples: list = []
+        self.execs = defaultdict(list)  # pid -> [the base name of each program it execed]
+        # repository path -> {(pid, comm): the line of its first read by that program}, one entry
+        # for each program that read the path
+        self.reads: dict = {}
+        self.written: set = set()
+        self.executed: set = set()  # the tracked files a process of the trace executed
+        self.walks: dict = {}  # tid -> [the d_parent-chain components, leaf first] of its open walk
+        self.walk_outside = self.walk_deep = 0  # walks that emitted nothing, by why
+        self.candidates = self.named(command)
+
+    def relative(self, path: str) -> str | None:
+        """An absolute path as relative to the repository's root, or None outside it."""
+        for root in self.roots:
+            if path.startswith(root + "/"):
+                return path[len(root) + 1:]
+        return None
+
+    def tracked_at(self, name: str) -> str | None:
+        """The tracked file an absolute path names, read as it stands or with its links resolved,
+        or None."""
+        for path in (posixpath.normpath(name), os.path.realpath(name)):
+            relative = self.relative(path)
+            if relative in self.tracked:
+                return relative
+        return None
+
+    def named(self, command: list) -> frozenset:
+        """The tracked files the words of the wrapper's command before the test binary name: the
+        -exec programs the wrapper starts the binary through, and their arguments. go runs
+        `<wrapper> <-exec's other words> <test binary> <flags>`, and names a test binary for its
+        package with `.test` at its end, so the binary is the first word whose base name ends so;
+        a command with none has no program before it. A word is read against this process's
+        directory, the binary's, and one with no `/` through PATH as well, as exec reads it."""
+        end = next((i for i, word in enumerate(command) if posixpath.basename(word).endswith(".test")), 0)
+        here, found = os.getcwd(), set()
+        for word in command[:end]:
+            names = [os.path.join(here, word)] + ([shutil.which(word) or ""] if "/" not in word else [])
+            found.update(filter(None, (self.tracked_at(name) for name in names if name)))
+        return frozenset(found)
+
+    def feed(self, raw: str) -> None:
+        self.lines += 1
+        line = raw.rstrip("\n")
+        if not line.strip():
+            return
+        try:
+            known = self.record(line)
+        except (ValueError, IndexError, KeyError, RecursionError):
+            known = False
+        if known:
+            self.resolved += 1
+        else:
+            self.miss(line)
+
+    def miss(self, line: str) -> None:
+        self.unresolved += 1
+        if len(self.samples) < TRACE_SAMPLES:
+            self.samples.append(line if len(line) <= 400 else line[:400] + "...")
+
+    def record(self, line: str) -> bool:
+        """True for an event read whole, False for a line no path or process could be read from."""
+        match = TRACE_EVENT.match(line)
+        if not match:
+            return False
+        kind, parts = match.group(1), match.group(2).split("\t")
+        if kind == "F":
+            return len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit()
+        if kind == "C":
+            if len(parts) != 2 or not parts[0].isdigit() or not parts[1]:
+                return False
+            self.walks.setdefault(int(parts[0]), []).append(parts[1])
+            return True
+        if kind in ("A", "L", "U", "R", "H"):
+            if len(parts) != 4 or not (parts[0].isdigit() and parts[1].isdigit()) or parts[3] not in ("0", "1", "2"):
+                return False
+            self.walked(int(parts[0]), int(parts[1]), parts[2], int(parts[3]), kind in ("U", "R", "H"))
+            return True
+        if not parts[0].isdigit():
+            return False
+        pid = int(parts[0])
+        if kind == "O":
+            if len(parts) != 4 or parts[2] not in ("0", "1") or not parts[3].startswith("/"):
+                return False
+            self.note(pid, parts[1], parts[3], parts[2] == "1")
+            return True
+        if kind == "S":
+            if len(parts) != 3 or not parts[2].startswith("/"):
+                return False
+            self.note(pid, parts[1], parts[2], False)
+            return True
+        if len(parts) != 2 or not parts[1].startswith("/"):
+            return False
+        path = parts[1]
+        if kind == "X":
+            self.execs[pid].append(posixpath.basename(path))
+            executed = self.tracked_at(path)
+            if executed is not None:
+                self.executed.add(executed)
+            self.note(pid, posixpath.basename(path), path, False)
+            return True
+        if kind == "T":
+            self.note(pid, "", path, True)
+            return True
+        return False
+
+    def walked(self, tid: int, pid: int, comm: str, outcome: int, write: bool) -> None:
+        """A dentry walk's terminator: for a walk that met the checkout root (outcome 1), its C
+        lines are the path's names below the checkout root (the tracer breaks at the root and prints
+        only what is under it), so this joins them onto the root into the absolute path, noted as a
+        read or a write of `pid` by `comm`. A walk that met the filesystem root first (outcome 2, a
+        path outside the checkout) or passed the depth bound (outcome 0) emits nothing and is
+        counted."""
+        names = self.walks.pop(tid, [])
+        if outcome == 1:
+            if names:
+                self.note(pid, comm, self.roots[0] + "/" + "/".join(reversed(names)), write)
+        elif outcome == 2:
+            self.walk_outside += 1
+        else:
+            self.walk_deep += 1
+
+    def note(self, pid: int, comm: str, path: str, write: bool) -> None:
+        path = posixpath.normpath(path)
+        relative = self.relative(path)
+        if relative is None or relative == ".git" or relative.startswith(".git/"):
+            return
+        if write:
+            self.written.add(relative)
+        elif relative in self.tracked:
+            readers = self.reads.get(relative)
+            if readers is None:
+                readers = self.reads[relative] = {}
+            readers.setdefault((pid, comm), self.lines)
+
+    def full_name(self, pid: int, comm: str) -> str:
+        """The program that read a file, named by comm: the full base name of a program the process
+        execed where comm is its 15-byte cut (TASK_COMM_LEN), else comm, else the fallback
+        `program` for an empty comm."""
+        if not comm:
+            return self.program
+        if len(comm) >= 15:
+            for name in self.execs.get(pid, ()):
+                if len(name) > len(comm) and name.startswith(comm):
+                    return name
+        return comm
+
+    def result(self) -> dict:
+        """The record: the counts of lines, the unresolved ones (a line no path could be read
+        from), each path a read of the test's read, with the program of the first such read
+        (trace_left_out says which reads are not the test's), the count of the other paths read, by
+        the kind of their first read (left_out), the -exec programs' files (through: those
+        Trace.named names that a process executed), the tracked paths written, and the counts of
+        dentry walks that emitted nothing because the path was outside the checkout (walk_outside)
+        or deeper than the bound (walk_deep)."""
+        through = self.candidates & self.executed
+        reads: dict = {}
+        left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
+        for path, readers in sorted(self.reads.items()):
+            if path in self.written:
+                continue
+            kinds = []
+            for (pid, comm), line in sorted(readers.items(), key=lambda reader: reader[1]):
+                program = self.full_name(pid, comm)
+                kind = trace_left_out(self.package, path, program, through)
+                if kind is None:
+                    reads[path] = program
+                    break
+                kinds.append(kind)
+            else:
+                left_out[kinds[0]] += 1
+        return {"lines": self.lines, "resolved": self.resolved, "unresolved": self.unresolved,
+                "unresolved_lines": self.samples, "reads": reads, "left_out": left_out,
+                "through": sorted(through), "written": sorted(p for p in self.written if p in self.tracked),
+                "walk_outside": self.walk_outside, "walk_deep": self.walk_deep}
+
+
+def trace_tracked(root: str) -> set:
+    """The paths `git ls-files` lists in the checkout at `root`, under an environment that names
+    no other repository (no GIT_* variable a step or a test set)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    listed = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, env=env)
+    if listed.returncode != 0:
+        raise RuntimeError(f"git ls-files failed in {root}: {os.fsdecode(listed.stderr).strip()}")
+    return {name for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0") if name}
+
+
+def reads_parse(argv: list) -> int:
+    """`reads-parse --root ROOT --package DIR --attempt N --program NAME --end STRING -- COMMAND...`:
+    reads one binary's slice of go-test-trace.sh's event stream on standard input and prints the
+    run's record as JSON: the package, the attempt, the command (its first word's base name and the
+    rest), whether the record is complete, the binary's end as the wrapper read it (STRING, `exited
+    N` or `killed SIGNAME`, else empty for none), the counts of lines, the unresolved lines, each
+    read of the test's with the program that made it, the reads left out as no test's counted by
+    kind (trace_left_out), the tracked paths written, and the counts of dentry walks that emitted
+    nothing. COMMAND is the wrapper's own, run from the
+    package's directory, as this reader is: Trace.named reads the -exec programs in it."""
+    options: dict = {}
+    rest = list(argv)
+    while rest and rest[0] != "--":
+        if len(rest) < 2 or not rest[0].startswith("--"):
+            break
+        options[rest[0][2:]] = rest[1]
+        rest = rest[2:]
+    wanted = {"root", "package", "attempt", "program", "end"}
+    if set(options) != wanted or not rest or rest[0] != "--":
+        print("ci_filter_coverage.py: usage: reads-parse --root ROOT --package DIR --attempt N --program NAME "
+              "--end STRING -- COMMAND...", file=sys.stderr)
+        return 2
+    command = rest[1:]
+    trace = Trace(options["root"], trace_tracked(options["root"]), options["program"], options["package"], command)
+    for raw in sys.stdin.buffer:
+        trace.feed(raw.decode("utf-8", "surrogateescape"))
+    end = options["end"] or None
+    shown = [posixpath.basename(command[0]), *command[1:]] if command else []
+    result = trace.result()
+    print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": shown,
+                      "complete": True, "end": end, **result}, indent=1, sort_keys=True))
+    return 0
+
+
+def go_module_of(directory: Path, root: Path) -> tuple | None:
+    """(the module's directory, its path) for the nearest go.mod at or above `directory` inside
+    `root`, or None."""
+    current = directory
+    while True:
+        gomod = current / "go.mod"
+        if gomod.is_file():
+            for line in gomod.read_text(errors="replace").splitlines():
+                match = re.match(r'^\s*module\s+"?([^"\s]+)"?', line)
+                if match:
+                    return current, match.group(1)
+            return None
+        if current == root or current.parent == current:
+            return None
+        current = current.parent
+
+
+def go_import_path(package: str, root: Path) -> str | None:
+    """The import path of a package directory a record names, relative to `root`, or None."""
+    if package.startswith("/"):
+        return None
+    directory = (root / package).resolve()
+    found = go_module_of(directory, root.resolve())
+    if found is None:
+        return None
+    module_dir, module = found
+    inner = directory.relative_to(module_dir).as_posix()
+    return module if inner == "." else f"{module}/{inner}"
+
+
+def tests_run(events: Path) -> dict:
+    """{import path: its top-level tests} of each package whose test binary ran a test, by the go
+    test events of the job's jsonfiles: the *.jsonl at the top level of `events`, where go-test.sh
+    and the scripts that name its jsonfile write each go test run of the job. A jsonfile under a
+    subdirectory is no run of the job's: database-skips.test.sh copies there the jsonfiles of its
+    control runs, each made under a RUNNER_TEMP of its own, so their trace records are not the
+    job's and a package such a copy names is no package of the job that ran untraced."""
+    found: dict = defaultdict(set)
+    for jsonfile in sorted(events.glob("*.jsonl")):
+        with open(jsonfile, errors="replace") as lines:
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("Action") == "run" and event.get("Test") and event.get("Package"):
+                    found[event["Package"]].add(event["Test"].split("/", 1)[0])
+    return found
+
+
+class Attribution:
+    """The package map of the run's ci-filters artifact (package_attribution), each path held to it
+    as dorny/paths-filter holds a path to a filter (PathsFilter under some-with-excludes): a read
+    of a package's tests is attributed to them where a shared filter of a run that tests the
+    package selects the path, or one of its own reads does."""
+
+    def __init__(self, content: dict):
+        self.filters = {name: PathsFilter(list(patterns), "some-with-excludes")
+                        for name, patterns in (content.get("filters") or {}).items()}
+        self.packages = content.get("packages") or {}
+        self.own = {package: [PathsFilter([glob, *(f"!{b}" for b in but)], "some-with-excludes")
+                              for glob, but in entry.get("own") or []]
+                    for package, entry in self.packages.items()}
+
+    def covers(self, package: str, path: str) -> bool:
+        return (any(f.covers(path) for f in self.own[package])
+                or any(self.filters[name].covers(path) for name in self.packages[package].get("filters") or []))
+
+
+def load_attribution(filters: Path, errors: list):
+    """The package map of the ci-filters artifact downloaded to `filters`, or None with the reason
+    it cannot be read in `errors`: no artifact, filters that fell open, no map."""
+    computed = filters / "ci-filters.computed.yaml"
+    mapped = filters / f"ci-filters.computed.yaml{PACKAGES_SUFFIX}"
+    if not computed.is_file():
+        errors.append(f"no ci-filters.computed.yaml is under {filters}: the run's ci-filters artifact was not "
+                      f"fetched, so no package's reads can be held to the filters")
+        return None
+    first = computed.read_text(errors="replace").split("\n", 1)[0]
+    if first.startswith(FAIL_OPEN_HEAD):
+        errors.append(f"the changes job's filters fell open ({first[2:].strip()}): no filter was computed, so what "
+                      f"each package's tests may read is unknown and no read of this job can be checked")
+        return None
+    if not mapped.is_file():
+        errors.append(f"the run's ci-filters artifact holds no {mapped.name}: the changes job wrote no package map "
+                      f"(ci_filter_coverage.package_attribution), so no package's reads can be held to the filters")
+        return None
+    try:
+        return Attribution(json.loads(mapped.read_text()))
+    except (ValueError, TypeError, AttributeError) as exc:
+        errors.append(f"{mapped.name} is no package map this check can read: {exc}")
+        return None
+
+
+def reads_check(argv: list) -> int:
+    """`reads-check EVENTS FILTERS`: holds each record go-test-trace.sh wrote under EVENTS (a
+    `reads` directory beside each jsonfile) to the package map of the ci-filters artifact at
+    FILTERS. It fails naming, for each read the map does not attribute to the package whose test
+    binary made it, the package, the path, the program that read it and the //ci:reads line to add;
+    and fails by name where the map cannot be read, a record is unfinished or unreadable, a
+    package ran tests (by the jsonfiles at the top level of EVENTS, tests_run) with no record, or
+    no test run of the table tests a traced package. It prints how many packages, reads and lines
+    it read, resolved and not, and how many reads the records left out as no test's
+    (trace_left_out), by kind."""
+    if len(argv) != 2:
+        print("ci_filter_coverage.py: usage: reads-check EVENTS FILTERS", file=sys.stderr)
+        return 2
+    events, filters = Path(argv[0]), Path(argv[1])
+    root = Path(__file__).resolve().parent.parent.parent
+    errors: list = []
+    attribution = load_attribution(filters, errors)
+    records: dict = defaultdict(list)
+    for path in sorted(events.glob("**/reads/**/*.json")):
+        try:
+            content = json.loads(path.read_text())
+        except ValueError:
+            content = {}
+        if not isinstance(content, dict) or not content.get("complete"):
+            errors.append(f"{path.relative_to(events)}: the trace of that run never ended: its wrapper or its "
+                          f"reader was stopped before the record was written, so that run's reads are unknown")
+            continue
+        records[content.get("package") or str(path.parent)].append(content)
+    ran = tests_run(events)
+    traced = {go_import_path(package, root) for package in records}
+    for name in sorted(set(ran) - traced):
+        errors.append(f"{name} ran tests in this job and no record of its test binary's trace is under {events}: "
+                      f"go-test.sh traces every go test on a runner, so this one ran untraced or lost its record")
+    lines = resolved = unresolved = reads = misses = walk_outside = walk_deep = 0
+    left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
+    for content in (r for attempts in records.values() for r in attempts):
+        for kind, count in (content.get("left_out") or {}).items():
+            left_out[kind] = left_out.get(kind, 0) + count
+        walk_outside += content.get("walk_outside", 0)
+        walk_deep += content.get("walk_deep", 0)
+    for package in sorted(records):
+        attempts = records[package]
+        lines += sum(r.get("lines", 0) for r in attempts)
+        resolved += sum(r.get("resolved", 0) for r in attempts)
+        count = sum(r.get("unresolved", 0) for r in attempts)
+        unresolved += count
+        if count:
+            named = [line for r in attempts for line in r.get("unresolved_lines") or []][:5]
+            print(annotation_line(warning(None, f"{package}: {count} line(s) of its trace named no path this check "
+                                                f"could read, so a read there is unchecked: " + " | ".join(named))))
+        union: dict = {}
+        for r in attempts:
+            for path, program in (r.get("reads") or {}).items():
+                union.setdefault(path, program)
+        reads += len(union)
+        if attribution is None:
+            continue
+        if package not in attribution.packages:
+            errors.append(f"{package}: its test binary ran in this job, and no test run of a gate in {GATES_DIR} "
+                          f"tests it, so the filters attribute nothing to its tests; add its go command to the "
+                          f"job's gate")
+            continue
+        missed = [(path, program) for path, program in sorted(union.items()) if not attribution.covers(package, path)]
+        misses += len(missed)
+        names = ran.get(go_import_path(package, root) or "", set())
+        test = next(iter(names)) if len(names) == 1 else "<the test that reads it>"
+        for path, program in missed[:TRACE_SAMPLES]:
+            errors.append(f"{package}: its tests read {path} (through {program}), which the filters attribute to no "
+                          f"test of the package, so a change to it starts no job that runs them; add `//ci:reads "
+                          f"{path} {test}` to the //ci: block of the test file whose test reads it")
+        if len(missed) > TRACE_SAMPLES:
+            errors.append(f"{package}: and {len(missed) - TRACE_SAMPLES} more read(s) the filters attribute to no "
+                          f"test of the package, {missed[TRACE_SAMPLES][0]} the first of them")
+    print(f"reads-check: {sum(len(r) for r in records.values())} trace(s) of {len(records)} package(s), {reads} "
+          f"read(s) of tracked files, {misses} attributed to no test of the package that made it; {lines} line(s), "
+          f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles; "
+          f"left out of the records as no test's: {left_out['git']} path(s) read by git alone, "
+          f"{left_out['go_build_files']} _test.go file(s) and other modules' go.mod read by the go "
+          f"command alone and {left_out['exec_programs']} -exec program file(s) read by that program alone; "
+          f"{walk_outside} dentry walk(s) ended outside the checkout and {walk_deep} passed the depth bound, "
+          f"each emitting nothing")
+    for message in errors:
+        print(annotation_line(error(None, message)))
+    if errors:
+        print(f"reads-check: {len(errors)} problem(s)")
+        return 1
+    return 0
+
+
+def check_trace_depth(files: list, problems: list) -> None:
+    """A tracked file whose path has as many names below the checkout root as comes within
+    TRACE_DEPTH_MARGIN of the trace's depth bound (go-test-trace.bt's DEPTH, TRACE_DEPTH_BOUND): the
+    tracer's dentry walk counts the names below the root and emits nothing past the bound, so a file
+    that deep would have its access, readlink, rename, link, symlink or unlink go unrecorded. This
+    fails the filters' generation closed before any file reaches the bound, naming the deepest, so
+    the margin stated in .github/ci-notes/ci.md is kept. The bound sits a wide margin above the
+    deepest tracked file today."""
+    limit = TRACE_DEPTH_BOUND - TRACE_DEPTH_MARGIN
+    deep = sorted((path for path in files if path.count("/") + 1 >= limit),
+                  key=lambda path: path.count("/"), reverse=True)
+    for path in deep[:TRACE_SAMPLES]:
+        depth = path.count("/") + 1
+        problems.append(error(path, f"{path} is {depth} names below the checkout root, within {TRACE_DEPTH_MARGIN} of "
+                                    f"the trace's depth bound {TRACE_DEPTH_BOUND}: the tracer's dentry walk "
+                                    f"(.github/scripts/go-test-trace.bt) emits nothing past the bound, so this file's "
+                                    f"reads through access, readlink, rename, link, symlink or unlink would go "
+                                    f"unrecorded. Raise DEPTH in go-test-trace.bt, TRACE_DEPTH_BOUND here, and the "
+                                    f"measured depth and margin in .github/ci-notes/ci.md#the-trace-of-each-go-test-binary"))
 
 
 def quote(pattern: str) -> str:
@@ -4175,6 +6802,104 @@ def compiled_files(session: Session, r: Run, tags: str, dirs: list) -> set:
     return out
 
 
+def generate_created_files() -> list | None:
+    """The files the change creates, as ci-filters-generate.sh handed them over: CI_FILTERS_CREATED
+    names a file holding one created path per line (added, renamed or copied, since the generation
+    diffs its base with `--no-renames --diff-filter=A`). None where it handed none over - no base, a
+    base it could not read, or a diff that failed - which the generate mode falls open on."""
+    path = os.environ.get("CI_FILTERS_CREATED", "")
+    if not path:
+        return None
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return None
+    return [line for line in text.splitlines() if line]
+
+
+# The filter of the ci-filters job, which runs check_declared_reads in the check mode: its own
+# filter selects every Go file, so that job runs the read check on every change that can fail it.
+CI_FILTERS_FILTER = "ci_filters"
+
+
+def generate_runs_read_check(filters: dict, quantifier: str) -> bool:
+    """Whether the generate mode runs check_declared_reads (rules 28 and 29) itself. The ci-filters
+    job runs it in the check mode and its filter (CI_FILTERS_FILTER) selects every Go file, so the
+    generate mode may leave it to that job - unless the change creates a file that filter does not
+    match, which no run the pull request starts of the ci-filters job would judge, until a later
+    pull request starts that job and fails on it. Then the generate mode runs the check itself and
+    falls open on its problem, as it did before this mode skipped it, and prints which path made it
+    run; otherwise it prints that it left the check to the ci-filters job. With the created files
+    unknown (generate_created_files is None: no base, an unreadable base, or a failed diff) or no
+    such filter computed, it falls open and runs the check."""
+    created = generate_created_files()
+    if created is None:
+        print("the read check of rules 28 and 29 ran: the files the change creates could not be "
+              "determined (no base, an unreadable base, or a diff that failed)")
+        return True
+    patterns = filters.get(CI_FILTERS_FILTER)
+    if patterns is None:
+        print(f"the read check of rules 28 and 29 ran: no {CI_FILTERS_FILTER} filter was computed")
+        return True
+    matcher = PathsFilter(patterns, quantifier or "some-with-excludes")
+    outside = next((p for p in created if not matcher.covers(p)), None)
+    if outside is not None:
+        print(f"the read check of rules 28 and 29 ran: {outside} is created outside the "
+              f"{CI_FILTERS_FILTER} filter")
+        return True
+    print(f"the read check of rules 28 and 29 was left to the ci-filters job: the {len(created)} "
+          f"created file(s) are all under its filter")
+    return False
+
+
+def ci_filters_certain_globs(data, files: list) -> list:
+    """The globs the ci-filters gate declares that the computed ci_filters filter is certain to
+    hold as written, on any tree: the wildcard reads of that gate (verbatim_globs), which
+    compute_filters puts first among the filter's positives exactly as the gate declares them
+    (its `globs`), so go list and the //ci: lines move nothing about them. A plain-path read is not
+    one of these: it reaches the filter compressed from the files it names (compute_filters'
+    `compressed`), so a file added or removed beside it could change the pattern. The Read is kept,
+    for its `but`."""
+    gate = next((g for g in data.GATES if g.filter == CI_FILTERS_FILTER and not g.step), None)
+    if gate is None:
+        return []
+    verbatim = verbatim_globs(gate, own_workspace_modules(files))
+    return [r for r in gate.reads if r.glob in verbatim]
+
+
+def generate_early_fast_path(data, files: list) -> bool:
+    """Whether the generate mode can leave the read check to the ci-filters job before the parse
+    is handed any file (the fast path, decided before the go commands). True when the change
+    creates no file, or every created file matches a glob the ci_filters filter is certain to hold
+    (ci_filters_certain_globs) that no `!` pattern of that filter can cut into: the file is not a
+    Go test file - the only glob-form `!` pattern a computed filter can hold is the test-file
+    exclusion negation_patterns writes (`!<dir>/**/*_test.go` and `!**/*_test.go`), and its other
+    `!` patterns, negation_patterns' per-path ones and compute_filters' own-workspace-module ones,
+    each name one file the filter's reads leave out, while a created file a certain glob matches is
+    read as the files already under it are; no EXCLUDED filter's `!` patterns are this filter's -
+    and the glob's own `but` does not leave the file out. Created files unknown (None) is no early
+    decision: the slow path falls open on it as now (generate_runs_read_check). Prints the
+    fast-path line, saying it was decided before the go commands, and returns True, or returns
+    False and prints nothing."""
+    created = generate_created_files()
+    if created is None:
+        return False
+    certain = ci_filters_certain_globs(data, files)
+    for path in created:
+        if path.endswith(TEST_SUFFIX) or not any(
+                glob_regex(r.glob).fullmatch(path)
+                and not any(glob_regex(b).fullmatch(path) for b in r.but) for r in certain):
+            return False
+    if created:
+        print(f"the read check of rules 28 and 29 was left to the ci-filters job: the {len(created)} "
+              f"created file(s) all match a pattern the {CI_FILTERS_FILTER} filter is certain to "
+              f"hold, decided before the go commands")
+    else:
+        print(f"the read check of rules 28 and 29 was left to the ci-filters job: the change creates "
+              f"no file, decided before the go commands")
+    return True
+
+
 def check() -> int:
     # The mode check-ci-filters.sh was called in: `check`, every refusal; `write`, the same run with
     # rule 8's refusal replaced by its remedy, writing each PUSH_WORKFLOWS workflow's on.push.paths;
@@ -4195,11 +6920,28 @@ def check() -> int:
     import ci_report_rule
 
     quantifier = changes_quantifier(document, problems)
-    files = repo_files()
-    expander = Expander(files)
+    if TREE_FILES is not None:
+        files, expander = _skip_state()[:2]
+    else:
+        files = repo_files()
+        expander = Expander(files)
     # Every rule that decides what a filter is computed from runs in each mode: a go command no
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
     unreduced = check_table(documents, data, set(files), problems)
+    # In the generate mode, decide the fast path before the walk wherever a sound early decision
+    # exists (generate_early_fast_path): the change creates no file, or every created file matches
+    # a pattern the ci_filters filter is certain to hold. Then the parse is never submitted: a
+    # change that creates no file armed none (start_parse), and one begun on other created files is
+    # ended at once (stop_parse), so it takes no more CPU, and the read check is left to the
+    # ci-filters job below. Every other case hands the parse, begun at the engine's start, the
+    # files the read check scans now the table has loaded (it parses again only if they are not
+    # the ones it began on), and decides at the end (generate_runs_read_check); the read check
+    # joins the parse where it uses the reads (go_test_reads).
+    early_fast = mode == "generate" and generate_early_fast_path(data, files)
+    if early_fast:
+        stop_parse()
+    elif _PARSE is not None:
+        _PARSE.submit(files, scanned_go_files(data, files))
     session = EARLY or Session()
     # The listed blocks need the workspace's node_modules and Bun, which the changes job installs
     # and the ci-filters job does not: only the generation lists them. No rule of the check reads
@@ -4211,7 +6953,9 @@ def check() -> int:
         if mode == "generate":
             import ci_ts_listing
             listing = beside.submit(ci_ts_listing.listed_files, {g.filter for g in data.GATES}, listed_problems)
+        walk_start = time.monotonic()
         gate_files, report = gate_read_sets(session, data, files, expander, unreduced)
+        record_phase("the walk's go commands (gate_read_sets)", walk_start, time.monotonic())
         problems += session.problems
         session.problems = []
         # A branch made before the filters were computed keeps the committed filters file when it
@@ -4222,15 +6966,23 @@ def check() -> int:
                                                              "which moves what a branch added here into its gates and "
                                                              "deletes it"))
         if mode == "generate":
+            ts_wait = time.monotonic()
             listed = listing.result()
+            ts_end = time.monotonic()
+            # The listing's own window: from start() to the end of its last listing (ENDS), which
+            # can come well before the walk ends and the wait above returns.
+            record_phase("the TypeScript listing", ci_ts_listing.STARTED_AT, max(ci_ts_listing.ENDS, default=ts_end))
+            record_phase("the wait for the TypeScript listing", ts_wait, ts_end)
             problems += listed_problems
     excluded = {name: list(kept.patterns) for name, kept in data.EXCLUDED.items()}
     selection = Selection(excluded, {name: quantifier or "some-with-excludes" for name in excluded}, files)
+    cf_start = time.monotonic()
     try:
         computed = compute_filters(data, gate_files, listed, files, expander, selection)
     except ValueError as exc:
         problems.append(error(None, f"cannot compute the filters: {exc}"))
         computed = {}
+    record_phase("the computation of the filters", cf_start, time.monotonic())
     filters = {name: c.patterns for name, c in computed.items()}
     quantifiers = {name: quantifier for name in filters}
     # Rule 6: the generated filters exclude with `!`, which only `some-with-excludes` reads as an
@@ -4245,8 +6997,43 @@ def check() -> int:
             problems.append(error(GATES_DIR, f"filter {name} has {unread_filter_patterns(filters[name])[0]}, "
                                              f"a brace picomatch expands and this check does not read"))
     check_dead_patterns(data, expander, problems)
+    # check_declared_reads (rules 28 and 29) judges only the //ci: lines of the Go tests, and the
+    # Go files they read, and changes no filter. The ci-filters job runs it in the check mode, its
+    # filter selecting every Go file, so the generate mode may leave it to that job - but a created
+    # file outside that filter is one no run the pull request starts of the ci-filters job sees, so
+    # the generate mode runs the check itself when the change creates such a file, and falls open on
+    # its problem as it did before this mode skipped it (generate_runs_read_check). check_dead_patterns
+    # (rule 9) stays here always, since a file a //ci:reads line or a gate read names may be deleted
+    # outside that filter, where only the generate mode's own run sees the pattern go dead.
+    if early_fast:
+        # The fast path was decided before the walk (generate_early_fast_path): the read check is
+        # left to the ci-filters job and the parse was never submitted but ended, so none of the
+        # parse's reads reach the inputs and there is nothing to drain.
+        pass
+    elif mode != "generate" or generate_runs_read_check(filters, quantifier):
+        rc_start = time.monotonic()
+        check_declared_reads(data, session, expander, files, unreduced, problems)
+        record_phase("the read check of rules 28 and 29", rc_start, time.monotonic())
+    elif _PARSE is not None:
+        # The generate mode leaves the read check to the ci-filters job (the fast path): it uses
+        # none of the parse's reads, so it drains it, adding none of its opens to the inputs.
+        try:
+            _PARSE.drain()
+        except ParseError as exc:
+            problems.append(error(None, str(exc)))
+    # The trace's depth bound holds at the filters' generation: the tracer's dentry walk emits
+    # nothing past it, so a tracked file within the margin of the bound would go unrecorded. It
+    # runs in the generate mode too, since a file added anywhere in the tree can pass the bound,
+    # and no filter selects every added file.
+    check_trace_depth(files, problems)
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
+        started = time.monotonic()
+        try:
+            packages = package_attribution(session, data, files, expander, listed)
+        except ValueError as exc:
+            problems.append(error(None, f"cannot compute the package map: {exc}"))
+            packages = {}
         problems = list(dict.fromkeys(problems))
         for problem in problems:
             print_annotation(problem)
@@ -4256,9 +7043,13 @@ def check() -> int:
             return 1
         Path(out).write_text(render_filters(computed))
         Path(out + ".inputs").write_text("".join(f"{path}\n" for path in engine_inputs()))
+        Path(out + PACKAGES_SUFFIX).write_text(json.dumps(packages, sort_keys=True) + "\n")
+        record_phase("the package map and the write of the outputs", started, time.monotonic())
         print(f"wrote {len(computed)} filters to {out}: {sum(len(c.positives) for c in computed.values())} "
               f"patterns, {sum(len(c.listed) for c in computed.values())} listed files and "
-              f"{sum(len(c.negations) for c in computed.values())} `!` patterns")
+              f"{sum(len(c.negations) for c in computed.values())} `!` patterns; and the map of "
+              f"{len(packages['packages'])} tested packages to {out + PACKAGES_SUFFIX}, "
+              f"{len(packages['filters'])} shared read sets, in {time.monotonic() - started:.1f} s")
         return 0
 
     check_ci_ok(documents, problems)
@@ -4278,6 +7069,8 @@ def check() -> int:
     # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
     # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
     rules.check_ci_results_workflow(problems)
+    # Rule 30: a step of a legs job runs its test in one leg, and needs no path another leg fills.
+    report += rules.check_leg_steps(problems)
     # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
     report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)
@@ -4321,3 +7114,14 @@ def main() -> int:
         traceback.print_exc(file=sys.stdout)
         print(f"::{token}::", flush=True)
         return 1
+
+
+# check-ci-filters.sh imports this file and calls main(). Run as a program, it takes one of the
+# two modes of the traced reads, which need neither the table nor a go command.
+if __name__ == "__main__":
+    MODES = {"reads-parse": reads_parse, "reads-check": reads_check}
+    if len(sys.argv) < 2 or sys.argv[1] not in MODES:
+        print(f"ci_filter_coverage.py: run as a program it takes one of {', '.join(MODES)}; check-ci-filters.sh "
+              f"runs every other mode", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(MODES[sys.argv[1]](sys.argv[2:]))

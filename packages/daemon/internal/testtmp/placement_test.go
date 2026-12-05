@@ -1,5 +1,7 @@
 package testtmp
 
+//ci:reads packages/daemon/**/*_test.go TestNoTestFilePlacesATemporaryDirectoryOfItsOwn's placements walks the module root (../..), passing over node_modules, vendor and dot directories and the exceptions, and reads every _test.go file under packages/daemon to check its temporary-directory placement
+
 import (
 	"bytes"
 	"go/ast"

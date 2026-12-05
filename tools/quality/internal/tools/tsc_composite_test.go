@@ -137,12 +137,12 @@ func TestTscCompositeProgramRunsWithoutIncrementalFalse(t *testing.T) {
 		Build: []string{"web/tsconfig.app.json", "web/tsconfig.scripts.json", "web/tsconfig.test.json"},
 		Check: []tscCheck{
 			{Program: "e2e/tsconfig.json", Flags: []string{
-				"--noEmit", "--pretty", "false",
+				"--noEmit", "--pretty", "false", "--noErrorTruncation",
 				"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 			}},
 			// The plain program is checked with tscFlags.
 			{Program: "plain/tsconfig.json", Flags: []string{
-				"--noEmit", "--pretty", "false", "--incremental", "false",
+				"--noEmit", "--pretty", "false", "--incremental", "false", "--noErrorTruncation",
 				"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 			}},
 		},

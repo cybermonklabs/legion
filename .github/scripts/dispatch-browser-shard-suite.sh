@@ -127,7 +127,7 @@ export DISPATCH_E2E_LEG_ROWS_DIR="$RUNNER_TEMP/leg-report/rows"
 # same 7 - so the two tagged projects keep their own axis and the command's grep
 # selects the rows that carry both tags.
 # Every row without the tag runs on the full lane, which `ci.yaml` runs for every
-# merge group and the nightly runs daily, so `main` is gated exactly as it was and what
+# merge group its filter selects, so `main` is gated exactly as it was and what
 # a displaced row loses is feedback on the pull request itself
 # (dispatch://INFRA-1407, departure 1). `e2e/__tests__/pull-request-lane.test.ts` holds
 # the lane to its budget by listing the config with this same grep.

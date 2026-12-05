@@ -54,7 +54,7 @@ func (r coverageRow) String() string {
 // rendered, in sorted order, so two answers compare as sets of rows, and the rows by kind. An
 // oldest lacking age below 0 - a row pending since a moment after the statement's now() - is read
 // as 0, as coverageRead reads it, so a statement's answer compares with the report's.
-func coverageRowsOf(t *testing.T, tx pgx.Tx, statement, identity string) ([]string, map[string]coverageRow) {
+func coverageRowsOf(t testing.TB, tx pgx.Tx, statement, identity string) ([]string, map[string]coverageRow) {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
 	if err != nil {
@@ -117,7 +117,7 @@ func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow
 // inSavepoint runs read in a savepoint of tx that it then rolls back, which undoes every setting
 // read set local and leaves tx's snapshot as it was: a statement after it plans as though none had
 // been set.
-func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
+func inSavepoint(t testing.TB, tx pgx.Tx, read func(savepoint pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
 	savepoint, err := tx.Begin(ctx)
@@ -131,7 +131,7 @@ func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
 // headRowsOf reads Coverage's read (coverageRead) for identity in tx as Coverage runs it, under
 // the settings planCoverage sets, in a savepoint (inSavepoint), and answers the report as rows
 // (reportRowsOf). A read that answers an error fails the test: the comparison is of counts.
-func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
+func headRowsOf(t testing.TB, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
 	t.Helper()
 	inSavepoint(t, tx, func(savepoint pgx.Tx) {
 		ctx := context.Background()
@@ -149,7 +149,7 @@ func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, by
 
 // mainRouteRowsOf reads main's route statement (mainRouteCoverageStatement) for identity in tx
 // under the settings main ran it under (mainRouteCoverageSettings), in a savepoint (inSavepoint).
-func mainRouteRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
+func mainRouteRowsOf(t testing.TB, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
 	t.Helper()
 	inSavepoint(t, tx, func(savepoint pgx.Tx) {
 		mustExec(t, savepoint, mainRouteCoverageSettings)
@@ -171,7 +171,7 @@ const (
 // fails the test unless all three answer the same rows, whole - each kind and member with its
 // items, current, failed and oldest lacking age - naming the side that differs and printing all
 // three. It answers the rows mainCoverageQuery and Coverage's read gave, by kind.
-func requireCoverageSidesAgree(t *testing.T, tx pgx.Tx, stage, identity string) (mains, heads map[string]coverageRow) {
+func requireCoverageSidesAgree(t testing.TB, tx pgx.Tx, stage, identity string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	mainRows, mains := coverageRowsOf(t, tx, mainCoverageQuery, identity)
 	routeRows, _ := mainRouteRowsOf(t, tx, identity)
@@ -208,7 +208,7 @@ func requireMainsAnswer(t *testing.T, database *store.Store, stage string) (main
 // once the embedder has changed: it compares the three sides for identity, for configuredIdentity
 // where identity is another, for none and for foreignIdentity, and answers the rows
 // mainCoverageQuery and Coverage's read gave for identity, by kind.
-func requireMainsAnswerFor(t *testing.T, database *store.Store, stage, identity string) (mains, heads map[string]coverageRow) {
+func requireMainsAnswerFor(t testing.TB, database *store.Store, stage, identity string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

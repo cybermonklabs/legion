@@ -3,15 +3,17 @@
 `outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: a public load balancer
 with one IPv4 address, whose routes forward a few paths of a few hosts to their backends. It asks
 that address, on 443, for each path and Host the edge must not forward, and reads whether one of the
-edge's routes took the request. `outside-path-reach.sh` cannot see this: it measures TCP connects,
-and an address that answers on 443 forwards by path and by Host there. Every route of the edge sets
-the response header `X-Outside-Edge-Backend` to the backend it reached, so an answer without it came
-through none of them, and that marker is what the check reads. The script's own header has every
-rule; this page says what a person running it or changing it needs.
+edge's routes took the request. The deployment's TCP reach check, `outside-path-reach.sh` (its copy
+is `legion/checks/outside-path-reach.sh` in theorem-labs/agent-infra; this repository holds none),
+cannot see this: it measures TCP connects, and an address that answers on 443 forwards by path and
+by Host there. Every route of the edge sets the response header `X-Outside-Edge-Backend` to the
+backend it reached, so an answer without it came through none of them, and that marker is what the
+check reads. The script's own header has every rule; this page says what a person running it or
+changing it needs.
 
 ## What it needs
 
-Like `outside-path-reach.sh` it is one file that sources nothing. It needs bash (3.2, as macOS ships
+Like the deployment's `outside-path-reach.sh` it is one file that sources nothing. It needs bash (3.2, as macOS ships
 it, or later), curl 8.4.0 or later, `mktemp`, and `sha256sum` or `shasum` to hash each answer's
 body. An older curl reads `UNKNOWN: curl missing or too old`, since before 8.4.0 curl's
 `--max-filesize` does not bound a body whose length the answer did not give first. Started by a
@@ -45,8 +47,8 @@ as `.` (`/a/..?x`, `/a/.?x` and `/a/%2e%2e/b` are each refused). RFC 3986 makes 
 `.`, so an edge may read such a path as the one it reduces to, and the Gateway API refuses a route
 whose path holds `//`, `%2f` or a literal dot segment, so no route could be planted for such a line.
 `OUTSIDE_EDGE_CONNECT_SECONDS` and `OUTSIDE_EDGE_READ_SECONDS` bound each probe as curl's
-`--connect-timeout` and `--max-time`, 3 and 10 s when unset or empty, on the rule
-`outside-path-reach.sh`'s two settings follow.
+`--connect-timeout` and `--max-time`, 3 and 10 s when unset or empty, on the rule the deployment's
+`outside-path-reach.sh` follows for its own two settings.
 `OUTSIDE_EDGE_ALLOW_HTTP=1` lets the address be `http://127.0.0.1:<port>`, and nothing else, for the
 script's own tests.
 

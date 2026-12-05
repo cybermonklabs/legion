@@ -16,7 +16,10 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import type { Route } from "./outside-edge-refusals-edge";
 import {
+  bash,
   canaryBody,
+  closedPort,
+  curl,
   edgeFixtures,
   httpsArgv,
   httpsControls,
@@ -43,10 +46,10 @@ import {
   standIn,
   unroutedHost,
   unroutedLine,
+  verdict,
   visibleControls,
   withoutTools,
 } from "./outside-edge-refusals-fixtures";
-import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
 
 const { check, directoryOf, httpsCurl, listFile, planLists, scratch } = edgeFixtures(
   import.meta.url

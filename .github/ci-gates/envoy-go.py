@@ -15,10 +15,6 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
              workflow=ENVOY_GO_FILE),
-    step_run(ENVOY_SKIPS_JOB, "Vet agentloop's live proof (no model call)", "go vet -tags modellive ./agentloop/", ENVOY,
-             ["./agentloop/"], workflow=ENVOY_GO_FILE, tags="modellive", mode="vet"),
-    step_run(ENVOY_SKIPS_JOB, "Vet agent-secrets' moto run (no moto)", "go vet -tags moto ./cmd/cipher/", ENVOY,
-             ["./cmd/cipher/"], workflow=ENVOY_GO_FILE, tags="moto", mode="vet"),
     # One vet per identity provider left out of the build (cipher_no_<kind>), so a deployment that
     # ships without a provider still compiles: the registry's files are built behind those tags.
     *(step_run(ENVOY_SKIPS_JOB, f"Vet the build with no {kind} identity provider",
@@ -26,8 +22,8 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
                ENVOY, ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
                workflow=ENVOY_GO_FILE, tags=f"cipher_no_{kind}", mode="vet")
       for kind in ("kubernetes", "google", "github")),
-    # ADOPTER_PACKAGES' tests, -v, after install-jj, in envoy-go-skips, built from the one list
-    # that also puts the package with that job in the legs file (hold_envoy_legs).
+    # ADOPTER_PACKAGES' tests, under go-test.sh, after install-jj, in envoy-go-skips, built from the
+    # one list that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
     # Each job of the file with a Postgres service checks its ceiling in a step of its own.
     *[ceiling_run(job, ENVOY_GO_FILE) for job in POSTGRES_JOBS],
@@ -76,10 +72,10 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # tree, its command and the writer hold's client among them (DATABASE_SKIPS_PKGS less
     # DEFAULT_EXCEPT; hold_envoy_legs holds each of those to a leg here). The Run names every
     # package the unit legs run (ENVOY_UNIT_PACKAGES, from leg_run_packages): those go-legs.yaml
-    # lists in them, and each package `go list ./...` prints that no place names, which leg 5, the
-    # job `unlisted` names, runs - so a change to only such a package's test files starts this
-    # job. Each leg runs the step over its own share, so the legs together compile and run those
-    # packages, each once.
+    # lists in them, and each package `go list ./...` prints that no place names, which leg 6, the
+    # last of the job `unlisted` names, runs - so a change to only such a package's test files
+    # starts this job. Each leg runs the step over its own share, so the legs together compile and
+    # run those packages, each once.
     # It names those and not the superset ./...: the module but the race lane's packages other
     # than those whose skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
     # service's natscallout and the test NATS servers run in a leg too),
@@ -96,9 +92,11 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # need not carry; the fixture step of envoy-go-build runs both, with the check that
     # makes the first a requirement. It also takes the backend count's tests of cmd/cipher
     # and internal/cipher/api out (BACKEND_COUNT_TESTS), which envoy-go-skips' backend count runs
-    # in the same build and environment, and the rows whose bound is on time (UNIT_ALONE_TESTS),
-    # which envoy-go-alone runs. The tests stay compiled into this step's binary, which is what a
-    # skipped test is.
+    # in the same build and environment, the rows whose bound is on time (UNIT_ALONE_TESTS),
+    # which envoy-go-alone runs, the pmdoc differential's two tests (DIFFERENTIAL_TESTS), which
+    # envoy-go-build's differential step runs, and the airlock's three comparisons with its Lean
+    # model (AIRLOCK_MODEL_TESTS), which airlock-lean runs against the model it builds. The tests
+    # stay compiled into this step's binary, which is what a skipped test is.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
          f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "
@@ -119,9 +117,21 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
         (ENVOY, ["./natsgrant/"], "go test -tags natslive ./natsgrant/", {"tags": "natslive"}),
         (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
     ], workflow=ENVOY_GO_FILE),
+    # Only what the moto tag adds to ./cmd/cipher: the built CLI against moto, which the test
+    # starts in a container from motoImage. The package's untagged tests run in a unit leg.
+    pinned_step(ENVOY_SKIPS_JOB, MOTO_STEP, ENVOY, MOTO_SCRIPT, [
+        (ENVOY, ["./cmd/cipher/"], "go test -tags moto ./cmd/cipher/", {"tags": "moto"}),
+    ], workflow=ENVOY_GO_FILE),
+    # cmd/dispatch's basebuild files (the store census tool and the cost helpers INFRA-1098's
+    # branches build on), built under the tag with no test run (-run '^$'), so they compile in CI.
+    pinned_step(ENVOY_SKIPS_JOB, BASEBUILD_COMPILE_STEP, ENVOY, BASEBUILD_COMPILE_SCRIPT, [
+        (ENVOY, ["./cmd/dispatch/"], "go test -tags basebuild ./cmd/dispatch/", {"tags": "basebuild"}),
+    ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
-    (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
-    (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
+    (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)
+     + " and " + at(ENVOY_SKIPS_JOB, "Pull test container images", ENVOY_GO_FILE)),
+    (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} and "
+                   f"{at(ENVOY_SKIPS_JOB, MOTO_STEP, ENVOY_GO_FILE)} take their -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
     (".github/scripts/postgres-service-address.sh", f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}"),
     (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it, and "
@@ -144,8 +154,8 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE)
   + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_model_tools(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
-  + [read for job in (ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
-     for read in install_gotestsum(job, ENVOY_GO_FILE) + go_test_events(job, ENVOY_GO_FILE)])
+  + [read for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
+     for read in go_test_runner(job, ENVOY_GO_FILE)])
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go held packages/envoy/** by hand before the filters were computed: it selected 728 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])
@@ -155,5 +165,11 @@ GATE = with_reads(GATE, [
 TAG_RUNS = [
     TagRun("envoy_go", ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, "envoy_go", "envoy-go",
            f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./internal/testnats's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+    TagRun("envoy_go", ENVOY_SKIPS_JOB, MOTO_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./cmd/cipher's untagged tests in a unit leg",
+           ENVOY_GO_FILE),
+    TagRun("envoy_go", ENVOY_SKIPS_JOB, BASEBUILD_COMPILE_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's own \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests in a unit leg",
            ENVOY_GO_FILE),
 ]

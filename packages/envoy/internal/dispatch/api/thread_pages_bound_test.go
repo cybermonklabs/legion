@@ -1,5 +1,7 @@
 package api
 
+// legion: tool - times the seven first thread pages of the issue holding production's largest counts and the three heaviest first pages of another, for a person who changes the thread reads and must know they stay inside R7's 200 ms and 630,000 bytes; run with DISPATCH_BENCH_DATABASE_URL=<an empty database this may migrate and seed> go test -count=1 -v -run '^$' -bench '^BenchmarkThreadPagesHoldTheirBoundOnTheLargestIssues$' -benchtime 1x ./internal/dispatch/api
+
 import (
 	"bytes"
 	"context"
@@ -37,25 +39,26 @@ type boundView struct {
 	threads              []string
 }
 
-// TestThreadPagesHoldTheirBoundOnTheLargestIssues is c-bound. It times each of R7's seven first
-// pages through the handler, 5 warm-up reads and then 30, holds the nearest-rank 90th percentile
-// to 200 ms, and holds each page to 20 threads and to the bytes of those rows and its own two
-// members. It then reads All's three first pages of the second issue and holds their sum to
-// 630,000 bytes.
+// BenchmarkThreadPagesHoldTheirBoundOnTheLargestIssues is c-bound. It times each of R7's seven
+// first pages through the handler, 5 warm-up reads and then 30, holds the nearest-rank 90th
+// percentile to 200 ms, and holds each page to 20 threads and to the bytes of those rows and its
+// own two members. It then reads All's three first pages of the second issue and holds their sum
+// to 630,000 bytes.
 //
-// It is a measurement, so it runs only on a database DISPATCH_BENCH_DATABASE_URL names, which it
-// migrates and seeds itself; CI leaves the variable unset (scripts/database-skips.sh). It opens no
-// benchtime.Runner, which binds the subjects of a cmd/dispatch-seed database this one does not hold.
-func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
-	t.Parallel()
+// It is a tool and not a test: it runs only on a database DISPATCH_BENCH_DATABASE_URL names, which
+// it migrates and seeds itself, CI leaves that variable unset, and no go test of the package
+// passes -bench, so CI never runs it. Run it once, with -benchtime 1x: each run of its body is the
+// whole measurement. It opens no benchtime.Runner, which binds the subjects of a cmd/dispatch-seed
+// database this one does not hold.
+func BenchmarkThreadPagesHoldTheirBoundOnTheLargestIssues(b *testing.B) {
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	if databaseURL == "" {
-		t.Skip(benchtime.DatabaseURLEnv + " must name a database of this measurement's own, which it migrates and seeds; CI leaves it unset")
+		b.Skip(benchtime.DatabaseURLEnv + " must name a database of this measurement's own, which it migrates and seeds; CI leaves it unset")
 	}
-	database := openBoundDatabase(t, databaseURL)
-	handler, _, _ := newTestServer(t, testServerOptions{store: database})
-	shape := seedBound(t, handler, database)
-	logBoundSettings(t, database)
+	database := openBoundDatabase(b, databaseURL)
+	handler, _, _ := newTestServer(b, testServerOptions{store: database})
+	shape := seedBound(b, handler, database)
+	logBoundSettings(b, database)
 
 	views := []boundView{
 		{"All", "comments", "&person=in", shape.personComments},
@@ -69,30 +72,30 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 	for _, view := range views {
 		target := boundTarget(shape.large, view.route, view.filters)
 		for range boundWarmups {
-			boundRead(t, shape, shape.large, view.route, view.filters)
+			boundRead(b, shape, shape.large, view.route, view.filters)
 		}
 		taken := make([]time.Duration, 0, boundRuns)
 		var last boundReading
 		for range boundRuns {
-			last = boundRead(t, shape, shape.large, view.route, view.filters)
+			last = boundRead(b, shape, shape.large, view.route, view.filters)
 			taken = append(taken, last.took)
 		}
 		slices.Sort(taken)
 		p90 := nearestRank(taken, 0.9)
-		page := readBoundPage(t, target, last.body)
-		t.Logf("%s %s: p50 %.1f ms, p90 %.1f ms, max %.1f ms over %d reads; the first page is %d bytes, its %d rows %d bytes",
+		page := readBoundPage(b, target, last.body)
+		b.Logf("%s %s: p50 %.1f ms, p90 %.1f ms, max %.1f ms over %d reads; the first page is %d bytes, its %d rows %d bytes",
 			view.view, view.route, msOf(nearestRank(taken, 0.5)), msOf(p90), msOf(taken[len(taken)-1]),
 			boundRuns, len(last.body), len(page.rows), page.rowBytes())
 		if p90 > boundPageBound {
-			t.Errorf("%s: the 90th percentile of %d reads is %.1f ms, want at most %.0f ms", target, boundRuns, msOf(p90), msOf(boundPageBound))
+			b.Errorf("%s: the 90th percentile of %d reads is %.1f ms, want at most %.0f ms", target, boundRuns, msOf(p90), msOf(boundPageBound))
 		}
-		page.requireOnly(t, target)
-		if ids := page.threadIDs(t, view.route); !slices.Equal(ids, view.threads[:boundPageRows]) {
-			t.Errorf("%s: the first page holds %d threads %v, want the %d newest of the seed's %d: %v",
+		page.requireOnly(b, target)
+		if ids := page.threadIDs(b, view.route); !slices.Equal(ids, view.threads[:boundPageRows]) {
+			b.Errorf("%s: the first page holds %d threads %v, want the %d newest of the seed's %d: %v",
 				target, len(ids), ids, boundPageRows, len(view.threads), view.threads[:boundPageRows])
 		}
 		if want := len(view.threads) - boundPageRows; string(page.remaining) != strconv.Itoa(want) {
-			t.Errorf("%s: remaining = %s, want %d", target, page.remaining, want)
+			b.Errorf("%s: remaining = %s, want %d", target, page.remaining, want)
 		}
 	}
 
@@ -107,25 +110,25 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 		{"asks", "&thread=1", boundSecondAsks, boundSecondAskBytes},
 	} {
 		target := boundTarget(shape.second, second.route, second.filters)
-		read := boundRead(t, shape, shape.second, second.route, second.filters)
-		page := readBoundPage(t, target, read.body)
+		read := boundRead(b, shape, shape.second, second.route, second.filters)
+		page := readBoundPage(b, target, read.body)
 		total += len(read.body)
-		t.Logf("%s %s: the first page is %d bytes, its %d rows %d bytes", shape.second, second.route, len(read.body), len(page.rows), page.rowBytes())
-		page.requireOnly(t, target)
+		b.Logf("%s %s: the first page is %d bytes, its %d rows %d bytes", shape.second, second.route, len(read.body), len(page.rows), page.rowBytes())
+		page.requireOnly(b, target)
 		if len(page.rows) != second.threads || page.rowBytes() < second.rows || page.rowBytes() > second.rows+second.rows/boundSecondOver {
-			t.Errorf("%s: %d rows in %d bytes, want %d rows in %d bytes and at most 1 %% more", target, len(page.rows), page.rowBytes(), second.threads, second.rows)
+			b.Errorf("%s: %d rows in %d bytes, want %d rows in %d bytes and at most 1 %% more", target, len(page.rows), page.rowBytes(), second.threads, second.rows)
 		}
 	}
-	t.Logf("%s: All's three first pages are %d bytes together", shape.second, total)
+	b.Logf("%s: All's three first pages are %d bytes together", shape.second, total)
 	if total > boundSecondTotal {
-		t.Errorf("%s: All's three first pages are %d bytes together, want at most %d", shape.second, total, boundSecondTotal)
+		b.Errorf("%s: All's three first pages are %d bytes together, want at most %d", shape.second, total, boundSecondTotal)
 	}
 }
 
 // openBoundDatabase opens and migrates the database the measurement seeds. One that already holds
 // any project is refused: the seed writes fixed keys, so a second run would fail halfway, and its
 // counts hold the whole database to the seed, so any other row would fail them or skew a plan.
-func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
+func openBoundDatabase(t testing.TB, databaseURL string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -149,7 +152,7 @@ func openBoundDatabase(t *testing.T, databaseURL string) *store.Store {
 
 // logBoundSettings prints the server settings every reading is taken beside, as cmd/dispatch's
 // README asks of a measurement ("A large test database").
-func logBoundSettings(t *testing.T, database *store.Store) {
+func logBoundSettings(t testing.TB, database *store.Store) {
 	t.Helper()
 	settings := []string{}
 	for _, name := range []string{"fsync", "synchronous_commit", "full_page_writes", "shared_buffers"} {
@@ -177,7 +180,7 @@ type boundReading struct {
 // comment page first moves the issue's comment watermark, as any comment write moves it, so the
 // page is built rather than handed back from the answer the server kept (list_answers.go): a
 // kept answer would time a copy, not the read R7 bounds.
-func boundRead(t *testing.T, shape *boundShape, issue, route, filters string) boundReading {
+func boundRead(t testing.TB, shape *boundShape, issue, route, filters string) boundReading {
 	t.Helper()
 	target := boundTarget(issue, route, filters)
 	if route == "comments" {
@@ -207,7 +210,7 @@ type boundPage struct {
 	before, remaining json.RawMessage
 }
 
-func readBoundPage(t *testing.T, target string, body []byte) boundPage {
+func readBoundPage(t testing.TB, target string, body []byte) boundPage {
 	t.Helper()
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(body, &members); err != nil {
@@ -231,7 +234,7 @@ func (p boundPage) rowBytes() int {
 // requireOnly holds the answer to its rows and its own two members: rebuilt from them as the
 // encoder writes the page, it must be the answer byte for byte, so anything more is bytes the
 // reader receives that are not its page.
-func (p boundPage) requireOnly(t *testing.T, target string) {
+func (p boundPage) requireOnly(t testing.TB, target string) {
 	t.Helper()
 	var rebuilt bytes.Buffer
 	rebuilt.WriteString(`{"threads":[`)
@@ -253,7 +256,7 @@ func (p boundPage) requireOnly(t *testing.T, target string) {
 }
 
 // threadIDs are the page's threads in order, each by its root's or its ask's id.
-func (p boundPage) threadIDs(t *testing.T, route string) []string {
+func (p boundPage) threadIDs(t testing.TB, route string) []string {
 	t.Helper()
 	ids := make([]string, 0, len(p.rows))
 	for _, raw := range p.rows {

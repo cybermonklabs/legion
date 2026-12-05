@@ -478,7 +478,7 @@ test("the live editor draws a mention of a known session with no title as @ and 
 // it names stands: a deleted comment's citation ends on its deleted line, never the empty headline
 // of its cleared body, and an edited message's citation carries ` · edited` (`useReferenceLabel`).
 // The rows load the lazily loaded Markdown engine before they render, as the rows above do: its
-// own 2 s wait is for the titles alone, and the web-cold lane holds the engine's loads 2 to 3 s.
+// own 2 s wait is for the titles alone, and `test:web:cold` holds the engine's loads 2 to 3 s.
 test("the live editor is told to draw a deleted comment as deleted and an edited message as edited", async () => {
   await warmMarkdownRenderer();
   const deleted = "5b0e2c41-7d3a-4f6e-8a1b-2c3d4e5f6a7b";

@@ -73,8 +73,8 @@ jobs:
       JOB_TIMEOUT_MINUTES: 90 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The broker's store, which the package's contract tests open (brokerstoretest.Open in
-      # internal/dispatch/api/contract_test.go) and skip without; a skip is a pass, so without this
-      # variable they never run under the race detector.
+      # internal/dispatch/api/contract_test.go); on GitHub Actions they fail without it
+      # (requireServerURL, internal/cipher/store/storetest/storetest.go).
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +87,12 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The race step runs its go test under .github/scripts/go-test.sh, through database-skips.sh.
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-race, restored only, as envoy-go-race restores it.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -107,6 +113,35 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The commit the API's route and field comparison reads its fork point's OpenAPI document at
+      # (TestNoRouteOrFieldTheForkPointServedIsGone, no_reach_base_test.go, through
+      # internal/testbaseline): the commit the run's change lands onto
+      # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That is the merge group's
+      # base; on a dispatch of a branch other than main, the branch's merge base with main, which
+      # .github/scripts/edited-migrations-base.sh finds (the branch's own parent would be the branch
+      # before its last merge of main, and main's changes since then would read as removed); and on
+      # any other run the checked-out commit's parent - on a pull request GitHub's merge commit's
+      # first parent, the main the change lands on, where the event's own base.sha is older
+      # whenever main has moved. The shallow checkout lacks each of them, so this step fetches it.
+      # Every leg fetches it, whichever group holds the test. The race step takes it as
+      # BASELINE_SHA from this step's output, not from $GITHUB_ENV, which check-ci-filters.sh reads
+      # as able to move what every later go command compiles; the test fails on GitHub Actions
+      # without it (testprereq.Require).
+      - name: Fetch the base the API's route and field comparison reads
+        id: base
+        env:
+          BASELINE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base=$BASELINE_SHA
+          if [ -n "$base" ]; then
+            git fetch --no-tags --depth=1 origin "$base"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            base=$(.github/scripts/edited-migrations-base.sh)
+          else
+            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+            base=$(git rev-parse HEAD^)
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       # The package's tests run 8 at once (apiTestParallelism, server_test.go), each with a
       # database and pools of its own, so this samples the service's connections every 2 s while
       # the next step runs and the step after it prints the peak against max_connections: a change
@@ -119,8 +154,8 @@ jobs:
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       # go test counts a skipped test as a pass and, without -v, prints nothing for it, so the
-      # package runs through packages/envoy/scripts/database-skips.sh, which runs it with -json
-      # and counts that run's skips: it fails on any skip but those its EXPECTED_SKIPS names for
+      # package runs through packages/envoy/scripts/database-skips.sh, which runs it under gotestsum
+      # (.github/scripts/go-test.sh) and counts that run's skips: it fails on any skip but those its EXPECTED_SKIPS names for
       # this package (measurements and replays that need a database, a corpus or a variable no CI
       # run sets, and a subprocess helper), prints database_skips=UNKNOWN and runs nothing when either
       # database variable above is unset, and on a failed run prints the failed tests' output, a
@@ -138,6 +173,8 @@ jobs:
           set -o pipefail
           python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-api ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m
         working-directory: packages/envoy
+        env:
+          BASELINE_SHA: ${{ steps.base.outputs.sha }}
       - name: Report the service's peak connections
         if: always()
         # It only measures, so it may neither fail nor hold the job: each read falls back to
