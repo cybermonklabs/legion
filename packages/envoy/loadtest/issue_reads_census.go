@@ -334,10 +334,13 @@ type tasksFacts struct {
 }
 
 // advancesFacts is an issue's newest advances tuples to priorities, and those of them asserted to
-// a live priority.
+// a live priority. Answered, on an issue's own advances alone, is how many advances production's
+// issue read answers (the union of its own live priorities and its ancestors'), which the census
+// never gives: the shapes builder sets it from the skeletons (answerAdvances), 0 where it does not.
 type advancesFacts struct {
-	Tuples int `json:"tuples"`
-	Live   int `json:"live"`
+	Tuples   int `json:"tuples"`
+	Live     int `json:"live"`
+	Answered int `json:"answered,omitempty"`
 }
 
 // componentsFacts is an issue's own issue_components row: its mode, whether it gives a reason, its

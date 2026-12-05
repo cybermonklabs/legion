@@ -366,6 +366,170 @@ func TestTheShapesCarryTheCensusFacts(t *testing.T) {
 	}
 }
 
+// PRJG-41's spec has one version; control-scores has 145. The primary spec takes the first made
+// slot, but must not take the first largest_versions count too. Files and images also take their
+// own author-group counts. When those counts exceed the issue total, the builder preserves the
+// total and records the adjustment.
+func TestAMadeArtifactHoldsTheVersionsOfItsFacts(t *testing.T) {
+	t.Parallel()
+	entries := []struct {
+		id, kind, role string
+		primary        bool
+		groups         []int
+	}{
+		{id: "00000000-0000-4000-8000-000000004101", kind: "doc", groups: []int{144, 1}},
+		{id: "00000000-0000-4000-8000-000000004102", kind: "doc", primary: true, groups: []int{1}},
+		{id: "00000000-0000-4000-8000-000000004103", kind: "doc", role: "plan", groups: []int{1}},
+		{id: "00000000-0000-4000-8000-000000004104", kind: "file", groups: []int{4}},
+		{id: "00000000-0000-4000-8000-000000004105", kind: "file", groups: []int{1}},
+		{id: "00000000-0000-4000-8000-000000004106", kind: "image", groups: []int{6}},
+		{id: "00000000-0000-4000-8000-000000004107", kind: "image", groups: []int{1}},
+	}
+	var artifacts []string
+	for _, e := range entries {
+		role := "null"
+		if e.role != "" {
+			role = fmt.Sprintf("%q", e.role)
+		}
+		var groups []string
+		for _, n := range e.groups {
+			groups = append(groups, fmt.Sprintf(`{"n":%d,"sig":[]}`, n))
+		}
+		artifacts = append(artifacts, fmt.Sprintf(`{"id":%q,"kind":%q,"primary":%t,"role":%s,"facts":{"created_by":null,"authors":[%s],`+
+			`"summaries":0,"markdown_mimes":0,"named":0,"mimes":[],"approval":null}}`, e.id, e.kind, e.primary, role, strings.Join(groups, ",")))
+	}
+	for _, run := range []struct {
+		documentVersions int
+		wantVersions     []int
+		adjustments      map[string]int
+		ungrouped        bool
+	}{
+		{147, []int{145, 1, 1, 4, 1, 6, 1}, map[string]int{}, false},
+		{147, []int{145, 1, 1, 4, 1, 6, 1}, map[string]int{}, true},
+		{100, []int{99, 1, 0, 4, 1, 6, 1}, map[string]int{"versions the issue's facts group of its made artifacts above those its counts leave": 1}, false},
+	} {
+		path := filepath.Join(t.TempDir(), "census.jsonl")
+		facts := strings.Join(artifacts, ",")
+		if run.ungrouped {
+			facts = strings.ReplaceAll(facts, `"authors":[{"n":1,"sig":[]}]`, `"authors":null`)
+		}
+		line := fmt.Sprintf(`{"part":"issue","key":"PRJG-41","found":true,`+
+			`"documents":{"count":3,"versions":%d,"markdown_versions":%[1]d,"mean_markdown_version_bytes":100},`+
+			`"files":{"count":2,"versions":5,"mean_version_bytes":10},"images":{"count":2,"versions":7,"mean_version_bytes":10},"largest_versions":[145,1,1],`+
+			`"facts":{"status":"todo","advances":{"tuples":0,"live":0},"ancestors":[],"children":[],"asks":[],"artifacts":[%s]}}`,
+			run.documentVersions, facts)
+		if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shapes, _, ph, adjustments := buildSample(t, path)
+		if len(shapes) != 1 {
+			t.Fatalf("PRJG-41's line gives %d shapes, want 1", len(shapes))
+		}
+		byName := map[string]seedArtifact{}
+		for _, a := range shapes[0].Artifacts {
+			byName[a.Name] = a
+		}
+		for index, e := range entries {
+			want := run.wantVersions[index]
+			if a := byName[ph.Artifacts[e.id].Name]; a.Versions != want || a.Primary != e.primary || a.Role != e.role {
+				t.Errorf("of %d documents' versions, the made %s of %s holds %d versions, primary %t, role %q; want %d versions, primary %t, role %q",
+					run.documentVersions, e.kind, e.id, a.Versions, a.Primary, a.Role, want, e.primary, e.role)
+			}
+		}
+		totals := map[string]int{}
+		for _, a := range shapes[0].Artifacts {
+			totals[a.Kind] += a.Versions
+		}
+		if want := map[string]int{"doc": run.documentVersions, "file": 5, "image": 7}; !maps.Equal(totals, want) {
+			t.Errorf("made artifacts hold versions %v, want the issue totals %v", totals, want)
+		}
+		if !maps.Equal(adjustments, run.adjustments) {
+			t.Errorf("of %d documents' versions, the line is adjusted %v; want %v", run.documentVersions, adjustments, run.adjustments)
+		}
+	}
+}
+
+// PRJC-2's levels each have one live advance, but production answers two. The skeleton's union
+// count must reach the shape file. A v1 read wins disagreements in either entry order. Other
+// variants and shapes without facts supply no union count.
+func TestTheSkeletonsAnswerTheIssuesAdvances(t *testing.T) {
+	t.Parallel()
+	shape := func(key string) seedShape {
+		return seedShape{Key: key, Facts: &seedIssueFacts{issueFacts: issueFacts{Advances: advancesFacts{Tuples: 1, Live: 1},
+			Ancestors: []ancestorFacts{{SameProject: true, Advances: advancesFacts{Tuples: 1, Live: 1}}}}}}
+	}
+	read := func(variant, query, issue string, advances int) skeletonEntry {
+		elements := make([]string, advances)
+		for index := range elements {
+			elements[index] = fmt.Sprintf(`{"id":"priority-%d","inherited":%t}`, index+1, index > 0)
+		}
+		return skeletonEntry{Variant: variant, Query: query, TargetKind: targetIssue, Target: readTarget{Issue: issue},
+			Skeleton: testSkeletonOf(t, `{"key":"`+issue+`","advances":[`+strings.Join(elements, ",")+`]}`, 0)}
+	}
+	for _, variant := range []string{"v1-issue-read", "v2-issue-read", "v2-boot-read", "v2-children-read"} {
+		one := []seedShape{shape("PRJC-2")}
+		answerAdvances(one, []skeletonEntry{read(variant, "", "PRJC-2", 2)})
+		if got := one[0].Facts.Advances.Answered; got != 2 {
+			t.Errorf("%s supplies answered=%d, want 2", variant, got)
+		}
+	}
+	shapes := []seedShape{shape("PRJA-2"), shape("PRJA-3"), shape("PRJA-4"), shape("PRJA-5"), {Key: "PRJA-6"}}
+	answerAdvances(shapes, []skeletonEntry{
+		read("v2-boot-read", "exclude=artifacts", "PRJA-2", 1),
+		read("v1-issue-read", "as_of=2026-12-01T00:00:00Z", "PRJA-2", 1),
+		read("v1-issue-read", "", "PRJA-2", 2),
+		read("v2-children-read", "exclude=artifacts&include=children", "PRJA-2", 2),
+		read("v1-issue-read", "", "PRJA-3", 3),
+		read("v2-boot-read", "", "PRJA-3", 1),
+		read("v2-issue-read", "", "PRJA-4", 0),
+		read("v1-issue-summary", "", "PRJA-5", 2),
+		read("v1-issue-read", "", "PRJA-6", 2),
+	})
+	for index, want := range []int{2, 3, 0, 0} {
+		if got := shapes[index].Facts.Advances.Answered; got != want {
+			t.Errorf("%s's facts.advances.answered is %d, want %d", shapes[index].Key, got, want)
+		}
+	}
+	if shapes[4].Facts != nil {
+		t.Errorf("PRJA-6, a shape with no facts, is given facts %+v", shapes[4].Facts)
+	}
+	for index, want := range map[int]bool{0: true, 3: false} {
+		encoded, err := json.Marshal(shapes[index])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := strings.Contains(string(encoded), `"advances":{"tuples":1,"live":1,"answered":2}`); held != want ||
+			!want && strings.Contains(string(encoded), `"answered":`) {
+			t.Errorf("%s's shape file holds %s; want it to hold answered 2: %t", shapes[index].Key, encoded, want)
+		}
+	}
+	dir := t.TempDir()
+	census, mapping, out, skeletons := filepath.Join(dir, "census.jsonl"), filepath.Join(dir, "map.json"), filepath.Join(dir, "shapes.json"), filepath.Join(dir, "skeletons.json")
+	if err := os.WriteFile(census, []byte(`{"part":"issue","key":"PRJC-2","found":true,"facts":{"advances":{"tuples":1,"live":1},"ancestors":[{"same_project":true,"advances":{"tuples":1,"live":1}}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONOut(skeletons, skeletonsFile{Entries: []skeletonEntry{read("v1-issue-read", "", "PRJA-1", 2)}}, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, withSkeletons := range []bool{false, true} {
+		args := []string{"-census", census, "-map-out", mapping, "-shapes-out", out}
+		want := 0
+		if withSkeletons {
+			args, want = append(args, "-skeletons", skeletons), 2
+		}
+		if err := runIssueReadsShapes(args); err != nil {
+			t.Fatal(err)
+		}
+		var got []seedShape
+		if err := readJSONFile(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Facts == nil || got[0].Facts.Advances.Answered != want {
+			t.Errorf("-skeletons supplied: %t, output: %+v; want answered=%d", withSkeletons, got, want)
+		}
+	}
+}
+
 // buildSample is the shapes, the census, the map and the adjustments of the census files.
 func buildSample(t *testing.T, files ...string) ([]seedShape, *shapesCensus, *placeholders, map[string]int) {
 	t.Helper()

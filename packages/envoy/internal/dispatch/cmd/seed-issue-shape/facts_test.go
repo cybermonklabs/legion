@@ -28,26 +28,26 @@ import (
 // roster judges them, the rows of its other tables, its project's default repository, the issues
 // above it, its children by the tuple of their facts and its asks by the tuple of theirs.
 type IssueFacts struct {
-	Status             string            `json:"status"`
-	Priority           *int              `json:"priority"`
-	Repo               bool              `json:"repo"`
-	Assignee           bool              `json:"assignee"`
-	Closed             bool              `json:"closed"`
-	Labels             int               `json:"labels"`
-	CreatedBy          json.RawMessage   `json:"created_by,omitempty"`
-	Claim              *ClaimFacts       `json:"claim"`
-	Route              *RouteFacts       `json:"route"`
-	BlockedBy          int               `json:"blocked_by"`
-	ExternalLinks      map[string]int    `json:"external_links"`
-	DesignGates        []DesignGateFacts `json:"design_gates"`
-	PullRequest        *string           `json:"pull_request"`
-	Tasks              *TasksFacts       `json:"tasks"`
-	Advances           AdvancesFacts     `json:"advances"`
-	Components         *ComponentsFacts  `json:"components"`
-	ProjectDefaultRepo bool              `json:"project_default_repo"`
-	Ancestors          []AncestorFacts   `json:"ancestors"`
-	Children           []ChildGroup      `json:"children"`
-	Asks               []AskGroup        `json:"asks"`
+	Status             string             `json:"status"`
+	Priority           *int               `json:"priority"`
+	Repo               bool               `json:"repo"`
+	Assignee           bool               `json:"assignee"`
+	Closed             bool               `json:"closed"`
+	Labels             int                `json:"labels"`
+	CreatedBy          json.RawMessage    `json:"created_by,omitempty"`
+	Claim              *ClaimFacts        `json:"claim"`
+	Route              *RouteFacts        `json:"route"`
+	BlockedBy          int                `json:"blocked_by"`
+	ExternalLinks      map[string]int     `json:"external_links"`
+	DesignGates        []DesignGateFacts  `json:"design_gates"`
+	PullRequest        *string            `json:"pull_request"`
+	Tasks              *TasksFacts        `json:"tasks"`
+	Advances           IssueAdvancesFacts `json:"advances"`
+	Components         *ComponentsFacts   `json:"components"`
+	ProjectDefaultRepo bool               `json:"project_default_repo"`
+	Ancestors          []AncestorFacts    `json:"ancestors"`
+	Children           []ChildGroup       `json:"children"`
+	Asks               []AskGroup         `json:"asks"`
 }
 
 // ClaimFacts is an issue's claim: its actor, whose id is the shape's claim holder, and for a
@@ -81,6 +81,15 @@ type TasksFacts struct {
 type AdvancesFacts struct {
 	Tuples int `json:"tuples"`
 	Live   int `json:"live"`
+}
+
+// IssueAdvancesFacts is an issue's own advances and, where set, Answered: how many advances
+// production's issue read answered of it, the union of its own live priorities and those of the
+// issues above it, which loadgen issue-reads-shapes reads from skeletons.json (answerAdvances),
+// since the census counts each level's alone (writeAdvances).
+type IssueAdvancesFacts struct {
+	AdvancesFacts
+	Answered *int `json:"answered,omitempty"`
 }
 
 // ComponentsFacts is an issue's own issue_components row: its mode, whether it gives a reason,
@@ -263,10 +272,11 @@ func (s Shape) issueDocuments() []Artifact {
 
 // factsRefusal is the first fact of the shape's issue the seed cannot write, or "": a count below
 // 0, a value the store's checks refuse, more ancestors than the walks climb (refs.IssueDepthCap),
-// an ask group making block asks where the issue holds no document the writes do not upload, and
-// more replies than the issue's comments, which count them. An ancestor of another project below
-// one of the issue's is written: the walks stop only at the cap. An approval naming more documents
-// than the issue holds is written, naming removed ones past those (approvalOf).
+// advances answered of fewer or more priorities than the levels' live ones can make, an ask group
+// making block asks where the issue holds no document the writes do not upload, and more replies
+// than the issue's comments, which count them. An ancestor of another project below one of the
+// issue's is written: the walks stop only at the cap. An approval naming more documents than the
+// issue holds is written, naming removed ones past those (approvalOf).
 func (s Shape) factsRefusal() string {
 	f := s.Facts
 	if f == nil {
@@ -317,7 +327,7 @@ func (s Shape) factsRefusal() string {
 	case f.Claim != nil && f.Claim.Holder != nil && !slices.Contains(claimHolders, *f.Claim.Holder):
 		return fmt.Sprintf("facts.claim.holder %q is not live, unresponsive or gone", *f.Claim.Holder)
 	}
-	if refusal := advancesRefusal("facts.advances", f.Advances); refusal != "" {
+	if refusal := advancesRefusal("facts.advances", f.Advances.AdvancesFacts); refusal != "" {
 		return refusal
 	}
 	if refusal := componentsRefusal("facts.components", f.Components); refusal != "" {
@@ -331,6 +341,9 @@ func (s Shape) factsRefusal() string {
 		if refusal := componentsRefusal(name+".components", ancestor.Components); refusal != "" {
 			return refusal
 		}
+	}
+	if refusal := answeredRefusal(f); refusal != "" {
+		return refusal
 	}
 	steps := map[string]bool{}
 	for _, gate := range f.DesignGates {
@@ -382,6 +395,27 @@ func advancesRefusal(name string, a AdvancesFacts) string {
 		return name + " is below 0"
 	case a.Live > a.Tuples:
 		return name + ".live is more than its tuples"
+	}
+	return ""
+}
+
+// answeredRefusal refuses advances answered (facts.advances.answered) of fewer priorities than the
+// level of the most live ones advances, or of more than every level's live ones together: the
+// union writeAdvances makes holds each level's live priorities, and no more than all of them.
+func answeredRefusal(f *IssueFacts) string {
+	answered := f.Advances.Answered
+	if answered == nil {
+		return ""
+	}
+	largest, sum := f.Advances.Live, f.Advances.Live
+	for _, ancestor := range f.Ancestors {
+		largest, sum = max(largest, ancestor.Advances.Live), sum+ancestor.Advances.Live
+	}
+	switch {
+	case *answered < largest:
+		return fmt.Sprintf("facts.advances.answered %d is below %d, the live advances of its largest level", *answered, largest)
+	case *answered > sum:
+		return fmt.Sprintf("facts.advances.answered %d is above %d, the live advances of every level together", *answered, sum)
 	}
 	return ""
 }
@@ -761,13 +795,13 @@ func (s *seeder) writeIssueFacts(ctx context.Context, tx pgx.Tx, shape Shape, at
 		}
 	}
 	keys, projects := []string{shape.Key}, []string{shape.project()}
-	advances, components := []AdvancesFacts{f.Advances}, []*ComponentsFacts{f.Components}
+	advances, components := []AdvancesFacts{f.Advances.AdvancesFacts}, []*ComponentsFacts{f.Components}
 	for index, ancestor := range f.Ancestors {
 		project, _, _ := splitKey(ancestors[index])
 		keys, projects = append(keys, ancestors[index]), append(projects, project)
 		advances, components = append(advances, ancestor.Advances), append(components, ancestor.Components)
 	}
-	if err := s.writeAdvances(ctx, tx, keys, advances); err != nil {
+	if err := s.writeAdvances(ctx, tx, keys, advances, f.Advances.Answered); err != nil {
 		return err
 	}
 	for index, key := range keys {
@@ -825,28 +859,34 @@ func (s *seeder) writeAncestors(ctx context.Context, tx pgx.Tx, shape Shape, at 
 	return keys, s.writeIssues(ctx, tx, issues)
 }
 
-// writeAdvances writes the advances (§5, advances) of each of keys, the shape's issue and then its
-// ancestors, nearest first: an asserted advances tuple from the issue to each of its `tuples`
-// priorities, the first `live` of them live and the rest gone. The issue read answers the union of
-// the issue's own live advances and those it inherits from the issues above it, an id held both
-// ways once and marked its own (the api package's advancesScan.resolve). The census counts each
-// level's advances and says not which of them name one priority, and production's trees advance
-// their root's priorities: PRJA-121, of one live advance under a parent of one, reads one advance
-// on production, where a seed of ids of each level's own read two (the third rehearsal's
-// read-back). So an ancestor's live advances name the live priorities of the levels below it, the
-// issue's own first and then each nearer ancestor's new ones, as far as its count goes, and only
-// the rest are new nodes priority-<n>: the issue reads back as many advances as its largest level
-// holds live, its own marked so. A gone priority is a node of each tuple's own, since the read
-// names none and its state is the node's.
-func (s *seeder) writeAdvances(ctx context.Context, tx pgx.Tx, keys []string, advances []AdvancesFacts) error {
+// writeAdvances writes each level's tuples to priorities: the first Live to live nodes and the
+// rest to separate gone nodes. The issue read returns the union of the live priorities, marking
+// an id the issue advances itself as its own even when an ancestor also advances it.
+//
+// With answered set, make new live priorities until the union reaches that size, then reuse the
+// earliest priorities this level has not advanced. New priorities go at the end of live, so reuse
+// can walk from its beginning without visiting the new ones this level just made. answeredRefusal
+// ensures enough priorities exist for every level. Without answered, reuse the lower levels'
+// priorities first, preserving the old rule: the union is the largest level's live count.
+func (s *seeder) writeAdvances(ctx context.Context, tx pgx.Tx, keys []string, advances []AdvancesFacts, answered *int) error {
 	var issues, targets, priorities, states []string
 	// live is the live priorities the levels written so far advance, in the order they were made.
 	var live []string
 	for index, key := range keys {
+		reusedAt := 0
 		for n := range advances[index].Tuples {
 			alive := n < advances[index].Live
-			if alive && n < len(live) {
-				issues, targets = append(issues, key), append(targets, live[n])
+			reused := ""
+			switch {
+			case !alive:
+			case answered == nil && n < len(live):
+				reused = live[n]
+			case answered != nil && len(live) >= *answered:
+				reused = live[reusedAt]
+				reusedAt++
+			}
+			if reused != "" {
+				issues, targets = append(issues, key), append(targets, reused)
 				continue
 			}
 			priority, state := "priority-"+strconv.Itoa(s.placeholder("priority")), "gone"

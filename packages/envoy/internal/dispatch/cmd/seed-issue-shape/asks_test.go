@@ -18,12 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// plannedAsk is one ask of the shape's issue the seed writes: its state, and the group of the
-// issue's facts it takes, nil for an ask no group describes, which is written as every ask was
-// before the facts.
+// plannedAsk is one ask of the shape's issue the seed writes: its state, the group of the issue's
+// facts it takes, nil for an ask no group describes, which is written as every ask was before the
+// facts, and who answers it where it is answered, the seed where nil.
 type plannedAsk struct {
-	state string
-	group *AskGroup
+	state    string
+	group    *AskGroup
+	answerer json.RawMessage
 }
 
 // plannedAsks is the shape's asks in the order the seed writes them: its open ones, then its
@@ -162,13 +163,13 @@ type askRow struct {
 	places          graphstore.AskPlaces
 }
 
-// writeAsks writes the issue's own asks (plannedAsks) as the ask writers store them. Each is
-// opened as api's openAsk opens one (graphstore.AskFacts: its node, in the issue's project, and
-// its author; the row marked with the node; its ask.opened event, which the node's facts are
-// caused by), and an answered or a resolved one is then moved by the one writer of an answer
-// state, asks.Settle's plan, as the answer and the resolve routes move it (answerTransition,
-// docs.WriteAskResolution): its facts on the node, its row, and the ask.answered or
-// ask.resolved event they are caused by.
+// writeAsks writes the issue's own asks (plannedAsks, or the one writeReviewedAsks plans) as the
+// ask writers store them. Each is opened as api's openAsk opens one (graphstore.AskFacts: its node,
+// in the issue's project, and its author; the row marked with the node; its ask.opened event, which
+// the node's facts are caused by), and an answered or a resolved one is then moved by the one
+// writer of an answer state, asks.Settle's plan, as the answer and the resolve routes move it
+// (answerTransition, docs.WriteAskResolution): its facts on the node, its row, and the ask.answered
+// or ask.resolved event they are caused by, by the planned ask's answerer where it names one.
 //
 // An ask of a group of the issue's facts (§5, asks) takes the group's kind, options, multiple,
 // urgency, hand-on to a person, anchor (on the issue's first document), edit, author and answer;
@@ -353,12 +354,18 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 		}
 		g := planned[index].group
 		decided := ask.CreatedAt.Add(time.Minute)
+		who := seedActor
+		if answerer := planned[index].answerer; len(answerer) > 0 {
+			if actor := decodedActor(string(answerer)); actor != nil {
+				who = *actor
+			}
+		}
 		var change asks.Change
 		var payload any
 		eventType := "ask.answered"
 		if state == "answered" {
 			text := fmt.Sprintf("An answer to question %d.", len(settles)+1)
-			answer := model.AskAnswer{User: seedActor.ID, Selected: []string{}, Text: &text, At: decided}
+			answer := model.AskAnswer{User: who.ID, Selected: []string{}, Text: &text, At: decided}
 			if g != nil {
 				if !g.AnswerText {
 					answer.Text = nil
@@ -380,13 +387,13 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 			payload = model.NewAskEventPayload(ask, model.ReferenceChanges{})
 		}
 		held := &graphstore.Uncaused{}
-		change.Who, change.At, change.Held, change.From = seedActor, decided, held, asks.StateOpen
+		change.Who, change.At, change.Held, change.From = who, decided, held, asks.StateOpen
 		settled, err := asks.PlanSettle(ctx, tx, ask.ID, change)
 		if err != nil {
 			return fmt.Errorf("plan the %s of ask %s: %w", eventType, ask.ID, err)
 		}
 		settles = append(settles, settle{settled: settled, held: held,
-			event: model.Event{IssueKey: &issue, Type: eventType, Actor: seedActor, Payload: payload}})
+			event: model.Event{IssueKey: &issue, Type: eventType, Actor: who, Payload: payload}})
 	}
 	if len(settles) == 0 {
 		return nil
@@ -404,6 +411,30 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 		return nil
 	}); err != nil {
 		return fmt.Errorf("answer and resolve the issue's asks: %w", err)
+	}
+	return nil
+}
+
+// writeReviewedAsks writes, for each document of written, the artifacts of a shape with no key,
+// whose owner is an issue no shape is of and whose latest review names an ask no ask the seed wrote
+// links (reviewAsks), the ask that review names: one approval ask of its owner issue naming the
+// document alone, written as writeAsks writes an issue's asks (its node, its row and its ask.opened
+// event, then its answer through asks.Settle), opened a second after the document's creation,
+// before any review of it, and answered by the review's actor; reviewAsks gets it. No census line
+// counts such an issue's asks, so the seed writes none but these. A document of an issue a shape
+// is of takes one of its issue's approval asks (writeAsks), or none where the issue holds none.
+func (s *seeder) writeReviewedAsks(ctx context.Context, tx pgx.Tx, written []writtenArtifact, reviewAsks map[string]string) error {
+	selected := 1
+	for _, document := range written {
+		if document.ownerKind != ownerIssue || document.Kind != "doc" || s.shaped[document.owner] || reviewAsks[document.id] != "" ||
+			document.Facts == nil || document.Facts.Approval == nil || document.Facts.Approval.Latest == nil || !document.Facts.Approval.Latest.Ask {
+			continue
+		}
+		group := AskGroup{N: 1, State: "answered", Kind: "approval", Options: 2, Urgency: "high", ApprovalDocuments: 1, AnswerSelected: &selected}
+		planned := []plannedAsk{{state: "answered", group: &group, answerer: document.Facts.Approval.Latest.Actor}}
+		if err := s.writeAsks(ctx, tx, Shape{Key: document.owner}, planned, document.createdAt, []writtenArtifact{document}, reviewAsks); err != nil {
+			return fmt.Errorf("the ask the latest review of %s names: %w", document.ref, err)
+		}
 	}
 	return nil
 }

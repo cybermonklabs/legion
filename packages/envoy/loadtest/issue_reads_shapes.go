@@ -973,20 +973,19 @@ func fillerMime(kind string) string {
 	return "application/octet-stream"
 }
 
-// restArtifacts is the artifacts an issue line's counts leave beside the known ones: of each
-// kind, the count less the known ones', holding the versions less theirs and the bytes less
-// theirs (the census's mean of each kind times its versions). A kind's versions are dealt one to
-// each artifact and the rest one at a time, but for documents, whose largest_versions less the
-// known documents' versions go to the first ones. The first of the documents, the deepest, is the
-// issue's primary document where no known one is. Each made artifact takes, in order, the facts
-// and the role of the artifacts of its kind the line's facts name that no known one took (left),
-// a made primary document the primary's first; one left over, or a made artifact none describes
-// where the line gives facts, is an adjustment. A made artifact that takes an entry naming a
-// production id the census does not know takes the placeholder the map holds of that id, and
-// where it holds none one of its own the map then holds of that id, as a known artifact's id is
-// held (placeholders.artifact): the writes capture reads production's lists, which name the
-// artifact by that id, and resolves it through the map (knowMadeArtifacts), and the shapes built
-// again of the same census and map name it alike. A census without facts maps nothing new.
+// restArtifacts makes the artifacts an issue line's counts leave after the known ones. Each
+// artifact takes an unused facts entry of its kind, in order; the first made document takes the
+// primary entry when no known document is primary. Missing and unused entries are adjustments.
+//
+// An entry's author groups count all its versions, so the made artifact takes their sum rather
+// than an unrelated positional count. Those counts and the known documents consume matching
+// largest_versions entries. The other artifacts take the remaining largest counts, then equal
+// shares of the versions left. Excess author-group counts are an adjustment, trimmed from the
+// last made artifacts to preserve the issue total. Bytes are proportional to version counts.
+//
+// An entry naming an unknown production id uses its existing placeholder, or records a new one
+// (madePlaceholder). This lets the writes capture resolve the same id in production's lists
+// (knowMadeArtifacts), and rebuilding from the same census and map preserves it.
 func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact, left []censusIssueArtifact) []seedArtifact {
 	const leftOver = "an artifact the issue's facts name that no artifact of its shape takes"
 	var rest []seedArtifact
@@ -1043,54 +1042,88 @@ func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact,
 			b.adjust("known bytes above the issue's")
 			bytes = 0
 		}
-		largest = largest[:min(len(largest), count)]
+		// Each made artifact's entry of the line's facts, in order, the first document, the issue's
+		// primary where no known one is, taking the primary's.
+		leads := kind.name == "doc" && !primary
+		entries := make([]*censusIssueArtifact, count)
+		for index := range entries {
+			if len(described) == 0 {
+				if line.Facts != nil {
+					b.adjust("a made artifact that no artifact of the issue's facts describes")
+				}
+				continue
+			}
+			at := 0
+			if index == 0 && leads {
+				at = max(slices.IndexFunc(described, func(e censusIssueArtifact) bool { return e.Primary }), 0)
+			}
+			taken := described[at]
+			entries[index], described = &taken, slices.Delete(described, at, at+1)
+		}
+		// One whose entry gives its author groups holds the versions they group, every version of
+		// it, and takes that count out of the largest versions; the others are dealt the rest.
+		dealt, owned := make([]int, count), 0
+		var others []int
+		for index, e := range entries {
+			if e == nil || e.Facts == nil || e.Facts.Authors == nil {
+				others = append(others, index)
+				continue
+			}
+			for _, g := range e.Facts.Authors {
+				dealt[index] += g.N
+			}
+			owned += dealt[index]
+			if at := slices.Index(largest, dealt[index]); at >= 0 {
+				largest = slices.Delete(largest, at, at+1)
+			}
+		}
+		spare := versions - owned
+		if spare < 0 {
+			b.adjust("versions the issue's facts group of its made artifacts above those its counts leave")
+			// Keep the issue line's total when its facts disagree, taking the excess from the
+			// last made artifacts first.
+			for index := len(dealt) - 1; spare < 0; index-- {
+				take := min(dealt[index], -spare)
+				dealt[index], spare = dealt[index]-take, spare+take
+			}
+		}
+		largest = largest[:min(len(largest), len(others))]
 		taken := 0
 		for _, v := range largest {
 			taken += v
 		}
-		if taken > versions {
+		if taken > spare {
 			b.adjust("largest versions above the versions left")
 			largest, taken = nil, 0
 		}
-		dealt := make([]int, count)
-		spread := versions - taken
-		for index := range dealt {
-			if index < len(largest) {
-				dealt[index] = largest[index]
+		spread, past := spare-taken, len(others)-len(largest)
+		for place, index := range others {
+			if place < len(largest) {
+				dealt[index] = largest[place]
+				continue
+			}
+			dealt[index] = spread / past
+			if place-len(largest) < spread%past {
+				dealt[index]++
 			}
 		}
-		others := count - len(largest)
-		if others > 0 {
-			for index := len(largest); index < count; index++ {
-				place := index - len(largest)
-				dealt[index] = spread / others
-				if place < spread%others {
-					dealt[index]++
-				}
-			}
-		} else if spread > 0 {
+		if past == 0 && spread > 0 {
 			b.adjust("versions left to no document past the largest")
-			dealt[count-1] += spread
+			last := count - 1
+			if len(others) > 0 {
+				last = others[len(others)-1]
+			}
+			dealt[last] += spread
 		}
 		for index, n := range dealt {
 			a := seedArtifact{Kind: kind.name, Versions: n, CreatedAt: line.CreatedAt}
 			if versions > 0 {
 				a.Bytes = bytes * int64(n) / int64(versions)
 			}
-			if kind.name == "doc" && index == 0 && !primary && n > 0 {
+			if index == 0 && leads && n > 0 {
 				a.Primary, primary = true, true
 			}
-			var e *censusIssueArtifact
-			if len(described) > 0 {
-				at := 0
-				if a.Primary {
-					at = max(slices.IndexFunc(described, func(e censusIssueArtifact) bool { return e.Primary }), 0)
-				}
-				taken := described[at]
-				e, described = &taken, slices.Delete(described, at, at+1)
-			} else if line.Facts != nil {
-				b.adjust("a made artifact that no artifact of the issue's facts describes")
-			}
+			e := entries[index]
 			ph := b.madePlaceholder(kind.name, e)
 			a.Name, a.Filename = ph.Name, ph.Filename
 			if e != nil && e.Facts != nil {
@@ -1326,6 +1359,48 @@ func blockAskState(d writesDocument, place int) string {
 	return "open"
 }
 
+// answerAdvances copies the union size answered by an issue read in skeletons.json into that
+// issue's own advances facts. The census counts live priorities at each level but not their
+// overlap; the seed uses Answered to choose that overlap. A v1 issue read wins a disagreement,
+// with its plain form preferred over a read at a cut.
+func answerAdvances(shapes []seedShape, entries []skeletonEntry) {
+	type answer struct{ n, rank int }
+	answers := map[string]answer{}
+	for _, e := range entries {
+		if e.TargetKind != targetIssue || e.Target.Issue == "" {
+			continue
+		}
+		rank := 2
+		switch e.Variant {
+		case "v1-issue-read":
+			rank = 0
+			if e.Query != "" {
+				rank = 1
+			}
+		case "v2-issue-read", "v2-boot-read", "v2-children-read":
+		default:
+			continue
+		}
+		facts := e.Skeleton.Nodes["$.advances"]
+		if len(facts) != 1 {
+			continue
+		}
+		for fact := range facts {
+			length, isArray := strings.CutPrefix(fact, "array[")
+			length, closed := strings.CutSuffix(length, "]")
+			n, err := strconv.Atoi(length)
+			if held, ok := answers[e.Target.Issue]; isArray && closed && err == nil && (!ok || rank < held.rank) {
+				answers[e.Target.Issue] = answer{n: n, rank: rank}
+			}
+		}
+	}
+	for _, shape := range shapes {
+		if held, ok := answers[shape.Key]; shape.Key != "" && shape.Facts != nil && ok {
+			shape.Facts.Advances.Answered = held.n
+		}
+	}
+}
+
 // runIssueReadsShapes is loadgen issue-reads-shapes.
 func runIssueReadsShapes(args []string) error {
 	fs := flag.NewFlagSet("issue-reads-shapes", flag.ExitOnError)
@@ -1334,6 +1409,7 @@ func runIssueReadsShapes(args []string) error {
 	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder, read where it exists (the rates' map) and written back; never committed")
 	shapesOut := fs.String("shapes-out", "", "the shape file seed-issue-shape seeds (ISSUE_SHAPE_FILE)")
 	textTargets := fs.String("text-targets", "", "writes.json (loadgen issue-reads-capture-writes): the documents whose newest version the run writes through the API, the gzip size of each served JSON file version, each version the workload targets that the census never read, a served read at its captured size with its own facts, and the own facts of each version production's v2 version lists list")
+	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture): how many advances production's issue reads answer of each issue, the union of its own and its ancestors' live priorities the seed makes (facts.advances.answered)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1355,6 +1431,13 @@ func runIssueReadsShapes(args []string) error {
 		return err
 	}
 	shapes, adjustments := buildShapes(read, ph)
+	if *skeletons != "" {
+		var file skeletonsFile
+		if err := readJSONFile(*skeletons, &file); err != nil {
+			return err
+		}
+		answerAdvances(shapes, file.Entries)
+	}
 	if *textTargets != "" {
 		var writes writesFile
 		if err := readJSONFile(*textTargets, &writes); err != nil {

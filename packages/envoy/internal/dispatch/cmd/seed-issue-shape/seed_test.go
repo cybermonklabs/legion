@@ -21,6 +21,8 @@
 // request, advances and components, its children's and its asks' tuples, the route roster its
 // claim and route are judged by, and its artifacts' creators, versions, reviews and approval
 // requests. A shape with no facts is seeded as it was before them.
+// The seed makes the live priority union match facts.advances.answered when given, and supplies
+// an answered approval ask for a review that names one only when its owner issue has no keyed shape.
 //
 // The SQL seed writes each version of a document a shape marks as a text target but its newest:
 // the run writes that newest through the stack's API (loadgen issue-reads-writes), which stores the
@@ -102,6 +104,8 @@ func TestSeedIssueShape(t *testing.T) {
 	default:
 		t.Run("refusals", checkTheRefusals)
 		t.Run("counts", checkTheCounts)
+		t.Run("answered_advances", checkAnsweredAdvances)
+		t.Run("review_asks", checkReviewedAsks)
 	}
 }
 

@@ -29,6 +29,7 @@ const shapeActor = `{"kind":"user","id":"shape-seed"}`
 // whose shapes serve one). now is the time a shape that names none is created at. issues is each
 // issue of a shape as writeNamed wrote it, which the shape's own transaction states again in its
 // issue.created once it hangs the issue under its ancestors and blocks it (writeIssueFacts);
+// shaped records which issue keys have their own shape, unlike bare artifact owners;
 // placeholders the last number of each kind of placeholder the facts take (placeholder); and
 // architectures each project's architecture source and snapshot (architecture).
 type seeder struct {
@@ -39,6 +40,7 @@ type seeder struct {
 	written       written
 	indexTime     time.Duration
 	issues        map[string]*seedIssue
+	shaped        map[string]bool
 	placeholders  map[string]int
 	architectures map[string][2]int64
 }
@@ -154,6 +156,7 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 	defaultRepos := []string{}
 	order := []string{}
 	shaped := map[string]bool{}
+	s.shaped = shaped
 	for _, shape := range shapes {
 		if shape.Key == "" {
 			continue
@@ -431,7 +434,9 @@ func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 		artifacts = shape.aggregateArtifacts()
 	}
 	if shape.Key == "" {
-		return s.writeArtifacts(ctx, tx, artifacts, "", "", s.now, nil)
+		return s.writeArtifacts(ctx, tx, artifacts, "", "", s.now, func(written []writtenArtifact, reviewAsks map[string]string) error {
+			return s.writeReviewedAsks(ctx, tx, written, reviewAsks)
+		})
 	}
 	at := shape.createdAt(s.now)
 	made, err := s.writeOtherIssues(ctx, tx, shape, at)
@@ -678,8 +683,8 @@ type writtenArtifact struct {
 
 // writeArtifacts writes artifacts, each of an issue shape's issue unless it names another owner
 // (ownerKind and owner, "" for a shape of artifacts alone): their rows (writeArtifactRows); then
-// the asks they are named by, where an issue's (asks, which answers the approval each document's
-// latest review names in reviewAsks), and the approval requests of the projects' documents
+// the asks callback (writeAsks for a keyed shape, writeReviewedAsks for a keyless one) records the
+// approval each document's latest review names in reviewAsks, and projects' documents get requests
 // (writeApprovalRequests); then each one's versions (writeVersions) between its reviews, those
 // whose latest review the insert trigger must find no Markdown for first, the rest after
 // (writeReviews); then the block index of each document whose newest version the seed wrote

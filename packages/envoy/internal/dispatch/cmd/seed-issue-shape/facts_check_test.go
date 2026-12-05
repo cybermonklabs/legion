@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The actors of the facts shapes, each as loadgen issue-reads-shapes materialises one of a
@@ -103,7 +104,7 @@ func factsShapes() []Shape {
 				Route: &RouteFacts{Form: "role", Holder: "unresponsive"}, BlockedBy: 2,
 				ExternalLinks: map[string]int{"github_issue": 1, "url": 2},
 				DesignGates:   []DesignGateFacts{{Step: "spec", Holds: &yes}, {Step: "decisions"}},
-				PullRequest:   &merged, Tasks: &TasksFacts{Done: 2, Total: 5}, Advances: AdvancesFacts{Tuples: 2, Live: 1},
+				PullRequest:   &merged, Tasks: &TasksFacts{Done: 2, Total: 5}, Advances: IssueAdvancesFacts{AdvancesFacts: AdvancesFacts{Tuples: 2, Live: 1}},
 				ProjectDefaultRepo: true,
 				Ancestors: []AncestorFacts{
 					{SameProject: true, Advances: AdvancesFacts{Tuples: 1, Live: 1}, Components: &ComponentsFacts{Mode: "explicit", Members: 3, Known: 2}},
@@ -139,7 +140,7 @@ func factsShapes() []Shape {
 		},
 		{
 			Source: "TestSeedIssueShape's checked list: an issue under ancestors of more advances", Key: "PRJB-2",
-			Facts: &IssueFacts{Advances: AdvancesFacts{Tuples: 1, Live: 1}, Ancestors: []AncestorFacts{
+			Facts: &IssueFacts{Advances: IssueAdvancesFacts{AdvancesFacts: AdvancesFacts{Tuples: 1, Live: 1}}, Ancestors: []AncestorFacts{
 				{SameProject: true, Advances: AdvancesFacts{Tuples: 3, Live: 2}},
 				{SameProject: true, Advances: AdvancesFacts{Tuples: 2, Live: 2}},
 			}},
@@ -526,4 +527,153 @@ func advancesRead(advances []model.IssueAdvance) (own, inherited int) {
 		}
 	}
 	return own, inherited
+}
+
+// An issue's own and inherited live priorities must form the union the skeleton answered.
+// Reuse after reaching that size must not give one ancestor duplicate tuples to the same priority.
+func checkAnsweredAdvances(t *testing.T) {
+	two, three, four, zero := 2, 3, 4, 0
+	rows := []struct {
+		key       string
+		live      []int
+		answered  *int
+		inherited int
+	}{
+		{"PRJC-2", []int{1, 1}, &two, 1},
+		{"PRJC-3", []int{1, 1}, nil, 0},
+		{"PRJC-4", []int{1, 3, 2}, &three, 2},
+		{"PRJC-5", []int{2, 3, 2}, &four, 2},
+		{"PRJC-6", []int{0, 0}, &zero, 0},
+	}
+	var shapes []Shape
+	for _, row := range rows {
+		facts := &IssueFacts{Advances: IssueAdvancesFacts{
+			AdvancesFacts: AdvancesFacts{Tuples: row.live[0] + 1, Live: row.live[0]}, Answered: row.answered}}
+		for _, live := range row.live[1:] {
+			facts.Ancestors = append(facts.Ancestors, AncestorFacts{SameProject: true, Advances: AdvancesFacts{Tuples: live + 1, Live: live}})
+		}
+		shapes = append(shapes, Shape{Key: row.key, Facts: facts})
+	}
+	if refusal := shapesRefusal(shapes); refusal != "" {
+		t.Fatal(refusal)
+	}
+	database := storetest.Open(t)
+	if report, err := seed(t.Context(), database, nil, shapes); err != nil || len(report.Mismatches) != 0 {
+		t.Fatalf("seed advances: report=%+v, error=%v", report, err)
+	}
+	handler := newReadServer(t, database, nil)
+	for _, row := range rows {
+		for _, route := range []string{"/api/v1/issues/", "/api/v2/issues/"} {
+			issue := readJSON[factsIssue](t, handler, route+row.key, false)
+			if own, inherited := advancesRead(issue.Advances); own != row.live[0] || inherited != row.inherited {
+				t.Errorf("%s%s advances: own %d, inherited %d; want own %d, inherited %d",
+					route, row.key, own, inherited, row.live[0], row.inherited)
+			}
+		}
+		key := row.key
+		for _, wantLive := range row.live {
+			var tuples, live int
+			var parent *string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select i.parent_key, count(t.*), count(distinct t.to_id) filter (where p.state = 'live')
+				from issues i left join priority_tuples t on t.from_kind = 'issue' and t.from_id = i.key and t.kind = 'advances'
+				left join priority_nodes p on p.kind = t.to_kind and p.id = t.to_id
+				where i.key = $1 group by i.parent_key`, key).Scan(&parent, &tuples, &live); err != nil {
+				t.Fatal(err)
+			}
+			if tuples != wantLive+1 || live != wantLive {
+				t.Errorf("%s has %d tuples, %d distinct live priorities; want %d, %d", key, tuples, live, wantLive+1, wantLive)
+			}
+			if parent != nil {
+				key = *parent
+			}
+		}
+	}
+}
+
+// Only a document whose owner issue has no keyed shape can acquire an extra review ask: no census
+// count constrains that issue's asks. The ask must read as answered, name its document and owner,
+// precede the review, and credit the review's actor in its answer and answer event.
+func checkReviewedAsks(t *testing.T) {
+	document := func(name, owner, state, actor string, linked, hash bool) Artifact {
+		return Artifact{Name: name, Filename: name + ".md", Kind: "doc", OwnerKind: ownerIssue, Owner: owner,
+			CreatedAt: &checkedCreatedAt, Versions: 2, Bytes: 40, Facts: &ArtifactFacts{Approval: &ApprovalFacts{
+				Reviews: 1, Latest: &ReviewFacts{State: state, Kind: "person", Ask: linked, SHA256: hash, Actor: json.RawMessage(actor)}}}}
+	}
+	shapes := []Shape{
+		{Key: "PRJA-1", Artifacts: []Artifact{document("doc-1", "PRJA-1", "approved", factsReviewer, true, true)}},
+		{Artifacts: []Artifact{
+			document("doc-2", "PRJA-2", "approved", factsReviewer, true, true),
+			document("doc-3", "PRJA-2", "changes_requested", factsChild, true, false),
+			document("doc-4", "PRJA-2", "approved", factsReviewer, false, true),
+			document("doc-5", "PRJA-1", "approved", factsReviewer, true, true),
+		}},
+	}
+	if refusal := shapesRefusal(shapes); refusal != "" {
+		t.Fatal(refusal)
+	}
+	database := storetest.Open(t)
+	if report, err := seed(t.Context(), database, nil, shapes); err != nil || len(report.Mismatches) != 0 {
+		t.Fatalf("seed review asks: report=%+v, error=%v", report, err)
+	}
+	handler := newReadServer(t, database, nil)
+	for _, row := range []struct {
+		ref, actor string
+		linked     bool
+	}{
+		{"PRJA-1/doc-1", factsReviewer, false},
+		{"PRJA-2/doc-2", factsReviewer, true},
+		{"PRJA-2/doc-3", factsChild, true},
+		{"PRJA-2/doc-4", factsReviewer, false},
+		{"PRJA-1/doc-5", factsReviewer, false},
+	} {
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where ref_key = $1`, row.ref).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		document := readJSON[factsArtifact](t, handler, "/api/v1/artifacts/"+id, false)
+		if document.Approval == nil || (document.Approval.AskID != nil) != row.linked {
+			t.Errorf("%s approval: %+v; want ask_id present: %t", row.ref, document.Approval, row.linked)
+			continue
+		}
+		if !row.linked {
+			continue
+		}
+		askID := *document.Approval.AskID
+		read := readJSON[struct {
+			Ask model.Ask `json:"ask"`
+		}](t, handler, "/api/v1/asks/"+askID, false)
+		ask := read.Ask
+		var actor model.Actor
+		if err := json.Unmarshal([]byte(row.actor), &actor); err != nil {
+			t.Fatal(err)
+		}
+		if ask.IssueKey == nil || *ask.IssueKey != "PRJA-2" || ask.ArtifactID != nil || ask.Kind != "approval" ||
+			ask.State != "answered" || ask.Answer == nil || ask.Answer.User != actor.ID ||
+			ask.Approval == nil || len(ask.Approval.Documents) != 1 || ask.Approval.Documents[0].ArtifactID != id {
+			t.Errorf("%s review ask: %+v; want an answered approval on PRJA-2, naming %s, answered by %s", row.ref, ask, id, actor.ID)
+		}
+		var precedes bool
+		var opened, answered int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select a.created_at < r.created_at,
+			       (select count(*) from events where type = 'ask.opened' and issue_key = a.issue_key and payload->>'id' = a.id::text),
+			       (select count(*) from events where type = 'ask.answered' and issue_key = a.issue_key and payload->>'id' = a.id::text
+			        and actor->>'id' = $2)
+			from artifact_reviews r join asks a on a.id = r.ask_id where r.artifact_id = $1`,
+			id, actor.ID).Scan(&precedes, &opened, &answered); err != nil {
+			t.Fatal(err)
+		}
+		if !precedes || opened != 1 || answered != 1 {
+			t.Errorf("%s ask precedes review: %t, opening events: %d, answer events by reviewer: %d; want true, 1, 1",
+				row.ref, precedes, opened, answered)
+		}
+	}
+	var count int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from asks`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Errorf("seed wrote %d asks, want one for each of the two keyless documents with latest.ask", count)
+	}
 }

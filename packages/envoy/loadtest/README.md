@@ -3773,7 +3773,8 @@ mkdir -p "$LOADTEST_ROOT/issue-reads"
 # writes upload the newest version of are marked, so the SQL seed writes every version but that one.
 "$LOADTEST_ROOT/bin/loadgen" issue-reads-shapes -census "$LOADTEST_ROOT/issue-reads/census.jsonl" \
   [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] -map-out "$LOADTEST_ROOT/issue-reads/map.json" \
-  -shapes-out "$LOADTEST_ROOT/issue-reads/shapes.json" [-text-targets "$LOADTEST_ROOT/issue-reads/writes.json"]
+  -shapes-out "$LOADTEST_ROOT/issue-reads/shapes.json" [-text-targets "$LOADTEST_ROOT/issue-reads/writes.json"] \
+  [-skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json"]
 # What production answers for the writes, read with the pod's own Dispatch credential (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures, signatures and placeholders
 # alone. Each document the v2 issue and project lists of skeletons.json list in an include=text form
@@ -3897,9 +3898,9 @@ and two bodies that differ but in the top-level `referenced_by_count` of `GET
 The seed and its tools run in this order: `issue-reads-shapes` (the shapes and the map), then
 `issue-reads-skeleton capture` (`skeletons.json`), then `issue-reads-capture-writes`
 (`writes.json`, which needs the map and `skeletons.json`), then `issue-reads-shapes` again
-with `-text-targets writes.json`, which keeps every placeholder of the map and marks the text
-targets and the coverage targets' specs and sets each served JSON file's gzip size; then the seed
-(`seed-issue-shape`, its package doc), then `issue-reads-writes` on the running stack, then
+with `-text-targets writes.json -skeletons skeletons.json`, which keeps every placeholder of the map,
+marks the text targets and the coverage targets' specs, and sets each served JSON file's gzip
+size; then the seed (`seed-issue-shape`, its package doc), then `issue-reads-writes` on the running stack, then
 `issue-reads-readback`. The census's reads disagree where a page was read after an issue's line
 (an artifact with a version more, say): `issue-reads-shapes` keeps each artifact the census names
 one by one as it names it, makes the issue's other artifacts of what its counts leave, and prints
@@ -3907,9 +3908,13 @@ each kind of adjustment with its count. A made artifact that takes an entry of t
 facts naming a production id the census does not know takes that id's placeholder in the map (one
 of its own the map then holds, where it holds none), as a known artifact does, so the capture
 resolves a v2 list's item of that id (the issue's primary document, say) and the shapes built again
-name it alike; a census without facts maps nothing new. A version a line targets is served: the
-seed writes a file version's bytes in full and the writes give a Markdown version its structure. A
-version the workload's version routes target that the census never read is read by the capture and
+name it alike; a census without facts maps nothing new.
+Made artifacts take their version counts from their own author groups when given, and optional
+`-skeletons skeletons.json` supplies `facts.advances.answered`, the live priority union size from
+the issue's read (v1 takes precedence).
+A version a line targets is served: the seed writes a file version's bytes in full and the writes
+give a Markdown version its structure. A version the workload's version routes target that the
+census never read is read by the capture and
 served the same way, with its own facts (its authors' signature, whether it has a summary and a
 name, its mime column: a Markdown version's answer holds them, a file's comes from its artifact's
 v1 read). `writes.json` holds, beside the contract's `documents`, `coverage` and `steps`, the
@@ -3930,6 +3935,8 @@ authors, would be the dealing rule's guess: the shapes make the facts `writes.js
 version its own (a read the seed does not serve, of the size and representation the seed gives
 that version, where no read names it), taken out of the counts, so the seed writes them. A census
 without facts builds the shapes it built before.
+The seed matches that union size when given and writes an answered approval ask for a review
+that names one when its owner issue has no keyed shape, leaving keyed issues' ask counts unchanged.
 
 `issue-reads-writes` uploads each text target's newest version, text of its structure that
 renders to its size, and writes each coverage target's spec and serving blocks (on its first
