@@ -931,6 +931,68 @@ function EarlyNameRead({
   return null;
 }
 
+/** The reads of a body's links (`earlyNameReads`), each as the element that makes it
+ *  (`EarlyNameRead`): under a host that names every reference, a link reads its href alone
+ *  (`useLinkReads`), and only a pinned block of a spec's href reads anything (`needsSpecSlug`).
+ *  The one list a body mounts in the commit that mounts it (`useRenderedMarkdown`) and a reader
+ *  of a body not drawn yet mounts in its place (`EarlyNameReads`). */
+function earlyNameReadElements(
+  markdown: string,
+  tree: DisplayTree | undefined,
+  references: TextReferences,
+  drawn: Exclude<EarlyNames, "none">,
+  rawHtml: RawHtml,
+  namesHeld: boolean
+): readonly ReactNode[] {
+  const reads: ReactNode[] = [];
+  const found = earlyNameReads(markdown, tree, references, drawn, rawHtml);
+  for (const [reference, { labelled, route }] of found) {
+    if (!namesHeld || needsSpecSlug(route)) {
+      reads.push(
+        <EarlyNameRead
+          held={namesHeld}
+          key={`name:${reference}`}
+          labelled={labelled}
+          route={route}
+        />
+      );
+    }
+  }
+  return reads.length === 0 ? NO_EARLY_READS : reads;
+}
+
+/**
+ * The reads a body's links make once the engine draws them, made by an element that draws
+ * nothing, for a body whose own code has not arrived yet: exactly the reads the body makes as it
+ * mounts, by its rules (`earlyNameReads`) and through each link's own hook (`EarlyNameRead`), so
+ * the body mounted later finds each answered or still out and sends none of its own. Its caller
+ * hands it what the body is drawn with: its text, its tree, its references
+ * (`useTextReferences`), which links its paint draws and how it reads raw HTML
+ * (`MarkdownBodyNames`, `MarkdownPreviewNames`).
+ */
+export function EarlyNameReads({
+  earlyNames,
+  markdown,
+  rawHtml,
+  references,
+  tree,
+}: {
+  readonly earlyNames: EarlyNames;
+  readonly markdown: string;
+  readonly rawHtml: RawHtml;
+  readonly references: TextReferences;
+  readonly tree: DisplayTree | undefined;
+}): ReactNode {
+  const namesHeld = useContext(HeldReferenceNames) !== undefined;
+  return useMemo(
+    () =>
+      earlyNames === "none"
+        ? NO_EARLY_READS
+        : earlyNameReadElements(markdown, tree, references, earlyNames, rawHtml, namesHeld),
+    [earlyNames, markdown, namesHeld, rawHtml, references, tree]
+  );
+}
+
 interface PreparedPaint extends PortalAnchors {
   readonly asks: readonly AskBlockHost[];
 }
@@ -1261,28 +1323,13 @@ export function useRenderedMarkdown(
    *  reads made for those links before they were drawn are done with once they are, since each
    *  link makes its own under the same keys. */
   const [landed, setLanded] = useState<string>();
-  const earlyReads = useMemo(() => {
-    if (earlyNames === "none" || landed === markdown) {
-      return NO_EARLY_READS;
-    }
-    const reads: ReactNode[] = [];
-    const found = earlyNameReads(markdown, tree, references, earlyNames, rawHtml);
-    for (const [reference, { labelled, route }] of found) {
-      // Under a host that names every reference, a link reads its href alone (`useLinkReads`),
-      // and only a pinned block of a spec's href reads anything (`needsSpecSlug`).
-      if (!namesHeld || needsSpecSlug(route)) {
-        reads.push(
-          <EarlyNameRead
-            held={namesHeld}
-            key={`name:${reference}`}
-            labelled={labelled}
-            route={route}
-          />
-        );
-      }
-    }
-    return reads.length === 0 ? NO_EARLY_READS : reads;
-  }, [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]);
+  const earlyReads = useMemo(
+    () =>
+      earlyNames === "none" || landed === markdown
+        ? NO_EARLY_READS
+        : earlyNameReadElements(markdown, tree, references, earlyNames, rawHtml, namesHeld),
+    [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]
+  );
   // Whether this render mounts any early read, read by `notifyRendered`: a body that mounts none
   // has none to take down, and a state update there would draw it once more for nothing.
   const earlyReadsMounted = useRef(false);

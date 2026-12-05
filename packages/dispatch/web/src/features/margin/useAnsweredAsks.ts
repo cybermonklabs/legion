@@ -3,6 +3,7 @@ import { useMemo } from "react";
 
 import { type ListOwner, ownerAsksQuery } from "../../api/queries";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
+import { listsDocument, ownerAsksOn } from "./margin-lists";
 
 /**
  * Every anchored ask on the visible artifact. Document-owned asks arrive from the artifact
@@ -16,12 +17,9 @@ export function useAnsweredAsks(owner: ListOwner | undefined, artifactID: string
     enabled: owner !== undefined,
     ...freshness,
   });
-  const ofDocument = owner !== undefined && "artifact" in owner;
+  const ofDocument = listsDocument(owner);
   const asks = useMemo(
-    () =>
-      ofDocument
-        ? (query.data ?? [])
-        : (query.data ?? []).filter((ask) => ask.anchor?.artifact_id === artifactID),
+    () => ownerAsksOn(ofDocument, query.data, artifactID),
     [artifactID, ofDocument, query.data]
   );
 

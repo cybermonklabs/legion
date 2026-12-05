@@ -2,6 +2,7 @@ import { type ReactNode, Suspense } from "react";
 
 import { heldLazy } from "../../lib/held-lazy";
 import type { MarginProps } from "./Margin";
+import { MarginCardReads } from "./MarginCardReads";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 
 /**
@@ -24,7 +25,11 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
  * It stays mounted once it arrives, as it always was: the tab, the open thread and the composer
  * the reader left behind on an issue are still there when they come back to it
  * (`useMarginSheet.ts`). On the frames before it arrives the reader sees the page, and beside it
- * what `MarginColumnFallback` draws by the margin's own rule:
+ * what `MarginColumnFallback` draws by the margin's own rule, while the reads its cards make as
+ * they mount go out already (`MarginCardReads`): a margin chunk that arrives after the page's own
+ * reads have answered delays its cards and adds no wave of reads after them.
+ *
+ * `MarginColumnFallback` draws:
  *
  * - On a desktop route that has a margin, other than the new issue page, with the margin open,
  *   an empty column of the margin's own width in its place, so the page has its final width
@@ -45,7 +50,14 @@ export const loadMargin = Margin.load;
 
 export function MarginColumn(props: MarginProps): ReactNode {
   return (
-    <Suspense fallback={<MarginColumnFallback {...props} />}>
+    <Suspense
+      fallback={
+        <>
+          <MarginColumnFallback {...props} />
+          <MarginCardReads collapsed={props.collapsed} />
+        </>
+      }
+    >
       <Margin {...props} />
     </Suspense>
   );

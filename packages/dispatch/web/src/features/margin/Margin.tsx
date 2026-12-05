@@ -46,9 +46,9 @@ export function Margin({
   const {
     columnShown,
     drawer,
-    hasMargin,
     isCompactViewport,
     railShown,
+    sheetShown,
     width: marginWidth,
   } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
@@ -107,9 +107,11 @@ export function Margin({
   // project, Settings, Agents - the desktop column takes no width at all, rather than spending
   // 384 px, a third of a 1280 px viewport, saying so in a sentence. The reader's own collapse
   // preference is untouched, so it returns as they left it on the next issue or document.
-  // `routeHasMargin` is the one answer the shell reserves its gutter from too. A send the margin
-  // had out when the reader left is the held-send store's, which keeps it for their return.
-  if (!isCompactViewport && !hasMargin) {
+  // `routeHasMargin` is the one answer the shell reserves its gutter from too, and the sheet's
+  // rule (`sheetShown`) the one the margin's early reads of its cards follow
+  // (`MarginCardReads.tsx`). A send the margin had out when the reader left is the held-send
+  // store's, which keeps it for their return.
+  if (!sheetShown) {
     return null;
   }
 

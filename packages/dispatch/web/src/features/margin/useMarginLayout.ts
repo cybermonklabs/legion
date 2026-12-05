@@ -22,6 +22,11 @@ export interface MarginLayout {
    *  hidden: an open composer's unsent draft is still there when the margin comes back. A drawer
    *  has no rail: closed, it is gone from the screen, and Details opens it. */
   railShown: boolean;
+  /** Whether the margin draws its sheet, the box its tabs and cards stand in: below `xl` on
+   *  every route, as the sheet at the foot of the screen, and from `xl` up on a route that has a
+   *  margin. Details takes a separate path. Collapsed to its rail, the sheet stays mounted holding
+   *  its composer alone (`railShown`). */
+  sheetShown: boolean;
   /** The margin's width in CSS pixels, the column's or the drawer's: the reader's, or the
    *  default, clamped to the viewport. */
   width: number;
@@ -52,6 +57,7 @@ export function useMarginLayout({
     hasMargin,
     isCompactViewport,
     railShown: desktopMargin && collapsed,
+    sheetShown: drawer === undefined && (isCompactViewport || hasMargin),
     width: clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH),
   };
 }
