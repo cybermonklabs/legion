@@ -62,12 +62,17 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
-The hook also makes one directory for the run under the temporary directory,
-once its preflight has passed, or as it returns for servers you started. Bun
-keeps the compiled modules of each `dispatch` command a row starts there, in
-place of each row's own HOME, and the directory and its variable go when the
-run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
-makes none.
+The hook also bundles the `dispatch` command once for the run, into a
+directory of the run's own under the temporary directory, once its preflight
+has passed, or as it returns for servers you started. Each `dispatch` command a
+row starts runs that bundle rather than compiling the command's TypeScript
+again, and the directory and its variable go when the run ends
+(`e2e/cli-bundle.ts`). Where the run has no `bun` on its `PATH` (as inside
+`e2e/visual-run.sh`'s container, which carries `node` and no `bun` and runs no
+row that starts the command), the hook prints one line to stderr, removes its
+directory, and leaves the variable unset; any other failure of the build still
+stops the run before any row, with bun's own output. A run of the stubbed layer
+alone makes none.
 
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
@@ -1435,7 +1440,11 @@ in `en-US` and UTC, so a run on any machine measures the text CI measures.
 case, and holds the instrument to reporting the one and not the other. It holds the settle wait
 after a resize too: on a page whose size observer redraws 250 ms after a resize, `checkLayout`
 must report what it drew at 1440 and at 1920 px, which a reading taken without
-`waitForRouteSettled` misses.
+`waitForRouteSettled` misses. And it holds where a state is read: a state that continues the state
+just before it in its route's list (`after`, `rest` in `e2e/layout-routes.ts`) must be read on the
+page that state's reading left, with no load between and with what that state drew still on it,
+and a state that does not continue it must be read on the page loaded fresh again, where what the
+state before it drew is gone.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360

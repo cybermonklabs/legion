@@ -193,30 +193,36 @@ const FILLER_PARAGRAPHS = 40;
 
 /**
  * Seeds the world: the three projects, the host whose spec declares every question block, the
- * target with a document, an ask, a comment and a message, the cross-project issue, and the
- * host's own ask, comment, message and spec block whose ids a short reference names.
+ * target with a document, an ask, a comment and a message, the cross-project issue, ACME-1 to
+ * ACME-12, and the host's own ask, comment, message and spec block whose ids a short reference
+ * names.
  *
  * Beside the records it seeds the parties a reference names: CORE's one architecture component,
  * the live session and the role it holds, and the person whose login is a stored login's own
  * shape, each of them a kind the picker offers and a page a reference opens.
  *
+ * Writes that take no answer of one another go out together, and every row finds what they made
+ * by its key or its id, never by the order it was made in. Each step that needs an earlier one's
+ * answer waits for it: a project's issues follow the project, the architecture's sync follows its
+ * source, and a record of an issue follows the issue.
+ *
  * The keys are deterministic — an issue's key is its project's next number — and the seeding
  * refuses any other, so a change in how keys are minted fails here rather than inside a row.
  */
 export async function seedReferenceWorld(): Promise<ReferenceWorld> {
-  await createProject({ key: "CORE", name: "Core" });
-  await createProject({ key: "XCORE", name: "Cross core" });
-  await createProject({ key: "ACME", name: "Acme" });
-  // CORE's architecture, the one component a reference names: the fake GitHub serves the model
-  // and the source sync reads it in, which is how every component of a project is made.
+  // The fake GitHub serves CORE's architecture model. It is seeded first and alone: a deployed
+  // server talks to no fake, so `seedFakeGithub` skips the row there, before the world has
+  // written anything.
   await seedFakeGithub({
     [COMPONENT_REPO]: { contents: "read", files: COMPONENT_MODEL, installation_id: 101 },
   });
-  await putArchitectureSource("CORE", { branch: "main", repo: COMPONENT_REPO });
-  const source = await syncArchitectureSource("CORE", COMPONENT_REPO);
-  expect(source.last_error).toBeNull();
-  // The live session and the role it holds: a row of the picker, and a page a reference opens.
-  await setLiveSessions([referenceSession]);
+  await Promise.all([
+    createProject({ key: "CORE", name: "Core" }),
+    createProject({ key: "XCORE", name: "Cross core" }),
+    createProject({ key: "ACME", name: "Acme" }),
+    // The live session and the role it holds: a row of the picker, and a page a reference opens.
+    setLiveSessions([referenceSession]),
+  ]);
   const filler = Array.from(
     { length: FILLER_PARAGRAPHS },
     (_, index) => `Filler paragraph ${index + 1} keeps the questions below the fold.`
@@ -224,14 +230,33 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
   const spec = [ANCHOR, ...filler, ...QUESTION_IDS.map((id) => questionBlock(id, "spec")), ""].join(
     "\n\n"
   );
-  const host = await createIssue({ project: "CORE", spec, title: "Reference host" });
-  const target = await createIssue({ project: "CORE", title: "Warm the cache" });
-  const other = await createIssue({ project: "XCORE", title: "Cross-project target" });
-  // ACME-12 is the twelfth issue of ACME, so eleven stand before it.
-  let acme = await createIssue({ project: "ACME", title: "Acme first" });
-  for (let made = 2; made <= 12; made += 1) {
-    acme = await createIssue({ project: "ACME", title: `Acme number ${made}` });
-  }
+  // Each project numbers its own issues, so the three projects' issues go out together, and
+  // within CORE the host is made before the target, which is what makes them CORE-1 and CORE-2.
+  const [[host, target], other, acme] = await Promise.all([
+    (async () => {
+      const host = await createIssue({ project: "CORE", spec, title: "Reference host" });
+      const target = await createIssue({ project: "CORE", title: "Warm the cache" });
+      return [host, target] as const;
+    })(),
+    createIssue({ project: "XCORE", title: "Cross-project target" }),
+    // ACME-12 is the twelfth issue of ACME, so eleven stand before it: they give it its number,
+    // and they are the rivals the rows of `reference-picker.e2e.ts` rank ACME-12 among. A
+    // project numbers its issues in series, so they are made one after another.
+    (async () => {
+      let acme = await createIssue({ project: "ACME", title: "Acme first" });
+      for (let made = 2; made <= 12; made += 1) {
+        acme = await createIssue({ project: "ACME", title: `Acme number ${made}` });
+      }
+      return acme;
+    })(),
+    // CORE's architecture, the one component a reference names: the source sync reads in the
+    // model the fake GitHub serves, which is how every component of a project is made.
+    (async () => {
+      await putArchitectureSource("CORE", { branch: "main", repo: COMPONENT_REPO });
+      const source = await syncArchitectureSource("CORE", COMPONENT_REPO);
+      expect(source.last_error).toBeNull();
+    })(),
+  ]);
   const made = { acme: acme.key, host: host.key, other: other.key, target: target.key };
   const want = { acme: ACME_KEY, host: HOST_KEY, other: OTHER_KEY, target: TARGET_KEY };
   for (const [name, key] of Object.entries(want)) {
@@ -240,52 +265,37 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     }
   }
 
-  const document = await createIssueArtifact(
-    target.key,
-    { content: "# Notes\n\nThe cache notes.\n", name: "notes.md" },
-    referenceAgent
-  );
+  // The target's four records, the host's own four, which a text writes short (an ask, a
+  // comment, a message and the spec block the anchor is), and the host's question blocks
+  // settling into asks: none reads another's answer, so they go out together.
+  const [
+    [document, targetAsk, targetComment, targetMessage],
+    [hostAsk, hostComment, hostMessage, hostBlock],
+    questions,
+  ] = await Promise.all([
+    Promise.all([
+      createIssueArtifact(
+        target.key,
+        { content: "# Notes\n\nThe cache notes.\n", name: "notes.md" },
+        referenceAgent
+      ),
+      createAsk(target.key, { question: "Should the cache be warmed first?" }, referenceAgent),
+      createComment(target.key, { body: "The warm cache halves start-up time." }, referenceAgent),
+      createMessage(target.key, { body: "The rollout finished at noon." }, referenceAgent),
+    ]),
+    Promise.all([
+      createAsk(host.key, { question: "Which cache backs the rollout?" }, referenceAgent),
+      createComment(host.key, { body: "The rollout waits on the cache." }, referenceAgent),
+      createMessage(host.key, { body: "The cache is warm now." }, referenceAgent),
+      blockId(host.primary_artifact_id, ANCHOR),
+      // The person: their own post on the host, which is what puts them among its people.
+      // Writing it signs them in, which is the only way Dispatch holds a person at all. Nothing
+      // reads the comment itself; writing it is the whole point.
+      createComment(host.key, { body: "The cache is the slow part." }, { login: PERSON_LOGIN }),
+    ]),
+    settledQuestions(host.key, "spec", QUESTION_IDS),
+  ]);
   expect(document.artifact.slug).toBe("notes-md");
-  const targetAsk = await createAsk(
-    target.key,
-    { question: "Should the cache be warmed first?" },
-    referenceAgent
-  );
-  const targetComment = await createComment(
-    target.key,
-    { body: "The warm cache halves start-up time." },
-    referenceAgent
-  );
-  const targetMessage = await createMessage(
-    target.key,
-    { body: "The rollout finished at noon." },
-    referenceAgent
-  );
-
-  // The host's own four, which a text writes short: an ask, a comment, a message and the spec
-  // block the anchor is.
-  const hostAsk = await createAsk(
-    host.key,
-    { question: "Which cache backs the rollout?" },
-    referenceAgent
-  );
-  const hostComment = await createComment(
-    host.key,
-    { body: "The rollout waits on the cache." },
-    referenceAgent
-  );
-  const hostMessage = await createMessage(
-    host.key,
-    { body: "The cache is warm now." },
-    referenceAgent
-  );
-  const hostBlock = await blockId(host.primary_artifact_id, ANCHOR);
-  // The person: their own post on the host, which is what puts them among its people. Writing
-  // it signs them in, which is the only way Dispatch holds a person at all. Nothing reads the
-  // comment itself; writing it is the whole point.
-  await createComment(host.key, { body: "The cache is the slow part." }, { login: PERSON_LOGIN });
-
-  const questions = await settledQuestions(host.key, "spec", QUESTION_IDS);
   for (const id of ["q2", "q3"]) {
     if (questions[id] === undefined) {
       throw new Error(`setup: the shared text table no longer declares the question ${id}`);

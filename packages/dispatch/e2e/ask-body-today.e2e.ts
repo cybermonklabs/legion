@@ -496,7 +496,8 @@ async function askAsCarol(key: string): Promise<string> {
 }
 
 /** One surface R1 names, opened at the project's own width - 1440 px in chromium, a phone's
- *  390 px in iphone - with the ask it shows, its words and its asker. */
+ *  390 px in iphone - with the ask it shows, its words and its asker. A surface drawn on the page
+ *  the surface before it opened says so, and reads that page rather than loading it again. */
 interface LineSurface {
   readonly name: string;
   open(
@@ -527,17 +528,8 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    name: "Inbox drawer",
-    async open(page, _seed, long) {
-      if (!isPhone(page)) await wide(page);
-      await page.goto("/agents");
-      await peekTrigger(page).click();
-      return { card: ask(drawer(page), long), question: LONG_QUESTION };
-    },
-  },
-  {
     // Dashboard only lists unread replies. Open it before either Inbox thread card can mark
-    // the reply read.
+    // the reply read: the drawer the next surface peeks draws one, and the Inbox draws the other.
     name: "Dashboard's reply-thread item",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
@@ -556,11 +548,21 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    name: "the Inbox drawer's reply-thread card",
-    async open(page, seed) {
+    name: "Inbox drawer",
+    async open(page, _seed, long) {
       if (!isPhone(page)) await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
+      return { card: ask(drawer(page), long), question: LONG_QUESTION };
+    },
+  },
+  {
+    // Drawn on the drawer the surface before this one peeked, read again: the same address and
+    // size, with no press or write since, only that surface's readings, and the drawer draws the
+    // reply-thread card beside the ask's, so a second load of `/agents` with the drawer peeked
+    // would draw this card as it stands.
+    name: "the Inbox drawer's reply-thread card",
+    async open(page, seed) {
       const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
       return {
         asker: seed.plannerName,

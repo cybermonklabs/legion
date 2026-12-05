@@ -2,10 +2,10 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { baseUrl, e2eAgentToken } from "./api";
-import { cliTranspilerCacheEnv } from "./cli-transpiler-cache";
+import { cliScript } from "./cli-bundle";
 
 // The command is the one agents run - `packages/envoy-client/bin/dispatch.ts`, its own process -
-// so a row spawns that entry rather than calling the library behind it.
+// so a row spawns that entry, or the run's bundle of it, rather than calling the library behind it.
 export const dispatchEntry = fileURLToPath(
   new URL("../../envoy-client/bin/dispatch.ts", import.meta.url)
 );
@@ -20,18 +20,41 @@ export interface CliRun {
   readonly stderr: string;
 }
 
+/** The whole environment a start of the command is given, `runDispatch`'s: `home` as its HOME and
+ *  its state directory, and `url`, `token` and `session` as the Dispatch it calls, the bearer it
+ *  presents and the session it names itself as. */
+export function cliEnvironment(
+  home: string,
+  {
+    url,
+    token,
+    session,
+  }: { readonly url: string; readonly token: string; readonly session: string }
+): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    DISPATCH_STATE_DIR: home,
+    DISPATCH_HOST: "omp",
+    DISPATCH_SESSION_ID: session,
+    DISPATCH_URL: url,
+    DISPATCH_TOKEN: token,
+  };
+}
+
 /**
  * Runs the real `dispatch` entry against the harness's Dispatch, as a Legion pane's agent runs it.
  *
- * The child's environment is written here rather than inherited: `DISPATCH_TOKEN_FILE` wins over
- * `DISPATCH_TOKEN` in this command (`packages/envoy-client/src/dispatch-config.ts`), and a Legion
- * pane exports one, so an inherited environment would send another Dispatch's token - or point the
- * command at another Dispatch entirely through its own `DISPATCH_URL` or `ENVOY_CONFIG_FILE`.
+ * The child's environment is written whole (`cliEnvironment`) rather than inherited:
+ * `DISPATCH_TOKEN_FILE` wins over `DISPATCH_TOKEN` in this command
+ * (`packages/envoy-client/src/dispatch-config.ts`), and a Legion pane exports one, so an inherited
+ * environment would send another Dispatch's token - or point the command at another Dispatch
+ * entirely through its own `DISPATCH_URL` or `ENVOY_CONFIG_FILE`.
  * `HOME` and `DISPATCH_STATE_DIR` are the row's own temporary directory, so the command reads no
- * developer's `envoy.json` and writes its session state nowhere but there. The one path outside
- * it is Bun's transpiler cache, the run's own directory where `globalSetup` made one
- * (`e2e/cli-transpiler-cache.ts`): it holds compiled modules and nothing the command reads as
- * configuration or state, and each call is still a fresh `bun` process of its own.
+ * developer's `envoy.json` and writes its session state nowhere but there. What `bun` starts is
+ * the run's bundle of the entry where `globalSetup` built one, and the entry itself where it did
+ * not (`cliScript`, `e2e/cli-bundle.ts`): the bundle is a file the command runs and nothing it
+ * reads as configuration or state, and each call is still a fresh `bun` process of its own.
  *
  * `options.token` is the bearer the command presents: the harness's shared agent token unless a
  * row hands it one of its own, which is how a row runs the command under a person's own personal
@@ -55,19 +78,10 @@ export function runDispatch(
     stdin,
   }: { readonly token?: string; readonly session?: string; readonly stdin?: Uint8Array } = {}
 ): Promise<CliRun> {
-  const argv = [dispatchEntry, ...args];
+  const argv = [cliScript(dispatchEntry), ...args];
   const options = {
     cwd: home,
-    env: {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      DISPATCH_STATE_DIR: home,
-      DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: session,
-      DISPATCH_URL: baseUrl,
-      DISPATCH_TOKEN: token,
-      ...cliTranspilerCacheEnv(),
-    },
+    env: cliEnvironment(home, { session, token, url: baseUrl }),
   };
   const child =
     stdin === undefined

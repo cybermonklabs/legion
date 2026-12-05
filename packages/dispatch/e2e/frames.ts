@@ -150,6 +150,14 @@ export function acrossABreakpoint(from: number, to: number): boolean {
   );
 }
 
+/** Whether a walk of `widths` through `openAt` loads at its `index`th width: at its first, and at
+ *  each width across a breakpoint from the width before it (`acrossABreakpoint`). It reaches
+ *  every other width by a resize. */
+export function loadsAt(widths: readonly number[], index: number): boolean {
+  const previous = widths[index - 1];
+  return previous === undefined || acrossABreakpoint(previous, widths[index]);
+}
+
 /** Sets the viewport to `size` and waits out what the resize starts (`resizeSettled`), so a row
  *  that reaches a width by a resize reads what the width queries draw there. That wait ends on
  *  R+4, the fourth frame after the first that draws the new width, which is the latest frame the

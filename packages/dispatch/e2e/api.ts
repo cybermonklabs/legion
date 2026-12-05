@@ -245,6 +245,29 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+/** The status `GET /api/v1/issues/{key}` answers alice, read with a plain fetch, so a refusal is
+ *  an answer here rather than a throw. */
+export async function issueStatus(key: string): Promise<number> {
+  const response = await fetch(new URL(`/api/v1/issues/${encodeURIComponent(key)}`, baseUrl), {
+    headers: await userHeaders(),
+  });
+  return response.status;
+}
+
+/** `send` for each of `items`, ten requests at a time, each answer in its item's place: the bound
+ *  the suite's bulk seeding writes in (`tenAtATime` of `e2e/scale-seed.ts`), taken over the items
+ *  themselves rather than their indices. `e2e/bare-references.e2e.ts` writes in it. */
+export async function tenAtATime<Item, Answer>(
+  items: readonly Item[],
+  send: (item: Item) => Promise<Answer>
+): Promise<Answer[]> {
+  const answered: Answer[] = [];
+  for (let start = 0; start < items.length; start += 10) {
+    answered.push(...(await Promise.all(items.slice(start, start + 10).map((item) => send(item)))));
+  }
+  return answered;
+}
+
 async function request<T>(
   path: string,
   method: string,

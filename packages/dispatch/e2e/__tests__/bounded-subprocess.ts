@@ -1,5 +1,5 @@
 /** The module that starts every one-shot subprocess a row or hook of this directory waits for,
- *  but the two stated edges below: the argv, the working directory, the environment the caller
+ *  but the stated edges below: the argv, the working directory, the environment the caller
  *  chose, how the pipes are read, the bound that stops a child that is stuck, and the line the
  *  run that started a child prints on its own stderr when that child ends. It also holds the
  *  limit a row states for itself, which is read from the bounds of what that row waits for, and
@@ -28,7 +28,7 @@
  * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
  * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
- * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
+ * `outside-agent-acceptance.test.ts` leaves running until its row ends. Four subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
@@ -38,7 +38,10 @@
  * the shell of two synchronous waits for a port, each ended by its own clock within 11 s: the one
  * `squat` of `outside-agent-acceptance.test.ts` waits for while it takes a port over, synchronous
  * because the listener stop it follows is and the port must be taken before that stop returns,
- * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`.
+ * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`. The fourth
+ * is the `bun build` that `openCliBundle` of `e2e/cli-bundle.ts` starts, which the rows of
+ * `cli-bundle.test.ts` call as `globalSetup` calls it, so they hold the bundle the run builds and
+ * not a copy of its command; each of those rows counts that build as one `short` child.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
  * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`

@@ -34,7 +34,7 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
-import { nextFrames } from "./frames";
+import { loadsAt, nextFrames, openAt } from "./frames";
 import {
   closeDetails,
   filterRow,
@@ -79,6 +79,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { requestRoundTrip, routeSocketRoundTrips } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -543,9 +544,14 @@ test("every property with a value is visible in Details at every width @phone", 
     expect(opener, `${one} names no one who opened it`).toBeDefined();
 
     // (5) Every width: the rows' order, the twenty labels whole, and each value in its row.
-    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${one}/conversation`);
+    // Loaded at 1440 px, and at each narrower width across a breakpoint of the page from the
+    // width before it (`acrossABreakpoint`); 1280 px is on the same side of every one as 1440 px,
+    // and so is reached by a resize of the page read there (`openAt`). Each width ends with
+    // Details shut, as a load draws it, after the repository's box is left by Escape, which
+    // writes nothing.
+    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
+    for (const [index, width] of widths.entries()) {
+      await openAt(page, viewportAt(width), `/issues/${one}/conversation`, loadsAt(widths, index));
       await openDetails(page);
       // The labels of Development's rows, in the order they stand (`details-leaves.tsx`'s `Row`).
       await expect(
@@ -1058,9 +1064,15 @@ test("a label of the most characters Dispatch takes is whole in Details at every
     expect(LONGEST_LABEL).toHaveLength(40);
     await patchIssue(two, { labels: [LONGEST_LABEL] });
     const desktopProject = test.info().project.name !== "iphone";
-    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${two}/conversation`);
+    // Loaded at 1440 px, and at each narrower width across a breakpoint of the page from the
+    // width before it (`acrossABreakpoint`); 1280 px is on the same side of every one as 1440 px,
+    // and so is reached by a resize of the page read there (`openAt`), with Details shut before
+    // it and opened again after it, as a load draws it shut.
+    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
+    for (const [index, width] of widths.entries()) {
+      const load = loadsAt(widths, index);
+      if (!load) await closeDetails(page);
+      await openAt(page, viewportAt(width), `/issues/${two}/conversation`, load);
       await openDetails(page);
       const row = detailsRow(page, PROPERTY_LABELS.labels);
       const label = row.getByText(LONGEST_LABEL, { exact: true });
@@ -1093,9 +1105,13 @@ test("a repository of a long name is whole in Details at every width @phone", as
     const { two } = seeded.keys;
     await patchIssue(two, { repo: LONG_REPOSITORY });
     const desktopProject = test.info().project.name !== "iphone";
-    for (const width of desktopProject ? [1440, 1280, 1024, 390] : [390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${two}/conversation`);
+    // Loaded and resized as the label's row above walks its widths, with Details shut before the
+    // resize to 1280 px and opened again after it.
+    const widths = desktopProject ? [1440, 1280, 1024, 390] : [390];
+    for (const [index, width] of widths.entries()) {
+      const load = loadsAt(widths, index);
+      if (!load) await closeDetails(page);
+      await openAt(page, viewportAt(width), `/issues/${two}/conversation`, load);
       await openDetails(page);
       const row = detailsRow(page, PROPERTY_LABELS.repository);
       const repository = row.getByText(LONG_REPOSITORY, { exact: true }).first();
@@ -2354,6 +2370,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
+    /** The round trip over the page's routed sockets that follows each absence window's jump,
+     *  routed before the page opens, as `live` is. */
+    const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
@@ -2362,12 +2381,34 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
+    /** An absence window: two seconds of the page's own clock, spent at once (`runFor`), which
+     *  fires every page timer due in them, and then a wait until what those timers sent has been
+     *  seen. The read round trip (`requestRoundTrip`) comes back only once a read they started is
+     *  in `traffic` and `legionReads`, and while it is out the page runs the work they queued; the
+     *  socket round trip after it comes back only once every frame the page sent before it, a
+     *  subscribe frame among them, has reached `live` (`routeSocketRoundTrips`); and the poll
+     *  waits until every read the page sent has ended. So the absence after it is read once a
+     *  subscription or a read that was coming has been seen. */
+    const spendAbsenceWindow = async (): Promise<void> => {
+      await page.clock.runFor(2_000);
+      await requestRoundTrip(page);
+      await socketRoundTrip();
+      await expect
+        .poll(() => traffic.settled(), {
+          message: "a read the page sent in the window never ended",
+        })
+        .toBe(true);
+    };
+    // The page's own clock from the first load, which `install()` leaves running at real speed:
+    // every timer the page sets is the clock's, so each absence window below fires them.
+    await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect
       .poll(() => traffic.settled(), { message: "the load's reads never ended" })
       .toBe(true);
-    // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
-    await page.waitForTimeout(2_000);
+    // An absence window: the claim is that nothing subscribes in it, so it is spent on the page's
+    // clock, not polled for a subscription.
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
     expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
 
@@ -2393,7 +2434,7 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       })
       .toBe(1);
     // An absence window after the close: nothing may subscribe again while Details stays shut.
-    await page.waitForTimeout(2_000);
+    await spendAbsenceWindow();
     expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
     expect(legionReads).toEqual([]);
   });
