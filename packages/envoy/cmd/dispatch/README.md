@@ -1444,9 +1444,9 @@ The database retains the migrated schema; tests only truncate rows they create.
 
 ## A large test database
 
-`go run ./cmd/dispatch-seed` fills an empty database with the data set a statement measurement is taken on:
-ten times production's row counts at `--scale 1` — 10 projects, 20,000 issues over parent chains and `blocked_by` links, 40,000 documents with 200,000 versions, 80,000 asks, 370,000 comments, 60,000 messages, 1,250,000 events beside the `ask.opened` event every ask is written with, and a vector for half the issues and for one window of each of half the documents, asks, comments and messages
-— and the same shape times the scale at any other.
+By default `go run ./cmd/dispatch-seed` fills an empty database with the original statement-measurement corpus:
+10 projects, 20,000 issues over parent chains and `blocked_by` links, 40,000 documents with 200,000 versions, 80,000 asks, 370,000 comments, 60,000 messages, and 1,250,000 filler events at `--scale 1`, plus the ask openings and deliveries.
+Use `--profile expert-press` for the six expert-route traces at recent production sizes.
 It is deterministic: one fixed base time, one fixed random seed, and block ids from a counter each version's render holds, b1, b2, … in document order (`renderVersion`, `pmdoc.ParseWithBlockIDs`), so two runs at one scale write the same rows and a reading taken before a change and one taken after it read the same data.
 The text is drawn from a Zipf list of 20,000 words, so the `tsvector` columns carry real lexemes at known frequencies.
 An issue is embedded whole, through its own `embeddings` row, and a document, an ask, a comment and a message are embedded in windows of their blocks (`document_block`, `ask_part`, `comment_block` and `message_block` rows; Search, below), with no row of their own kind since migrations `20261102233626` to `20261102233629`.
@@ -1455,12 +1455,13 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 ```
 
 `--database-url` is required.
-`--scale` defaults to 1 and multiplies every row count, keeping the proportions and the text sizes;
-`--scale 0.01` is about 200 issues.
+`--scale` defaults to 1 and multiplies the selected profile's row counts.
+Each count rounds separately and small runs keep the minimum rows needed by their fixture.
+In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
@@ -1522,6 +1523,91 @@ and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown f
 `dispatch census` and every statement this tool exists to measure read the rows and are unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
+
+### Expert press corpus
+
+`--profile expert-press --scale 1` writes 16,371 issues, 110,090 documents, 11,804 asks, 210,709 comments, 34,551 messages, 991,424 source-level `refs`, 1,303,188 document `block_refs`, and 1,671,455 total events.
+The seed counts the stored rows and fails if any of these totals differs from its target.
+The event total includes every ask opening and the deliveries the seed actually plans; the remaining events are filler.
+
+The profile targets 4.46M current document blocks and 602,385 document versions.
+It adds paragraphs after the original tables without renumbering existing paragraph or table-row anchors.
+Documents cite 900,000 distinct source-target pairs and repeat 403,188 of those citations in other blocks.
+The source-level index counts a target once per document; the block index counts it once per block.
+The seed indexes the newest and penultimate versions, plus one more for about 24% of documents, to produce roughly 9.98M rows of block-text history through the actual version indexer.
+The report compares stored counts for these tables and for `graph_nodes` and `graph_tuples` against the census estimates (5.85M nodes and 28.4M tuples); those estimates are not equality checks for the graph or text projections.
+This profile does not run the separate display-tree fill.
+
+The issue and thread distributions are synthetic, not measured production percentiles.
+For standalone issue asks and independently assigned issue comments, the hub has weight 320, every hundredth other issue has weight 40, every tenth remaining issue has weight 8, and other issues have weight 1.
+Odd-indexed issues get no standalone asks from that draw.
+An ask in a document block belongs to the document's issue, or to the document itself if it has no issue.
+Replies keep the owner of their thread.
+Three open asks on the hub have at least 512, 256, and 128 comments at scale 1.
+The report lists measured distributions and the issue keys and ask IDs for typical nonempty and busy public reads.
+The comment subjects are open issues in public projects with at least one comment.
+The ranking counts every row with the issue's key, including ask replies, and breaks ties by issue key.
+The hub's spec cites issues in two private projects; the restricted test reader can see the spec and only one of those projects.
+
+Use a fresh, disposable Postgres for a full seed; the default profile's size and runtime measurements above do not apply.
+With `--no-migrate`, use a schema that already includes project access.
+From the repository root, run the reduced profile test against a private test Postgres:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
+```
+
+To trace the six API cases, make a fresh writable clone named `dispatch_press_trace` from the completed seed on a private PostgreSQL server listening on `127.0.0.1:5433`.
+Do not use the seed database itself or the API suite's test database.
+From the repository root, run:
+
+```sh
+DISPATCH_EXPERT_PRESS_DATABASE_URL='postgres://legion_test@127.0.0.1:5433/dispatch_press_trace?sslmode=disable' \
+DISPATCH_EXPERT_PRESS_SCALE=1 \
+go test -v -count=1 -run '^TestExpertPressRoutesOnSeededCorpus$' ./packages/envoy/internal/dispatch/api
+```
+
+Use `DISPATCH_EXPERT_PRESS_SCALE=0.001` for a clone of the reduced seed.
+The test skips when the URL is unset, and refuses other URLs, connection fallbacks, extra PostgreSQL startup parameters, pending migrations, and a census that does not match the selected scale.
+It does not migrate, truncate, seed, or drop a database.
+It does create test login state, answer two seeded asks, post two comments, and store a Send and its first delivery attempt, so discard the clone after the run, including after a failure.
+Use a fresh clone for each run; do not run this test concurrently against one clone.
+Run the trace by itself when measuring latency so other tests do not compete for CPU and PostgreSQL resources.
+
+The test uses the lower median nonempty and busiest public, open subjects, counting every row the unpaged comment and ask reads return.
+It runs the reads before the writes, with display trees on cookie requests, and traces one Send to a seeded session through a fake listener.
+The log gives the route start in UTC and PostgreSQL backend PIDs to match against separately captured server timings.
+The SQL timings in the test are client spans; batch statement markers are cumulative within the batch.
+The listener's first-byte marks are for its fake registry GET and send POST, not agent receipt.
+The first-attempt span uses the pending lookup and settlement commit where those SQL markers are present.
+The census and subject selection read the clone before measurement, so this is not a cold PostgreSQL cache or production latency check.
+
+By default, the log records only the byte count and SHA-256 of each successful response body.
+An unexpected status can print the first 512 response bytes even when raw capture is disabled.
+To keep the raw bytes for comparison, set `DISPATCH_EXPERT_PRESS_RESPONSE_DIR` to an existing private output directory outside the repository, such as one under `$TMPDIR`.
+The test logs the files it writes in a new subdirectory there; delete them when the comparison is complete.
+
+Run the statement-count regression test separately on a small fixture; it does not need a seeded clone:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+```
+
+Each of the six route subtests checks an exact SQL statement count, including every statement in a batch.
+The fixture has multiple comments, ask replies, and ask followers so that a query per row changes the count.
+These counts set no timing bound.
+
+Check the same six response bodies against the pre-change bytes:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+```
+
+For the negative control, add `-args -expert-press-drop-claimant`.
+The browser ask read must fail the byte comparison because the control removes its `claimant` field.
 
 ## Running locally
 
@@ -4614,6 +4700,14 @@ the audit's own tests seed rows to hold the foreign-key reading to the locks it 
 A table only a `DO` block's body names is not held to the other half, a table read that the migration never locks:
 the block can branch on rows the empty database does not hold (`if exists (select 1 from things) then update others …`).
 The census checks such a table all the same.
+
+For top-level `ALTER TABLE … SET (…)` and `ALTER TABLE … RESET (…)` of storage options, the census also checks the attached TOAST table, if present.
+Postgres takes SHARE UPDATE EXCLUSIVE on both tables even for a heap-only change such as setting `fillfactor`.
+The TOAST check reads only locks that conflict with that mode, not locks from ordinary reads and writes.
+It uses the TOAST table's own freeze age and the migration statements' lock timeout, not the runner's first-lock timeout.
+A refusal names both tables.
+The census does not list TOAST separately or add its size again, because the parent table's total size already includes it.
+
 A fresh database, one that records no version and holds no table, has no row a migration could refuse and no session to wait on:
 the census prints `census: fresh database, nothing to check` and passes, so a new stack's first deploy takes the census like every later one.
 It refuses:
@@ -5390,6 +5484,29 @@ about 700 KB of `w000001 w000002 …`, or 475 KB of UUIDs.
 a text with no whitespace before the cut is found by none of its own.
 An issue's key is always indexed whole.
 Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
+
+**Issue heap pages reserve room for updates.**
+[The heap migration](../../internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) sets `fillfactor = 80` on `public.issues` alone.
+In the reduced synthetic fixture, `pageinspect` measured a 352 B heap tuple for the busy issue and 336 B for the typical issue.
+Each tuple includes an 18 B pointer to its out-of-line search vector in PostgreSQL's TOAST storage.
+The vectors occupy 172,532 B and 20,770 B there, respectively.
+
+On an 8 KiB page, the 20% target is about 1,638 B.
+That leaves room for about four more versions of either row, including alignment and line pointers.
+The target does not guarantee free space on any page.
+
+The migration does not repack existing pages.
+The first update to a row on a packed page can still move it to another page.
+That move adds new entries to the `issues_search` GIN index even if the vector is unchanged.
+The index keeps [`fastupdate = off`](../../internal/dispatch/store/migrations/20261108015800_issues_search_fastupdate.up.sql), so those entries go directly into the index.
+A heap-only tuple (HOT) update needs room for the new row version on the old version's page.
+It cannot change a column used by an index, including a column used only in an index expression or predicate.
+Summarizing indexes, such as BRIN, are excluded from this rule.
+A HOT update adds no GIN entries.
+
+The migration changes no TOAST or index settings.
+Its census returns `0` because the migration rewrites and refuses no row.
+The usual [pre-deploy census size limit](#pre-deploy-census) still applies.
 
 **A search at a past time reads the keyword table.**
 `search_text_versions` (migration `20261120021308`, Database migrations above) holds one row for each version of the text that keyword search reads.

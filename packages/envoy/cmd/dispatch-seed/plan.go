@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,6 +35,9 @@ type seedPlan struct {
 	// reads.
 	issueAsks     []int
 	issueComments []int
+
+	// The first open standalone issue asks get long reply threads for the answer trace.
+	hotAskThreads []int
 
 	// hub is the issue with HubLinks children and HubLinks blockers, the heavily linked node
 	// sjawhar/legion#2177 measured; chainHead the first document of the longest mention chain;
@@ -84,15 +88,16 @@ type documentPlan struct {
 	Versions int
 	Primary  bool
 	Large    bool
+	Tail     int // paragraphs after the two tables
 	// Chain is the document this one's text mentions, for the chains main's eight-hop closure
 	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask
-// is owned by the document it is anchored in, and a block ask names a document and a block of it
-// through block_artifact_id. Options is how many options it offers, each of them a part of the
-// ask beside its question (refs.AskParts); an ask with none takes a free-text answer alone.
+// is owned by the document it is anchored in. A block ask belongs to its block document's issue,
+// or to the block document itself if it has no issue. Options is how many options it offers.
+// Each is a part beside its question (refs.AskParts). An ask with none takes a free-text answer alone.
 type askPlan struct {
 	ID        string
 	Issue     int
@@ -202,6 +207,12 @@ func (p *seedPlan) planProjects() {
 	}
 }
 
+// expertPressPrivateProjects picks two private projects. The seed author owns both; the
+// restricted reader is listed on only the first.
+func (p *seedPlan) expertPressPrivateProjects() []projectPlan {
+	return p.projects[len(p.projects)-2:]
+}
+
 func (p *seedPlan) planSessions() {
 	p.sessions = make([]string, p.sizes.Sessions)
 	for index := range p.sessions {
@@ -308,6 +319,9 @@ func (p *seedPlan) planDocuments() {
 			Large:    index < s.LargeDocuments,
 			Chain:    -1,
 		}
+		if s.expertPress {
+			document.Tail = share(index, s.Documents, s.DocumentBlocks-s.Documents*blocksPerLatestVersion)
+		}
 		switch {
 		case index < len(p.issues):
 			document.Issue = index
@@ -374,6 +388,10 @@ func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
 	states := []string{"open", "answered", "resolved"}
+	var pickIssue func() int
+	if s.expertPress {
+		pickIssue = p.expertPressIssuePicker(true)
+	}
 	for index := range p.asks {
 		ask := askPlan{
 			ID:        uuidFor("ask", index),
@@ -393,13 +411,25 @@ func (p *seedPlan) planAsks() {
 		case 1:
 			ask.Document = index % len(p.documents)
 		case 2:
-			ask.Issue = index % len(p.issues)
 			// asks_block_id_unique holds one ask to a block, so each block ask takes a
 			// document of its own and, once the documents run out, the next paragraph of it.
 			ask.BlockDoc = index % len(p.documents)
 			ask.BlockID = fmt.Sprintf("b%d", 2+(index/len(p.documents))%paragraphsPerVersion)
+			ask.Issue = p.documents[ask.BlockDoc].Issue
+			if ask.Issue < 0 {
+				ask.Document = ask.BlockDoc
+			}
 		default:
-			ask.Issue = index % len(p.issues)
+			switch {
+			case !s.expertPress:
+				ask.Issue = index % len(p.issues)
+			case ask.State == "open" && len(p.hotAskThreads) < len(expertPressThreadRoots):
+				// Reserve standalone questions that the write trace can answer.
+				ask.Issue = p.hub
+				p.hotAskThreads = append(p.hotAskThreads, index)
+			default:
+				ask.Issue = pickIssue()
+			}
 		}
 		p.asks[index] = ask
 	}
@@ -415,6 +445,38 @@ func (p *seedPlan) documentForAnchor(index int) int {
 	return index % len(p.documents)
 }
 
+// These weights are synthetic. The hub, roughly 1% busy, 9% active and 90% ordinary issues
+// get decreasing shares of independently placed asks and comments. Document ownership and
+// inherited replies are outside this draw.
+func (p *seedPlan) expertPressIssuePicker(asks bool) func() int {
+	cumulative := make([]int, len(p.issues))
+	total := 0
+	for index := range p.issues {
+		weight := 1
+		switch {
+		case index == p.hub:
+			weight = 320
+		case index%100 == 0:
+			weight = 40
+		case index%10 == 0:
+			weight = 8
+		case asks && index%2 != 0:
+			weight = 0
+		}
+		total += weight
+		cumulative[index] = total
+	}
+	return func() int {
+		draw := p.random.IntN(total)
+		index, _ := slices.BinarySearch(cumulative, draw+1)
+		return index
+	}
+}
+
+// Each root has one reply. At scale 1 these single-ask threads have at least 512, 256 and
+// 128 comments; the small fixture keeps a few roots so it also exercises threaded reads.
+var expertPressThreadRoots = [...]int{256, 128, 64}
+
 // planComments spreads the comments over the issues and the documents, and gives each tenth of
 // them one of the arms graph_edges reads a comment through: a reply, an answer to an ask, a reply
 // naming a block of another comment, and an anchor. Every other reply under an ask also names
@@ -424,6 +486,11 @@ func (p *seedPlan) planComments() {
 	s := p.sizes
 	p.comments = make([]commentPlan, s.Comments)
 	mentioned := 0
+	var pickIssue func() int
+	if s.expertPress {
+		pickIssue = p.expertPressIssuePicker(false)
+	}
+	hotThread, hotRoots, readyAsks := 0, 0, 0
 	for index := range p.comments {
 		comment := commentPlan{
 			ID:        uuidFor("comment", index),
@@ -454,6 +521,21 @@ func (p *seedPlan) planComments() {
 			comment.ReplyTo = index - 1
 		case 4:
 			comment.Ask = index % len(p.asks)
+			if s.expertPress {
+				for readyAsks < len(p.asks) && !p.asks[readyAsks].CreatedAt.After(comment.CreatedAt) {
+					readyAsks++
+				}
+				if hotThread < len(p.hotAskThreads) && p.hotAskThreads[hotThread] < readyAsks {
+					comment.Ask = p.hotAskThreads[hotThread]
+					hotRoots++
+					if hotRoots == max(8, scaled(expertPressThreadRoots[hotThread], s.Scale)) {
+						hotThread++
+						hotRoots = 0
+					}
+				} else {
+					comment.Ask = p.random.IntN(readyAsks)
+				}
+			}
 			ask := p.asks[comment.Ask]
 			comment.Issue, comment.Document = ask.Issue, ask.Document
 			comment.AskPart = index%20 == 4
@@ -461,8 +543,14 @@ func (p *seedPlan) planComments() {
 			parent := p.comments[index-1]
 			comment.Issue, comment.Document, comment.Ask = parent.Issue, parent.Document, parent.Ask
 			comment.RepliesTo = index - 1
+			if s.expertPress && index%20 == 5 {
+				comment.ReplyTo, comment.RepliesTo = index-1, -1
+			}
 		default:
 			comment.Issue = index % len(p.issues)
+			if s.expertPress {
+				comment.Issue = pickIssue()
+			}
 		}
 		if want := share(index, s.Comments, s.CommentMentions); want > 0 {
 			comment.MentionTo = mentioned % len(mentionKinds)
