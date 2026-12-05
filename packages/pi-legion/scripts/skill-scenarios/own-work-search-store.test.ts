@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { noStores } from "./own-work-search-fixtures";
 import { Sources, sessionStores } from "./own-work-search-sources";
 
 const reader = "00000000-0000-4000-8000-000000000002";
@@ -77,7 +78,7 @@ if (argv.includes("session_suffix=_${reader}.jsonl")) {
       PGPASSWORD: fixtureSecret("pg"),
       PGDATABASE: "not-for-psql",
     });
-    const sources = new Sources(dir, Bun.sleep, stores);
+    const sources = new Sources(dir, stores);
     await expect(sources.session(reader)).resolves.toEqual({
       path: transcriptPath,
       turns: [{ at, entry: "task", text: "Read the case.", commands: [] }],
@@ -129,15 +130,15 @@ if (Bun.argv.includes("session_suffix=_${reader}.jsonl")) {
     const slept: number[] = [];
     const sources = new Sources(
       dir,
-      async (ms) => {
-        slept.push(ms);
-      },
       sessionStores({
         PATH: dir,
         OWN_WORK_SESSION_STORES: "first",
         SKILL_REBUILD_PG_SERVICE_FILE: "/example/service",
         SKILL_REBUILD_PG_PASS_FILE: "/example/passfile",
-      })
+      }),
+      async (ms) => {
+        slept.push(ms);
+      }
     );
     if (status === 2)
       await expect(sources.session(reader)).resolves.toEqual({ path: transcriptPath, turns: [] });
@@ -176,7 +177,7 @@ it("gives two concurrent loads of one key the first value written, and neither t
     }
   }
   try {
-    const sources = new RacingSources(dir);
+    const sources = new RacingSources(dir, noStores);
     const first = sources.githubPages<string>(route);
     const second = sources.githubPages<string>(route);
     expect(await first).toEqual(["first"]);

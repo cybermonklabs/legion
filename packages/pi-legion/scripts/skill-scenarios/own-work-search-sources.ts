@@ -3,6 +3,12 @@ import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promis
 import path from "node:path";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type { z } from "zod";
+import {
+  detachedExpansions,
+  SHELL_ASSIGNMENT,
+  type ShellScript,
+  scanShell,
+} from "./controller-shell-scan";
 import { parseGhApi } from "./gh-api";
 import { type Finding, repository, type Step, uuid } from "./own-work-search-model";
 import {
@@ -10,6 +16,7 @@ import {
   type SessionStoreEnvironment,
   SessionStoreFailure,
   type SessionStoreVariable,
+  sessionStoreEnvironment,
   sessionStoreServiceName,
 } from "./rebuild";
 import type { GhRoute } from "./scored-runs-contracts";
@@ -65,11 +72,7 @@ export function sessionStores(env: NodeJS.ProcessEnv): SessionStores {
   const services = env.OWN_WORK_SESSION_STORES?.trim().split(/\s*,\s*/) ?? [];
   if (!services.length || services.some((service) => !sessionStoreServiceName.test(service)))
     throw new Error("OWN_WORK_SESSION_STORES must name comma-separated libpq services");
-  const PGSERVICEFILE = env.SKILL_REBUILD_PG_SERVICE_FILE;
-  const PGPASSFILE = env.SKILL_REBUILD_PG_PASS_FILE;
-  if (!PGSERVICEFILE || !PGPASSFILE)
-    throw new Error("SKILL_REBUILD_PG_SERVICE_FILE and SKILL_REBUILD_PG_PASS_FILE are required");
-  return { services: [...new Set(services)], env: { PATH: env.PATH, PGSERVICEFILE, PGPASSFILE } };
+  return { services: [...new Set(services)], env: sessionStoreEnvironment(env) };
 }
 
 const sessionPathsQuery = `SELECT to_json(path) FROM public.omp_session_files
@@ -169,8 +172,8 @@ type GitHubOptions = { headers?: string[] };
 export class Sources {
   constructor(
     private readonly dir: string,
-    private readonly sleep: (ms: number) => Promise<void> = Bun.sleep,
-    private readonly stores?: SessionStores
+    private readonly stores: SessionStores,
+    private readonly sleep: (ms: number) => Promise<void> = Bun.sleep
   ) {}
 
   // Historical source answers can span more days than fit in memory. Capture each once in
@@ -427,7 +430,7 @@ export class Sources {
   }
 
   private async readSession(id: string): Promise<Transcript | undefined> {
-    const { services, env } = this.stores ?? sessionStores(process.env);
+    const { services, env } = this.stores;
     for (const service of services) {
       const rows = (
         await this.sessionQuery(
@@ -743,66 +746,29 @@ export function reviewFooter(review: Review): { session: string; head: string } 
   return undefined;
 }
 
-/** Inspect literal argv without expanding shell variables or executing the recorded command. */
-export function* githubSegments(command: string) {
-  const tokens =
-    /\\\n|&&|\|\||[;|&()\n]|\d*(?:>>?|<(?:<[-<]?)?)|(?:\\[^\n]|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|[^\s;|&()<>'"`\\])+/g;
-  const unquote = (token: string) =>
-    token.replace(
-      /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/gs,
-      (_, single, double, bare) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? bare
-    );
-  let words: string[] = [];
-  // A redirection operator takes the next word as its target, which is not an argument.
-  let redirect: string | undefined;
-  const heredocs: { delimiter: string; tabs: boolean }[] = [];
-  let comment = false;
-  for (let match = tokens.exec(command); match; match = tokens.exec(command)) {
-    const token = match[0];
-    if (token === "\\\n") continue;
-    if (comment && token !== "\n") continue;
-    if (/^(?:&&|\|\||[;|&()\n])$/.test(token)) {
-      if (words[0] === "gh") yield words;
-      words = [];
-      redirect = undefined;
-      comment = false;
-      if (token !== "\n") continue;
-      // Each here-document's lines follow the line that opened it; they are input, not commands.
-      for (const { delimiter, tabs } of heredocs.splice(0)) {
-        let line: string;
-        do {
-          const start = tokens.lastIndex;
-          const end = command.indexOf("\n", start);
-          tokens.lastIndex = end < 0 ? command.length : end + 1;
-          line = command.slice(start, end < 0 ? undefined : end);
-        } while (
-          (tabs ? line.replace(/^\t+/, "") : line) !== delimiter &&
-          tokens.lastIndex < command.length
-        );
-      }
-    } else if (/^\d*[<>]/.test(token)) {
-      redirect = token;
-    } else if (redirect) {
-      if (/^\d*<<-?$/.test(redirect))
-        heredocs.push({ delimiter: unquote(token), tabs: redirect.endsWith("-") });
-      redirect = undefined;
-    } else {
-      if (token.startsWith("#")) {
-        comment = true;
-        continue;
-      }
-      const word = unquote(token);
-      // Reserved words such as `then` and leading assignments come before the command name.
-      if (
-        !words.length &&
-        (/^(?:!|\{|if|then|elif|else|do|while|until|time)$/.test(token) ||
-          /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
-      )
-        continue;
-      words.push(word);
+/** Each `gh` command of a recorded shell command, as its words, in the order the shell runs them:
+ * the commands of a command's substitutions before the command. Nothing is expanded or run: each
+ * expansion is the scanner's unknown character, and a here-document's lines are input. */
+export function* githubSegments(command: string): Generator<string[]> {
+  yield* githubCommands(scanShell(command));
+}
+
+function* githubCommands(script: ShellScript): Generator<string[]> {
+  for (const { commands } of script.pipelines) {
+    for (const { words, targets, inputs, group } of commands) {
+      const substitutions: ShellScript[] = [];
+      // A here-string's substitutions run as well; the scanner reads no here-document's lines.
+      for (const holder of [...words, ...targets.map(({ word }) => word), ...inputs])
+        detachedExpansions(holder, substitutions);
+      for (const substitution of substitutions) yield* githubCommands(substitution);
+      // Leading assignments and the reserved word `time` come before the command name.
+      const name = words.findIndex(({ raw }) => raw !== "time" && !SHELL_ASSIGNMENT.test(raw));
+      if (name >= 0 && words[name]?.value === "gh")
+        yield words.slice(name).map(({ value }) => value);
+      if (group) yield* githubCommands(group);
     }
   }
-  if (words[0] === "gh") yield words;
+  for (const expansion of script.expansions) yield* githubCommands(expansion);
 }
 
 export function githubApiRequest(argv: readonly string[]) {

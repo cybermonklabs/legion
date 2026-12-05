@@ -665,7 +665,7 @@ export function caseFor(
     commit: head,
     at: turn.at,
     session: { path: facts.sessionPath, entry: turn.entry },
-    // The stage reads these at the case's cut; C4 seeds the raw documents, not the block view.
+    // The stage reads these at the case's cut; the rig seeds the raw documents, not the block view.
     dispatchReads: [
       ...caseIssueReads(issue),
       `/api/v1/issues/${issue}/artifacts`,

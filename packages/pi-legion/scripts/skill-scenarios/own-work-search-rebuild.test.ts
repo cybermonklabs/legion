@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { search } from "./own-work-search";
+import { noStores } from "./own-work-search-fixtures";
 import { restRead } from "./own-work-search-github";
 import { type BranchCommit, SearchIndex } from "./own-work-search-index";
 import { Judge } from "./own-work-search-judge";
@@ -124,7 +125,7 @@ class FixtureSources extends Sources {
     private readonly examples: Example[],
     sleep: (ms: number) => Promise<void> = Bun.sleep
   ) {
-    super(dir, sleep);
+    super(dir, noStores, sleep);
   }
 
   override async session(id: string) {
@@ -762,7 +763,7 @@ async function replayCompareRefusals() {
       slept.push(ms);
     });
     const index = new SearchIndex(sources);
-    await expect(index.github(range, "text", patch)).resolves.toEqual({
+    await expect(index.githubMedia(range, patch)).resolves.toEqual({
       at: expect.any(String),
       failure: { status: 504, stderr: timeout },
     });
@@ -816,7 +817,7 @@ async function replayCompareRefusals() {
       expect(reply.stderr.toString()).toBe(stderr);
     }
     expect(await readFile(path.join(dir, "calls.jsonl"), "utf8")).not.toContain('"no_route":true');
-    await expect(index.github(paged, "pages")).rejects.toThrow("(HTTP 504)");
+    await expect(index.githubObjectPages(paged)).rejects.toThrow("(HTTP 504)");
     expect(attempts).toEqual({ patch: 6, diff: 6, pages: 6 });
     expect(slept).toEqual([...delays, ...delays, ...delays]);
   } finally {
@@ -834,7 +835,8 @@ async function replayRefusedDiffs() {
   const range = `repos/${repository}/compare/${base}...${head}`;
   const patchMedia = "Accept: application/vnd.github.patch";
   const standIn = new URL("./gh-standin.ts", import.meta.url).pathname;
-  // gh v2.98.0's stderr for pull requests 4182 and 6754, with this case's pull request in the URL.
+  // gh v2.98.0's stderr where GitHub refuses a diff of more than 300 files, else of more than
+  // 20,000 lines, with this case's pull request in the URL.
   const tooManyFiles =
     "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (https://api.github.com/repos/cybermonklabs/legion/pulls/12)\nPullRequest.diff too_large\n";
   const tooManyLines =

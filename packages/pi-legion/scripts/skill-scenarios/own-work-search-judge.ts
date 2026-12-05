@@ -114,17 +114,6 @@ export class Judge {
     const file = path.join(folder, `${digest}.json`);
     const kept = parseVerdict(await readFile(file, "utf8").catch(() => ""));
     if (kept) return kept;
-    // Reuse judgments written before the cache keyed its files by the rubric and input.
-    const [oldInput, oldRubric] = await Promise.all([
-      readFile(path.join(folder, "judge-input.md"), "utf8").catch(() => undefined),
-      readFile(path.join(folder, "rubric.md"), "utf8").catch(() => undefined),
-    ]);
-    if (oldInput === inputText && oldRubric === rubric) {
-      const old = parseVerdict(
-        await readFile(path.join(folder, "judgment.json"), "utf8").catch(() => "")
-      );
-      if (old) return old;
-    }
 
     const model = judgeModel(this.env);
     const failures: string[] = [];

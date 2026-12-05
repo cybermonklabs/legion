@@ -49,8 +49,8 @@ function route<T>(match: string, answer: GitHubAnswer<T>): Route {
 }
 
 // gh v2.98.0's stderr for `gh pr diff`, `gh pr diff --patch` and `gh pr diff --name-only` alike
-// (exit 1, nothing on stdout) where GitHub refuses the pull request's diff, read from
-// cybermonklabs/legion pull requests 4182 (910 files) and 6754 (179 files, 39,851 lines removed).
+// (exit 1, nothing on stdout) where GitHub refuses the pull request's diff: more than 300 files,
+// else more than 20,000 lines.
 const diffRefusals = {
   files: (pull: number) =>
     `could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API or locally cloning the repository instead. (https://api.github.com/repos/${repository}/pulls/${pull})\nPullRequest.diff too_large\n`,
@@ -251,7 +251,7 @@ function requiredNames(rules: GitHubAnswer<Rule[]>, branch: GitHubAnswer<Protect
  * are the policy read at search time. Undefined where no commit of the branch is dated by the
  * cut. */
 async function branchAtCut(index: SearchIndex, base: string, at: string) {
-  const live = await index.github<Protection>(`branches/${branchPath(base)}`, "object");
+  const live = await index.githubObject<Protection>(`branches/${branchPath(base)}`);
   if (!("value" in live)) return live;
   const commit = await index.baseAt(`${base}\0${at}`);
   return commit && { ...live, value: { ...live.value, commit } };
@@ -274,23 +274,21 @@ export async function githubReads(
   const recorded = recordedPolicy(turn, base, pull.number);
   const compare = `compare/${baseCommit}...${head}`;
   const [rules, protection, checkRuns, commitStatuses, pullDiff] = await Promise.all([
-    recorded.rules ??
-      index.github<Rule[]>(`rules/branches/${encodedBase}?per_page=100`, "flattened"),
+    recorded.rules ?? index.githubItems<Rule>(`rules/branches/${encodedBase}?per_page=100`),
     recorded.protection ?? branchAtCut(index, base, turn.at),
-    index.github<{ check_runs: CheckRun[] }[]>(
-      `commits/${head}/check-runs?filter=all&per_page=100`,
-      "pages"
+    index.githubObjectPages<{ check_runs: CheckRun[] }>(
+      `commits/${head}/check-runs?filter=all&per_page=100`
     ),
-    index.github<Status[]>(`commits/${head}/statuses?per_page=100`, "cached-pages"),
+    index.githubPages<Status>(`commits/${head}/statuses?per_page=100`),
     index
-      .github<string>(compare, "text", "application/vnd.github.diff")
+      .githubMedia(compare, "application/vnd.github.diff")
       .then(async (diff): Promise<Record<"diff" | "patch" | "names", GitHubAnswer<string>>> => {
         const refusal = "value" in diff ? diffRefusal(diff.value, pull.number) : undefined;
         // gh reads the diff for `gh pr diff` and `--name-only`, and the patch for `--patch`. A
         // refused diff refuses all three and never reads the patch, which can run to hundreds of
         // megabytes; a failed diff read fails `--name-only` too.
         if (refusal) return { diff: refusal, patch: refusal, names: refusal };
-        const patch = await index.github<string>(compare, "text", "application/vnd.github.patch");
+        const patch = await index.githubMedia(compare, "application/vnd.github.patch");
         return { diff, patch, names: "value" in diff ? { value: anchors.join("\n") } : diff };
       }),
   ]);

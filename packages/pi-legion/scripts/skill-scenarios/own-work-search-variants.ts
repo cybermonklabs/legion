@@ -38,9 +38,8 @@ type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
 
 /** Every check run at the head, through the paged read the replay serves them from. */
 export async function checkRunsAt(index: SearchIndex, head: string) {
-  const answer = await index.github<{ check_runs: GitHubCheckRun[] }[]>(
-    `commits/${head}/check-runs?filter=all&per_page=100`,
-    "pages"
+  const answer = await index.githubObjectPages<{ check_runs: GitHubCheckRun[] }>(
+    `commits/${head}/check-runs?filter=all&per_page=100`
   );
   if ("failure" in answer)
     throw new Error(`check runs of ${head}: ${answer.failure.stderr.trim()}`);

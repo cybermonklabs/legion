@@ -20,16 +20,11 @@ import {
   recordedActKey,
 } from "./own-work-search-manifest";
 import { caseId, days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
-import { buildRecordedCase, rebuildFromRecord, recordedVerdict } from "./own-work-search-rebuild";
+import { rebuildFromRecord, rebuildListed, recordedVerdict } from "./own-work-search-rebuild";
 import { minimum, SearchRecord } from "./own-work-search-record";
 import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
-import {
-  alternateRecorder,
-  type NearMiss,
-  RecordedVariantCache,
-  synthesizeVariants,
-} from "./own-work-search-variants";
+import { alternateRecorder, type NearMiss, synthesizeVariants } from "./own-work-search-variants";
 import { checkoutAbove } from "./production-dispatch";
 
 const judgeLimit = 4;
@@ -127,36 +122,25 @@ export async function search(dir: string, date: string, options: SearchOptions) 
             const recorded = recordedVerdict(candidate, prior, judges);
             if (recorded) record.judges.set(recorded.id, recorded);
             if (prior) {
-              try {
-                if (!(await replay.reconstruct(facts))) continue;
-                const cache = new RecordedVariantCache(candidate);
-                for (const row of prior) {
-                  if (found.has(row.file)) continue;
-                  try {
-                    const rebuilt = await buildRecordedCase(
-                      index,
-                      candidate,
-                      row,
-                      cache,
-                      record.note
-                    );
-                    if (!rebuilt) continue;
-                    await record.writeCase(rebuilt.kase, rebuilt.details);
-                    found.add(row.file);
-                    if (!row.mutation) {
-                      eligible[row.kind]++;
-                      const kindKey = `${key}/${row.kind}`;
-                      matchedKinds.add(kindKey);
-                      writtenKinds.add(kindKey);
-                    }
-                  } catch (error) {
-                    record.note("recorded-case", `${row.file}: ${String(error)}`);
+              const read = await rebuildListed(
+                index,
+                replay,
+                prior,
+                async () => candidate,
+                record.note,
+                async (row, { kase, details }) => {
+                  await record.writeCase(kase, details);
+                  found.add(row.file);
+                  if (!row.mutation) {
+                    eligible[row.kind]++;
+                    const kindKey = `${key}/${row.kind}`;
+                    matchedKinds.add(kindKey);
+                    writtenKinds.add(kindKey);
                   }
-                }
-              } catch (error) {
-                record.note("recorded-read", `${prior[0]?.file}: ${String(error)}`);
-                continue;
-              }
+                },
+                found
+              );
+              if (!read) continue;
               // The recorded cases are written first; only unlisted kinds can be written below.
             }
             let verdict: VerdictIndex | undefined;
@@ -242,7 +226,7 @@ if (import.meta.main) {
   const output = await privateOutput(dir);
   const text = values.record === undefined ? undefined : await readFile(values.record, "utf8");
   const previous = text === undefined ? undefined : parseCaseManifest(text);
-  const sources = new Sources(output, Bun.sleep, sessionStores(process.env));
+  const sources = new Sources(output, sessionStores(process.env));
   if (previous !== undefined && values.date === undefined) {
     const results = await rebuildFromRecord(output, sources, previous);
     console.log(

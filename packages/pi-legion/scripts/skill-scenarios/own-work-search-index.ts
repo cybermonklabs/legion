@@ -20,16 +20,17 @@ export const verificationTextPath = (issue: string) =>
 export const handoffListPath = (issue: string) => `/api/v1/issues/${issue}/handoffs`;
 export const handoffPath = (id: string) => `/api/v1/handoffs/${id}`;
 
-function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
+/** The pending loads of the newest `limit` keys: a key's callers share one load. */
+function keyed<K, V>(limit = 24) {
   const cache = new Map<K, Promise<V>>();
-  return (key: K) => {
+  return (key: K, load: () => Promise<V>) => {
     const existing = cache.get(key);
     if (existing) {
       cache.delete(key);
       cache.set(key, existing);
       return existing;
     }
-    const pending = load(key);
+    const pending = load();
     cache.set(key, pending);
     if (cache.size > limit) {
       const oldest = cache.keys().next();
@@ -37,6 +38,11 @@ function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
     }
     return pending;
   };
+}
+
+function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
+  const cached = keyed<K, V>(limit);
+  return (key: K) => cached(key, () => load(key));
 }
 
 type Timeline = {
@@ -52,9 +58,12 @@ type PullDetails = Pull & {
   body: string | null;
   head: Pull["head"] & { repo?: { full_name?: string } | null };
 };
-type GitHubFormat = "object" | "pages" | "flattened" | "cached-pages" | "text";
 export type GitHubAnswer<T> = { value: T } | { failure: { status: number; stderr: string } };
 type TimedAnswer<T> = GitHubAnswer<T> & { at: string };
+type GitHubReads = (
+  key: string,
+  load: () => Promise<TimedAnswer<unknown>>
+) => Promise<TimedAnswer<unknown>>;
 /** An item of GitHub's commit list: the `commit` object a branch answer holds. */
 export type BranchCommit = { sha: string } & Record<string, unknown>;
 
@@ -143,51 +152,77 @@ export class SearchIndex {
   };
   readonly verificationBlocks = memo((route: string) => this.sources.dispatch<CheckBlock[]>(route));
 
-  private async readGitHubSnapshot(key: string): Promise<TimedAnswer<unknown>> {
-    const [format, route = "", accept] = key.split("\0");
-    const at = new Date().toISOString();
-    try {
-      let value: unknown;
-      if (format === "text")
-        value = await this.sources.githubRead(route, {
-          headers: accept ? [`Accept: ${accept}`] : [],
-        });
-      else if (format === "pages") value = await this.sources.githubObjectPages(route);
-      else if (format === "flattened")
-        value = (await this.sources.githubObjectPages<unknown[]>(route)).flat();
-      else if (format === "cached-pages") value = await this.sources.githubPages(route);
-      else value = await this.sources.gh(route);
-      return { at, value };
-    } catch (error) {
-      // githubRead has already used its retries. A missing compare representation
-      // is a replayable refusal, not a reason to lose the rest of the search.
-      if (format === "text" && error instanceof ReadFailure) {
-        const { stderr } = error;
-        const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(stderr)?.[1];
-        if (httpStatus?.startsWith("5") || githubStreamReset.test(stderr))
-          return { at, failure: { status: httpStatus ? Number(httpStatus) : 502, stderr } };
+  private readonly policyReads: GitHubReads = keyed<string, TimedAnswer<unknown>>();
+  private readonly headReads: GitHubReads = keyed<string, TimedAnswer<unknown>>();
+  // A diff or patch can be large; keep one batch's worth of both.
+  private readonly mediaReads: GitHubReads = keyed<string, TimedAnswer<unknown>>(8);
+
+  /** GitHub's answer to `read` with the time of the read, read once for each key of `reads`; the
+   * key names the route and the wire shape. GitHub's refusal (HTTP 403, 404, 406, 409 or 422) is
+   * an answer, which the case replays, and so is a media read's server error or reset stream. */
+  private timed<T>(
+    reads: GitHubReads,
+    key: string,
+    read: () => Promise<T>,
+    media = false
+  ): Promise<TimedAnswer<T>> {
+    const answer = reads(key, async () => {
+      const at = new Date().toISOString();
+      try {
+        return { at, value: await read() };
+      } catch (error) {
+        // githubRead has already used its retries. A missing compare representation
+        // is a replayable refusal, not a reason to lose the rest of the search.
+        if (media && error instanceof ReadFailure) {
+          const { stderr } = error;
+          const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(stderr)?.[1];
+          if (httpStatus?.startsWith("5") || githubStreamReset.test(stderr))
+            return { at, failure: { status: httpStatus ? Number(httpStatus) : 502, stderr } };
+        }
+        const status =
+          error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
+        if (!status) throw error;
+        return { at, failure: { status: Number(status), stderr: `gh: HTTP ${status}\n` } };
       }
-      const status =
-        error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
-      if (!status) throw error;
-      return { at, failure: { status: Number(status), stderr: `gh: HTTP ${status}\n` } };
-    }
+    });
+    // One key is one read, so its answer has that read's type.
+    return answer as Promise<TimedAnswer<T>>;
   }
 
-  private readonly policyReads = memo((key: string) => this.readGitHubSnapshot(key));
-  private readonly headReads = memo((key: string) => this.readGitHubSnapshot(key));
-  // A diff or patch can be large; keep one batch's worth of both.
-  private readonly mediaReads = memo((key: string) => this.readGitHubSnapshot(key), 8);
+  /** One JSON answer, among the policy reads. */
+  githubObject<T>(route: string) {
+    return this.timed(this.policyReads, `object\0${route}\0`, () => this.sources.gh<T>(route));
+  }
 
-  github<T>(route: string, format: GitHubFormat, accept = "") {
-    const cache =
-      format === "text"
-        ? this.mediaReads
-        : format === "object" || format === "flattened"
-          ? this.policyReads
-          : this.headReads;
-    // The route, format and media type identify the wire shape selected by the caller.
-    return cache(`${format}\0${route}\0${accept}`) as Promise<TimedAnswer<T>>;
+  /** The items of every page in one list, among the policy reads. */
+  githubItems<T>(route: string) {
+    return this.timed(this.policyReads, `flattened\0${route}\0`, async () =>
+      (await this.sources.githubObjectPages<T[]>(route)).flat()
+    );
+  }
+
+  /** Every page as GitHub answers it, among the reads at a head. */
+  githubObjectPages<T>(route: string) {
+    return this.timed(this.headReads, `pages\0${route}\0`, () =>
+      this.sources.githubObjectPages<T>(route)
+    );
+  }
+
+  /** The items of every page in one list, from the run's read cache, among the reads at a head. */
+  githubPages<T>(route: string) {
+    return this.timed(this.headReads, `cached-pages\0${route}\0`, () =>
+      this.sources.githubPages<T>(route)
+    );
+  }
+
+  /** The text of one media type of the route. */
+  githubMedia(route: string, accept: string) {
+    return this.timed(
+      this.mediaReads,
+      `text\0${route}\0${accept}`,
+      () => this.sources.githubRead(route, { headers: [`Accept: ${accept}`] }),
+      true
+    );
   }
   readonly handoffs = memo((issue: string) =>
     this.sources.dispatch<HandoffSummary[] | null>(handoffListPath(issue))
