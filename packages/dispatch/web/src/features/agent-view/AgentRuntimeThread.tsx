@@ -8,6 +8,7 @@ import { isShellCommandReport } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message, MessageRead } from "../../api/types";
+import { dispatchId, streamId } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
@@ -36,22 +37,6 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
   return isViewer(message.author, viewer)
     ? undefined
     : { actor: message.author, issue: message.issue_key ?? undefined };
-}
-
-const DISPATCH_ID_PREFIX = "dispatch:";
-const STREAM_ID_PREFIX = "stream:";
-
-/** The id a stored Dispatch message is rendered under, which a streamed turn that took that
- *  message over carries as its `turn` mark: one key for both, spelt here alone. */
-function dispatchId(messageId: string): string {
-  return `${DISPATCH_ID_PREFIX}${messageId}`;
-}
-
-/** Escape both prefixes so rendered stream IDs stay distinct from stored IDs and each other. */
-function streamId(rawId: string): string {
-  return rawId.startsWith(DISPATCH_ID_PREFIX) || rawId.startsWith(STREAM_ID_PREFIX)
-    ? `${STREAM_ID_PREFIX}${rawId}`
-    : rawId;
 }
 
 /**
@@ -92,6 +77,7 @@ export function AgentRuntimeThread({
   commands,
   conversation,
   empty,
+  firstScreenReady,
   front,
   modes,
   notice,
@@ -113,6 +99,7 @@ export function AgentRuntimeThread({
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
   empty: string;
+  firstScreenReady: boolean;
   /** Whether this is the view the person is looking at; the transcript's own scrolling reads
    *  it (`AgentThread`). */
   front: boolean;
@@ -124,7 +111,7 @@ export function AgentRuntimeThread({
   /** Picks the mode the next message goes in, as the row under the message box does. */
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
-  onSend: (body: string) => void;
+  onSend: (body: string, again?: string, press?: Event) => void;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -294,6 +281,7 @@ export function AgentRuntimeThread({
   // unmounted altogether (D6). So neither the box nor this component owns what the person has
   // written or where they were reading: the session's entry in the live-view store does.
   const views = useLiveViews();
+  const submittedAt = useRef<Event | undefined>(undefined);
 
   const runtime = useExternalStoreRuntime({
     // The frames already arrive in assistant-ui's own message shape, so the store's converter
@@ -321,7 +309,9 @@ export function AgentRuntimeThread({
         .map((part) => part.text ?? "")
         .join("\n")
         .trim();
-      onSend(body);
+      const press = submittedAt.current;
+      submittedAt.current = undefined;
+      onSend(body, undefined, press);
     },
   });
 
@@ -367,6 +357,7 @@ export function AgentRuntimeThread({
         commands={commands}
         contentIds={contentIds}
         empty={empty}
+        firstScreenReady={firstScreenReady}
         front={front}
         held={sendDisabled}
         initialPlace={initialPlace}
@@ -382,6 +373,7 @@ export function AgentRuntimeThread({
         sends={sends}
         sessionId={sessionId}
         stop={stop}
+        submittedAt={submittedAt}
       />
     </AssistantRuntimeProvider>
   );

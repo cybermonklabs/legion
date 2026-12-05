@@ -21,6 +21,7 @@ import { Link } from "react-router-dom";
 
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
+import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
@@ -75,7 +76,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { ANSWERS_PATH, INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   buildReferencePath,
   INBOX_FILTER_VOCABULARY,
@@ -133,6 +134,7 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -376,7 +378,7 @@ function InboxRowShell({
   group: string;
   onRelease: (() => void) | undefined;
   /** Selects this row, which is what the reading column shows; the short row alone has one. */
-  onSelect: ((id: string) => void) | undefined;
+  onSelect: ((id: string, event?: Event) => void) | undefined;
   row: InboxListRow;
   section: InboxSection;
   /** Whether this is the row the reading column is showing. */
@@ -399,6 +401,7 @@ function InboxRowShell({
       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
+      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
       data-inbox-section={section}
@@ -414,7 +417,7 @@ function InboxRowShell({
               ) {
                 return;
               }
-              onSelect(id);
+              onSelect(id, event.nativeEvent);
             }
       }
       onPointerLeave={onRelease}
@@ -430,7 +433,7 @@ function InboxRowShell({
 interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
-  onSelect: (id: string) => void;
+  onSelect: (id: string, event?: Event) => void;
   /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
    *  text (`ShortRowFrame`). */
   phone: boolean;
@@ -512,6 +515,7 @@ function ShortRowFrame({
           <time
             className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
             dateTime={rowLastActivityAt(row)}
+            {...{ elementtiming: "inbox-content" }}
           >
             {age}
           </time>
@@ -756,7 +760,7 @@ function ThreadShortRow({
         <ThreadTitle
           className="min-w-0 grow truncate text-sm"
           href={thread.ref}
-          onOpen={titleOpensRow ? () => onSelect(rowId(row)) : undefined}
+          onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
           thread={thread}
         />
       }
@@ -1747,7 +1751,7 @@ function InboxBody({
   const keysOnShownRow = mode === "columns" || mode === "reading";
   /** The reader's pick of a row: beside the list it selects the row, and below that width it
    *  opens the row's reading view and takes the reader to a target in it (`ReadingView`). */
-  const openRow = useReadingViewLanding({
+  const landOnRow = useReadingViewLanding({
     columns,
     open: (id) => {
       setRowLeft(false);
@@ -1757,11 +1761,19 @@ function InboxBody({
     reach,
     viewRef: paneRef,
   });
+  const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
+    paneSelection.id,
+    paneRef
+  );
+  const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
+    startOpenTiming(id, event);
+    landOnRow(id, target);
+  };
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its
    *  reading view: what Enter, `1`-`9`, `y` and `h` do there. */
-  const openFocused = (target?: ReadingViewTarget) => {
+  const openFocused = (target?: ReadingViewTarget, event?: Event) => {
     const id = focusedRow()?.dataset.inboxRow;
-    if (id !== undefined) openRow(id, target);
+    if (id !== undefined) openRow(id, event, target);
   };
   /** Below 1280 px with no row open, whether the focused short row is a question its view's head
    *  draws a Snooze for: one the reader has not snoozed already. */
@@ -1971,10 +1983,9 @@ function InboxBody({
    *  second spelling of the way back for the two of them to disagree over. */
   const paneWayBack = (): HTMLElement | null =>
     originRow(paneReturn.current) ?? paneSelection.selectedRow();
-  /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or
-   *  the reading view follows, or the focus roving the rows. Chosen once, so no binding below
-   *  asks again. */
-  const stepInMode = keysOnShownRow ? paneSelection.step : step;
+  const stepPane = (delta: 1 | -1, event: Event) => {
+    paneSelection.step(delta, (id) => startOpenTiming(id, event));
+  };
   /** Whether the column shows an ask that its own read (`askThreadQuery`, which its card and an
    *  approval's exchange draw from) says the server has closed - answered or resolved elsewhere -
    *  while the Inbox's read, not yet asked again, still lists its row. */
@@ -1984,7 +1995,9 @@ function InboxBody({
     const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
     return state !== undefined && state !== "open";
   };
-  /** That step, taken from wherever the reader is standing. From inside the column the focus
+  /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or the
+   *  reading view follows (`stepPane`), or the focus roving the rows (`step`), taken from wherever
+   *  the reader is standing. From inside the column the focus
    *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
    *  editable target, and a step from an approval to a question the column draws as a card
    *  swaps `ApprovalBody` for `CardBody`, which unmounts the focused scroller and drops the
@@ -2004,19 +2017,20 @@ function InboxBody({
    *  The focus stays in the column instead, and the step's commit hands it to the next
    *  question's stop if it takes it away (below `paneScroller`): where the reader stands then
    *  does not turn on whether that read landed before their `j` or after it. */
-  const move = (delta: 1 | -1) => {
+  const move = (delta: 1 | -1, event: Event) => {
     if (mode === "columns" && focusInPane()) {
       if (!shownQuestionClosed()) paneSelection.selectedRow()?.focus();
     } else if (!focusInPane()) {
       paneFocus.current = null;
     }
-    stepInMode(delta);
+    if (keysOnShownRow) stepPane(delta, event);
+    else step(delta);
   };
   /** `j` or `k` with Shift carries the range only if the step reaches another row. The step
    *  moves the selection or focus at once, so compare the live row before and after it. */
-  const moveInRange = (delta: 1 | -1) => {
+  const moveInRange = (delta: 1 | -1, event: Event) => {
     const at = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
-    move(delta);
+    move(delta, event);
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
     if (id !== undefined && id !== at && byId.has(id)) markRange(id, false);
   };
@@ -2160,7 +2174,7 @@ function InboxBody({
       keys: "j",
       label: "Next row",
       palette: false,
-      run: () => move(1),
+      run: (event) => move(1, event),
       when: () => rows().length > 0,
     },
     {
@@ -2169,7 +2183,7 @@ function InboxBody({
       keys: "k",
       label: "Previous row",
       palette: false,
-      run: () => move(-1),
+      run: (event) => move(-1, event),
       when: () => rows().length > 0,
     },
     {
@@ -2177,7 +2191,7 @@ function InboxBody({
       id: "arrows",
       keys: ["ArrowDown", "ArrowUp"],
       label: `Next / previous row while ${arrowsWhen}`,
-      run: (event) => move(event.key === "ArrowDown" ? 1 : -1),
+      run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
       when: arrowsMove,
     },
     {
@@ -2187,9 +2201,9 @@ function InboxBody({
       // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
       // reading view, the keyboard's way to the pick a click makes, and the box is there.
       label: mode === "list" ? "Open the focused row" : `Answer the ${acted} ask`,
-      run: () => {
+      run: (event) => {
         if (mode === "list") {
-          openFocused();
+          openFocused(undefined, event);
           return;
         }
         // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
@@ -2229,7 +2243,7 @@ function InboxBody({
       run: (event) => {
         const index = Number(event.key) - 1;
         if (mode === "list") {
-          if (focusedAskWithOptions() !== undefined) openFocused({ index, kind: "option" });
+          if (focusedAskWithOptions() !== undefined) openFocused({ index, kind: "option" }, event);
           return;
         }
         const options = answerHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
@@ -2274,9 +2288,9 @@ function InboxBody({
       // An Agent row has no reference of its own - its thread is a message to a session - so
       // it draws no copy control and this stands down on it.
       label: `Copy the ${acted} row's reference`,
-      run: () => {
+      run: (event) => {
         if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) {
-          openFocused({ kind: "copy-ref" });
+          openFocused({ kind: "copy-ref" }, event);
           return;
         }
         const copy = inHand(COPY_REF_SELECTOR);
@@ -2427,7 +2441,7 @@ function InboxBody({
       keys: "Shift+J",
       label: "Next row, taking the range to it",
       palette: false,
-      run: () => moveInRange(1),
+      run: (event) => moveInRange(1, event),
       when: () => markableRow() !== undefined,
     },
     {
@@ -2436,7 +2450,7 @@ function InboxBody({
       keys: "Shift+K",
       label: "Previous row, taking the range to it",
       palette: false,
-      run: () => moveInRange(-1),
+      run: (event) => moveInRange(-1, event),
       when: () => markableRow() !== undefined,
     },
     {
@@ -2464,7 +2478,7 @@ function InboxBody({
       keys: "h",
       // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
       label: "Snooze the focused ask, or every selected ask",
-      run: () => {
+      run: (event) => {
         if (selectedAsks.length > 0) {
           if (phoneReading) {
             phoneOverflow.current?.focus(BULK_PICKER_SELECTOR);
@@ -2474,7 +2488,7 @@ function InboxBody({
           return;
         }
         if (mode === "list") {
-          openFocused({ kind: "snooze" });
+          openFocused({ kind: "snooze" }, event);
           return;
         }
         // The selected short row carries no Snooze of its own: the reading column's head does,
@@ -3483,6 +3497,7 @@ function InboxBody({
       }
       switch={inboxSwitch}
       trigger={{
+        actionName: "Inbox filter",
         children: renderFilterControls,
         count: chips.length,
         label: "Filter",
@@ -3545,7 +3560,14 @@ function InboxBody({
     const readingPane =
       subject === undefined ? null : (
         <HeadReviewsContext value={headReviews}>
-          <ReadingPane onAnswered={recordAnswered} row={subject} viewer={viewer} />
+          <ReadingPane
+            onAnswered={recordAnswered}
+            openTiming={
+              openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+            }
+            row={subject}
+            viewer={viewer}
+          />
         </HeadReviewsContext>
       );
     return (
@@ -3633,11 +3655,11 @@ function InboxBody({
                         next:
                           paneSelection.neighbour(1) === undefined
                             ? undefined
-                            : () => paneSelection.step(1),
+                            : (event) => stepPane(1, event),
                         previous:
                           paneSelection.neighbour(-1) === undefined
                             ? undefined
-                            : () => paneSelection.step(-1),
+                            : (event) => stepPane(-1, event),
                       }}
                       viewRef={holdPane}
                     >
@@ -3679,6 +3701,7 @@ function InboxBody({
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
         {emptyMessage === undefined ? null : (
           <EmptyState
+            elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
             message={emptyMessage}

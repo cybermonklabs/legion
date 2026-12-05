@@ -126,6 +126,14 @@ Each item below names a variable, then its purpose.
   `DISPATCH_SIGNING_KEY` stays refused beside it.
   Unset, each dev-sign-in process generates a key of its own.
 
+- `DISPATCH_TEST_RUM_INTAKE_ORIGIN`
+
+  A loopback HTTP origin for a test receiver, with no credentials, query, fragment or path other than `/`.
+  Only a loopback listener with trusted-header identity or dev sign-in that passes the fences above may use it.
+  Ordinary cookie mode, including OIDC, refuses it at boot.
+  With all four browser RUM settings present and the site supported, Dispatch sends batches to this origin instead of Datadog.
+  The browser still posts to Dispatch's `/api/v2/rum/forward` route and never receives the receiver's origin.
+
 - `DISPATCH_FILE_STORE_BUCKET`
 
   Files are stored under `files/sha256/<hash>`, one object however often a file is uploaded; a document's markdown never leaves Postgres.

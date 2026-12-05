@@ -322,7 +322,12 @@ export interface ChannelDelivery {
    * A relay supplies its lifetime and tracks when each frame starts handoff.
    */
   enqueue(
-    input: { readonly subject: string; readonly raw: string; readonly late?: boolean },
+    input: {
+      readonly subject: string
+      readonly raw: string
+      readonly late?: boolean
+      readonly frame?: ConsumerFrame
+    },
     lifetime: ChannelDeliveryLifetime,
   ): Promise<ChannelDeliveryResult>
   /** Latest inbound metadata, most recent first; no envelope body is retained. */
@@ -801,7 +806,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late }, lifetime) {
+    enqueue({ subject, raw, late, frame }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -866,7 +871,7 @@ export function createChannelDelivery(input: {
           : preparing.then<PreparedChannelHandoff | undefined>(() => {
               checkRecipient()
               if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff)
+                return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
               }
               const target = rendered.delivery
               const { state } = routing
@@ -880,7 +885,7 @@ export function createChannelDelivery(input: {
                 lifetime.replyOnClose(settle)
                 return { settle }
               }
-              const turn = routing.router.prepare(rendered, checkRecipient, startHandoff)
+              const turn = routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
               const recorded = turn.then(async (write) => {
                 if (write?.acceptedKind !== "command") return write
                 await state.queueCommand(key)
@@ -1371,7 +1376,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let outcome: boolean | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late },
+        { subject: frame.subject, raw: frame.data, late: frame.late, frame },
         {
           isOpen: () => relayOpen(owner),
           started: () => {

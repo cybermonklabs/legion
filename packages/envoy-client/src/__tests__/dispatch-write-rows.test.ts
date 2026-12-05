@@ -475,6 +475,30 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
+test("accept sends optional timing as flat fields on the existing v1 request", async () => {
+  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
+    sent.push(await request.json());
+    return Response.json(
+      routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 0,
+  };
+
+  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor });
+
+  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   test("the table drives every row of WRITE_ROWS", () => {
     const driven = [...new Set<string>(CASES.map((row) => row.method))].sort();

@@ -3049,19 +3049,24 @@ export class DispatchClient {
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
    *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. If `beforeFirstSend` throws after
-   *  the credential is ready, no POST is sent. Once the POST starts, its keyed retries proceed. */
+   *  refusal throws a `DispatchServiceError` naming the check. Optional timing is only for logs.
+   *  If `beforeFirstSend` throws after the credential is ready, no POST is sent. Once the POST
+   *  starts, its keyed retries proceed. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
     input: { readonly actor: Actor },
-    beforeFirstSend?: () => void
+    beforeFirstSend?: () => void,
+    timing?: {
+      readonly envoy_stored_at: string;
+      readonly plugin_receipt_to_accept_ms: number;
+    }
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      input,
+      timing === undefined ? input : { ...input, ...timing },
       { beforeFirstSend }
     );
   }

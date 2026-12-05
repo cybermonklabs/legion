@@ -441,7 +441,9 @@ function cardParts(content: unknown): AgentStreamPart[] {
 /** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
  *  each message its bound kept (`detached`). */
-function frameFor(entry: RingEntry): AgentStreamFrame {
+function frameFor(
+  entry: RingEntry
+): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> {
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     return {
@@ -814,7 +816,9 @@ export class AgentStreamPublisher {
       published !== undefined && now - published < AGENT_STREAM_LIMITS.snapshotIntervalMs;
     if (entry.streaming && tooSoon) return true;
     this.#publishedAt.set(entry.key, now);
-    this.#deps.publish(subject, JSON.stringify(frameFor(entry)));
+    // Keep the throttle's clock above separate from the stamp on the finished wire frame.
+    const frame = Object.assign(frameFor(entry), { publishedAt: this.#deps.now() });
+    this.#deps.publish(subject, JSON.stringify(frame));
     return true;
   }
 

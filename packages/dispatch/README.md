@@ -237,3 +237,318 @@ host's Tailscale IPv4 address (`tailscale ip -4`), use that tailnet address and
 `DISPATCH_PORT`, open the Inbox from the phone, and answer an open ask. Set
 `DISPATCH_INSECURE_COOKIE=1` only for HTTP; HTTPS keeps the normal secure cookie
 setting.
+
+## Expert-path timing report
+
+`scripts/expert-path/expert-path-timing.ts` reads real use. It starts no browser, sends no message,
+and writes nothing to Dispatch. It prints Markdown only after the report passes validation.
+Use UTC times. The end of each window is exclusive.
+
+From the repository root, run the historical report in a pod with Cloud Logging and transcript
+metadata read access. Set `DISPATCH_TOKEN_FILE` to the pod's Dispatch agent bearer file.
+Set `DISPATCH_HTTPS_ORIGIN` to the deployment's HTTPS origin.
+The reader refuses a pod's plain-HTTP service address.
+Set `LOGGING_PROJECT`, `LOGGING_LOCATION`, `LOGGING_BUCKET` and `LOGGING_VIEW` to its request log view.
+These values also have corresponding CLI flags.
+Use `--logging-namespace` if the namespace is not `dispatch`.
+
+```bash
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
+  --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
+  --from "$JOURNAL_FROM" --logs-from "$REQUEST_LOG_FROM" --to "$WINDOW_END" \
+  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
+```
+
+`--logs-from` can start every request group earlier than the event and transcript window.
+Use the oldest timestamp the request view retains, up to 90 days.
+The first Cloud query keeps the first-screen filter: Inbox, replies, the two issue reads and
+session messages. The second reads the other Inbox thread routes, the three named writes and
+the delivery requests. Only the first query reads `GET` session messages. Its results can
+describe both first-screen and Inbox endpoint time.
+
+Each group uses its own cursor and reads up to 20,000 rows per page.
+The order uses Cloud Logging's envelope timestamp, newest first. On a capped page, the reader
+keeps only rows newer than the oldest millisecond. The next query rereads that millisecond.
+It uses the next millisecond as the exclusive upper bound. The report prints each exact query.
+A capped query lists the inclusive cutoff and counts only rows kept for projection.
+The reader refuses the report if the upper bound cannot move earlier or a group needs more than 128 reads.
+
+For the post-roll delivery report, the reader joins a unique successful Send and a committed first-attempt accept by message ID and target session.
+The Send must match the selected browser asset.
+The accept's logged `message_id` marks a commit. A successful response without that field does not prove a new accept.
+The reader uses the Send's `envoy_envelope_id` to look up listener records at project scope, outside the request log view.
+It reads only accepted `listener send` entries from `envoy-listener` in the selected namespace (`dispatch` by default).
+The query requires `source=dispatch`, `outcome=accepted` and `status=200`.
+Each query uses up to 50 exact event IDs and returns up to 100 rows.
+It starts at the request log start and can extend up to 60 seconds past the request log end, but not past the current time.
+The reader refuses the report if a batch reaches the row cap or the run needs more than 128 batches.
+The query projects the timestamps, insert ID, event ID, target session, and fields that identify the accepted listener record.
+The query never projects `payload_summary` or other message content.
+The reader requires one accepted listener record with the exact event ID and target session. It never joins by time alone.
+The report retains the exact queries and links the ranked listener record.
+
+The fleet announcement identifies a server commit, not an individual request.
+A request without the browser asset field remains unattributed.
+
+The event journal returns pages of 1,000 events, newest ID first, with no timestamp filter.
+Each `before` cursor uses the smallest ID on the previous page.
+A short page means the scan reached the end of the retained journal.
+Otherwise, the reader stops after two consecutive full pages. All timestamps on those pages
+must precede the requested start by more than ten minutes.
+If a page fails or the IDs do not move strictly backward, the reader refuses the report.
+The report lists the page count, ID range, and oldest and latest timestamps found. ID order is not timestamp order.
+
+After either stop, journal delivery rows use the requested start and select Sends by creation time.
+An accept can fall after the selected end.
+The latest scanned timestamp, not `--to`, sets the observation limit for censoring.
+An eligible Send without a first-attempt user-turn accept within 60 seconds counts as censored
+only if the scan found a timestamp more than 60 seconds after the Send.
+Normal user-turn elapsed time is a session-and-time estimate, not verified delivery of a specific message.
+The report uses the session's first user row after acceptance if no other accept lies between them.
+Ambiguous, stale and unknown matches give no time.
+For observed hosts, the reader checks the latest load timestamp in `tq`. A host that stopped
+loading later can still time an earlier row it loaded.
+Historical mode does not use Datadog.
+With a Dispatch origin and historical answer requests in the request-log window, the reader
+queries `GET /api/v1/issues/<KEY>/asks?state=all` for each of the two selected issues.
+It keeps only `id` and `issue_key` from those lists and matches the ask UUID in the logged answer
+path. The report lists both queries. The current ask lists identify an issue, not the view or
+press that sent the request. A request with no match, including one for a deleted ask, counts as
+unassigned and does not contribute to either issue's timings.
+
+For a file-only read, use the same options for the login, issue keys and dates. Do not give
+`--dispatch-url`, `--tq` or `--rum`:
+
+```bash
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
+  --login person@example.test --issue-a EXAMPLE-12 --issue-b EXAMPLE-34 \
+  --from 2026-01-02T00:00:00Z --to 2026-01-03T00:00:00Z --log-file ./dispatch-requests.log
+```
+
+For a historical `--log-file` read, use a regular file and leave it unchanged until the report
+finishes. The reader scans it twice in file order: first for delivery joins and to check whether
+ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
+if the file changes across those reads. Go `slog` and JSON objects on separate lines stream during
+each scan. A Cloud Logging JSON array loads in full for each scan for compatibility.
+Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
+The reader uses the same metadata and exact joins without a Cloud Logging read.
+It uses only supported request routes, successful statuses and the recorded caller kind.
+Historical timings describe the server endpoints, not a first screen or a press result.
+The Inbox rows cover ask, issue comment, issue message, artifact comment and agent message reads.
+Other views use those routes too. Issue comment writes are timed separately by the issue
+in the request path. A file-only read has no ask lists, so it counts answer requests as
+unassigned and gives no issue-attributed answer timings.
+An old live Send without a message ID can time its endpoint but cannot time delivery.
+Leave the stored historical records unchanged.
+
+The merge can happen before the RUM seed.
+To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,
+`DISPATCH_RUM_SITE` and `DISPATCH_RUM_ENV` in the Dispatch deployment from its RUM seed.
+Use the browser client token, not a Datadog API key.
+Dispatch serves these settings in the dashboard shell at runtime.
+The browser sends its batches to the same-origin `/api/v2/rum/forward` route.
+Once a signed-in browser's request passes Dispatch's checks and Dispatch reads the full body within the size limit, a browser disconnect does not cancel forwarding.
+Dispatch forwards the body unchanged without validating its contents.
+The intake request still has a five-second timeout.
+A monitoring batch the browser accepts on page exit can still be lost depending on how you leave, and the production loss rate is unmeasured.
+The dashboard uses Datadog Browser RUM Slim: it records views, actions and vitals, but ships neither session replay nor profiling code.
+Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
+It logs one startup warning with the affected setting names, not their values.
+If all four settings and the test override are empty, Dispatch disables RUM without a warning.
+If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
+
+Count the first full UTC day from the start of the first Dispatch pod that serves the RUM configuration.
+Confirm the deployed release contains the merge and serves the exact browser asset.
+Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
+The runner needs both commit objects locally to check merge ancestry.
+Supply a release link that shows the asset and the server commit.
+Use `--fleet-until` if another server build or asset replaced the one under test.
+Run after at least one full UTC day:
+
+```bash
+agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE" \
+  DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
+  --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
+  --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
+  --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
+  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
+```
+
+The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
+than 20 events gives its count only.
+
+`dispatch.first-screen` measures the Inbox, issue page and agent live view.
+The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
+`dispatch.issue.comment` and `dispatch.agent-live.send`.
+The live-view Send mark also times Send again from its original click.
+An ignored second press emits no timing mark.
+The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.display-missing`.
+The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
+This module imports no browser or live socket implementation.
+
+The report puts frame estimates in **Draw estimate** rows, separate from native paints.
+The browser still sends `render_source: frame_bound` for an estimate.
+For named presses, **Draw estimate width** reports `render_bound_ms`, the time between the two animation callbacks.
+That interval does not bound the paint time or measure the estimate's error.
+The error is unknown without a native paint time for the same draw.
+
+Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
+the separate `/credentials/machine` page. The named presses are opening an Inbox row,
+answering an ask and posting a comment on Issue A, answering an ask and posting a comment on
+Issue B, and sending a message in the live view. Neither issue's rows include the other issue.
+An Inbox open that draws its result counts even when the cache or an already running read serves it.
+Those marks have no request fields and add no browser request or server timing.
+For any press that claims a request, the report requires one RUM mark and one successful request
+log line with the same timing ID. The browser opts in with `Dispatch-Timing: 1` and uses the UUID
+Dispatch sends back in `Dispatch-Timing-Id`. An older server or a keyed replay provides no timing ID.
+Without a timing ID, only an Inbox open with a visible result can produce a named mark.
+The route, method, login and exact browser asset must agree. When the response arrives on
+another page, the mark names the fixed route pattern at the press, not the page at emission.
+The issue press mark names a selected issue. The comment's request must name that same issue.
+The report excludes missing, duplicate and mismatched evidence and counts the exclusions.
+The ranked sample links the RUM action and, for a joined request, its log line when links are available.
+
+The whole-step time ends at the first visible draw, even if a live update draws it before the
+HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+Browser request time ends when the browser finishes reading the response body.
+The server row measures the handler. Its elapsed time must fit the browser request duration.
+The reader uses the press-to-emission span to reconstruct the press time. Both browser intervals
+must fit within that span. With up to five seconds of clock skew, the handler must start between
+the press and draw and finish before the mark. The log read includes up to 20 seconds before
+the start of the mark window to allow for that span and skew.
+Named press marks without a valid press-to-emission span do not contribute timing.
+Event Timing rows describe the browser interaction when those parts are available.
+These intervals can overlap. Do not add them.
+
+The distinct `dispatch.send` action times the press to the Send request, not the saved turn
+becoming visible. It keeps the live route of the press even when the browser has moved.
+The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery.
+Send-to-turn totals use the same session-and-time estimate as the historical user-turn row.
+
+The request log parts do not need a transcript match. They reconstruct each request's entry from its completion stamp and elapsed milliseconds.
+Keyed replays return the original message but do not contribute delivery timing.
+
+- Send request entry to accept request entry: the difference between the two reconstructed entries.
+
+- Send request entry to stream store: uses the accept's `envoy_stored_at` stamp.
+
+- Stream store to estimated plugin receipt: subtract `plugin_receipt_to_accept_ms` from accept request entry, then subtract the store time.
+  This estimate can include accept transport and unknown clock skew. It does not isolate relay or network time.
+
+- Plugin receipt to client accept: `plugin_receipt_to_accept_ms`, measured on the plugin's monotonic clock.
+
+- Stream store to listener Send completion: uses the listener log's timestamp after the stream acknowledges storage.
+  The listener can log completion after plugin receipt. Do not add this interval to the other parts.
+
+The report counts missing and malformed accept timings, inconsistent order, and missing, unmatched or ambiguous listener evidence separately.
+An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
+Current reports require all five delivery parts and every named press's server parts for
+both cohorts, even when the count is zero.
+Current reports use `Timing report format: 4.` in the same Markdown table.
+
+Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
+Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
+Add half the socket's `round_trip_ms` and the time from arrival to draw.
+Without a round trip, the sample holds its original arrival and draw times until that socket's first measurement.
+A drawn sample gives `missing_rtt` if the socket ends, the page is hidden or left, or its live view is released before then.
+Replay, unsubscribe and the pending-sample bound also release held samples.
+A later heartbeat gives no second mark.
+For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
+The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
+
+Dispatch exposes two histograms at `/metrics`.
+`envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
+`envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
+Neither histogram has labels.
+
+If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
+with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
+Copy `row` and `sample` from the refusal. Give the specific cause the evidence supports and an
+HTTPS link that a reader can open. Include no credentials, raw message text or raw query
+arguments. A total database time or an unexplained remainder does not prove a CPU cause.
+
+### Check browser timings before rollout
+
+Set all four RUM settings with a supported site.
+Set `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to a loopback HTTP capture origin.
+Start `scripts/e2e/envoy-session-delivery.sh --serve`.
+Use `X-Dispatch-User: live-delivery` to sign in to the loopback fixture.
+Use a fresh Chromium navigation for the Inbox, an issue page, and the agent live view.
+Use the browser context's init script to observe buffered Element Timing entries before the app starts.
+For each page, compare the first-screen action's `duration_ms` with the main content's `renderTime` from that navigation.
+Require `render_source: element`. `frame_bound` identifies a frame estimate, not a native paint.
+
+Create separate asks for the signed-in user, then answer one in the issue's Conversation tab.
+Require one `dispatch.issue.answer` for the returned completion record.
+Match the action's `request_id` to the response's `Dispatch-Timing-Id` and the access log line.
+
+Hold the outgoing answer POST before it reaches Dispatch.
+Click **Answer** for an unanchored issue-level ask in **Needs you** in `[data-testid=desktop-margin-shell]` on the spec tab.
+Check that the row leaves before you forward the request.
+Check the `Issue answer` RUM action and confirm that no `dispatch.issue.answer` appears.
+Click **Answer** for an anchored margin ask and for an ask in the margin on the Conversation tab.
+Check for the same action and no named mark in both cases.
+The request log records `POST /api/v1/asks/{id}/answer` for both surfaces.
+
+### Save and validate a report
+
+Dispatch requires the exact Markdown that its document store renders. `dispatch artifact --dry-run`
+checks the spelling. On a difference it shows a bounded excerpt, not the full replacement.
+
+To save the full result, use the read-only round trip on a local Dispatch of the same version.
+Do not use `dispatch api --method POST` against production for this step.
+Start `scripts/e2e/envoy-session-delivery.sh --serve` and set `LOCAL_DISPATCH_PORT` to the port
+in its printed Dispatch URL. The fixture trusts `X-Dispatch-User: live-delivery` on loopback.
+Set `RENDERED_RECORD` to a different local file from `RECORD`.
+The `jq -j` option extracts the full `markdown` string without appending a newline.
+
+```bash
+(
+  set -o pipefail
+  jq -n --rawfile markdown "$RECORD" '{markdown: $markdown, new_document: true}' |
+    curl --noproxy '*' --fail --silent --show-error \
+      -H 'X-Dispatch-User: live-delivery' -H 'Content-Type: application/json' --data-binary @- \
+      "http://127.0.0.1:${LOCAL_DISPATCH_PORT}/api/v1/markdown/round-trip" |
+    jq -ej '.markdown | strings' >"$RENDERED_RECORD"
+)
+```
+
+Run the fixtures and the same record validator that the reader uses:
+
+```bash
+bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
+dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
+  bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
+```
+
+`--check-record` validates timing report format 4 for both historical and post-roll reports.
+With a local file or stdin, it checks the table without reading any timing source or
+requiring a token. The `dispatch doc-read` example authenticates only to fetch the record.
+
+To reproduce two source links, use the Logging query and event ID from the report. The first
+command uses the exact Logging filter from the ranked request's link and projects only IDs.
+For the second command, set `EVENT_ID` to the decimal ID from the event link.
+
+```bash
+gcloud logging read "$RANKED_REQUEST_FILTER" --project="$LOGGING_PROJECT" \
+  --location="$LOGGING_LOCATION" --bucket="$LOGGING_BUCKET" --view="$LOGGING_VIEW" \
+  --limit=20 --format='value(insertId)'
+(
+  set -o pipefail
+  printf 'Authorization: Bearer %s\n' "$(cat "$DISPATCH_TOKEN_FILE")" |
+    curl --fail --silent --show-error -H @- \
+      "$DISPATCH_URL/api/v2/events?sort=id&limit=1&after=$((EVENT_ID - 1))" |
+    jq -e --argjson id "$EVENT_ID" \
+      '.items[] | select(.id == $id) | {id, type, created_at}'
+)
+```
+
+Publish only after the reader, round trip and validator succeed. Use a new artifact name
+for each reading and leave the first record unchanged. Give the dry run and the upload
+the same file you validated:
+
+```bash
+dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD" --dry-run &&
+  dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD"
+```
