@@ -1503,18 +1503,24 @@ func (g *rig) createPod(s *sandbox) {
 	}
 	// A new pod's role launchers are new processes, bound to its exact UID. The runtime waits
 	// for their first state instead of treating the previous pod's connection as current.
-	g.commandsMu.Lock()
-	var reconnect []claim.Token
-	for token := range g.wanted {
-		if SandboxName(token) == s.Name {
-			reconnect = append(reconnect, token)
-		}
-	}
-	g.commandsMu.Unlock()
+	reconnect := g.wantedIn(s.Name)
 	_ = g.kube.Tracker().Add(pod)
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// wantedIn is every token the rig launched in the Sandbox name (wanted).
+func (g *rig) wantedIn(name string) []claim.Token {
+	g.commandsMu.Lock()
+	defer g.commandsMu.Unlock()
+	var tokens []claim.Token
+	for token := range g.wanted {
+		if SandboxName(token) == name {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
 }
 
 // runningStatus is a Running issue pod's status: workspace-init done and its one container running.
@@ -1700,7 +1706,13 @@ func nextGeneration(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec
 // recreatePod has the controller stand-in make the Sandbox name's pod again outside any launch, as
 // Agent Sandbox does after an eviction or a node loss: the pod with uid bound goes, and the
 // controller creates one from the template the Sandbox stores, under the same name, a new uid and
-// the same owner. It returns the new pod's uid once the pod store holds it.
+// the same owner. It returns the new pod's uid once the pod store holds it and the rig's fake
+// launcher of each role the rig launched in the Sandbox (wanted) is connected from it.
+//
+// The stand-in connects those launchers only after it has added the pod (createPod), and the
+// newest connection of a role replaces the one before it (launchers.accept). So a test that then
+// says hello from the recreated pod itself (redial) has its own connection replaced by a late
+// connection of the stand-in's, unless the wait below has seen the stand-in's connections first.
 func (g *rig) recreatePod(name, bound string) string {
 	g.t.Helper()
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
@@ -1713,6 +1725,15 @@ func (g *rig) recreatePod(name, bound string) string {
 			return false
 		}
 		recreated = string(pod.UID)
+		return true
+	})
+	wanted := g.wantedIn(name)
+	g.eventually("the controller stand-in to connect the rig's launchers from the pod it recreated", func() bool {
+		for _, token := range wanted {
+			if session := launcherSessionOf(g, token); session == nil || session.podUID != recreated {
+				return false
+			}
+		}
 		return true
 	})
 	return recreated

@@ -1696,7 +1696,9 @@ func main() {
 	// 503 while it retries the open in the background, with a backoff and at once after a reconnect
 	// (legionAgentRegistry). Its reconnect hook runs after the caches' rewatch, and moves its bucket
 	// handle onto a connection the bus dialled to replace a closed one; its drain hook ends the retry.
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()))
+	// Each call of the store is bounded on the clock this listener's routes are (listenerDeps.clk),
+	// the real one in production, as legionAgentReadContext bounds a route's whole read.
+	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()), legionagents.WithClock(clock.Real()))
 
 	// The known-session store answers which sessions registered in the last 30 days, whether or
 	// not they are registered now, and the principal each last registered as, which a handover is

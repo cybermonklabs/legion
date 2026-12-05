@@ -871,6 +871,21 @@ func (r *renderedReplica) hold() *crdt.Doc {
 	return r.doc
 }
 
+// allClassified reports whether every commit the room has taken is classified: no update observer
+// waits for mu (lockForUpdate), mu is free, and the log holds no commit. Every drain holds mu from
+// the log it empties to the last class it queues (observe, atPoint, drainedSeq), so a free mu over
+// an empty log says no commit is between the room and its class. A mu another holds says nothing
+// of the log, so it answers false. It only tries mu, as hold does: it waits for no drain and no
+// read.
+func (r *renderedReplica) allClassified() bool {
+	if r.waiting.Load() > 0 || !r.mu.TryLock() {
+		return false
+	}
+	unclassified := r.log.Pending()
+	r.mu.Unlock()
+	return unclassified == 0
+}
+
 // updateChangesMarkdown reports whether the update the replica took last changed the room's
 // rendered markdown, the only document content a version stores, keeps the new rendering
 // (replicaRendering), and answers, when it changed, the ask blocks the update left

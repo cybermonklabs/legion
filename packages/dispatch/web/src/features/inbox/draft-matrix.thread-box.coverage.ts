@@ -439,11 +439,15 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane())', {
-    reason: REASONS[13],
-  }),
+  ...answers("InboxBody | - | form | if (!keysOnShownRow) return …", { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
+  ...answers(
+    "InboxBody | - | form | if (from !== null && (inColumn ? !shownQuestionClosed() : from.contains(document.activeElement)))",
+    { reason: REASONS[13] }
+  ),
+  ...answers("InboxBody | - | form | (inColumn) ? …", { reason: REASONS[13] }),
   // A step from inside the column reads whether the server has closed the question it shows
-  // (`shownQuestionClosed`) to choose whether the focus goes back to its row first: it draws
+  // (`shownQuestionClosed`) to choose whether the focus moves to the row it steps to: it draws
   // nothing, so no box moves with it.
   ...answers(
     'InboxBody | - | form | if (id === undefined || byId.get(id)?.kind !== "ask") return …',
