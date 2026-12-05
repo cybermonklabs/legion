@@ -21,7 +21,9 @@ export const DRAW_ATTRIBUTES = [
   "elementtiming",
   "hidden",
 ];
-const LIVE_FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
+// The live view's targets sit in its front view (`data-front`). No other screen's target reads it,
+// so there a change of it only queues a sample like any other change of the page.
+const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
 
 export function visible(element: Element, allowPendingMarkdown = false): boolean {
   const hidden = allowPendingMarkdown
@@ -211,14 +213,19 @@ export class BrowserDraws {
     return finish;
   }
 
-  /** A first-screen entry records a past paint, not what is visible at delivery. */
+  /** A first-screen entry records a past paint, not what is visible at delivery. On every screen,
+   *  the mark keeps the paint of the visit's first eligible element, also when that element is
+   *  removed and drawn again before Chromium reports it: a mark of the redraw would overstate the
+   *  first screen (dispatch://LINUX-2409/comment/68ca89ba-9cf1-4999-8439-5d4a7cef22df).
+   *  `allowPendingMarkdown` counts a Markdown body's raw text, shown while its formatting is owed,
+   *  as drawn. */
   waitForFirstScreen(
     isCurrent: (visibility?: DrawVisibility) => boolean,
     since: number,
     root: ParentNode & Node,
     selector: string,
     done: (draw: Draw) => void,
-    { live, stopped }: { live: boolean; stopped: () => void }
+    { allowPendingMarkdown, stopped }: { allowPendingMarkdown: boolean; stopped: () => void }
   ): () => void {
     let first: { element: Element; identifier: string; eligibleAt: number } | undefined;
     let detachedBy: number | undefined;
@@ -276,11 +283,9 @@ export class BrowserDraws {
         return;
       }
       const at = performance.now();
-      const target = firstVisibleTarget(root, selector, live);
-      if (live) {
-        rememberFirst(target, at);
-        if (first !== undefined && !first.element.isConnected) detachedBy ??= at;
-      }
+      const target = firstVisibleTarget(root, selector, allowPendingMarkdown);
+      rememberFirst(target, at);
+      if (first !== undefined && !first.element.isConnected) detachedBy ??= at;
       const draw = bound(target, at, watch.queue);
       if (draw === undefined) return;
       frameBound = draw;
@@ -292,16 +297,9 @@ export class BrowserDraws {
     const onMutation = () => {
       if (first !== undefined || !isCurrent()) return;
       const at = performance.now();
-      rememberFirst(firstVisibleTarget(root, selector, true), at);
+      rememberFirst(firstVisibleTarget(root, selector, allowPendingMarkdown), at);
     };
-    const watch = this.watchFrames(
-      root,
-      drawn,
-      sample,
-      false,
-      live ? LIVE_FIRST_SCREEN_ATTRIBUTES : DRAW_ATTRIBUTES,
-      live ? onMutation : undefined
-    );
+    const watch = this.watchFrames(root, drawn, sample, false, FIRST_SCREEN_ATTRIBUTES, onMutation);
     let timeout = setTimeout(finish, PRESS_LIMIT_MS);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return finish;

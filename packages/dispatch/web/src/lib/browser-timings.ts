@@ -229,7 +229,8 @@ export function startBrowserVisit(
         ...(issueKey === undefined ? {} : { issue_key: issueKey }),
       }),
     {
-      live: screen === "live",
+      // Only the live view counts a turn's raw text as drawn while its Markdown is formatted.
+      allowPendingMarkdown: screen === "live",
       stopped: () => {
         cancelFirstScreen = undefined;
         // A page that replaces its address from an effect is drawn by React in a later task, and a
