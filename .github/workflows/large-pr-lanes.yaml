@@ -91,8 +91,8 @@ jobs:
       - name: Wait for the approval-time run's verdict and conclude as it did
         # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
         # 10800 + 300 = 11100 s -> 186 min.
-        # Cut to fit: other work 7 s (run 47450933848) leaves 179 min (floor 34 min (max 1841 s +
-        # 150 s)).
+        # Cut to fit: other work 7 s (run 47450933848) leaves 179 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 179
         env:
           STEP_TIMEOUT_MINUTES: 179 # this step's timeout-minutes, for gh-read.sh's wait
@@ -136,7 +136,8 @@ jobs:
         id: lead
         # why: .github/ci-notes/ci.md#the-limits-of-the-large-pull-requests-label-lead-and-hold-steps
         # 300 + 32 x 300 = 9900 s -> 166 min.
-        # Cut to fit: other work 5 s (run 47450933848) leaves 9 min (floor 3 min (max 3 s + 150 s)).
+        # Cut to fit: other work 5 s (run 47450933848) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, for gh-read.sh's wait

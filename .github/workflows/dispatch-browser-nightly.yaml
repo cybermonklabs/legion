@@ -160,12 +160,12 @@ jobs:
       # 2 x 1708 = 3416 s -> 57 min, and one `retry_fetch` call at the 180 s bound every Bun
       # install of this repository's CI carries, 5 x 180 + 150 = 1050 s -> 18 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 1232 s (run 47430469445) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 1232 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
       - name: bun install --frozen-lockfile
-        # Cut to fit: other work 1227 s (run 47430469445) leaves 9 min (floor 4 min (max 31 s + 150
-        # s)).
+        # Cut to fit: other work 1227 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh
@@ -184,8 +184,8 @@ jobs:
       # compiles Go, and refused this one by name while it was missing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 1234 s (run 47430469445) leaves 9 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 1234 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh
@@ -203,8 +203,8 @@ jobs:
         # Its own retry arithmetic: one `retry_fetch` call at the 300 s bound the browser
         # suite's own installs carry, 5 x 300 + 150 = 1650 s -> 28 min, where the 4 minutes
         # this step measured are what the job's ceiling counts for it.
-        # Cut to fit: other work 1226 s (run 47430469445) leaves 9 min (floor 3 min (max 13 s + 150
-        # s)).
+        # Cut to fit: other work 1226 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"

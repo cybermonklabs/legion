@@ -103,8 +103,8 @@ arithmetic.
 The job keeps `main`'s 5-minute limit (`JOB_TIMEOUT_MINUTES: 5`; R7 of
 `dispatch://INFRA-4858/spec`; `.github/ci-budgets.md#the-budgets-note`). Inside 5 minutes less
 the job's other measured work (11 s, run 47475967853), the step and its `STEP_TIMEOUT_MINUTES`
-are cut to 4 minutes (above its 3-minute floor: longest measured run 12 s + 150 s = 162 s ->
-3 min).
+are cut to 4 minutes, the most that fits, above its floor (its 7-day maximum of 24 s, job
+142964894252, plus the 151.2 s ladder of a gh read = 175.2 s -> 3 min).
 
 A stated limit (also in `gh-read.sh`'s header): a wait for a spent API budget is held to the
 limits with that call's own ladder and 30 s after it, not with the calls after it, and the

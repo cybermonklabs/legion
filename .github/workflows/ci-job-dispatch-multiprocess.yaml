@@ -68,8 +68,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 289 s (run 47450933848) leaves 25 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 289 s (run 47450933848) leaves 25 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 25
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
@@ -119,8 +119,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 289 s (run 47450933848) leaves 25 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 289 s (run 47450933848) leaves 25 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 25
         env:
           STEP_TIMEOUT_MINUTES: 25 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

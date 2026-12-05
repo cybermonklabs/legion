@@ -78,8 +78,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 61 s (run 47450933848) leaves 8 min (floor 4 min (max 30 s + 150
-        # s)).
+        # Cut to fit: other work 61 s (run 47450933848) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
@@ -120,15 +120,15 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 84 s (run 47321750565) leaves 4 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 84 s (run 47321750565) leaves 4 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 4
       - name: Run bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 5 x (105 + 5) + 150 = 700 s -> 12 min.
-        # Cut to fit: other work 81 s (run 47321750565) leaves 4 min (floor 3 min (max 10 s + 150
-        # s)).
-        timeout-minutes: 4
+        # Its floor, capped at the job's 6 min: 7-day max 193 s (job 144030617702) + ladder 429.5 s
+        # -> 11 min, above the 4 min other work 81 s (run 47321750565) leaves.
+        timeout-minutes: 6
         run: .github/scripts/install-frozen-bun.sh 105
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it.
@@ -197,8 +197,8 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 1026 s (run 47450933848) leaves 22 min (floor 3 min (max 5 s + 150
-        # s)).
+        # Cut to fit: other work 1026 s (run 47450933848) leaves 22 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 22
       - name: bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
@@ -344,8 +344,8 @@ jobs:
         # The artifact list's 5 x 30 + 150 = 300 s and the zip's 5 x 150 + 150 = 900 s, 1200 s
         # together, a whole number of minutes, so the budget is the next one strictly above it
         # -> 21 min.
-        # Cut to fit: other work 131 s (run 47450933848) leaves 15 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 131 s (run 47450933848) leaves 15 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -364,14 +364,14 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 128 s (run 47450933848) leaves 15 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 128 s (run 47450933848) leaves 15 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
       - name: bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 122 s (run 47450933848) leaves 15 min (floor 3 min (max 13 s + 150
-        # s)).
+        # Cut to fit: other work 122 s (run 47450933848) leaves 15 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
         run: |
           . .github/scripts/ci-log-guard.sh
@@ -394,8 +394,8 @@ jobs:
         # The artifact list's 5 x 30 + 150 = 300 s and the zip's 5 x 150 + 150 = 900 s, 1200 s
         # together, a whole number of minutes, so the budget is the next one strictly above it
         # -> 21 min.
-        # Cut to fit: other work 131 s (run 47450933848) leaves 15 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 131 s (run 47450933848) leaves 15 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
@@ -483,8 +483,8 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 225 s (run 47450933848) leaves 18 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 225 s (run 47450933848) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
       - name: bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
@@ -511,8 +511,8 @@ jobs:
         # The artifact list's 5 x 30 + 150 = 300 s and the zip's 5 x 150 + 150 = 900 s, 1200 s
         # together, a whole number of minutes, so the budget is the next one strictly above it
         # -> 21 min.
-        # Cut to fit: other work 227 s (run 47450933848) leaves 18 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 227 s (run 47450933848) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
         env:
           GH_TOKEN: ${{ github.token }}
@@ -537,8 +537,8 @@ jobs:
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
         # 5 x 300 + 150 = 1650 s -> 28 min.
-        # Cut to fit: other work 221 s (run 47450933848) leaves 18 min (floor 3 min (max 6 s + 150
-        # s)).
+        # Cut to fit: other work 221 s (run 47450933848) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
@@ -616,14 +616,14 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 271 s (run 46657309286) leaves 14 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 271 s (run 46657309286) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
       - name: bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 266 s (run 46657309286) leaves 14 min (floor 3 min (max 9 s + 150
-        # s)).
+        # Cut to fit: other work 266 s (run 46657309286) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
@@ -635,8 +635,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 254 s (run 46657309286) leaves 14 min (floor 3 min (max 19 s + 150
-        # s)).
+        # Cut to fit: other work 254 s (run 46657309286) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
@@ -654,8 +654,8 @@ jobs:
         # The artifact list's 5 x 30 + 150 = 300 s and the zip's 5 x 150 + 150 = 900 s, 1200 s
         # together, a whole number of minutes, so the budget is the next one strictly above it
         # -> 21 min.
-        # Cut to fit: other work 273 s (run 46657309286) leaves 14 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 273 s (run 46657309286) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         env:
           GH_TOKEN: ${{ github.token }}
@@ -677,8 +677,8 @@ jobs:
         # not needed.
         # why: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
         # 5 x 300 + 150 = 1650 s -> 28 min.
-        # Cut to fit: other work 265 s (run 46657309286) leaves 14 min (floor 3 min (max 12 s + 150
-        # s)).
+        # Cut to fit: other work 265 s (run 46657309286) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
@@ -744,8 +744,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 221 s (run 47450933848) leaves 11 min (floor 3 min (max 9 s + 150
-        # s)).
+        # Cut to fit: other work 221 s (run 47450933848) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         run: |
           . .github/scripts/ci-retry.sh
@@ -753,14 +753,14 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 227 s (run 47450933848) leaves 11 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 227 s (run 47450933848) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
       - name: bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 224 s (run 47450933848) leaves 11 min (floor 3 min (max 6 s + 150
-        # s)).
+        # Cut to fit: other work 224 s (run 47450933848) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         run: |
           . .github/scripts/ci-retry.sh
@@ -782,8 +782,8 @@ jobs:
         # The artifact list's 5 x 30 + 150 = 300 s and the zip's 5 x 150 + 150 = 900 s, 1200 s
         # together, a whole number of minutes, so the budget is the next one strictly above it
         # -> 21 min.
-        # Cut to fit: other work 230 s (run 47450933848) leaves 11 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 230 s (run 47450933848) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         env:
           GH_TOKEN: ${{ github.token }}
@@ -863,15 +863,15 @@ jobs:
       - uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 71 s (run 46657309286) leaves 3 min (floor 3 min (max 27 s + 150
-        # s)).
+        # Cut to fit: other work 71 s (run 46657309286) leaves 3 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 3
       - name: bun install --frozen-lockfile
         # why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 93 s (run 46657309286) leaves 3 min (floor 3 min (max 11 s + 150
-        # s)).
-        timeout-minutes: 3
+        # Its floor, capped at the job's 5 min: 7-day max 11 s (job 143883041366) + ladder 429.5 s
+        # -> 8 min, above the 3 min other work 93 s (run 46657309286) leaves.
+        timeout-minutes: 5
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -887,8 +887,8 @@ jobs:
         if: failure() && steps.download-blobs.conclusion == 'failure'
         # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
         # 5 x 40 + 150 = 350 s -> 6 min.
-        # Cannot fit: other work 98 s (run 46657309286) leaves 3 min, under floor 4 min (1-attempt
-        # bound 40 s + 150 s).
+        # Cut to fit: other work 98 s (run 46657309286) leaves 3 min; no run has measured the step,
+        # so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 3
         env:
           STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -919,12 +919,12 @@ jobs:
         # No rate-limit wait fits these 420 s: the first ladder's waits take 150 s, and gh-read.sh's
         # margin for the jobs read is 350 + 30 = 380 s more, so a rate-limited jobs read fails by
         # name after its one ladder.
-        # Cut to fit: other work 94 s (run 46657309286) leaves 3 min (floor 3 min (max 6 s + 150
-        # s)).
-        timeout-minutes: 3
+        # Its floor: 7-day max 66 s (job 144718642272) + ladder 151.2 s -> 4 min, above the 3 min
+        # other work 94 s (run 46657309286) leaves.
+        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
       # Reading two. Read from the merged JSON report with jq, and nowhere else: a flake is a row
       # that failed and passed on its retry, which only the report of the whole run holds.
@@ -952,8 +952,8 @@ jobs:
         if: always() && inputs.ci-ok-changes != ''
         # why: .github/ci-budgets.md#the-budgets-note
         # 900 + 2 x (300 + 480) = 2460 s, the ci-ok report's -> 43 min.
-        # Cut to fit: other work 60 s (run 47450933848) leaves 4 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 60 s (run 47450933848) leaves 4 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 4
         env:
           STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

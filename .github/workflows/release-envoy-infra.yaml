@@ -126,15 +126,15 @@ jobs:
       - name: Download the Go modules this job compiles
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor 6 min (1-attempt
-        # bound 180 s + 150 s)).
+        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "envoy-infra's Go modules" 180 -- go -C packages/envoy/infra mod download
       - name: Determine next version
-        # Cut to fit: other work 1330 s (run 47369491891) leaves 17 min (floor 3 min (max 6 s + 150
-        # s)).
+        # Cut to fit: other work 1330 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
         env:
           STEP_TIMEOUT_MINUTES: 17
@@ -243,8 +243,8 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         # why: .github/ci-notes/release-envoy-infra.md#the-build-step-whose-notices-script-the-gate-does-not-read
         # 1057 + 1050 = 2107 s -> 36 min.
-        # Cut to fit: other work 311 s (run 47314124608) leaves 34 min (floor 20 min (max 1044 s +
-        # 150 s)).
+        # Cut to fit: other work 311 s (run 47314124608) leaves 34 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 34
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -279,8 +279,8 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         # install-pulumi's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
         # 1708 s (the Budgets note of .github/ci-budgets.md) -> 29 min.
-        # Cut to fit: other work 1329 s (run 47369491891) leaves 17 min (floor 3 min (max 6 s + 150
-        # s)).
+        # Cut to fit: other work 1329 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
         uses: ./.github/actions/install-pulumi
       # The schema the linux/amd64 plugin serves carries the version it was built with and names
@@ -313,8 +313,8 @@ jobs:
           path: assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
-        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 1335 s (run 47369491891) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
         env:
           STEP_TIMEOUT_MINUTES: 17
@@ -366,8 +366,8 @@ jobs:
       # tag. publish then writes SHA256SUMS over them, for a consumer that pins an archive by digest,
       # and hands the tag and the explicit lists to the steps below.
       - name: Check build's archives and write SHA256SUMS
-        # Cut to fit: other work 270 s (run 47389668396) leaves 5 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 270 s (run 47389668396) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
         id: assets
         env:
@@ -397,8 +397,8 @@ jobs:
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       - name: Tag release
-        # Cut to fit: other work 258 s (run 47389668396) leaves 5 min (floor 3 min (max 12 s + 150
-        # s)).
+        # Cut to fit: other work 258 s (run 47389668396) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
         env:
           STEP_TIMEOUT_MINUTES: 5
@@ -419,8 +419,8 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create GitHub release
-        # Cut to fit: other work 250 s (run 47389668396) leaves 5 min (floor 3 min (max 20 s + 150
-        # s)).
+        # Cut to fit: other work 250 s (run 47389668396) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 5
         env:
           STEP_TIMEOUT_MINUTES: 5

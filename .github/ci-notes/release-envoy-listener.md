@@ -116,9 +116,11 @@ to the longest single ladder of packages/envoy/docker/Dockerfile, 5 x 600 + 150 
 `234 + 3150 = 3384 s -> 57 min` and `25 + 3150 = 3175 s -> 53 min`. Both fit inside `docker`'s
 80-minute limit less its other measured work.
 
-In `release_build`, all six retried steps cannot keep their floors inside `main`'s 10-minute limit
-(its longest measured run is 436 s, leaving 2 minutes for most steps and 3–5 minutes for the
-changelog and build steps); `release_build` keeps 10 minutes and is reported to the owner.
+`release_build` keeps `main`'s 10-minute limit. Its longest measured run, 436 s, leaves 2 minutes for
+most of its six retried steps and 3 to 5 minutes for the changelog and build steps, so five take
+their floors (`.github/ci-budgets.md#the-budgets-note`): 3 minutes for the version read, the changie
+install and the tripwire, 4 for the changelog and 7 for the agent-secrets build. The Go module
+download, which no run has measured, takes the most that fits, 2 minutes.
 
 In `merge_window_docker`, the tripwire step shares the `&image_credential_tripwire` anchor with
 `docker` (`timeout-minutes: 18` and `STEP_TIMEOUT_MINUTES: 18`, cut to fit `merge_window_docker`'s
@@ -200,8 +202,9 @@ created from 2026-11-20T23:00Z to 2026-11-21T08:25Z.
   44857506208, the arm64 leg); retry arithmetic `54 + 1050 = 1104 s -> 19 min`, cut to 8 minutes
   inside `build`'s 10-minute limit.
 - `Build agent-secrets binaries`: 172 s at most over its 12 runs (job 136751939257 of run
-  44873151474); retry arithmetic `172 + 1050 = 1222 s -> 21 min`, cut to 5 minutes inside
-  `release_build`'s 10-minute limit (cannot fit its 6-minute floor).
+  44873151474); retry arithmetic `172 + 1050 = 1222 s -> 21 min`; inside `release_build`'s
+  10-minute limit it takes its floor, its 7-day maximum of 186 s (job 142308611795) plus the
+  188.9 s ladder of a Go module download -> 7 minutes.
 
 ## Why the image is built one leg per platform
 

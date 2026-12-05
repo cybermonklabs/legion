@@ -112,8 +112,8 @@ jobs:
             echo "envoy_image=$image"
           } >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
-        # Cut to fit: other work 26 s (run 47212996092) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 26 s (run 47212996092) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           STEP_TIMEOUT_MINUTES: 9
@@ -137,14 +137,14 @@ jobs:
           persist-credentials: false
       # 2 x 1708 = 3416 s, setup-bun's two `ci_tools_fetch` calls -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 103 s (run 47250732426) leaves 8 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 103 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Install dependencies
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 97 s (run 47250732426) leaves 8 min (floor 3 min (max 10 s + 150
-        # s)).
+        # Cut to fit: other work 97 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
@@ -157,8 +157,8 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#the-retried-install-and-module-downloads
       - name: Download the Go modules the build compiles
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor 6 min (1-attempt bound
-        # 180 s + 150 s)).
+        # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
@@ -172,8 +172,8 @@ jobs:
       - name: Build envoy binary
         # why: .github/ci-notes/release-envoy-listener.md#the-build-steps-whose-notices-script-the-gate-does-not-read
         # 54 + 1050 = 1104 s -> 19 min.
-        # Cut to fit: other work 60 s (run 47237149805) leaves 9 min (floor 4 min (max 61 s + 150
-        # s)).
+        # Cut to fit: other work 60 s (run 47237149805) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           SHA: ${{ github.sha }}
@@ -192,8 +192,8 @@ jobs:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
       - name: Check this job holds no credential (tripwire)
-        # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 106 s (run 47250732426) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         env:
           STEP_TIMEOUT_MINUTES: 8
@@ -361,7 +361,7 @@ jobs:
         name: Check this job holds no credential (tripwire)
         # Shared by docker (other work 520 s, run 47250732426, leaves 71 min) and
         # merge_window_docker (cut to fit: other work 95 s, run 47470383279, leaves 18 min; floor
-        # 3 min: max 1 s + 150 s).
+        # rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
         env:
           STEP_TIMEOUT_MINUTES: 18
@@ -626,11 +626,11 @@ jobs:
       # First, before setup-go: no dependency code has run when the tags are read.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version
-        # Cannot fit: other work 436 s (run 47460342079) leaves 2 min, under floor 3 min (max 1 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 1 s (job 140919911113) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 436 s (run 47460342079) leaves.
+        timeout-minutes: 3
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 3
         id: version
         run: |
           # shellcheck disable=SC2086 # $LEGION_ENVOY_VERSION_ARGS is the argument list, split on purpose
@@ -638,19 +638,19 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
         # 1708 s, install-changie's one `ci_tools_fetch` -> 29 min.
-        # Cannot fit: other work 436 s (run 47460342079) leaves 2 min, under floor 3 min (max 1 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 1 s (job 140979367723) + ladder 128.0 s -> 3 min, above the 2 min
+        # other work 436 s (run 47460342079) leaves.
+        timeout-minutes: 3
       # This release's own changelog entries, for the GitHub release's body.
       # why: .github/ci-notes/release-envoy-listener.md#which-changelog-entries-the-release-renders
       - name: Render this release's changelog entries
-        # Cannot fit: other work 369 s (run 47460342079) leaves 3 min, under floor 4 min (max 71 s +
-        # 150 s).
-        timeout-minutes: 3
+        # Its floor: 7-day max 71 s (job 145253983849) + ladder 151.2 s -> 4 min, above the 3 min
+        # other work 369 s (run 47460342079) leaves.
+        timeout-minutes: 4
         id: notes
         if: steps.version.outputs.skip != 'true'
         env:
-          STEP_TIMEOUT_MINUTES: 3
+          STEP_TIMEOUT_MINUTES: 4
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
@@ -673,8 +673,8 @@ jobs:
       - name: Download the Go modules this job builds
         if: steps.version.outputs.skip != 'true'
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cannot fit: other work 436 s (run 47460342079) leaves 2 min, under floor 6 min (1-attempt
-        # bound 180 s + 150 s).
+        # Cut to fit: other work 436 s (run 47460342079) leaves 2 min; no run has measured the step,
+        # so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 2
         run: |
           . .github/scripts/ci-retry.sh
@@ -686,9 +686,9 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         # why: .github/ci-notes/release-envoy-listener.md#the-build-steps-whose-notices-script-the-gate-does-not-read
         # 172 + 1050 = 1222 s -> 21 min.
-        # Cannot fit: other work 271 s (run 47460342079) leaves 5 min, under floor 6 min (max 172 s
-        # + 150 s).
-        timeout-minutes: 5
+        # Its floor: 7-day max 186 s (job 142308611795) + ladder 188.9 s -> 7 min, above the 5 min
+        # other work 271 s (run 47460342079) leaves.
+        timeout-minutes: 7
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -739,11 +739,11 @@ jobs:
           path: agent-secrets-assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
-        # Cannot fit: other work 436 s (run 47460342079) leaves 2 min, under floor 3 min (max 1 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 1 s (job 140961386691) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 436 s (run 47460342079) leaves.
+        timeout-minutes: 3
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 3
         run: .github/scripts/release-push.sh no-credential
 
   # The private-name check of the changelog entries release_publish writes into the release body.
@@ -961,8 +961,8 @@ jobs:
       # and on exit 4 release-push.sh restart sees to it that a run releases this commit.
       # why: .github/ci-notes/release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
       - name: Confirm the version
-        # Cut to fit: other work 215 s (run 47237149805) leaves 6 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 215 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         id: confirm
         if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success'
@@ -1000,8 +1000,8 @@ jobs:
       # SHA256SUMS.
       # why: .github/ci-notes/release-envoy-listener.md#what-the-hand-over-check-names-and-writes
       - name: Check the hand-over and write SHA256SUMS
-        # Cut to fit: other work 216 s (run 47237149805) leaves 6 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 216 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         id: assets
         if: steps.confirm.outputs.release == 'true'
@@ -1040,8 +1040,8 @@ jobs:
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       # A lightweight tag has no tagger, so no git user is configured.
       - name: Tag release
-        # Cut to fit: other work 207 s (run 47237149805) leaves 6 min (floor 3 min (max 10 s + 150
-        # s)).
+        # Cut to fit: other work 207 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         if: steps.confirm.outputs.release == 'true'
         env:
@@ -1069,8 +1069,8 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create or update GitHub release
-        # Cut to fit: other work 208 s (run 47237149805) leaves 6 min (floor 3 min (max 9 s + 150
-        # s)).
+        # Cut to fit: other work 208 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         id: release
         if: steps.confirm.outputs.release == 'true'
@@ -1100,8 +1100,8 @@ jobs:
       # release_build's entries become the release body's one "## Changelog" section.
       # why: .github/ci-notes/release-envoy-listener.md#how-the-changelog-is-written-into-the-release-body
       - name: Write the changelog into the release body
-        # Cut to fit: other work 214 s (run 47237149805) leaves 6 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 214 s (run 47237149805) leaves 6 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         if: steps.notes.outcome == 'success'
         env:

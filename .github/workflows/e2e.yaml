@@ -151,8 +151,8 @@ jobs:
         # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
         # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
         # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
-        # Cut to fit on dispatch-broker: other work 600 s (run 46150209342) leaves 15 min (floor 3
-        # min (max 11 s + 150 s)).
+        # Cut to fit on dispatch-broker: other work 600 s (run 46150209342) leaves 15 min (floor
+        # rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
         env:
           PACKAGES: ${{ matrix.apt }}
@@ -194,7 +194,7 @@ jobs:
       # 2 x 1708 = 3416 s (the Budgets note of .github/ci-budgets.md) -> 57 min.
       - if: matrix.bun
         # Cut to fit on refusal-fallback-omp: other work 1384 s (run 46766626246) leaves 6 min
-        # (floor 3 min (max 2 s + 150 s)).
+        # (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         uses: ./.github/actions/setup-bun
       # The install retries, as every dependency install in this repository's CI does
@@ -205,9 +205,9 @@ jobs:
       - if: matrix.bun
         name: Install the workspace's dependencies
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit on refusal-fallback-omp: other work 1380 s (run 46766626246) leaves 7 min
-        # (floor 3 min (max 6 s + 150 s)).
-        timeout-minutes: 7
+        # Its floor on refusal-fallback-omp: max 6 s (job 143069073346) + ladder 429.5 s -> 8 min,
+        # above the 7 min other work 1380 s (run 46766626246) leaves.
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -220,7 +220,7 @@ jobs:
         # of the jj release, 3416 + 450 = 3866 s (the Budgets note of
         # .github/ci-budgets.md) -> 65 min.
         # Cut to fit on phase-entry-converge: other work 284 s (run 45639080822) leaves 15 min
-        # (floor 3 min (max 3 s + 150 s)).
+        # (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 15
         uses: ./.github/actions/install-jj
 
@@ -232,7 +232,7 @@ jobs:
         # install-omp's own retry arithmetic: its fetch of the release archive,
         # 5 x 60 + 150 = 450 s -> 8 min.
         # Cut to fit on refusal-fallback-omp: other work 1383 s (run 46766626246) leaves 6 min
-        # (floor 3 min (max 3 s + 150 s)).
+        # (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         uses: ./.github/actions/install-omp
 
@@ -259,8 +259,9 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
         # -> 36 min.
-        # Cannot fit on refusal-fallback-omp: other work 1386 s (run 46766626246) leaves 6 min,
-        # under floor 9 min (1-attempt bound 360 s + 150 s).
+        # Cut to fit on refusal-fallback-omp: other work 1386 s (run 46766626246) leaves 6 min; no
+        # run has measured the step, so it has no floor (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 6
         run: |
           . .github/scripts/ci-retry.sh

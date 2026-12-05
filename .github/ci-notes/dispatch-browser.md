@@ -1777,10 +1777,13 @@ reached.
 `merge` keeps `main`'s 5-minute limit (`.github/ci-budgets.md#the-budgets-note`). Its retried
 steps carry their own retry arithmetic (`setup-bun`: 3416 s -> 57 min; `bun install`: 1050 s ->
 18 min; `Reading one, the rows`: 385.75 s -> 7 min; `Report a refused blob download as a refused
-read`: 350 s -> 6 min; ci-ok report: 2460 s -> 43 min), cut to 3 minutes inside 5 minutes less the
-job's other measured work (98 s). `Report a refused blob download as a refused read` cannot fit
-its 4-minute floor (one-attempt bound 40 s + 150 s) in 3 minutes and is reported to the owner
-while `merge` keeps 5 minutes.
+read`: 350 s -> 6 min; ci-ok report: 2460 s -> 43 min), more than 5 minutes less the job's other
+measured work (98 s) holds. `setup-bun` is cut to the most that fits, 3 minutes, which its floor
+(27 s, job 142690358172, plus 128.0 s -> 3 minutes) does not pass; `Report a refused blob download
+as a refused read`, which no run has measured, is cut to 3 minutes too, and the ci-ok report to 4.
+`Reading one, the rows` takes its floor, its 7-day maximum of 66 s (job 144718642272) plus the
+151.2 s ladder of a gh read -> 4 minutes, and `bun install` its floor, 11 s (job 143883041366)
+plus the 429.5 s ladder of a Bun install -> 8 minutes, capped at the job's 5.
 
 ## Why every leg's blob report is downloaded without merge-multiple, and the two layouts it lands in
 

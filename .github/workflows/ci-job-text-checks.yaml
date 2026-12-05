@@ -110,8 +110,8 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: three calls, 3 x (5 x 180 + 150) = 3150 s -> 53 min.
-        # Cut to fit: other work 368 s (run 47450933848) leaves 8 min (floor 4 min (max 75 s + 150
-        # s)).
+        # Cut to fit: other work 368 s (run 47450933848) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
@@ -121,8 +121,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 400 s (run 47450933848) leaves 8 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 400 s (run 47450933848) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         uses: ./.github/actions/install-gotestsum
       - name: Check the text packages/envoy pins
@@ -152,8 +152,8 @@ jobs:
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        # Cut to fit: other work 398 s (run 47450933848) leaves 8 min (floor 3 min (max 7 s + 150
-        # s)).
+        # Cut to fit: other work 398 s (run 47450933848) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
       - name: Point origin/main at the commit this run's tree lands onto
         env:
@@ -206,8 +206,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 400 s (run 47450933848) leaves 8 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 400 s (run 47450933848) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 8
         env:
           STEP_TIMEOUT_MINUTES: 8 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

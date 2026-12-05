@@ -248,7 +248,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 8 # cut: other 83 s (run 47437117542), floor 6m (180+150 s)
+        timeout-minutes: 8 # cut: other 83 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -429,7 +429,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 2 x (5 x 180 + 150) = 2100 s -> 36 min.
-        timeout-minutes: 28 # cut: other 92 s (run 47448583042), floor 9m (360+150 s)
+        timeout-minutes: 28 # cut: other 92 s (run 47448583042); floor rule: .github/ci-budgets.md#the-budgets-note
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -503,7 +503,7 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-go-module-downloads-before-each-fills-builds
       - name: Download the Go modules this job builds
         # 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 17 # cut: other 147 s (run 47470381066), floor 6m (180+150 s)
+        timeout-minutes: 17 # cut: other 147 s (run 47470381066); floor rule: .github/ci-budgets.md#the-budgets-note
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
@@ -749,7 +749,7 @@ jobs:
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
         # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
         # is itself a whole number of minutes.
-        timeout-minutes: 4 # cut: other 10 s (run 47472447812), floor 3m (3+150 s)
+        timeout-minutes: 4 # cut: other 10 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -779,7 +779,7 @@ jobs:
       # comment above says what that figure holds), 13 + 1050 = 1063 s -> 18 min.
       - name: Fill the architecture-check action's cache and check main's notes
         uses: ./.github/actions/architecture-check
-        timeout-minutes: 14 # cut: other 27 s (run 47470383253), floor 4m (79+150 s)
+        timeout-minutes: 14 # cut: other 27 s (run 47470383253); floor rule: .github/ci-budgets.md#the-budgets-note
 
   # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
   # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
@@ -798,7 +798,7 @@ jobs:
       # 2-CPU pod (.github/scripts/build-envoy-command.sh's header), 47 + 1050 = 1097 s -> 19 min.
       - name: Fill the spec-check action's cache and check main's spec files
         uses: ./.github/actions/spec-check
-        timeout-minutes: 14 # cut: other 25 s (run 47472447812), floor 3m (13+150 s)
+        timeout-minutes: 14 # cut: other 25 s (run 47472447812); floor rule: .github/ci-budgets.md#the-budgets-note
         with:
           allow-empty: 'true'
 
@@ -1002,13 +1002,13 @@ jobs:
         uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 2 x 1708 = 3416 s -> 57 min.
-        timeout-minutes: 23 # cut: other 403 s (run 47437117542), floor 3m (3+150 s)
+        timeout-minutes: 23 # cut: other 403 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
 
       - name: Build the previous build
         if: steps.previous-build.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 1050 + 1050 + 116 = 2216 s -> 37 min.
-        timeout-minutes: 26 # cut: other 236 s (run 47437117542), floor 6m (170+150 s)
+        timeout-minutes: 26 # cut: other 236 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -1026,7 +1026,7 @@ jobs:
         if: steps.first-rollout-build.outputs.cache-hit != 'true'
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 1050 + 1050 + 116 = 2216 s -> 37 min.
-        timeout-minutes: 23 # cut: other 406 s (run 47437117542), floor 11m (476+150 s)
+        timeout-minutes: 23 # cut: other 406 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           FIRST_ROLLOUT_COMMIT: ${{ steps.first-rollout.outputs.commit }}
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -1071,7 +1071,7 @@ jobs:
         # Its own retry arithmetic, which is cache-superseded.sh's: the list and the three deletes
         # a run makes at most, 300 + 3 x 300 = 1200 s -> 21 min, the whole minute above a sum that
         # is itself a whole number of minutes.
-        timeout-minutes: 4 # cut: other 7 s (run 47472861206), floor 3m (3+150 s)
+        timeout-minutes: 4 # cut: other 7 s (run 47472861206); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

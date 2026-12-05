@@ -54,8 +54,11 @@ pool, below.
   37 + 1050 = 1087 s -> 19 min.
 
 Both jobs keep `main`'s limits (`envoy-go-checks`: 33 minutes; `envoy-go-build`: 15 minutes;
-`.github/ci-budgets.md#the-budgets-note`), and each retried step carries its arithmetic where it
-fits inside its job's limit less other measured work, or is cut to the most that fits.
+`.github/ci-budgets.md#the-budgets-note`), and each retried step takes its limit by that note's step
+rule: its arithmetic where it fits inside its job's limit less other measured work, else the most
+that fits, never below its floor. `envoy-go-build`'s workspace install takes its floor, its 7-day
+maximum of 10 s (job 145299097006) plus the 429.5 s ladder of a Bun install -> 8 minutes, above the
+7 minutes that fit.
 
 ## The base the edited-migrations check compares with
 

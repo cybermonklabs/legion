@@ -631,8 +631,8 @@ jobs:
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        # Cut to fit: other work 765 s (run 47450933848) leaves 62 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 765 s (run 47450933848) leaves 62 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 62
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi

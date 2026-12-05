@@ -63,8 +63,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 54 s (run 46694859222) leaves 14 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 54 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
@@ -162,8 +162,8 @@ jobs:
       - name: bun install --frozen-lockfile
         id: cold_install
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 27 s (run 46694859222) leaves 14 min (floor 3 min (max 29 s + 150
-        # s)).
+        # Cut to fit: other work 27 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
@@ -178,8 +178,8 @@ jobs:
       - name: bun install --frozen-lockfile, warm
         id: warm_install
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 55 s (run 46694859222) leaves 14 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 55 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
@@ -254,8 +254,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 56 s (run 46694859222) leaves 14 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 56 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         env:
           STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

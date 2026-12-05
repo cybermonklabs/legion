@@ -54,8 +54,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
       # extensions/dispatch-first-omp.test.ts, extensions/askgate/askgate-omp.test.ts,
       # extensions/card-delivery-omp.test.ts and extensions/tmux-place-omp.test.ts run the pinned
@@ -65,8 +65,8 @@ jobs:
       # install-omp's own retry arithmetic: its fetch of the release archive,
       # 5 x 60 + 150 = 450 s -> 8 min.
       - uses: ./.github/actions/install-omp
-        # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 447 s (run 47242151038) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
@@ -76,16 +76,16 @@ jobs:
       - name: Install tmux
         # Its own retry arithmetic: the index read's 5 x 95 + 150 = 625 s and the package download's
         # 5 x 125 + 150 = 775 s, 1400 s (.github/actions/install-tmux) -> 24 min.
-        # Cut to fit: other work 443 s (run 47242151038) leaves 7 min (floor 3 min (max 11 s + 150
-        # s)).
-        timeout-minutes: 7
+        # Its floor: 7-day max 118 s (job 142726225585) + ladder 429.5 s -> 10 min, above the 7 min
+        # other work 443 s (run 47242151038) leaves.
+        timeout-minutes: 10
         uses: ./.github/actions/install-tmux
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 443 s (run 47242151038) leaves 7 min (floor 3 min (max 10 s + 150
-        # s)).
-        timeout-minutes: 7
+        # Its floor: 7-day max 11 s (job 142113015874) + ladder 429.5 s -> 8 min, above the 7 min
+        # other work 443 s (run 47242151038) leaves.
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -141,8 +141,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 451 s (run 47242151038) leaves 7 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 451 s (run 47242151038) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         env:
           STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

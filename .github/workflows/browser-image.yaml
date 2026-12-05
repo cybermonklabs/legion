@@ -110,9 +110,9 @@ jobs:
       # install-crane's own retry arithmetic: one `ci_tools_fetch`, 1708 s
       # (the Budgets note of .github/ci-budgets.md) -> 29 min.
       - uses: ./.github/actions/install-crane
-        # Cannot fit: other work 34 s (run 47242151038) leaves 2 min, under floor 3 min (max 1 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 2 s (job 144457411665) + ladder 128.0 s -> 3 min, above the 2 min
+        # other work 34 s (run 47242151038) leaves.
+        timeout-minutes: 3
 
       # Where this image lives and what the package already holds for it, read from
       # .github/ci-images.yaml at run time rather than written here: that file is where this
@@ -207,9 +207,9 @@ jobs:
       # Its own retry arithmetic: the `crane config` read below, 5 x 60 + 150 = 450 s -> 8 min.
       - name: Decide whether to publish
         id: decide
-        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 3 min (max 1 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 27 s (job 144197862305) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 35 s (run 47242151038) leaves.
+        timeout-minutes: 3
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
@@ -310,8 +310,8 @@ jobs:
         # slower than that fails this step by name, which .github/docker/browser.Dockerfile's
         # header accepts of a stalled mirror. A run at the next head, or `gh run rerun --failed`,
         # builds the image again.
-        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 13 min (1-attempt
-        # bound 611 s + 150 s).
+        # Cut to fit: other work 35 s (run 47242151038) leaves 2 min; no run has measured the step,
+        # so it has no floor (floor rule: .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 2
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -383,9 +383,9 @@ jobs:
       # 900 s -> 16 min.
       - name: Tag and record the image this run leaves
         id: record
-        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 3 min (max 0 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 10 s (job 143637472282) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 35 s (run 47242151038) leaves.
+        timeout-minutes: 3
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
@@ -471,11 +471,11 @@ jobs:
       # 2460 s once for every step that runs it.
       - name: Report ci-ok when this is the run's last job
         if: always()
-        # Cannot fit: other work 35 s (run 47242151038) leaves 2 min, under floor 3 min (max 0 s +
-        # 150 s).
-        timeout-minutes: 2
+        # Its floor: 7-day max 1 s (job 141296916309) + ladder 151.2 s -> 3 min, above the 2 min
+        # other work 35 s (run 47242151038) leaves.
+        timeout-minutes: 3
         env:
-          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image

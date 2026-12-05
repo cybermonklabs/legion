@@ -21,7 +21,9 @@
     "`timeout_minutes` for rows with no measured run in the sample). Where a script retries its own",
     "downloads (scripts sourcing scripts/e2e/lib/live-daemon-proof.sh, dispatch-session-settings.sh,",
     "or scripts/e2e/lib/kind-sandbox.sh), its retry arithmetic is derived in .github/ci-notes/e2e.md,",
-    "\"The proof step's own limit\", and cut to the most that fits inside `timeout_minutes`.",
+    "\"The proof step's own limit\", and it takes that arithmetic where it fits inside",
+    "`timeout_minutes` less the job's other measured work, else the most that fits there, never below",
+    "the step's floor and never at or above `timeout_minutes` (.github/ci-budgets.md#the-budgets-note).",
     ".github/scripts/select-e2e-proofs.sh refuses a row whose `run_timeout_minutes` is not below",
     "its `timeout_minutes`: a job limit at or under the step's own would cut the step before the",
     "step's limit could name it."

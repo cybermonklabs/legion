@@ -141,8 +141,10 @@ jobs:
         # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
         # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
         # a margin of this file's own, which the notes measure. Each retried step carries its own
-        # per-lane field (setup_bun_minutes, bun_install_minutes) sized to fit inside job_minutes
-        # less the lane's other measured work (.github/ci-budgets.md#the-budgets-note). The step's
+        # per-lane field (setup_bun_minutes, bun_install_minutes) sized by the step rule of
+        # .github/ci-budgets.md#the-budgets-note: its arithmetic where that fits inside job_minutes
+        # less the lane's other measured work, else the most that fits, never below the step's
+        # floor and never above job_minutes. The step's
         # 60 s of slack, for the step's own start around `timeout`, rests on no reading: it sits
         # behind the deadline and the kill-after, so it decides nothing. A budget is a hang guard
         # only, and decides no verdict. The head says why a web or harness leg runs 20 times and a
@@ -158,8 +160,8 @@ jobs:
             deadline_seconds: 3960 # 2 x 1,954 = 3,908 s, up to the next whole minute
             step_minutes: 68 # 3,960 + 60 s kill-after + 60 s of slack = 4,080 s
             job_minutes: 70 # 68 + 2 x 37 s = 74 s, up to the next whole minute, 2
-            setup_bun_minutes: 6 # cut to fit: other work 3834 s (run 46726238605) leaves 6 min (floor 3 min: max 4 s + 150 s)
-            bun_install_minutes: 6 # cut to fit: other work 3831 s (run 46726238605) leaves 6 min (floor 6 min: max 191 s + 150 s)
+            setup_bun_minutes: 6 # cut to fit: other work 3834 s (run 46726238605) leaves 6 min (floor rule: .github/ci-budgets.md#the-budgets-note)
+            bun_install_minutes: 11 # its floor: 7-day max 191 s (job 143671493389) + ladder 429.5 s -> 11 min, above the 6 min other work 3831 s (run 46726238605) leaves
           - lane: web-cold
             reruns: 1
             slowest_seconds: 175 # run 44956324879, round 3
@@ -167,8 +169,8 @@ jobs:
             deadline_seconds: 360 # 2 x 175 = 350 s, up to the next whole minute
             step_minutes: 8 # 360 + 60 s kill-after + 60 s of slack = 480 s
             job_minutes: 10 # 8 + 2 x 44 s = 88 s, up to the next whole minute, 2
-            setup_bun_minutes: 3 # cut to fit: other work 408 s (run 46939949918) leaves 3 min (floor 3 min: max 4 s + 150 s)
-            bun_install_minutes: 4 # cannot fit: other work 342 s (run 46823120777) leaves 4 min, under floor 6 min (max 164 s + 150 s)
+            setup_bun_minutes: 3 # cut to fit: other work 408 s (run 46939949918) leaves 3 min (floor rule: .github/ci-budgets.md#the-budgets-note)
+            bun_install_minutes: 10 # its floor: 7-day max 164 s (job 143671493131) + ladder 429.5 s -> 10 min, above the 4 min other work 342 s (run 46823120777) leaves
           - lane: harness
             reruns: 20
             slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)

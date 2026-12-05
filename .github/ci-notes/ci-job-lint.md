@@ -25,8 +25,9 @@ of legion targets its first loop builds, so the step carries that script's whole
 fetch at every one of `leak_guard`'s six call sites, 6 x (5 x 60 + 150) = 2700 s, as every other
 step that runs release-push.sh carries it (.github/ci-notes/release.md#the-release-jobs-budgets).
 132 + 1050 + 2700 = 3882 s -> 65 min is the step's own retry arithmetic; inside `lint`'s
-30-minute `main` limit (`.github/ci-budgets.md#the-budgets-note`), the step is cut to the most
-that fits.
+30-minute `main` limit (`.github/ci-budgets.md#the-budgets-note`), the step takes its floor, above
+the 7 minutes that fit: its 7-day maximum of 721 s (job 145092780015) plus the 188.9 s ladder of a
+Go module download -> 16 minutes.
 
 ## The version-path check and its two runs of release-push.sh
 

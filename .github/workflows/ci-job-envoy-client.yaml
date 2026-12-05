@@ -34,15 +34,15 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 376 s (run 47404721069) leaves 3 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 376 s (run 47404721069) leaves 3 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 3
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 373 s (run 47404721069) leaves 3 min (floor 3 min (max 7 s + 150
-        # s)).
-        timeout-minutes: 3
+        # Its floor: 7-day max 8 s (job 141986034168) + ladder 429.5 s -> 8 min, above the 3 min
+        # other work 373 s (run 47404721069) leaves.
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -61,9 +61,10 @@ jobs:
       - name: Pre-pull the NATS image the credential tests run
         # Its own retry arithmetic: 1 image(s) at 5 x 60 + 150 = 450 s each
         # (.github/actions/pull-test-images) -> 8 min.
-        # Cut to fit: other work 373 s (run 47321750565) leaves 3 min (floor 3 min (max 5 s + 150
-        # s)).
-        timeout-minutes: 3
+        # Its own arithmetic, the most it can need, which its floor passes: 7-day max 121 s (job
+        # 142489883654) + ladder 429.5 s -> 10 min, above the 3 min other work 373 s (run
+        # 47321750565) leaves.
+        timeout-minutes: 8
         # The nats:2.10 copy in .github/ci-images.yaml matches NATS_IMAGE in
         # packages/envoy-client/test/nats-server.ts.
         uses: ./.github/actions/pull-test-images
@@ -115,8 +116,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 378 s (run 47404721069) leaves 3 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 378 s (run 47404721069) leaves 3 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 3
         env:
           STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

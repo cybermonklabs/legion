@@ -255,9 +255,9 @@ jobs:
         # fetch that meets it: the `go mod download` that packages/daemon/docker/worker.Dockerfile
         # runs in its `go` stage, 5 x 900 + 150 = 4650 s, above its 600 s ladders,
         # 5 x 600 + 150 = 3150 s each. 1800 + 4650 = 6450 s -> 108 min.
-        # Cut to fit: other work 179 s (run 47321750565) leaves 27 min (floor 13 min (max 586 s +
-        # 150 s)).
-        timeout-minutes: 27
+        # Its floor: 7-day max 1278 s (job 143490939701) + ladder 429.5 s -> 29 min, above the 27
+        # min other work 179 s (run 47321750565) leaves.
+        timeout-minutes: 29
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the pushed image: the
@@ -354,8 +354,8 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
         # report's 2460 s once for every step that runs it.
-        # Cut to fit: other work 738 s (run 47321750565) leaves 17 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 738 s (run 47321750565) leaves 17 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 17
         env:
           STEP_TIMEOUT_MINUTES: 17 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

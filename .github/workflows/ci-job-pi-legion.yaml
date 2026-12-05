@@ -71,14 +71,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 667 s (run 47450933848) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
@@ -156,8 +156,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 670 s (run 47450933848) leaves 28 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 670 s (run 47450933848) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
         env:
           STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -191,14 +191,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 38 s (run 46694859222) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 38 s (run 46694859222) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 34 s (run 46694859222) leaves 9 min (floor 3 min (max 6 s + 150
-        # s)).
+        # Cut to fit: other work 34 s (run 46694859222) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh
@@ -258,8 +258,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 40 s (run 46694859222) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 40 s (run 46694859222) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

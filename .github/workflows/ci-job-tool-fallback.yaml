@@ -36,40 +36,40 @@ jobs:
       - name: Check the package holds the blob of every x86_64 mirrored row
         # why: .github/ci-notes/ci-job-tool-fallback.md#what-each-blob-check-costs
         # 427 + 11 x 794 = 9161 s -> 153 min.
-        # Cut to fit: other work 759 s (run 47242151038) leaves 9 min (floor 3 min (max 8 s + 150
-        # s)).
+        # Cut to fit: other work 759 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/tool-fallback-package-blobs.sh x86_64
 
       - name: Check the package holds the blob of every aarch64 mirrored row
         # why: .github/ci-notes/ci-job-tool-fallback.md#what-each-blob-check-costs
         # 427 + 9 x 794 = 7573 s -> 127 min.
-        # Cut to fit: other work 759 s (run 47242151038) leaves 9 min (floor 3 min (max 5 s + 150
-        # s)).
+        # Cut to fit: other work 759 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/tool-fallback-package-blobs.sh aarch64
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
       - name: Print every row beside the two call sites that read its digest
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/tool-fallback-row-call-sites.sh
 
       - name: Stage the correct bytes of every row a case serves, before the fault
         # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
         # 6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s -> 235 min.
-        # Cut to fit: other work 747 s (run 47242151038) leaves 9 min (floor 3 min (max 18 s + 150
-        # s)).
+        # Cut to fit: other work 747 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh stage
 
       - id: origin
         name: Start the origin that stands in for all four sources
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh origin-start
 
@@ -80,15 +80,15 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-20-and-why-it-runs-before-the-fault
       - name: Corrupt nothing at the origin for the jj-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt
 
       - name: Seed mise's install of jj with the staged binary, one byte changed
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           set -euo pipefail
@@ -102,16 +102,16 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-jj
         # 3416 + 450 = 3866 s -> 65 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the jj-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release
 
@@ -122,23 +122,23 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-stand-in-curl-what-it-shortens-and-why-it-is-installed-at-this-position
       - name: Shorten the ladder of every fetch this job arranges to fail
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh shorten-ladder
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-fault-and-the-routing-of-every-later-step-through-it
       - name: Start the fault in front of GitHub's release assets
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh start-fault
 
       - name: Read the fault before any install meets it
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
@@ -151,8 +151,8 @@ jobs:
 
       - id: base-crane
         continue-on-error: true
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/install-crane
         env:
@@ -165,8 +165,8 @@ jobs:
 
       - id: base-changie
         continue-on-error: true
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/install-changie
         env:
@@ -183,8 +183,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-gotestsum
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
@@ -195,8 +195,8 @@ jobs:
 
       - id: base-jj
         continue-on-error: true
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/install-jj
         env:
@@ -209,8 +209,8 @@ jobs:
 
       - id: base-bun
         continue-on-error: true
-        # Cut to fit: other work 736 s (run 47242151038) leaves 9 min (floor 4 min (max 38 s + 150
-        # s)).
+        # Cut to fit: other work 736 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/setup-bun
         env:
@@ -227,8 +227,8 @@ jobs:
 
       - id: base-elan
         continue-on-error: true
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/install-elan
         env:
@@ -242,8 +242,8 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#which-seam-sends-uvs-control-to-a-dead-port
       - id: base-uv
         continue-on-error: true
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/install-uv
         env:
@@ -258,8 +258,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-docker-plugin
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: http://127.0.0.1:1
@@ -271,8 +271,8 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-pulumi-clis-control-and-the-two-proxy-spellings-it-carries
       - id: base-pulumi
         continue-on-error: true
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         uses: ./base/.github/actions/install-pulumi
         env:
@@ -301,8 +301,8 @@ jobs:
           PULUMI_DOCKER_AT: ${{ steps.mark-nowhere-pulumi-docker.outputs.at }}
           PULUMI_CLI_AT: ${{ steps.mark-base-pulumi.outputs.at }}
         # 10 x 427 = 4270 s -> 72 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/tool-fallback-nowhere-controls.sh
 
@@ -312,34 +312,34 @@ jobs:
       # at the end of this job reads the measurement it leaves.
       - uses: ./.github/actions/install-crane
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 635 s (run 47242151038) leaves 11 min (floor 5 min (max 129 s + 150
-        # s)).
+        # Cut to fit: other work 635 s (run 47242151038) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         env:
           CI_TOOLS_PROOF_FULL_LADDER: crane-head
 
       - uses: ./.github/actions/install-changie
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       - uses: ./.github/actions/install-gotestsum
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       - uses: ./.github/actions/install-jj
         # 3416 + 450 = 3866 s -> 65 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       - uses: ./.github/actions/setup-bun
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 738 s (run 47242151038) leaves 9 min (floor 4 min (max 36 s + 150
-        # s)).
+        # Cut to fit: other work 738 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-elan-install-must-read-the-copy
@@ -348,30 +348,30 @@ jobs:
 
       - uses: ./.github/actions/install-elan
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-uv-install-reads-the-wheel-pypi-serves
       - uses: ./.github/actions/install-uv
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-docker-provider-plugin-install-reads-getpulumicom
       - id: docker-plugin
         uses: ./.github/actions/install-docker-plugin
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-pulumi-clis-own-fallback-and-why-the-origin-serves-its-second-source
       - uses: ./.github/actions/install-pulumi
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: http://127.0.0.1:1
@@ -380,22 +380,22 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-helm-install-reads-the-copy
       - uses: ./.github/actions/install-helm
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       - name: Check every tool is the version its row pins
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-twenty-corrupted-payloads-and-case-1-of-them
       - name: Corrupt crane for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt crane
 
@@ -403,8 +403,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-crane
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 635 s (run 47242151038) leaves 11 min (floor 5 min (max 129 s + 150
-        # s)).
+        # Cut to fit: other work 635 s (run 47242151038) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -412,8 +412,8 @@ jobs:
 
       - name: Read the crane-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror
 
@@ -421,8 +421,8 @@ jobs:
       # host, which the fault holds — did not serve them at all.
       - name: Corrupt crane for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt crane
 
@@ -430,24 +430,24 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-crane
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 635 s (run 47242151038) leaves 11 min (floor 5 min (max 129 s + 150
-        # s)).
+        # Cut to fit: other work 635 s (run 47242151038) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the crane-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror
 
       # Case 3 of 20: changie's primary serves one byte changed.
       - name: Corrupt changie for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt changie
 
@@ -455,8 +455,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-changie
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -464,16 +464,16 @@ jobs:
 
       - name: Read the changie-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report changie-primary --outcome ${{ steps.changie-primary.outcome }} --row changie --expect-source github-release --expect-untried ghcr-mirror
 
       # Case 4 of 20: changie's second source serves one byte changed.
       - name: Corrupt changie for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt changie
 
@@ -481,24 +481,24 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-changie
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the changie-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-20-and-what-the-case-before-it-left
       - name: Corrupt the jj copy for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt jj
 
@@ -512,31 +512,31 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-jj
         # 3416 + 450 = 3866 s -> 65 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the jj-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report jj-second-source --outcome ${{ steps.jj-second-source.outcome }} --row jj --expect-source ghcr-mirror
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-20-and-the-branch-setup-bun-takes-for-it
       - name: Corrupt nothing at the origin for the bun-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt
 
       - name: Change the last byte of the installed Bun
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           set -euo pipefail
@@ -553,14 +553,14 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/setup-bun
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 738 s (run 47242151038) leaves 9 min (floor 4 min (max 36 s + 150
-        # s)).
+        # Cut to fit: other work 738 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
 
       - name: Read the bun-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-source github-release
 
@@ -570,8 +570,8 @@ jobs:
 
       - name: Corrupt the Bun package for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt bun-linux-x64
 
@@ -579,16 +579,16 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/setup-bun
         # 2 x 1708 = 3416 s -> 57 min.
-        # Cut to fit: other work 738 s (run 47242151038) leaves 9 min (floor 4 min (max 36 s + 150
-        # s)).
+        # Cut to fit: other work 738 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_NPM_BASE: ${{ steps.origin.outputs.npm }}
 
       - name: Read the bun-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report bun-second-source --outcome ${{ steps.bun-second-source.outcome }} --row bun-linux-x64 --expect-source npm
 
@@ -598,8 +598,8 @@ jobs:
 
       - name: Corrupt elan for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt elan
 
@@ -607,8 +607,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-elan
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -616,8 +616,8 @@ jobs:
 
       - name: Read the elan-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report elan-primary --outcome ${{ steps.elan-primary.outcome }} --row elan --expect-source github-release --expect-untried ghcr-mirror
 
@@ -628,8 +628,8 @@ jobs:
 
       - name: Corrupt elan for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt elan
 
@@ -637,24 +637,24 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-elan
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the elan-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report elan-second-source --outcome ${{ steps.elan-second-source.outcome }} --row elan --expect-source ghcr-mirror
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-20-and-the-digest-the-changed-byte-trips
       - name: Corrupt uv for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt uv
 
@@ -662,8 +662,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-uv
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -671,16 +671,16 @@ jobs:
 
       - name: Read the uv-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report uv-primary --outcome ${{ steps.uv-primary.outcome }} --row uv --expect-source github-release --expect-untried pypi
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-12-of-20-where-the-changed-byte-is-and-how-each-archive-refuses-it
       - name: Corrupt uv for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt uv
 
@@ -688,16 +688,16 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-uv
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: ${{ steps.origin.outputs.url }}
 
       - name: Read the uv-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report uv-second-source --outcome ${{ steps.uv-second-source.outcome }} --row uv --expect-source pypi
 
@@ -705,8 +705,8 @@ jobs:
       # get.pulumi.com must stay untried.
       - name: Corrupt the docker provider plugin for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-docker
 
@@ -714,8 +714,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-docker-plugin
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -723,16 +723,16 @@ jobs:
 
       - name: Read the pulumi-docker-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-primary --outcome ${{ steps.pulumi-docker-primary.outcome }} --row pulumi-docker --expect-source github-release --expect-untried pulumi-releases
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-14-of-20-and-the-one-payload-the-origin-serves-on-two-routes
       - name: Corrupt the docker provider plugin for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-docker
 
@@ -740,24 +740,24 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-docker-plugin
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 762 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: ${{ steps.origin.outputs.url }}
 
       - name: Read the pulumi-docker-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-second-source --outcome ${{ steps.pulumi-docker-second-source.outcome }} --row pulumi-docker --expect-source pulumi-releases
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-15-of-20-and-why-the-untried-reading-is-a-reading
       - name: Corrupt the Pulumi CLI for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-cli
 
@@ -765,8 +765,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-pulumi
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: ${{ steps.origin.outputs.url }}
@@ -774,16 +774,16 @@ jobs:
 
       - name: Read the pulumi-cli-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-primary --outcome ${{ steps.pulumi-cli-primary.outcome }} --row pulumi-cli --expect-source pulumi-releases --expect-untried github-release
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-16-of-20-and-why-it-is-a-dead-port-rather-than-the-fault
       - name: Corrupt the Pulumi CLI for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt pulumi-cli
 
@@ -791,8 +791,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-pulumi
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: http://127.0.0.1:1
@@ -800,16 +800,16 @@ jobs:
 
       - name: Read the pulumi-cli-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-second-source --outcome ${{ steps.pulumi-cli-second-source.outcome }} --row pulumi-cli --expect-source github-release
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-17-of-20-and-the-seam-a-helm-releases-primary-is-read-through
       - name: Corrupt helm for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt helm
 
@@ -817,8 +817,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-helm
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_URL_BASE: ${{ steps.origin.outputs.url }}
@@ -826,8 +826,8 @@ jobs:
 
       - name: Read the helm-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report helm-primary --outcome ${{ steps.helm-primary.outcome }} --row helm --expect-source helm-releases --expect-untried ghcr-mirror
 
@@ -835,8 +835,8 @@ jobs:
       # which the fault holds — did not serve them at all.
       - name: Corrupt helm for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt helm
 
@@ -844,24 +844,24 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-helm
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 760 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the helm-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report helm-second-source --outcome ${{ steps.helm-second-source.outcome }} --row helm --expect-source ghcr-mirror
 
       # Case 19 of 20: gotestsum's primary serves one byte changed, and the copy must stay untried.
       - name: Corrupt gotestsum for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
@@ -869,8 +869,8 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-gotestsum
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -878,16 +878,16 @@ jobs:
 
       - name: Read the gotestsum-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror
 
       # Case 20 of 20: gotestsum's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt gotestsum for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
@@ -895,32 +895,32 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/install-gotestsum
         # 1708 s, one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 761 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the gotestsum-second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals
       - name: Print what every tool answers now
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/tool-fallback-final-state.sh
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-the-reading-of-the-stand-in-curl-refuses
       - name: Read what the stand-in curl measured of every fetch
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 763 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh ladder-report
 
@@ -933,8 +933,8 @@ jobs:
       - name: Stop routing this job through the fault
         if: always()
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: .github/scripts/ci-tools-proof.sh stop-fault
 
@@ -942,8 +942,8 @@ jobs:
         if: always()
         uses: ./.github/actions/ci-ok-report
         # 900 + 2 x (300 + 480) = 2460 s, the ci-ok report's -> 43 min.
-        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 764 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

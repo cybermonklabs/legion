@@ -209,8 +209,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 706 s (run 47450933848) leaves 33 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 706 s (run 47450933848) leaves 33 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 33
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
@@ -260,8 +260,8 @@ jobs:
       # 1050 s for each download, beside the 116 s this step measured whole in job 132706600704,
       # 1050 + 1050 + 116 = 2216 s, the whole minute above which is 37.
       - name: Build the previous build
-        # Cut to fit: other work 621 s (run 47450933848) leaves 34 min (floor 4 min (max 87 s + 150
-        # s)).
+        # Cut to fit: other work 621 s (run 47450933848) leaves 34 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 34
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
@@ -297,8 +297,8 @@ jobs:
       - name: Build the first-rollout build
         # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets
         # 1050 + 1050 + 116 = 2216 s -> 37 min.
-        # Cut to fit: other work 628 s (run 47450933848) leaves 34 min (floor 4 min (max 80 s + 150
-        # s)).
+        # Cut to fit: other work 628 s (run 47450933848) leaves 34 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 34
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -433,8 +433,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 708 s (run 47450933848) leaves 33 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 708 s (run 47450933848) leaves 33 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 33
         env:
           STEP_TIMEOUT_MINUTES: 33 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -575,8 +575,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 438 s (run 47450933848) leaves 37 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 438 s (run 47450933848) leaves 37 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 37
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
@@ -626,8 +626,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 441 s (run 47450933848) leaves 37 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 441 s (run 47450933848) leaves 37 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 37
         env:
           STEP_TIMEOUT_MINUTES: 37 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

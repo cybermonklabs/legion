@@ -96,7 +96,8 @@ jobs:
         # being cut part way by the job: the run list, the check-runs read and the dispatch, each
         # 5 x 30 + 150 = 300 s, 900 s together, a whole number of minutes, so the budget is the
         # next one strictly above it -> 16 min.
-        # Cut to fit: other work 8 s (run 47453279566) leaves 9 min (floor 3 min (max 4 s + 150 s)).
+        # Cut to fit: other work 8 s (run 47453279566) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         run: |
           . .github/scripts/ci-retry.sh

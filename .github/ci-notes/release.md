@@ -673,11 +673,14 @@ other measured work: a step running `release-push.sh` once has retry arithmetic 
 plugin-version step (four calls) has `4 x 2700 = 10800 s -> 181 min`, `Build legion` has
 `427 + 1050 + 2700 = 4177 s -> 70 min` (`#the-legion-build-step-and-its-notices-script`),
 `install-changie` has `1708 s -> 29 min`, `setup-bun` has `3416 s -> 57 min`, and the workspace
-install has `5 x 180 + 150 = 1050 s -> 18 min`. Each step is cut to the most that fits inside its
-job's limit less other measured work (noted beside each step's limit in
-`.github/workflows/release.yaml`). In `legion_build`, the seven retried steps cannot keep their
-floors inside `main`'s 15-minute limit (longest measured run 777 s); `legion_build` keeps
-15 minutes and is reported to the owner.
+install has `5 x 180 + 150 = 1050 s -> 18 min`. Each step takes its limit by the step rule of
+`.github/ci-budgets.md#the-budgets-note` (the term that decides it is noted beside each step's
+limit in `.github/workflows/release.yaml`). In `legion_build`, which keeps `main`'s 15-minute
+limit, the longest measured run (777 s) leaves 2 minutes for most of the seven retried steps, so
+six take their floors: 3 minutes for the version read, the plugin-version read, the changie
+install, the changelog and the tripwire, and 13 for `Build legion`. The module download, which no
+run has measured, takes the most that fits, 2 minutes. The workspace install takes its floor in
+`pi_legion_build`, 8 minutes, and in `pi_envoy_build` its floor capped at that job's 10 minutes.
 
 The "Check the plugin pair npm carries" step of `publish` writes its `pair-version` calls outside
 the `pair_released` function so both read as runs the step waits for; the body stays inline there,

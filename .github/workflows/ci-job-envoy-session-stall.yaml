@@ -63,14 +63,14 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 337 s (run 47450933848) leaves 14 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 337 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 335 s (run 47450933848) leaves 14 min (floor 3 min (max 5 s + 150
-        # s)).
+        # Cut to fit: other work 335 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
@@ -100,8 +100,8 @@ jobs:
       # restore above makes the common run cost nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 331 s (run 47450933848) leaves 14 min (floor 3 min (max 22 s + 150
-        # s)).
+        # Cut to fit: other work 331 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
@@ -426,8 +426,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 339 s (run 47450933848) leaves 14 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 339 s (run 47450933848) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 14
         env:
           STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

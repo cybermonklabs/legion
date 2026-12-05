@@ -104,8 +104,8 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes
         # -> 36 min.
-        # Cut to fit: other work 86 s (run 47404689922) leaves 28 min (floor 9 min (1-attempt bound
-        # 360 s + 150 s)).
+        # Cut to fit: other work 86 s (run 47404689922) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
         run: |
           . .github/scripts/ci-retry.sh

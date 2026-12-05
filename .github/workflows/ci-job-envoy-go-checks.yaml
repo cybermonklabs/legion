@@ -86,8 +86,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 488 s (run 47450933848) leaves 24 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 488 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
@@ -126,8 +126,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: one `ci_tools_fetch`, 1708 s
       # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-helm
-        # Cut to fit: other work 489 s (run 47450933848) leaves 24 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 489 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
       # The runner's load once a second, from before the first harness is queued until the step
       # "Stop sampling the runner's load" (.github/scripts/runner-load.sh): an entry whose CPU is far
@@ -506,8 +506,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 490 s (run 47450933848) leaves 24 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 490 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
         env:
           STEP_TIMEOUT_MINUTES: 24 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -565,8 +565,8 @@ jobs:
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
-        # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor 3 min (max 18 s + 150
-        # s)).
+        # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
       # A caller reads the count through env, never inside run:, and so does this step. It runs
       # only when the action succeeded, which without allow-empty means a valid set of one note or
@@ -594,8 +594,8 @@ jobs:
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
-        # Cut to fit: other work 463 s (run 47450933848) leaves 7 min (floor 3 min (max 9 s + 150
-        # s)).
+        # Cut to fit: other work 463 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         with:
           allow-empty: 'true'
@@ -613,15 +613,15 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 466 s (run 47450933848) leaves 7 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 466 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 460 s (run 47450933848) leaves 7 min (floor 3 min (max 10 s + 150
-        # s)).
-        timeout-minutes: 7
+        # Its floor: 7-day max 10 s (job 145299097006) + ladder 429.5 s -> 8 min, above the 7 min
+        # other work 460 s (run 47450933848) leaves.
+        timeout-minutes: 8
         run: |
           . .github/scripts/ci-retry.sh
           retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
@@ -635,8 +635,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -653,8 +653,8 @@ jobs:
       # nothing.
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor 3 min (max 18 s + 150
-        # s)).
+        # Cut to fit: other work 457 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         run: |
           . .github/scripts/ci-retry.sh
@@ -753,8 +753,8 @@ jobs:
       - name: Download the Go modules the pmdoc differential builds
         # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number of
         # minutes, so the budget is the next one strictly above it -> 36 min.
-        # Cut to fit: other work 467 s (run 47450933848) leaves 7 min (floor 3 min (max 4 s + 150
-        # s)).
+        # Cut to fit: other work 467 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         env:
           BASE: ${{ steps.edited-migrations.outputs.base }}
@@ -797,8 +797,8 @@ jobs:
       - name: Pack envoy binaries
         # why: .github/ci-notes/ci-job-envoy-go-checks.md#the-two-steps-whose-scripts-the-gate-does-not-read
         # 37 + 1050 = 1087 s -> 19 min.
-        # Cut to fit: other work 434 s (run 47450933848) leaves 7 min (floor 4 min (max 43 s + 150
-        # s)).
+        # Cut to fit: other work 434 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         run: |
           for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
@@ -827,8 +827,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 468 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 7
         env:
           STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

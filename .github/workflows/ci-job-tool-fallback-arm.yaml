@@ -56,8 +56,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 276 s (run 47242151038) leaves 40 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 276 s (run 47242151038) leaves 40 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 40
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
@@ -92,8 +92,8 @@ jobs:
 
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
-      # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor 3 min (max 12 s + 150
-      # s)).
+      # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor rule:
+      # .github/ci-budgets.md#the-budgets-note).
       - timeout-minutes: 40
         uses: ./.github/actions/install-jj
 
@@ -155,8 +155,8 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 276 s (run 47242151038) leaves 40 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 276 s (run 47242151038) leaves 40 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 40
 
       # --expect-refused is this half's own reading of the source: the proxy's 504 for
@@ -276,8 +276,8 @@ jobs:
       # the copy (.github/ci-budgets.md, "The tool-fallback-arm job").
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
-      # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor 3 min (max 12 s + 150
-      # s)).
+      # Cut to fit: other work 275 s (run 47404721069) leaves 40 min (floor rule:
+      # .github/ci-budgets.md#the-budgets-note).
       - timeout-minutes: 40
         uses: ./.github/actions/install-jj
 
@@ -348,8 +348,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 278 s (run 47242151038) leaves 40 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 278 s (run 47242151038) leaves 40 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 40
         env:
           STEP_TIMEOUT_MINUTES: 40 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

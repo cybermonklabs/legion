@@ -94,8 +94,8 @@ jobs:
       # after it - and rule 8 of .github/scripts/check-download-retry.sh credits that file's
       # declared 1708 s `ci_tools_fetch` to each of them, 2 x 1708 = 3416 s -> 57 min.
       - uses: ./.github/actions/setup-bun
-        # Cut to fit: other work 390 s (run 47404721069) leaves 18 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 390 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
       # Astro runs on Node.js (22.12 or newer).
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -145,8 +145,8 @@ jobs:
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number
         # of minutes, so the budget is the next one strictly above it -> 36 min.
-        # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor 3 min (max 20 s + 150
-        # s)).
+        # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
         run: |
           . .github/scripts/ci-retry.sh
@@ -204,8 +204,8 @@ jobs:
         #
         # Its own retry arithmetic, and nothing unretried is left beside it: 5 x 300 + 150 =
         # 1650 s -> 28 min, the next whole minute strictly above it.
-        # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor 3 min (max 20 s + 150
-        # s)).
+        # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
         run: |
           . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
@@ -298,8 +298,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
         # report's 2460 s once for every step that runs it.
-        # Cut to fit: other work 392 s (run 47404721069) leaves 18 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 392 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 18
         env:
           STEP_TIMEOUT_MINUTES: 18 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -343,8 +343,8 @@ jobs:
       # ci.yaml's call only, as the build job's report above.
       - name: Report ci-ok when this job decides a merge-group run
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 11 s (run 47242151038) leaves 9 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 11 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 9
         env:
           STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

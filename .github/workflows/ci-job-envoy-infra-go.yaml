@@ -78,8 +78,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 434 s (run 47450933848) leaves 24 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 434 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
@@ -129,8 +129,8 @@ jobs:
       - name: Download the tools envoy-infra's live tests run
         # Its own retry arithmetic: four installs, each 5 x 180 + 150 = 1050 s, so 4200 s, and
         # the budget stands strictly above it rather than level with it -> 71 min.
-        # Cut to fit: other work 376 s (run 47450933848) leaves 25 min (floor 4 min (max 59 s + 150
-        # s)).
+        # Cut to fit: other work 376 s (run 47450933848) leaves 25 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 25
         run: |
           . .github/scripts/ci-retry.sh
@@ -161,8 +161,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 435 s (run 47450933848) leaves 24 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 435 s (run 47450933848) leaves 24 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 24
         env:
           STEP_TIMEOUT_MINUTES: 24 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -198,8 +198,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
@@ -279,8 +279,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 223 s (run 46694859222) leaves 28 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 28
         env:
           STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

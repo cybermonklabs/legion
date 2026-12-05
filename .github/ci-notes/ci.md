@@ -418,8 +418,10 @@ In the [controls for pull request #6900](https://github.com/cybermonklabs/legion
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
 `claude-envoy` keeps `main`'s 12-minute limit (`.github/ci-budgets.md#the-budgets-note`), and
 `.github/scripts/install-frozen-bun.sh` makes up to five 90 s attempts through `retry_fetch`
-(with a 5 s kill grace and waits of 10, 20, 40 and 80 s between them), cut to 5 minutes inside
-12 minutes less the job's other measured work; a sustained outage stops at the step or job limit.
+(with a 5 s kill grace and waits of 10, 20, 40 and 80 s between them). 12 minutes less the job's
+other measured work leaves 5 minutes, so the step takes its floor, that slowest install (86 s in
+the job's step record) plus the 429.5 s ladder of a Bun install -> 9 minutes, under its own
+arithmetic of 11; a sustained outage stops at the step or job limit.
 
 ## contracts: The Go copies its tests hold the TypeScript to
 

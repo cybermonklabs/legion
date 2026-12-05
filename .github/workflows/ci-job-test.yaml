@@ -90,6 +90,8 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# A retried step whose comment says it is cut takes the most that fits inside its job; the floor
+# rule that holds it is .github/ci-budgets.md#the-budgets-note.
 jobs:
   test:
     if: inputs.job == 'test'
@@ -114,8 +116,7 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - name: Setup Bun
-        # Cut to fit: other work 937 s (run 47404721069) leaves 14 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 937 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         uses: ./.github/actions/setup-bun
 
@@ -125,8 +126,7 @@ jobs:
       # 11 s over 180 observations in CI.
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        # Cut to fit: other work 934 s (run 47404721069) leaves 14 min (floor 3 min (max 14 s + 150
-        # s)).
+        # Cut to fit: other work 934 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
@@ -137,8 +137,7 @@ jobs:
       # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s
       # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-changie
-        # Cut to fit: other work 939 s (run 47404721069) leaves 14 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 939 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
 
       # The three harnesses that stay steps of their own, run before the pool below queues any.
@@ -545,8 +544,7 @@ jobs:
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole 35
         # minutes -> 36 min.
-        # Cut to fit: other work 914 s (run 47242151038) leaves 14 min (floor 4 min (max 39 s + 150
-        # s)).
+        # Cut to fit: other work 914 s (run 47242151038) leaves 14 min.
         timeout-minutes: 14
         run: |
           . .github/scripts/ci-retry.sh
@@ -663,8 +661,7 @@ jobs:
         # Its own retry arithmetic, so an exhausted download fails this step by name rather than
         # being cut part way by the job: one retried download per workspace,
         # 2 x (5 x 180 + 150) = 2100 s, a whole 35 minutes -> 36 min.
-        # Cut to fit: other work 938 s (run 47404721069) leaves 14 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 938 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         run: .github/scripts/check-go-work-sum.sh
 
@@ -723,8 +720,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 939 s (run 47404721069) leaves 14 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 939 s (run 47404721069) leaves 14 min.
         timeout-minutes: 14
         env:
           STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -753,8 +749,7 @@ jobs:
       # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
       # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - name: Setup Bun
-        # Cut to fit: other work 81 s (run 47321750565) leaves 28 min (floor 3 min (max 3 s + 150
-        # s)).
+        # Cut to fit: other work 81 s (run 47321750565) leaves 28 min.
         timeout-minutes: 28
         uses: ./.github/actions/setup-bun
 
@@ -788,8 +783,7 @@ jobs:
       # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s
       # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-changie
-        # Cut to fit: other work 83 s (run 47321750565) leaves 28 min (floor 3 min (max 2 s + 150
-        # s)).
+        # Cut to fit: other work 83 s (run 47321750565) leaves 28 min.
         timeout-minutes: 28
 
       # Nothing renders a changelog fragment between the merge and the release that first ships
@@ -801,8 +795,7 @@ jobs:
         # Its own retry arithmetic: release-push.sh's retried calls, 2700 s as
         # .github/ci-budgets.md#the-budgets-note prices them, a whole number of minutes,
         # so the budget is the next one strictly above it -> 46 min.
-        # Cut to fit: other work 79 s (run 47321750565) leaves 28 min (floor 3 min (max 5 s + 150
-        # s)).
+        # Cut to fit: other work 79 s (run 47321750565) leaves 28 min.
         timeout-minutes: 28
         env:
           STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
@@ -873,8 +866,7 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 84 s (run 47321750565) leaves 28 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 84 s (run 47321750565) leaves 28 min.
         timeout-minutes: 28
         env:
           STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

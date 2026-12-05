@@ -77,8 +77,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 202 s (run 46694859222) leaves 26 min (floor 3 min (max 1 s + 150
-        # s)).
+        # Cut to fit: other work 202 s (run 46694859222) leaves 26 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 26
         uses: ./.github/actions/install-gotestsum
       # The settings the service's command: line asks for, read back from the server; why each one
@@ -106,8 +106,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 203 s (run 46694859222) leaves 26 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 203 s (run 46694859222) leaves 26 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 26
         env:
           STEP_TIMEOUT_MINUTES: 26 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

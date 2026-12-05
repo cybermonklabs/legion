@@ -58,8 +58,8 @@ jobs:
       - name: Install gotestsum
         # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
         uses: ./.github/actions/install-gotestsum
       # go-envoy-smoke holds what this job's three go commands compile: the smoke test in
@@ -88,8 +88,8 @@ jobs:
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number of
         # minutes, so the budget is the next one strictly above it -> 36 min.
-        # Cut to fit: other work 536 s (run 47450933848) leaves 11 min (floor 3 min (max 21 s + 150
-        # s)).
+        # Cut to fit: other work 536 s (run 47450933848) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         run: |
           . .github/scripts/ci-retry.sh
@@ -115,8 +115,8 @@ jobs:
       - name: Pull test container images
         # Its own retry arithmetic: 2 image(s) at 5 x 60 + 150 = 450 s each
         # (.github/actions/pull-test-images) -> 16 min.
-        # Cut to fit: other work 542 s (run 47450933848) leaves 10 min (floor 3 min (max 23 s + 150
-        # s)).
+        # Cut to fit: other work 542 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
         uses: ./.github/actions/pull-test-images
         with:
@@ -140,9 +140,9 @@ jobs:
         # the first fetch that meets it: the `bun install`, the go-licenses install and the
         # `go mod download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s
         # each. 203 + 3150 = 3353 s -> 56 min.
-        # Cut to fit: other work 334 s (run 47450933848) leaves 14 min (floor 7 min (max 223 s + 150
-        # s)).
-        timeout-minutes: 14
+        # Its floor: 7-day max 501 s (job 143447876991) + ladder 429.5 s -> 16 min, above the 14 min
+        # other work 334 s (run 47450933848) leaves.
+        timeout-minutes: 16
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # This build never pushes, and its Metadata log is confirmed empty of both an
@@ -170,8 +170,8 @@ jobs:
         # Its own limit, as the build's above: its measured maximum, 11 s in job 133743044741, plus
         # the one ladder of packages/envoy/infra/host/heldportwrapper/Dockerfile, its
         # `go mod download` at 5 x 600 + 150 = 3150 s. 11 + 3150 = 3161 s -> 53 min.
-        # Cut to fit: other work 521 s (run 47450933848) leaves 11 min (floor 4 min (max 36 s + 150
-        # s)).
+        # Cut to fit: other work 521 s (run 47450933848) leaves 11 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 11
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
@@ -206,8 +206,8 @@ jobs:
       - name: Install the Pulumi CLI
         # install-pulumi's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
         # Budgets note) -> 29 min.
-        # Cut to fit: other work 551 s (run 47450933848) leaves 10 min (floor 3 min (max 6 s + 150
-        # s)).
+        # Cut to fit: other work 551 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
         uses: ./.github/actions/install-pulumi
       # The `pulumi-docker` row of .github/ci-tools.yaml pins the version and the sha256 of that
@@ -222,8 +222,8 @@ jobs:
         id: docker-plugin
         # Its own retry arithmetic, which is the action's: one `ci_tools_fetch`, 1708 s
         # (ci-budgets.md's Budgets note) -> 29 min.
-        # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
         uses: ./.github/actions/install-docker-plugin
       # The live tests build container images on this runner's disk, and a job that runs out of
@@ -277,8 +277,8 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor 3 min (max 0 s + 150
-        # s)).
+        # Cut to fit: other work 557 s (run 47450933848) leaves 10 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's

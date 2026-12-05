@@ -150,7 +150,7 @@ jobs:
         if: matrix.leg == 5
         # install-model-tools' own retry arithmetic: two `ci_tools_fetch` calls, Quint's and its
         # evaluator's, 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
-        timeout-minutes: 28 # cut: other 979 s (run 47450933848), floor 3m (2+150 s)
+        timeout-minutes: 28 # cut: other 979 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
@@ -223,7 +223,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 28 # ci-ok report 2460 s -> 43m; cut: other 981 s (run 47450933848), floor 3m (0+150 s)
+        timeout-minutes: 28 # ci-ok report 2460 s -> 43m; cut: other 981 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           STEP_TIMEOUT_MINUTES: 28 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
@@ -679,7 +679,7 @@ jobs:
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 39 # cut: other 337 s (run 47450933848), floor 3m (3+150 s)
+        timeout-minutes: 39 # cut: other 337 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
@@ -710,7 +710,7 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
-        timeout-minutes: 39 # ci-ok report 2460 s -> 43m; cut: other 339 s (run 47450933848), floor 3m (1+150 s)
+        timeout-minutes: 39 # ci-ok report 2460 s -> 43m; cut: other 339 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         env:
           STEP_TIMEOUT_MINUTES: 39 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
