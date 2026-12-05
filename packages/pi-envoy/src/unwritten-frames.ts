@@ -477,15 +477,12 @@ export class UnwrittenFrames {
    * once the host is back on that session holds it again (`requeueNotices`).
    */
   releaseOtherSessions(sessionID: string): void {
-    for (const [key, frame] of this.#cards) {
-      if (frame.sessionID === sessionID) continue;
-      this.#cards.delete(key);
-      frame.claim?.release();
-    }
-    for (const [messageID, turn] of this.#turns) {
-      if (turn.sessionID === sessionID) continue;
-      this.#turns.delete(messageID);
-      turn.claim?.release();
+    for (const pending of [this.#cards, this.#turns]) {
+      for (const [key, frame] of pending) {
+        if (frame.sessionID === sessionID) continue;
+        pending.delete(key);
+        frame.claim?.release();
+      }
     }
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }

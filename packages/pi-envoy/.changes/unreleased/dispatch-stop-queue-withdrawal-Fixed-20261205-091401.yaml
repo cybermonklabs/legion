@@ -7,6 +7,9 @@ body: |-
     Automatic reference lists also exclude withdrawn message ids on fresh reads, cached reads,
     and session rebuilds. A subagent's inherited list applies its parent's withdrawal records.
     Other messages, answers and comments remain available. Dispatch history stays unchanged.
+    Empty or expired caches can still rebuild older lists after Stop, without counting an expired
+    server-omitted tail again. An older list with no structured source is left out with one warning
+    per session. The request continues with the current list or failure line.
     These hosts refuse a new model input before acceptance when 100 inputs are pending and
     ask the person to resend later. Hosts without withdrawal keep their existing behavior.
 time: 2026-12-05T09:14:01Z

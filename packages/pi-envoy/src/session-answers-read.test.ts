@@ -11,8 +11,10 @@ import {
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
   readSessionAnswers,
+  renderSessionAnswerItem,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
+  SESSION_ANSWERS_MAX_CHARS,
   sessionAnswersFailureLine,
   sessionAnswersWords,
 } from "@legion/envoy-client/session-answers";
@@ -784,3 +786,247 @@ test("a Stop leaves an unaffected capped historical list byte-for-byte and appen
     listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
   ]);
 });
+
+test("a snapshot-only expired cache rebuilds legacy context without an omission warning", async () => {
+  for (const items of [
+    [],
+    [writtenBefore(73, "expired-unrelated", "This cached message has aged out.")],
+  ]) {
+    dispatchCount += 1;
+    const session = `ses_answers_dispatch_${dispatchCount}`;
+    const url = `http://answers-dispatch-${dispatchCount}.test`;
+    let now = NOW - 2 * 3_600_000;
+    let noRoute = false;
+    const { fetchImpl } = fakeDispatchFetch({
+      handler: (call) =>
+        noRoute
+          ? Response.json(
+              { code: "NOT_FOUND", error: `no route for GET ${call.url.pathname}` },
+              { status: 404 }
+            )
+          : Response.json({ session_id: session, total: items.length, items }),
+    });
+    const options = {
+      session,
+      dispatch: { enabled: true as const, url, credential: bearerCredential("token") },
+      env: { DISPATCH_STATE_DIR: stateDir() },
+      fetchImpl,
+      now: () => now,
+      includeSnapshot: true,
+    };
+    await readSessionAnswers(options);
+    now = NOW;
+    noRoute = true;
+    const cached = await readSessionAnswers(options);
+    expect(cached.source).toBe("unavailable");
+    expect(cached.text).toBeUndefined();
+    expect(cached.words).toBeUndefined();
+    const legacy = {
+      after: "user@1",
+      blocks: [renderSessionAnswers([WITHDRAWN], { now: NOW }), SESSION_ANSWERS_REPLACES],
+      words: sessionAnswersWords([WITHDRAWN]),
+    };
+    expect(
+      await withSessionAnswers(
+        [skill, ask, readCall, readResult],
+        requestOf(
+          async () => carriedAnswers(cached),
+          branchOf(ask, answersSentEntry(legacy, "before-stop"), readCall, readResult)
+        )
+      )
+    ).toEqual([skill, ask, listMessage(legacy.blocks[0]), readCall, readResult]);
+    let notices = 0;
+    const failures: [string, boolean][] = [];
+    const request = {
+      ...requestOf(
+        async () => carriedAnswers(cached),
+        branchOf(
+          ask,
+          answersSentEntry(legacy, "unsafe-legacy"),
+          withdrawal(WITHDRAWN.id),
+          readCall,
+          readResult
+        )
+      ),
+      legacyOmitted: () => {
+        notices += 1;
+      },
+      readFailed: (reason: string, shown: boolean) => failures.push([reason, shown]),
+    };
+    const messages = await withSessionAnswers([skill, ask, readCall, readResult], request);
+    expect(messages).toEqual([
+      skill,
+      ask,
+      listMessage(SESSION_ANSWERS_NO_ITEM),
+      readCall,
+      readResult,
+      listMessage(SESSION_ANSWERS_NO_ITEM),
+    ]);
+    expect(notices).toBe(0);
+    expect(failures).toEqual([]);
+    expect(
+      await withSessionAnswers([skill, ask, readCall, readResult, grepCall, grepResult], request)
+    ).toEqual([...(messages ?? []), grepCall, grepResult]);
+    expect(notices).toBe(0);
+    expect(JSON.stringify(legacy)).toContain(WITHDRAWN.text);
+  }
+});
+
+test.each(["near-cap retained answer", "all expired"] as const)(
+  "Stop preserves expired server-tail accounting and the retained near-cap answer (%s)",
+  async (mode) => {
+    for (const withoutCommand of [false, true]) {
+      dispatchCount += 1;
+      const session = `ses_answers_dispatch_${dispatchCount}`;
+      const url = `http://answers-dispatch-${dispatchCount}.test`;
+      const readAt = NOW - 2 * 3_600_000;
+      const reason = withoutCommand
+        ? "this Dispatch build has no answers route"
+        : "Dispatch answered with something that is not an answers list";
+      const renderOptions = {
+        now: NOW,
+        cached: { readAt: new Date(readAt).toISOString(), reason },
+        withoutCommand,
+      };
+      const bare = writtenBefore(3, "near-cap-answer", "a", ANSWER);
+      const headerLength = renderSessionAnswers([bare], renderOptions)?.length ?? 0;
+      const answer = {
+        ...bare,
+        text: "a".repeat(SESSION_ANSWERS_MAX_CHARS - headerLength),
+      };
+      const kept = mode === "near-cap retained answer" ? [answer] : [];
+      const expired = writtenBefore(73, WITHDRAWN.id, WITHDRAWN.text);
+      const items = [...kept, expired];
+      let now = readAt;
+      let failing = false;
+      const { fetchImpl } = fakeDispatchFetch({
+        handler: (call) =>
+          !failing
+            ? Response.json({ session_id: session, total: items.length + 1, items })
+            : withoutCommand
+              ? Response.json(
+                  { code: "NOT_FOUND", error: `no route for GET ${call.url.pathname}` },
+                  { status: 404 }
+                )
+              : Response.json({}),
+      });
+      const options = {
+        session,
+        dispatch: { enabled: true as const, url, credential: bearerCredential("token") },
+        env: { DISPATCH_STATE_DIR: stateDir() },
+        fetchImpl,
+        now: () => now,
+        includeSnapshot: true,
+      };
+      await readSessionAnswers(options);
+      now = NOW;
+      failing = true;
+      const cached = await readSessionAnswers(options);
+      const expected = renderSessionAnswers(kept, renderOptions);
+      if (mode === "near-cap retained answer") {
+        expect(expected?.length).toBe(SESSION_ANSWERS_MAX_CHARS - 1);
+        expect(expected).toContain(renderSessionAnswerItem(answer));
+        expect(cached.text).toBe(expected);
+      }
+      const failures: [string, boolean][] = [];
+      const messages = await withSessionAnswers([skill, ask], {
+        ...requestOf(async () => carriedAnswers(cached), branchOf(ask, withdrawal(WITHDRAWN.id))),
+        readFailed: (why, shown) => failures.push([why, shown]),
+      });
+      expect(messages).toEqual(
+        expected !== undefined
+          ? [skill, ask, listMessage(expected)]
+          : withoutCommand
+            ? undefined
+            : [
+                skill,
+                ask,
+                {
+                  role: "user",
+                  content: [{ type: "text", text: sessionAnswersFailureLine(reason) }],
+                  timestamp: 0,
+                },
+              ]
+      );
+      expect(JSON.stringify(messages) ?? "").not.toContain("older item left out");
+      expect(failures).toEqual(mode === "all expired" && withoutCommand ? [] : [[reason, true]]);
+    }
+  }
+);
+
+test.each(["failed", "off"] as const)(
+  "an older copy's unsafe list keeps the legacy notice and failure fallback without structured data (%s)",
+  async (mode) => {
+    dispatchCount += 1;
+    const session = `ses_answers_dispatch_${dispatchCount}`;
+    const url = `http://answers-dispatch-${dispatchCount}.test`;
+    const { fetchImpl, calls } = fakeDispatchFetch({ handler: () => Response.json({}) });
+    let reads = 0;
+    const read = async () => {
+      reads += 1;
+      return carriedAnswers(
+        await readSessionAnswers({
+          session,
+          dispatch:
+            mode === "off"
+              ? { enabled: false, error: null, notice: "Dispatch is off" }
+              : { enabled: true, url, credential: bearerCredential("token") },
+          env: { DISPATCH_STATE_DIR: stateDir() },
+          fetchImpl,
+          now: () => NOW,
+          includeSnapshot: true,
+        })
+      );
+    };
+    let notices = 0;
+    const failures: [string, boolean][] = [];
+    const request = {
+      ...requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id), readCall, readResult)),
+      legacyOmitted: () => {
+        notices += 1;
+      },
+      readFailed: (reason: string, shown: boolean) => failures.push([reason, shown]),
+    };
+    const older = {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW }),
+        },
+      ],
+      timestamp: 0,
+    };
+    const input = [skill, ask, readCall, readResult, older];
+    const reason = "Dispatch answered with something that is not an answers list";
+    const failure = sessionAnswersFailureLine(
+      mode === "failed"
+        ? reason
+        : "an older reference list could not be rebuilt after Stop withdrew a message"
+    );
+    const messages = await withSessionAnswers(input, request);
+    expect(messages).toEqual([
+      skill,
+      ask,
+      readCall,
+      readResult,
+      { role: "user", content: [{ type: "text", text: failure }], timestamp: 0 },
+    ]);
+    expect(notices).toBe(1);
+    expect(reads).toBe(1);
+    expect(calls).toHaveLength(mode === "failed" ? 1 : 0);
+    expect(failures).toEqual(mode === "failed" ? [[reason, true]] : []);
+    expect(await withSessionAnswers(input, request)).toBeUndefined();
+    expect(await withSessionAnswers(messages ?? [], request)).toBeUndefined();
+    expect(reads).toBe(1);
+    const next = await withSessionAnswers(
+      [skill, ask, readCall, readResult, grepCall, grepResult, older],
+      request
+    );
+    expect(next).toEqual([...(messages ?? []), grepCall, grepResult]);
+    expect(notices).toBe(1);
+    expect(reads).toBe(2);
+    expect(calls).toHaveLength(mode === "failed" ? 2 : 0);
+    expect(failures).toEqual(mode === "failed" ? [[reason, true]] : []);
+  }
+);

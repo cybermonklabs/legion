@@ -1,5 +1,6 @@
 import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import type {
   Browser,
   BrowserContext,
@@ -552,10 +553,9 @@ async function nextMessage(proof: Proof): Promise<void> {
 }
 
 function modelPosts(proof: Proof): ModelPost[] {
-  return readFileSync(`${proof.rig.evidence}/model-requests.jsonl`, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as ModelPost);
+  return completeLines(readFileSync(`${proof.rig.evidence}/model-requests.jsonl`, "utf8")).map(
+    (line) => JSON.parse(line) as ModelPost
+  );
 }
 
 /** Main conversation requests offer tools. SDK utility requests, such as skill routing, do not.
@@ -724,8 +724,11 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
     );
     expect(
       JSON.stringify(evidence.state.queuedMessages ?? {}).includes(body) &&
-        !userMessages(host.file).some(
-          (entry) => entry.message?.tag === id || text(entry.message?.content).includes(body)
+        !evidence.transcript.some(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message?.role === "user" &&
+            (entry.message.tag === id || text(entry.message.content).includes(body))
         ),
       "the second Send left the host queue before Stop"
     );

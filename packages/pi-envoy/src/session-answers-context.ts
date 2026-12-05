@@ -255,15 +255,17 @@ type ShownAnswers = CarriedAnswers & { readonly text: string };
  * sent left it (`SESSION_ANSWERS_NO_ITEM`), the `reason` of a read that gave the cached list
  * (`source: "cache"`) or the failure line (`source: "failure"`), which the log names, and whether
  * Dispatch answered the read (`source: "fresh"`, or `"omitted"`: an explicit omission at a cut is
- * Dispatch's answer too). Undefined when it gave neither text nor words: Dispatch is off, or has
- * no answers route and no list read from it before has an item inside the 72 hours (none was
- * read, or every item of the one read has aged out). The extension's
+ * Dispatch's answer too). A snapshot is retained even when neither text nor words is present,
+ * so Stop can rebuild legacy lists from an empty or expired structured cache. Without a
+ * snapshot, a read with neither text nor words gives undefined. The extension's
  * `sessionAnswersText` calls it, and so does `session-answers-read.test.ts`, whose cases check on
  * reads through the real `readSessionAnswers` the rules by which `withSessionAnswers` keeps every
  * list sent, so those cases check the extension's own mapping.
  */
 export function carriedAnswers(read: SessionAnswersRead): CarriedAnswers | undefined {
-  if (read.text === undefined && read.words === undefined) return undefined;
+  if (read.text === undefined && read.words === undefined && read.snapshot === undefined) {
+    return undefined;
+  }
   const reason = read.source === "cache" || read.source === "failure" ? read.reason : undefined;
   const answered = read.source === "fresh" || read.source === "omitted";
   return {
@@ -505,14 +507,26 @@ function withoutWithdrawn(
 ): CarriedAnswers | undefined {
   const snapshot = carried?.snapshot;
   if (snapshot === undefined || withdrawn.size === 0) return carried;
-  const items = snapshot.items.filter((item) => item.kind !== "message" || !withdrawn.has(item.id));
+  let items: SessionAnswersSnapshot["items"][number][] | undefined;
+  for (const [index, item] of snapshot.items.entries()) {
+    if (item.kind === "message" && withdrawn.has(item.id)) {
+      items ??= snapshot.items.slice(0, index);
+    } else {
+      items?.push(item);
+    }
+  }
+  if (items === undefined) return carried;
   const removed = snapshot.items.length - items.length;
-  if (removed === 0) return carried;
+  const start = snapshot.options.now - SESSION_ANSWERS_WINDOW_MS;
+  // The renderer already knows the server-omitted tail expired if any original item did.
+  // Removing that item must not make the older tail count again.
+  const tailExpired = snapshot.items.some((item) => !(Date.parse(item.at) >= start));
   const options = {
     ...snapshot.options,
-    total: Math.max(0, (snapshot.options.total ?? snapshot.items.length) - removed),
+    total: tailExpired
+      ? items.length
+      : Math.max(0, (snapshot.options.total ?? snapshot.items.length) - removed),
   };
-  const start = options.now - SESSION_ANSWERS_WINDOW_MS;
   const rendered = { shown: 0 };
   const text = renderSessionAnswers(items, options, rendered);
   return {
@@ -585,7 +599,6 @@ function safeSent(
     { text: sent.blocks[0], words: sent.words, snapshot: sent.snapshot },
     withdrawn
   );
-  if (filtered?.snapshot === sent.snapshot) return sent;
   return {
     after: sent.after,
     blocks: [filtered?.text ?? SESSION_ANSWERS_NO_ITEM, ...sent.blocks.slice(1)],
@@ -749,10 +762,12 @@ function withAnswersSent(
   entries: readonly unknown[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
-  withdrawn: ReadonlySet<string>
+  withdrawn: ReadonlySet<string>,
+  omittedLegacy = false
 ): unknown[] | undefined {
   const sent = rebuilt(messages, entries, withdrawn, carried);
-  if (sent?.omittedLegacy) {
+  const omitted = omittedLegacy || sent?.omittedLegacy === true;
+  if (omitted) {
     const warned = legacyNotices.get(request.session) ?? new Set<string>();
     legacyNotices.set(request.session, warned);
     if (!warned.has(request.id)) {
@@ -761,7 +776,7 @@ function withAnswersSent(
     }
   }
   const current =
-    sent?.omittedLegacy && carried?.text === undefined
+    omitted && carried?.text === undefined
       ? {
           ...carried,
           text: sessionAnswersFailureLine(
@@ -793,14 +808,40 @@ function decide(
   entries: () => readonly unknown[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
-  compacting: boolean
+  compacting: boolean,
+  omittedLegacy = false
 ): unknown[] | undefined {
   const branch = entries();
   const withdrawn = withdrawnMessages(request.withdrawals?.() ?? branch);
-  const safe = withoutWithdrawn(carried, withdrawn);
+  let current = carried;
+  if (
+    withdrawn.size > 0 &&
+    carried?.snapshot !== undefined &&
+    carried.text === undefined &&
+    carried.words === undefined
+  ) {
+    // An unavailable read is not an answered empty read. Normalize its structured source only
+    // for Stop filtering; without a withdrawal, every ordinary prompt prefix stays unchanged.
+    const start = carried.snapshot.options.now - SESSION_ANSWERS_WINDOW_MS;
+    current = {
+      ...carried,
+      words: sessionAnswersWords(
+        carried.snapshot.items.filter((item) => Date.parse(item.at) >= start)
+      ),
+      since: new Date(start).toISOString(),
+    };
+  }
+  const safe = withoutWithdrawn(current, withdrawn);
   const result = compacting
     ? whileCompacting(messages, safe, request)
-    : withAnswersSent(messages, branch, safe, request, withdrawn);
+    : withAnswersSent(
+        messages,
+        branch,
+        safe,
+        request,
+        withdrawn,
+        omittedLegacy && withdrawn.size > 0
+      );
   if (result !== undefined) decided.add(result);
   return result;
 }
@@ -827,10 +868,11 @@ export interface SessionAnswersRequest {
    *  its `compactionSpeculation` reading `"running"`. */
   readonly compacting: () => boolean;
   /** This request's read (`carriedAnswers`): the list or the failure line, a read with no text
-   *  that still gives its words, or undefined when it gave neither. A read with text is appended
-   *  when it shows something the newest answers message sent did not; a read with no text appends
-   *  the "no item" list when its words show an item of the newest list sent withdrawn inside the
-   *  window; any other read appends nothing (`withAnswersSent`). */
+   *  that still gives its words or structured snapshot, or undefined when it gave none. A read
+   *  with text is appended when it shows something the newest answers message sent did not;
+   *  a read with no text appends the "no item" list when its words show that the newest list
+   *  includes an item withdrawn inside the window; any other read appends nothing
+   *  (`withAnswersSent`). */
   readonly read: () => Promise<CarriedAnswers | undefined>;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one
@@ -927,13 +969,22 @@ export interface SessionAnswersRequest {
  * per-call message, so every byte before the message a change appends, the messages sent before
  * it included, is the cached prefix of the request before it.
  */
-export async function withSessionAnswers(
+export function withSessionAnswers(
   messages: readonly unknown[],
   request: SessionAnswersRequest
 ): Promise<unknown[] | undefined> {
+  return withAnswersContext(messages, request, false);
+}
+
+/** The common request path, including an unsafe rendered list removed from an older copy. */
+async function withAnswersContext(
+  messages: readonly unknown[],
+  request: SessionAnswersRequest,
+  unsafeLegacy: boolean
+): Promise<unknown[] | undefined> {
   if (decided.has(messages)) return undefined;
   decided.add(messages);
-  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request);
+  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, unsafeLegacy);
   if (
     isSideTurn(messages) ||
     hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
@@ -962,7 +1013,7 @@ export async function withSessionAnswers(
     return undefined;
   }
   const earlier = deciding.get(request.session);
-  const decision = decidedInTurn(messages, entries, earlier, previous, request);
+  const decision = decidedInTurn(messages, entries, earlier, previous, request, unsafeLegacy);
   deciding.set(
     request.session,
     decision.then(
@@ -988,12 +1039,20 @@ async function decidedInTurn(
   entries: readonly unknown[],
   earlier: Promise<void> | undefined,
   previous: Conversion | undefined,
-  request: SessionAnswersRequest
+  request: SessionAnswersRequest,
+  unsafeLegacy: boolean
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
   const compacting = previous === "cut" || request.compacting();
-  return decide(messages, () => request.branch() ?? entries, read.value, request, compacting);
+  return decide(
+    messages,
+    () => request.branch() ?? entries,
+    read.value,
+    request,
+    compacting,
+    unsafeLegacy && read.value?.snapshot === undefined
+  );
 }
 
 /**
@@ -1011,14 +1070,15 @@ async function decidedInTurn(
  * does, and the next failure an older copy's list names is told again. An older copy's failure
  * line names no reason here and ends no episode.
  *
- * It decides at once, with no await: nothing can come between its read of the branch and its
- * record, so it takes no place in the order in which the session's requests that read decide
- * (`deciding`), and reads the branch as it is (a branch that gives undefined, the host on
- * another session, reads as empty).
+ * Without a Stop withdrawal it decides at once, with no await, from the branch as it is, and
+ * takes no place in the session's read order (`deciding`). After Stop it discards the rendered
+ * list and uses this copy's ordered read path. If that read has no structured source, the
+ * discarded list follows the same warning and failure fallback as an unsafe recorded list.
  */
 function placedLegacy(
   messages: readonly unknown[],
-  request: SessionAnswersRequest
+  request: SessionAnswersRequest,
+  unsafeLegacy: boolean
 ): unknown[] | undefined | Promise<unknown[] | undefined> {
   const last = messages.at(-1);
   const text = leadingText(last, "user");
@@ -1031,7 +1091,9 @@ function placedLegacy(
   // accept it as a read when a local Stop could have withdrawn one of its messages.
   if (withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []).size > 0) {
     const clean = messages.slice(0, -1);
-    return withSessionAnswers(clean, request).then((result) => result ?? clean);
+    return withAnswersContext(clean, request, unsafeLegacy || isList(text)).then(
+      (result) => result ?? clean
+    );
   }
   const recorded = conversions.get(request.session);
   const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
