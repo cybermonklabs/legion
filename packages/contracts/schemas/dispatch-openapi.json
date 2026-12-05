@@ -13063,7 +13063,7 @@
     },
     "/api/v1/projects/{key}/legion/board": {
       "get": {
-        "description": "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts. The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. The board has thirteen columns: queue, design, planning, implementing, testing, reviewing, step, accepting, retro, merging, awaiting_children, awaiting_person, held. The step column holds an issue at a step of a role the deployment defines. Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), priority_from (the key of that ancestor, or null for its own priority), phase, phase start time, slot, and roles now in a turn. slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. The card gives blockers and what the issue waits on from a person. waiting identifies ready, slot, blocked, or person, with the time since waiting began and the blocking issues. For a parent in awaiting_children, blocked_by lists the open children named by the daemon, not blocker links. The card gives waiting_place, the tree root, and children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. The facts consumer uses the same rules. The response has an issues map carrying, by issue key, the stored facts of every open issue with Legion phase work and of every issue the board shows (each card's issue and every issue of a tree a card stands in), a closed issue being in the map only through its tree. Each issue entry gives hours per column, including retro, work time, review rounds, tree root and depth, slot hours, the reason for waiting, and update time. The response grows moving values, including work hours and the last moment of work, from the latest stored input to read time. For an entry with moving values, as_of is the read time. growth gives hours per hour for work_hours, slot_hours, and moving hours_by_phase columns. work_last_at has rate 1 while work remains open, otherwise 0. To advance a value to another time, add its rate times the hours since as_of. as_of and growth are null when the entry has no moving value. A closed issue can still accrue slot hours if it never released its slot. Omitting timestamps and rates for fixed entries reduces the compressed size of the initial board response. Distinct timestamps in closed rows compress poorly. In a large project, sending as_of and growth for every entry pushed the initial response above the 300 KiB compressed limit. The live legion view sends an entire issues entry when a stored value changes. The revision excludes as_of and values changed only by elapsed time. A new entry uses values as of the recompute. Three index reads take disjoint sets from the stored facts. issue_facts_closed finds open rows. issue_facts_root finds closed rows in shown trees. The primary key finds other closed rows with cards. The database uses a cached generic plan with plan_cache_mode = force_generic_plan. The open-row read checks no list of cards or tree roots. The header gives slots in use, the slot cap, queue length, the last daemon read and its error. facts_updated_at is the oldest update time of the returned facts, not of all project facts. The header also gives facts_cursor_age_seconds. facts_cursor_age_seconds measures the deployment-wide facts consumer and is null when it has not committed a cursor. If the consumer holds an observation with a timestamp ahead of its pass, the observation cursor's stamp does not advance. The age grows from the last pass that held no such observation. The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. It is null, not zero, when the daemon's newest recorded state gives no count. 404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon and the stored per-issue Legion facts. The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. The board has 14 columns: queue, design, planning, implementing, testing, reviewing, step, accepting, retro, merging, verifying, awaiting_children, awaiting_person, held. The step column holds an issue at a step of a role the deployment defines, and the verifying column a merged issue whose close waits for the checks of its Verification document. Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), priority_from (the key of that ancestor, or null for its own priority), phase, phase start time, slot, and roles now in a turn. slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. The card gives blockers and what the issue waits on from a person. waiting identifies ready, slot, blocked, or person, with the time since waiting began and the blocking issues. For a parent in awaiting_children, blocked_by lists the open children named by the daemon, not blocker links. The card gives waiting_place, the tree root, and children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. The facts consumer uses the same rules. The response has an issues map carrying, by issue key, the stored facts of every open issue with Legion phase work and of every issue the board shows (each card's issue and every issue of a tree a card stands in), a closed issue being in the map only through its tree. Each issue entry gives hours per column, including retro, work time, review rounds, tree root and depth, slot hours, the reason for waiting, and update time. The response grows moving values, including work hours and the last moment of work, from the latest stored input to read time. For an entry with moving values, as_of is the read time. growth gives hours per hour for work_hours, slot_hours, and moving hours_by_phase columns. work_last_at has rate 1 while work remains open, otherwise 0. To advance a value to another time, add its rate times the hours since as_of. as_of and growth are null when the entry has no moving value. A closed issue can still accrue slot hours if it never released its slot. Omitting timestamps and rates for fixed entries reduces the compressed size of the initial board response. Distinct timestamps in closed rows compress poorly. In a large project, sending as_of and growth for every entry pushed the initial response above the 300 KiB compressed limit. The live legion view sends an entire issues entry when a stored value changes. The revision excludes as_of and values changed only by elapsed time. A new entry uses values as of the recompute. Three index reads take disjoint sets from the stored facts. issue_facts_closed finds open rows. issue_facts_root finds closed rows in shown trees. The primary key finds other closed rows with cards. The database uses a cached generic plan with plan_cache_mode = force_generic_plan. The open-row read checks no list of cards or tree roots. The header gives slots in use, the slot cap, queue length, the last daemon read and its error. facts_updated_at is the oldest update time of the returned facts, not of all project facts. The header also gives facts_cursor_age_seconds. facts_cursor_age_seconds measures the deployment-wide facts consumer and is null when it has not committed a cursor. If the consumer holds an observation with a timestamp ahead of its pass, the observation cursor's stamp does not advance. The age grows from the last pass that held no such observation. The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. It is null, not zero, when the daemon's newest recorded state gives no count. 404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyLegionBoard",
         "parameters": [
           {
@@ -13581,7 +13581,7 @@
     },
     "/api/v1/projects/{key}/results": {
       "get": {
-        "description": "Every result CI jobs wrote for checks of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given: {results}, each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Every result of a check of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or Dispatch's own read of a CI-results run of the project's default repository wrote it, whose recorder names that read (recorder.read), and every read Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says: {results, run_reads}. results: each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. run_reads: each {repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}, one read of one attempt of a run; outcome is recorded (the read wrote the run's results, results counting them) or refused (the run failed a condition of the read, which wrote none), reason_code and reason are a refusal's code and words and empty on a recorded read, and read_at is when Dispatch recorded the read; newest first by read_at, then the higher run_id, then the higher attempt; [] where Dispatch recorded no read. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyResults",
         "parameters": [
           {
@@ -13640,7 +13640,7 @@
         "x-auth": "any"
       },
       "post": {
-        "description": "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it (403 RESULTS_SCOPE_REQUIRED for every other credential), and any other body member is 400 RESULT_INPUT naming it. Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, in any case and under the name the repository has now (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `\u003ccalling job\u003e / \u003cjob\u003e`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven. 503 CHECK_RUN_UNREADABLE, FILES_UNREADABLE or WORKFLOW_UNREADABLE when GitHub does not answer. A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed.",
+        "description": "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it (403 RESULTS_SCOPE_REQUIRED for every other credential), and any other body member is 400 RESULT_INPUT naming it. Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, in any case and under the name the repository has now (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `\u003ccalling job\u003e / \u003cjob\u003e`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven. 503 CHECK_RUN_UNREADABLE, FILES_UNREADABLE or WORKFLOW_UNREADABLE when GitHub does not answer. A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed. Dispatch's own read of a completed CI-results run of the project's default repository writes results too, with no request and no token: each names that read as its recorder (session dispatch:ci-results-read, the principal of the run's workflow, and read, the run's repository, run_id and attempt), and GET lists the results of both writers alike.",
         "operationId": "postApiV1ProjectsByKeyResults",
         "parameters": [
           {
@@ -27641,6 +27641,7 @@
               "accepting",
               "retro",
               "merging",
+              "verifying",
               "awaiting_children",
               "awaiting_person",
               "held"
@@ -33159,10 +33160,17 @@
               "array",
               "null"
             ]
+          },
+          "run_reads": {
+            "items": {
+              "$ref": "#/components/schemas/SpecCheckRunRead"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "results"
+          "results",
+          "run_reads"
         ],
         "type": "object"
       },
@@ -33202,6 +33210,58 @@
           "attempt",
           "check_run_id",
           "runner_environment"
+        ],
+        "type": "object"
+      },
+      "SpecCheckRunRead": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "event": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "recorded",
+              "refused"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "results": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "workflow_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "run_id",
+          "attempt",
+          "workflow_path",
+          "event",
+          "outcome",
+          "reason_code",
+          "reason",
+          "results",
+          "read_at"
         ],
         "type": "object"
       },

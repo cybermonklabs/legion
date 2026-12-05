@@ -264,18 +264,22 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the delivery
-	// branch's first of all, which takes branch off each queued start and drops a column of
-	// pending_task_deliveries, then the step wait's two, which drop columns of plan_tasks alone, which
-	// nothing below reads, then the held task's, which takes planTask off each queued start, then the
-	// claim session agent's, which takes the key agent off each queued supervise row (none of this
-	// walk's carries one, since nothing writes record.SuperviseRequest.Agent yet) and drops
-	// claims.session_agent and the function claim_agent_from_steps, which nothing below reads before
-	// the roll forward adds them again, so the outbox that the two ways back after it must leave as
-	// they find it is read after them all. The witness the step records' way back keeps reads one
-	// phases row of each role (step_run_witness), so the step key's way back, which keeps one, runs
-	// next, before the step records': this issue has one row of each role, but the database is the
-	// whole run's, whose other issues can hold a role at two steps.
+	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the stacked merge
+	// snapshots' first of all, which deletes only its version row, then the tree run's, which writes
+	// step_run_witness back as the step records' release wrote it, so the witness the step records'
+	// way back keeps below is that release's; then the delivery branch's, which takes branch off each
+	// queued start and drops a column of pending_task_deliveries, then the step wait's two, which
+	// drop columns of plan_tasks alone, which nothing below reads, then the held task's, which takes
+	// planTask off each queued start, then the claim session agent's, which takes the key agent off
+	// each queued supervise row (none of this walk's carries one, since nothing writes
+	// record.SuperviseRequest.Agent yet) and drops claims.session_agent and the function
+	// claim_agent_from_steps, which nothing below reads before the roll forward adds them again, so
+	// the outbox that the two ways back after it must leave as they find it is read after them all.
+	// The witness the step records' way back keeps reads one phases row of each role
+	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
+	// records': this issue has one row of each role, but the database is the whole run's, whose other
+	// issues can hold a role at two steps.
+	r.rollBackStackedSnapshotsAndTreeRun()
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
 	r.rollBackHeldTask()
@@ -425,13 +429,31 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+// rollBackStackedSnapshotsAndTreeRun runs the ways back of this release's two migrations as an
+// operator runs them with the daemon stopped, newest first and before every other way back of the
+// rollback, since they stand above every other (docs/kubernetes.md,
+// docs/rollbacks/20261204000500_stacked_merge_snapshots.md, docs/rollbacks/20261204000400_tree_run.md):
+// the stacked merge snapshots', in the header of the migration whose name ends
+// _stacked_merge_snapshots.up.sql, which deletes only its version row, then the tree run's, in the
+// header of the one whose name ends _tree_run.up.sql, which writes design_news_current,
+// design_news_credits, design_news_openings and step_run_witness back as earlier releases wrote
+// them and deletes its version row. So the witness the step records' way back keeps is read by the
+// step records' release's own step_run_witness, as the guide's order gives it.
+func (r *stepRecordsRig) rollBackStackedSnapshotsAndTreeRun() {
+	r.t.Helper()
+	for _, suffix := range []string{"_stacked_merge_snapshots.up.sql", "_tree_run.up.sql"} {
+		r.exec(r.wayBackEnding(suffix))
+	}
+}
+
 // rollBackDeliveryBranch runs the way back of the delivery branch, in the header of the migration
-// whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, before
-// every other way back of the rollback, since that migration stands above every other
-// (docs/kubernetes.md, docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each
-// queued supervise start, drops pending_task_deliveries.branch and deletes its version row, so the
-// roll forward adds the column again. It touches no plan row, no phases row and no count of
-// starts, which the ways back after it read.
+// whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, after
+// this release's two (rollBackStackedSnapshotsAndTreeRun) and before every other way back of the
+// rollback, since that migration stands above every other but those two (docs/kubernetes.md,
+// docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each queued supervise
+// start, drops pending_task_deliveries.branch and deletes its version row, so the roll forward adds
+// the column again. It touches no plan row, no phases row and no count of starts, which the ways
+// back after it read.
 func (r *stepRecordsRig) rollBackDeliveryBranch() {
 	r.t.Helper()
 	r.exec(r.wayBackEnding("_delivery_branch.up.sql"))
