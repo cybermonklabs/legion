@@ -141,8 +141,6 @@ type runner struct {
 	caughtUpAt time.Time
 }
 
-// newRunner is the fill cfg describes, under a holder of its own, or the error naming what cfg
-// lacks.
 func newRunner(cfg Config) (*runner, error) {
 	switch {
 	case cfg.Leases == nil:
@@ -181,8 +179,6 @@ const (
 	caughtUpMessage     = "dispatch: the keyword fill is caught up"
 )
 
-// run waits for the process to serve, then stands by and fills under the hold in turn until ctx
-// ends.
 func (r *runner) run(ctx context.Context) {
 	if r.cfg.awaitingServing != nil {
 		r.cfg.awaitingServing()
@@ -320,9 +316,6 @@ func (r *runner) lost(held context.Context, hold *duty.Hold, err error) bool {
 		(err != nil && !r.fill.clock.Now().Before(hold.Deadline()))
 }
 
-// await waits for the next pass: due later on the fill's clock when due is not zero, at
-// cfg.Events when woken, and answers false once held ends instead. It calls cfg.waiting, where a
-// test set it, with due before it waits.
 func (r *runner) await(held context.Context, due time.Duration, woken bool) bool {
 	var timer <-chan time.Time
 	if due > 0 {
@@ -346,17 +339,11 @@ func (r *runner) await(held context.Context, due time.Duration, woken bool) bool
 	return true
 }
 
-// caughtUpQuery reads where the fill stands: its cursor, its reach, how far the reach stands
-// behind the database's now() in milliseconds, and the newest event of the log.
 const caughtUpQuery = `select f.event_id, f.reach, (extract(epoch from now() - f.reach) * 1000)::bigint,
        coalesce((select max(e.id) from public.events e), 0)
   from public.search_text_versions_fill f
  where f.id = 1`
 
-// caughtUp logs, from a pass that ended with the fill caught up to the horizon it read, at most
-// once each caughtUpEvery on the fill's clock, the fill's reach, how far it stands behind now
-// (its lag), and how many ids the cursor stands below the newest event. A fill with nothing to do
-// runs no pass, and so writes no line and sends no statement for it.
 func (r *runner) caughtUp(ctx context.Context) {
 	now := r.fill.clock.Now()
 	if !r.caughtUpAt.IsZero() && now.Sub(r.caughtUpAt) < caughtUpEvery {
@@ -379,8 +366,6 @@ func (r *runner) caughtUp(ctx context.Context) {
 	r.fill.logger.Info(caughtUpMessage, attributes...)
 }
 
-// release ends the holder's hold as ctx ends, freeing it at once for a standby, and says so. A
-// hold already lost is ended without the line.
 func (r *runner) release(hold *duty.Hold) {
 	select {
 	case <-hold.Lost():

@@ -8,11 +8,11 @@
 // grant holds that its operator has not withheld. A CONNECT to a host one of those names is
 // bound to is answered with a certificate this proxy's own authority signs, so each request on
 // it is read: the decision and the swap are internal/cipher/proxyrules's Decide and Rewrite, which
-// a Lean model is proved against and a differential fuzz test ties to, and nothing here decides
-// or swaps anything itself, with one check beside them that only refuses: a name whose release
-// is Limited to a private project's Slack channels is carried only on a post to one of those
-// channels (slack.go), checked after Rewrite and outside the model. A CONNECT to any other host
-// is a plain tunnel: the proxy opens no TLS, reads nothing, and copies bytes.
+// a Lean model is proved against and a differential fuzz test ties to. Two checks outside the
+// model only refuse: before rewriting, the proxy holds an App's JSON Web Token to GET and HEAD
+// under /app on the GitHub API host; after rewriting, it holds a Limited name to posts to its
+// private project's Slack channels (slack.go). A CONNECT to any other host is a plain tunnel:
+// the proxy opens no TLS, reads nothing, and copies bytes.
 //
 // What this package adds to those two functions is everything around them: who the connection
 // is (the grant), where it may dial (address.go), what the request looks like as a
@@ -44,6 +44,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -233,6 +234,10 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
+	// GitHubAPIHost is the lower-case host name, with no port, to which the proxy may send
+	// the App's JSON Web Token. An empty value uses api.github.com; a local stack can name
+	// its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
@@ -285,6 +290,8 @@ type Server struct {
 	noKind     bool
 	// azureAuthority is Options.AzureAuthority, and microsoftAuthority for a proxy given none.
 	azureAuthority string
+	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
+	gitHubAPIHost string
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -425,6 +432,10 @@ func New(o Options) *Server {
 	s.azureAuthority = o.AzureAuthority
 	if s.azureAuthority == "" {
 		s.azureAuthority = microsoftAuthority
+	}
+	s.gitHubAPIHost = o.GitHubAPIHost
+	if s.gitHubAPIHost == "" {
+		s.gitHubAPIHost = githubname.APIHost
 	}
 	s.upstream = &http.Transport{
 		// The whole check-and-dial, so that a request to a bound host reaches the address

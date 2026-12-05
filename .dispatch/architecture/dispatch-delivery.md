@@ -54,5 +54,18 @@ A failed queue read marks queue membership unread.
 A failed direct or paginated writers-only read marks the affected reviews unread until the next complete read reads those pull requests again, approved or not.
 A failed or absent read of the CI record marks the head's checks unread.
 A failed search or rules read does not advance the repository's last complete read time.
+A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
+Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
+Retries, attribution reads, installation lookups and token mints count too.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
-It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
+It reads `pull_request_heads` without writing to it.
+`LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+
+`mergewindow` imports no Dispatch delivery code.
+It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
+`Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
+It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
+Each pass counts every GitHub request it makes for a repository, by endpoint, repository, installation and answer, through the same observer the reconcile uses (`githubapp.WithRequestObserver`), and logs the counts as `requests`: its token mints, its App identity read, its check-run reads and its check-run writes, refused ones included.
+A pass whose check-token mint fails logs its line too, with the requests the mint made.
+It stores each published verdict in `merge_window_verdicts`.
+With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.

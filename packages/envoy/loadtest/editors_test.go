@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"math/rand/v2"
 	"net/http"
@@ -59,7 +60,7 @@ func TestEditParagraphStaysInsideTheProofSchema(t *testing.T) {
 		if i%editorMarkerEvery == 0 {
 			text = " " + editorMarker(int64(i))
 		}
-		if editParagraph(doc, r, text) == nil {
+		if editParagraph(doc, r, text, false) == nil {
 			t.Fatalf("edit %d made no update", i)
 		}
 	}
@@ -83,6 +84,99 @@ func TestEditParagraphStaysInsideTheProofSchema(t *testing.T) {
 	if got := render(t, replica); got != markdown {
 		t.Fatal("a replica of the edited document renders differently")
 	}
+}
+
+// The open-documents drive's documents are not seeded specs: the 0-byte row's issue has no spec,
+// the smallest rows' specs are a heading and one paragraph, a -docs document's first paragraph is
+// ordinary text, and a paragraph may hold one character, as one the drive made from the word "a"
+// does. The drive's rule types into each of them; the editors' rule into none.
+func TestTheDrivesEditTypesIntoEveryDocument(t *testing.T) {
+	// copyOf is a socket's copy of a document holding markdown once the room has sent it: the
+	// document Dispatch writes from markdown (openDocsTestDocument), or an empty one for none.
+	copyOf := func(t *testing.T, markdown string) *crdt.Doc {
+		t.Helper()
+		doc := crdt.New()
+		if markdown == "" {
+			return doc
+		}
+		update, err := openDocsTestDocument(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			t.Fatalf("apply the document to a copy: %v", err)
+		}
+		return doc
+	}
+	documents := []struct {
+		name, markdown, heading string
+		// appends is whether the copy holds no paragraph the drive may type into, so its first
+		// edit adds one; blocks is what it holds after the edits, since every later edit types into
+		// a paragraph it holds.
+		appends bool
+		blocks  int
+	}{
+		{name: "an empty document", appends: true, blocks: 1},
+		{name: "a heading and one paragraph", markdown: "# Open document 1\n\nThe outbox publishes each committed event.\n", heading: "# Open document 1", blocks: 2},
+		{name: "a heading and a one-character paragraph", markdown: "# Open document 3\n\na\n", heading: "# Open document 3", blocks: 2},
+		{name: "a heading alone", markdown: "# Open document 2\n", heading: "# Open document 2", appends: true, blocks: 2},
+	}
+	for _, tc := range documents {
+		t.Run("the drive's rule types into "+tc.name, func(t *testing.T) {
+			doc := copyOf(t, tc.markdown)
+			r := rand.New(rand.NewPCG(7, 7))
+			for i := range 60 {
+				word := words[r.IntN(len(words))]
+				if editParagraph(doc, r, " "+word, true) == nil {
+					t.Fatalf("edit %d made no update", i)
+				}
+				if i > 0 || !tc.appends {
+					continue
+				}
+				// The first edit adds a paragraph at the document's end that holds the word alone.
+				want := word + "\n"
+				if tc.markdown != "" {
+					want = tc.markdown + "\n" + want
+				}
+				if got := render(t, doc); got != want {
+					t.Fatalf("the first edit of %q made %q, want %q", tc.markdown, got, want)
+				}
+			}
+			markdown := render(t, doc)
+			if tc.heading != "" && !strings.HasPrefix(markdown, tc.heading+"\n\n") {
+				t.Fatalf("the edits changed the heading line %q:\n%s", tc.heading, markdown)
+			}
+			blocks := strings.Split(strings.TrimSuffix(markdown, "\n"), "\n\n")
+			if len(blocks) != tc.blocks {
+				t.Fatalf("the edits made %d blocks, want %d: every edit after the first types into a paragraph the copy holds:\n%s", len(blocks), tc.blocks, markdown)
+			}
+			// The renderer writes a space at a paragraph's start or end as the reference &#32;.
+			for _, block := range blocks {
+				if block != strings.TrimSpace(block) || strings.HasPrefix(block, "&#32;") || strings.HasSuffix(block, "&#32;") {
+					t.Fatalf("an edit left a paragraph that starts or ends with a space: %q", block)
+				}
+			}
+			replica := crdt.New()
+			if err := crdt.ApplyUpdateV1(replica, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+				t.Fatalf("apply the edited document to a replica: %v", err)
+			}
+			if got := render(t, replica); got != markdown {
+				t.Fatalf("a replica of the edited document renders %q, want %q", got, markdown)
+			}
+		})
+	}
+	t.Run("the editors' rule still types into none of them", func(t *testing.T) {
+		for _, tc := range documents {
+			doc := copyOf(t, tc.markdown)
+			before := crdt.EncodeStateAsUpdateV1(doc, nil)
+			if editParagraph(doc, rand.New(rand.NewPCG(7, 7)), " outbox", false) != nil {
+				t.Errorf("the editors' rule made an update on %s", tc.name)
+			}
+			if !bytes.Equal(crdt.EncodeStateAsUpdateV1(doc, nil), before) {
+				t.Errorf("the editors' rule changed %s", tc.name)
+			}
+		}
+	})
 }
 
 func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
@@ -151,6 +245,31 @@ func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
 	}
 	if got := render(t, b.ydoc); got != markdown {
 		t.Fatal("editor b's copy renders differently from the room's")
+	}
+}
+
+func TestDialEditorReturnsTheProcessHeader(t *testing.T) {
+	room := "0b6a2c8e-7f4d-4c1a-9e7b-3d2f1a0c9b8e"
+	schema := strconv.Itoa(pmdoc.SchemaVersion())
+	for _, tc := range []struct {
+		name, process string
+	}{
+		{"the upgrade names its process", "dispatch-pod-a"},
+		{"an upgrade that names no process gives none", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openDocsTestServe(t, openDocsTestConfig{process: tc.process})
+			d := &editorDoc{key: "LGA-0001", artifactID: room, editors: 1}
+			c, err := dialEditor(context.Background(), s.wsURL(room), "person-0", schema, d, newEditorStats())
+			if err != nil {
+				t.Fatalf("connect the editor: %v", err)
+			}
+			t.Cleanup(c.close)
+			if c.process != tc.process {
+				t.Fatalf("the editor's process is %q, want %q", c.process, tc.process)
+			}
+			waitUntil(t, "the editor to sync", c.synced.Load)
+		})
 	}
 }
 

@@ -44,8 +44,6 @@ source "$script_dir/test-lib.sh"
 
 pool="$script_dir/harness-pool.sh"
 work=$(mktemp -d)
-# What a failed case left running: each harness's session, by the id the harness published, and
-# each recorder, whose command line names its entry under $work.
 cleanup() {
   local session
   for session in "$work"/*/pool/*.session; do
@@ -58,8 +56,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# session_gone <session id>: true once no process is left in that session, false if one still is
-# after 20 s.
 session_gone() {
   local tries=0
   while pgrep -s "$1" > /dev/null; do
@@ -73,7 +69,6 @@ session_gone() {
   echo true
 }
 
-# appears <file>: true once the file exists, false if it does not within 20 s.
 appears() {
   local tries=0
   until [[ -e $1 ]]; do
@@ -87,14 +82,12 @@ appears() {
   echo true
 }
 
-# fresh <case>: points the pool at a directory of the case's own.
 fresh() {
   export HARNESS_POOL_DIR="$work/$1/pool"
   mkdir -p "$work/$1"
   m="$work/$1"
 }
 
-# run_wait: sets out (the wait's stdout and stderr) and status.
 run_wait() {
   status=0
   out=$(timeout 60 "$pool" wait 2>&1) || status=$?
@@ -149,7 +142,6 @@ check "and the wait gives each its seconds waiting for a slot" "$(contains "$out
 echo "case: a harness queued behind one that has not started waits for that start, and only then starts its stamper"
 fresh next-in-line
 export HARNESS_POOL_SLOTS=1
-# The real stamper, once it has written when it began, under its entry's number.
 # shellcheck disable=SC2016 # the stamper, not this shell, expands these
 printf '#!/usr/bin/env bash\nentry=${1##*/}\ndate +%%s.%%N > %q/"${entry%%.log}.stamper-began"\nexec %q "$@"\n' "$m" "$script_dir/harness_line_times.py" > "$m/timed-stamper"
 chmod +x "$m/timed-stamper"
@@ -319,9 +311,6 @@ check "and the record says it is no whole one" "$(is "$([[ -e $HARNESS_POOL_DIR/
 
 echo "case: a harness whose log grows after it ended leaves a record that says it is a part"
 fresh late-writer
-# A process the harness left behind writes to the log after the stamper read it to the end: the
-# size the recorder wrote is then not the log's, and the wait drops it, so a reader calls the
-# record a part rather than the whole log.
 "$pool" start leaves-a-writer bash -c "(sleep 1; echo 'written after the harness ended'; touch '$m/late-written') & echo 'PASS: first'"
 check "the harness ended" "$(appears "$HARNESS_POOL_DIR/000.exit")"
 check "and the process it left behind wrote to its log" "$(appears "$m/late-written")"
@@ -478,7 +467,6 @@ export HARNESS_POOL_SLOTS=1
 check "the first harness started" "$(appears "$m/stray-started")"
 check "it published its session" "$(appears "$HARNESS_POOL_DIR/000.session")"
 stray_session=$(< "$HARNESS_POOL_DIR/000.session")
-# The next harness reads, as it starts, whether any process of the first's session is left.
 "$pool" start next bash -c "if pgrep -s '$stray_session' > /dev/null; then touch '$m/overlap'; fi; touch '$m/next-started'"
 read -r recorder _ < "$HARNESS_POOL_DIR/000.pid"
 kill -KILL "$recorder"
@@ -589,9 +577,7 @@ check "a harness started without --minutes sees none" "$(contains "$out" '^unbou
 
 echo "case: a harness past its --minutes bound is stopped, and the wait names the bound"
 fresh bound
-# A minute of one second: the bound is 2 s, and the harness would sleep 300.
 HARNESS_POOL_SECONDS_PER_MINUTE=1 "$pool" start --minutes 2 overrun bash -c "touch '$m/overrun-started'; sleep 300; touch '$m/overrun-finished'"
-# A harness that exits 124 itself, inside its bound, is a plain failure, not a stop.
 HARNESS_POOL_SECONDS_PER_MINUTE=1 "$pool" start --minutes 30 says-124 bash -c 'exit 124'
 check "the harness started" "$(appears "$m/overrun-started")"
 run_wait
@@ -633,7 +619,6 @@ fresh stopped
 "$pool" start hung bash -c "echo before the hang; touch '$m/hung-started'; until [[ -e '$m/release-hung' ]]; do sleep 0.05; done"
 check "the hanging harness started" "$(appears "$m/hung-started")"
 check "the other one ended" "$(appears "$HARNESS_POOL_DIR/000.exit")"
-# One slot for this one, held by the hanging harness: it is still queued when the wait is stopped.
 HARNESS_POOL_SLOTS=1 "$pool" start behind bash -c "touch '$m/behind-started'"
 # In a process group of its own, so the signals below reach the wait's group: the poll's sleep and
 # every process the report starts take them too. A background job of this script is no group
@@ -723,12 +708,8 @@ done
 status=0
 wait "$waiter" || status=$?
 out=$(cat "$m/wait.out")
-# A job cancelled before its wait step began: --now judges at once.
 status_now=0
 out_now=$(timeout 60 "$pool" wait --now 2>&1) || status_now=$?
-# What the cancel leaves of the running harness's record, read before it is released: every
-# record is flushed as it is read, so the line it printed before it hung is already stamped,
-# while the entry has no count of stamped bytes, which is how a reader knows it is a part.
 hung_stamped=$(cut -f2- < "$HARNESS_POOL_DIR/001.lines")
 hung_record=$([[ -e $HARNESS_POOL_DIR/001.lines.end ]] && echo whole || echo a part)
 touch "$m/release-hung"

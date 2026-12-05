@@ -310,7 +310,10 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged
 //     (ciphertoken.ErrBrokerUnreachable, which every failure of the introspection wraps). It
 //     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
-//     would discard a token that may be perfectly live, where a 503 asks it to come back.
+//     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
+//     the broker answered 503 naming a wait (ciphertoken.RetryAfter), as it does when it could not
+//     check Dispatch's own account token because the key set of that token's issuer could not be
+//     read, it carries that wait in Retry-After, rounded up to whole seconds; otherwise none.
 //   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (store.DPoPProofs) did not
 //     record the proof: it failed, or did not answer within its bound. The broker had answered,
 //     so the answer names the store and never the broker, and it is a 503 with Retry-After: 1
@@ -349,8 +352,12 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// The introspection's error names the broker and how it failed, never the token or the
 		// proof (ciphertoken's introspect).
 		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
-		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
+		refusal := errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+		return model.Actor{}, false, refusal
 	default:
 		// The residue is Dispatch's own failure to run the check: the replay store did not record
 		// the proof, which ciphertoken reports as neither the broker's nor the caller's (its

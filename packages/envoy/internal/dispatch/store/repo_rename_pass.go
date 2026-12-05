@@ -30,7 +30,8 @@ import (
 //     start, a space, `=` or `,` and before the end, a space or `,`. That is how delivery's
 //     searchProgressScope and runsProgressScope write a repository into a scope.
 //
-// The pass writes no other column, updated_at included, and appends no event. It never writes
+// The pass writes no other column, updated_at included, but the generation and due time of a read
+// owed the merge window that it folds into another (below), and appends no event. It never writes
 // repo_projects, the event log, the text of documents, comments, asks and messages, the reference
 // tables read from that text (refs, block_refs, graph_edges), architecture_snapshots.files, a
 // daemon's own readings (legion_current, legion_observations), the results of spec checks
@@ -49,7 +50,10 @@ import (
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.
 // The row under the new name stays, and the pass deletes the row under the old name and logs its
 // key. Where two rows under the old name meet, the row whose repository sorts first stays and is
-// then written.
+// then written. A read owed the merge window (pull_request_link_reads) is the one exception: the
+// pass folds the row under the old name into the row under the new name, which stays with a new
+// generation and the sooner due time of the two, and counts the row among those it wrote, not
+// those it deleted.
 
 // repoRenameLockNamespace is the first key of the transaction advisory lock each line of the pass
 // takes ("RNAM"), with 0 as its second key. Two processes that boot at once take turns on each
@@ -701,6 +705,34 @@ var repoRenameLines = []repoRenameLine{
 				collisions(r, "pull_request_reads_owed", "number"),
 				nameWrite(r, "pull_request_reads_owed", "repo"),
 			}
+		},
+	},
+	{
+		// The merge window selects the reads that issue links owe it by the repository's name in
+		// lower case (delivery's WindowReconcile.readLinkedHeads), so it never makes a read owed
+		// under the old name. One statement moves each such read under the new name, with its
+		// generation and due time. A read the new name owes already is not dropped for it, as
+		// collisions would drop it: it takes a new generation, as each write of an owed read takes
+		// one (delivery's Attributor.QueueLinkedReads), so no read in flight that selected either
+		// row's generation ends what the other owed, and the sooner due time of the two, so no
+		// retry waits longer than either row asked. Rows under the old name in two spellings, which
+		// no writer stores, are one read: the newest generation and the soonest due time. A read
+		// the window ends meanwhile, under either name, ends only the row it selected: it ends that
+		// row before the statement takes it, or it then finds the row moved, or holding a
+		// generation it did not select, and ends nothing.
+		fields: "pull_request_link_reads.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			where := r.named("repo")
+			return []repoRenameStep{{table: "pull_request_link_reads", where: where, write: "repo", sql: `
+				with moved as (
+					delete from pull_request_link_reads where ` + where + `
+					returning number, generation, due_at
+				)
+				insert into pull_request_link_reads (repo, number, generation, due_at)
+				select ` + r.to() + `, number, max(generation), min(due_at) from moved group by number order by number
+				on conflict (repo, number) do update set
+					generation = nextval('pull_request_link_read_generations'),
+					due_at = least(pull_request_link_reads.due_at, excluded.due_at)`}}
 		},
 	},
 	{
