@@ -269,6 +269,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	if _, err := beforeStore.pool.Exec(ctx, measuredSeed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
+	// The pages keep the free room a production table's updates leave, so a claim's write stays
+	// HOT as a turn's does there (R4), in main's storage and in the migrated copy alike.
+	for _, statement := range []string{"alter table claims set (fillfactor = 70)", "vacuum full claims", "analyze claims"} {
+		if _, err := beforeStore.pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 	var counts [2]int
 	if err := beforeStore.pool.QueryRow(ctx, "select count(*), count(*) filter (where state <> 'retired') from claims").Scan(&counts[0], &counts[1]); err != nil {
 		t.Fatal(err)
@@ -327,11 +334,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	token := claim.Token("legion-infra-infra-7-implementer")
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.SessionClaimsTree(ctx, tx, "INFRA-1", "ses-l2")
+			// The session of the tree's last claim in its index's order, a retired child's: the
+			// Problem's read of this statement took 718 shared blocks a call, the cost of a read
+			// that walks most of a tree before it finds its session.
+			_, err := records.SessionClaimsTree(ctx, tx, "INFRA-1", "ses-r115704")
 			return err
 		}),
 		"internal/record Postgres.ArchitectIssueOfSession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "INFRA-1", "ses-l0")
+			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "INFRA-1", "ses-r115700")
 			return err
 		}),
 		"internal/store Store.EveryClaimOfProject 1": func() error { _, err := nowStore.EveryClaimOfProject(ctx, "infra"); return err },
@@ -368,7 +378,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/record Postgres.SessionOfTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.SessionOfTree(ctx, tx, "INFRA-1", "ses-l2")
+			_, err := records.SessionOfTree(ctx, tx, "INFRA-1", "ses-r115704")
 			return err
 		}),
 		"internal/store PodRecords.ClaimBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
