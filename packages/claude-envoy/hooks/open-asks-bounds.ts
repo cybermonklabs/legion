@@ -21,5 +21,4 @@
  *  nothing else. */
 export const JJ_BASE_CHAIN_TIMEOUT_MS = 3_000
 
-/** The bound on the Dispatch read of the session's open asks. */
 export const OPEN_ASKS_TIMEOUT_MS = 3_000

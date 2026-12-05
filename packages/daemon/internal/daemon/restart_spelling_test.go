@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -85,19 +86,32 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.Acme.Widgets.>") {
 		t.Fatalf("GitHub filters after the restart = %v, want Acme/Widgets heard in GitHub's spelling", filters)
 	}
-	if _, err := js.Publish(ctx, "notifications.github.Acme.Widgets.pr.42", []byte(`{}`)); err != nil {
-		t.Fatal(err)
-	}
-	consumer, err := stream.Consumer(ctx, "legion-go-LEGION-github")
+	const subject = "notifications.github.Acme.Widgets.pr.42"
+	ack, err := js.Publish(ctx, subject, []byte(`{}`))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("publish %s: %v", subject, err)
 	}
-	info, err := consumer.Info(ctx)
+	const durable = "legion-go-LEGION-github"
+	consumer, err := stream.Consumer(ctx, durable)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open GitHub durable %s: %v", durable, err)
 	}
-	if info.NumPending != 1 {
-		t.Fatalf("pending on the GitHub consumer after GitHub's event = %d, want the event", info.NumPending)
+
+	// The publish acknowledgement can arrive before JetStream updates the consumer's pending count.
+	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t)))
+	if err != nil {
+		t.Fatalf("fetch %s from %s: %v", subject, durable, err)
+	}
+	msg, ok := <-batch.Messages()
+	if !ok {
+		t.Fatalf("no delivery from %s for %s at stream sequence %d: %v", durable, subject, ack.Sequence, batch.Error())
+	}
+	meta, err := msg.Metadata()
+	if err != nil {
+		t.Fatalf("read metadata of %s delivered by %s: %v", msg.Subject(), durable, err)
+	}
+	if got := msg.Subject(); got != subject || meta.Sequence.Stream != ack.Sequence {
+		t.Fatalf("%s delivered %s at stream sequence %d, want %s at sequence %d", durable, got, meta.Sequence.Stream, subject, ack.Sequence)
 	}
 }
 
