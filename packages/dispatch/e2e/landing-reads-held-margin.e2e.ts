@@ -7,23 +7,31 @@
  * Why this row exists. R9 of dispatch://INFRA-6276 binds every chunk the page draws with: a late
  * chunk delays a wave and adds none. The margin's cards read what they show as they mount: an
  * open ask's card its thread (`GET /api/v1/asks/{id}`), and each card the names of what its words
- * cite (here the cited issue's summary, `GET /api/v1/issues/{key}/summary`). Nothing else on this
- * page makes either read, so while they waited for the margin's code to draw the cards, a margin
- * chunk that came after the page's own reads had answered put them in a third wave
+ * cite. Nothing else on this page reads the ask's thread, so while the cards' reads waited for the
+ * margin's code to draw the cards, a margin chunk that came after the page's own reads had
+ * answered put them in a third wave
  * (dispatch://INFRA-6276/comment/3cd17bf8-98db-45b7-832e-507fd4471200, item 3). The shell now
  * starts the reads the cards make in the margin's place until its code arrives
  * (`web/src/features/margin/MarginCardReads.tsx`), so they go out beside the page's own reads.
- * Holding the margin's chunk makes the order certain, so this row fails on every run where that
- * start is taken out. The page is the one `e2e/landing-reads-held-engine.e2e.ts` seeds last: an
- * ask and a comment on it that cite an issue, and a plan of another issue citing it and two
- * spoke documents, which its Referenced by panel draws.
+ * The names are no read of the cards at all: the landing carries the summary of each issue the
+ * page's texts cite (`page.document.cited`,
+ * `packages/envoy/internal/dispatch/api/landing_names.go`), and the page's one name lookup takes
+ * it from there, so the cited issue's summary (`GET /api/v1/issues/{key}/summary`) is carried, not
+ * read. The row holds its claim - no read a margin card makes waits for the margin's code - over
+ * the requests the page now sends: the ask's thread is a card read it requires sent, the cited
+ * issue's summary one it requires not sent, and the ask and the comment each drawn with the
+ * issue's name show that the carried summary named them. Holding the margin's chunk makes the
+ * order certain, so this row fails on every run where the shell's start of the thread read is
+ * taken out. The page is the one `e2e/landing-reads-held-engine.e2e.ts` seeds last: an ask and a
+ * comment on it that cite an issue, and a plan of another issue citing it and two spoke
+ * documents, which its Referenced by panel draws.
  *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
  * (`e2e/landing-waves.ts`). The window runs from the navigation until the ask and the comment are
  * each drawn in the margin with the name of the issue they cite, beside the document's first
  * block, and the Referenced by row's links to both spokes are drawn with their filenames. The row
- * prints, for each read the margin's cards make, its start after the landing's answer: the gap
- * the race control of check `3376056c` records.
+ * prints the ask card's thread read with its start after the landing's answer - the gap the race
+ * control of check `3376056c` records - and the cited issue's summary as carried by the landing.
  */
 import type { Locator, Page } from "@playwright/test";
 
@@ -99,9 +107,12 @@ test("a document page whose margin's chunk comes after the landing draws in at m
     asSession()
   );
   const address = `/projects/${PROJECT}/documents/${hub.artifact.slug}`;
-  // The reads the margin's cards make as they mount: the open ask's thread, and the summary of
-  // the issue the ask's question and the comment's body cite, which names it in both.
-  const cardReads = [`/api/v1/asks/${hubAsk.id}`, `/api/v1/issues/${cited.key}/summary`];
+  // The read the margin's cards make as they mount: the open ask's thread.
+  const cardReads = [`/api/v1/asks/${hubAsk.id}`];
+  // The summary of the issue the ask's question and the comment's body cite, which names it in
+  // both: the landing carries it (`page.document.cited`) and the page's one name lookup takes it
+  // from there, so no card reads it.
+  const carriedReads = [`/api/v1/issues/${cited.key}/summary`];
   // A margin item beside the document's first block, with the cited issue named in it.
   const namedInMargin = (page: Page, item: string): Locator =>
     page
@@ -137,9 +148,10 @@ test("a document page whose margin's chunk comes after the landing draws in at m
     from = performance.now();
     const reads = recordReads(page, from);
     await page.goto(address);
-    // The ask and the comment each named in the margin, and the Referenced by row's links to both
-    // spokes drawn with their filenames, which the names read gives the addresses the row's words
-    // cite; until it answers each link stands as the address written.
+    // The ask and the comment each named in the margin, by the summary the landing carried, and
+    // the Referenced by row's links to both spokes drawn with their filenames, which the names read
+    // gives the addresses the row's words cite; until it answers each link stands as the address
+    // written.
     for (const shown of [
       namedInMargin(page, hubAsk.id),
       namedInMargin(page, hubComment.id),
@@ -169,6 +181,20 @@ test("a document page whose margin's chunk comes after the landing draws in at m
         "after the landing answered"
       );
     });
+    const carriedLines = carriedReads.map((path) => {
+      const read: Read | undefined = measured.find((candidate) => candidate.pathname === path);
+      if (read === undefined) {
+        return `  carried    GET ${path}  by the landing (page.document.cited), never sent`;
+      }
+      faults.push(
+        `the ${PAGE} sent GET ${path} before it drew its content, a summary its landing carries ` +
+          "(page.document.cited)"
+      );
+      return (
+        `  carried    GET ${path}  by the landing (page.document.cited), yet sent ` +
+        `${(read.startedAt - landingAnswered).toFixed(1)} ms after the landing answered`
+      );
+    });
     if (margin.asked === undefined) {
       faults.push(`the ${PAGE} never asked for the margin's chunk, so nothing held it`);
     }
@@ -178,7 +204,7 @@ test("a document page whose margin's chunk comes after the landing draws in at m
       `  landing answered ${stamp(landingAnswered)}; margin chunk asked ` +
       `${margin.asked === undefined ? "never" : stamp(margin.asked)}, released ` +
       `${margin.released === undefined ? "never" : stamp(margin.released)}\n` +
-      `${cardLines.join("\n")}\n${waterfall(waves)}`;
+      `${[...cardLines, ...carriedLines].join("\n")}\n${waterfall(waves)}`;
     if (waves.length > WAVE_BOUND) {
       faults.push(`the ${PAGE} took ${waves.length} waves, over the ${WAVE_BOUND}`);
     }

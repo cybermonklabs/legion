@@ -45,7 +45,15 @@ import { expectTimeout } from "./expect-timeout";
 import { isLanding } from "./landing";
 import { type Landing, landingsOf, openLanding, PAGES, seedWorld } from "./landing-reads-seed";
 import { type Read, recordReads, stamp, waterfall, wavesOf } from "./landing-waves";
-import { type Browser, type BrowserContext, expect, type Request, type Route, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Page,
+  type Request,
+  type Route,
+  test,
+} from "./test";
 
 /** How long the network must stay quiet - no request in flight but what the load holds, and none
  *  started - before the held load lets its chunks go, and before the free load stops recording.
@@ -124,19 +132,35 @@ function isWrite(request: Request): boolean {
   return request.method() !== "GET" && isServerPath(new URL(request.url()).pathname);
 }
 
-/** The writes a load holds (`holdWrites`): each by method and path, and the end of the hold. */
+/** How long each of a hold's two waits at its close waits for its route to refuse every write the
+ *  load's context issued (`HeldWrites.close`): a refusal is one message to the browser and its
+ *  answer, which take milliseconds, so a second is far past it and still short against the row's
+ *  budget. */
+const WRITES_END_MS = 1_000;
+
+/** A write by its method and its path with the query string. */
+function writeName(request: Request): string {
+  const { pathname, search } = new URL(request.url());
+  return `${request.method()} ${pathname}${search}`;
+}
+
+/** The writes a load holds (`holdWrites`): each by method and path, and the hold's close. */
 interface HeldWrites {
-  /** Each write the page made, by method and path, in the order it made them. */
+  /** Each write the page made while the hold stood, by method and path, in the order it made
+   *  them. */
   readonly writes: readonly string[];
-  /** Ends the hold: aborts every write still held and every write made after, so none reaches
-   *  the server once the load's routes go. */
-  readonly abort: () => Promise<void>;
+  /** Ends the hold and closes its context with no write let through: refuses every write still
+   *  held and every write made after, waits up to `WRITES_END_MS` until the route has refused
+   *  every write the context issued, moves `tab` to `about:blank` while the route still stands,
+   *  waits so once more, and only then closes the context. Answers each write still unrefused at
+   *  the second wait, by method and path; called again, it answers the same. */
+  readonly close: (tab: Page) => Promise<readonly string[]>;
 }
 
 /**
  * Holds every write `context`'s page makes from now on, so none reaches the server: each stays
- * stalled while the load runs, and `abort` ends every one of them before the load takes its routes
- * down.
+ * stalled while the load runs, and `close` refuses every one of them, and every write made after
+ * it, before it closes the load's context.
  *
  * A cold landing writes nothing to draw, but a page left on the screen does: a thread's read mark
  * once its newest reply has been on the screen for a second (`useMarkThreadRead`, `DWELL_MS` in
@@ -150,42 +174,90 @@ interface HeldWrites {
  * the world the seed left, and a landing's two loads are compared over the same reads.
  *
  * A held write is left stalled rather than refused while the load runs, since the page reads a
- * refusal and could read again on it. Stalled, it would go on to the server once the load's routes
- * are taken down, so `abort` refuses each before that, and every write made after it at once,
- * when the page's reads are no longer recorded. A write made once the hold has ended is refused
- * by this route alone, so the route must stand until the page is gone: each load closes its page
- * before it takes its routes down. A page left open past `unrouteAll` wrote through: a thread's
- * dwell mark that came due between `unrouteAll` and the context's close met no route and reached
- * the server.
+ * refusal and could read again on it. The app sends every `PUT` with `keepalive`
+ * (`web/src/api/client.ts`), and a keepalive request outlives its page, so this route must stand,
+ * and the page with it, until the context is gone: Playwright continues a write a route stalls
+ * once that route is taken down (`unrouteAll`; `Route.removeHandler` in playwright-core 1.64.1),
+ * and continues on its own a write that pauses after its page's frames have gone, which no route
+ * sees (`CRNetworkManager._onRequest`, for a request of no frame it knows). When each load closed
+ * its page and took its routes down before its context, a thread's dwell mark made as one load
+ * ended reached the server a dwell after that load's `GET /api/v1/me/replies` answered and five
+ * milliseconds before its page's live socket closed, named by no load's held writes. So `close`
+ * marks the hold ended, refuses each stalled write and every write made after it at once, and
+ * waits until the route has refused every write the context issued (each `request` event
+ * `isWrite` names), with no page closed and no route taken down. It then moves the page to
+ * `about:blank` while the route still stands, so no app code runs as the context goes and a write
+ * the page makes as it leaves meets the ended hold and is refused, and waits on the route once
+ * more before it closes the context.
  */
 async function holdWrites(context: BrowserContext): Promise<HeldWrites> {
   const writes: string[] = [];
   const stalled: Route[] = [];
+  // Every write the context issued, and those the route has refused.
+  const issued = new Set<Request>();
+  const refused = new Set<Request>();
   let ended = false;
+  // Ends a wait for the route to refuse every issued write, while one is out.
+  let allRefused: (() => void) | undefined;
+  let closing: Promise<readonly string[]> | undefined;
+  const settle = (): void => {
+    if (allRefused !== undefined && [...issued].every((request) => refused.has(request))) {
+      allRefused();
+    }
+  };
+  // A refusal the browser turns down - the page ended the request itself - leaves nothing to
+  // refuse, so the write counts as refused all the same.
+  const refuse = async (route: Route): Promise<void> => {
+    await route.abort().catch(() => undefined);
+    refused.add(route.request());
+    settle();
+  };
+  context.on("request", (request) => {
+    if (isWrite(request)) issued.add(request);
+  });
   await context.route(
     (url) => isServerPath(url.pathname),
     async (route) => {
       const request = route.request();
       if (!isWrite(request)) {
-        await route.continue();
+        // A read the context's close overtakes has nowhere left to go.
+        await route.continue().catch(() => undefined);
         return;
       }
-      // A write made once the hold has ended, while the load takes its routes down, is refused
-      // at once: stalled, it would go on to the server with them.
       if (ended) {
-        await route.abort().catch(() => undefined);
+        await refuse(route);
         return;
       }
-      const { pathname, search } = new URL(request.url());
-      writes.push(`${request.method()} ${pathname}${search}`);
+      writes.push(writeName(request));
       stalled.push(route);
     }
   );
-  return {
-    abort: async () => {
+  /** Waits up to `WRITES_END_MS` until the route has refused every write the context issued, and
+   *  answers each it has not refused by then. */
+  const refusedWithin = async (): Promise<readonly string[]> => {
+    const wait = Promise.withResolvers<void>();
+    allRefused = wait.resolve;
+    settle();
+    await Promise.race([wait.promise, once(AbortSignal.timeout(WRITES_END_MS), "abort")]);
+    allRefused = undefined;
+    return [...issued].filter((request) => !refused.has(request)).map(writeName);
+  };
+  const close = async (tab: Page): Promise<readonly string[]> => {
+    try {
       ended = true;
-      // A route the page's own close already ended has nothing left to abort.
-      await Promise.all(stalled.map((route) => route.abort().catch(() => undefined)));
+      await Promise.all(stalled.map(refuse));
+      await refusedWithin();
+      // A page already gone has nothing left to move.
+      await tab.goto("about:blank").catch(() => undefined);
+      return await refusedWithin();
+    } finally {
+      await context.close();
+    }
+  };
+  return {
+    close: (tab) => {
+      closing ??= close(tab);
+      return closing;
     },
     writes,
   };
@@ -259,6 +331,9 @@ interface FreeLoad {
   readonly quiet: boolean;
   /** The writes it held (`holdWrites`). */
   readonly writes: readonly string[];
+  /** The writes its route had not refused when its context closed, which may have reached the
+   *  server (`HeldWrites.close`). */
+  readonly unrefused: readonly string[];
 }
 
 /** Loads `landing` with every chunk free and records what it sends. */
@@ -279,12 +354,13 @@ async function freeLoad(browser: Browser, landing: Landing): Promise<FreeLoad> {
     // quiet, when each has its answer, as the landing row groups its reads after theirs; an answer
     // that came after the close comes after every read of the window started, so it cuts no wave.
     const waves = wavesOf(reads.filter((read) => read.startedAt <= until)).slice(0, 2);
-    return { quiet, sent: [...reads], waves, writes: [...held.writes] };
+    const sent = [...reads];
+    const unrefused = await held.close(tab);
+    return { quiet, sent, unrefused, waves, writes: [...held.writes] };
   } finally {
-    await held?.abort();
-    await tab.close();
-    await context.unrouteAll({ behavior: "ignoreErrors" });
-    await context.close();
+    // The hold closes the context once no write can get through (`holdWrites`); it answers the
+    // same here where the load closed it above.
+    await (held === undefined ? context.close() : held.close(tab));
   }
 }
 
@@ -303,6 +379,9 @@ interface HeldLoad {
   readonly quiet: boolean;
   /** The writes it held (`holdWrites`). */
   readonly writes: readonly string[];
+  /** The writes its route had not refused when its context closed, which may have reached the
+   *  server (`HeldWrites.close`). */
+  readonly unrefused: readonly string[];
 }
 
 /** Loads `landing` with every lazy chunk held until its network is quiet after the landing has
@@ -319,7 +398,8 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
       async (route) => {
         chunks.push(new URL(route.request().url()).pathname);
         await release.promise;
-        await route.continue();
+        // A chunk the context's close overtakes has nowhere left to go.
+        await route.continue().catch(() => undefined);
       }
     );
     const network = watchQuiet(
@@ -348,12 +428,20 @@ async function heldLoad(browser: Browser, landing: Landing, entry: Entry): Promi
       landing.content(tab),
       `${neverDrew(landing)} once its held chunks were let go`
     ).toBeVisible();
-    return { chunks: held, landedAt, quiet, releasedAt, sent, writes: [...holding.writes] };
+    const unrefused = await holding.close(tab);
+    return {
+      chunks: held,
+      landedAt,
+      quiet,
+      releasedAt,
+      sent,
+      unrefused,
+      writes: [...holding.writes],
+    };
   } finally {
-    await holding?.abort();
-    await tab.close();
-    await context.unrouteAll({ behavior: "ignoreErrors" });
-    await context.close();
+    // The hold closes the context once no write can get through (`holdWrites`); it answers the
+    // same here where the load closed it above.
+    await (holding === undefined ? context.close() : holding.close(tab));
   }
 }
 
@@ -401,7 +489,7 @@ function compare(landing: Landing, free: FreeLoad, held: HeldLoad): Comparison {
 }
 
 /** One landing's part of the printed block: the counts, the free load's first two waves, what
- *  the held load held and sent, and both lists. */
+ *  the held load held and sent, the writes each load held and left unrefused, and both lists. */
 function reportOf({ free, held, landing, waits, waste }: Comparison): string {
   const firstTwo = free.waves.flat();
   const landed = held.landedAt === undefined ? "never" : stamp(held.landedAt);
@@ -422,6 +510,12 @@ function reportOf({ free, held, landing, waits, waste }: Comparison): string {
     ),
     ...(free.writes.length === 0 ? [] : [`  writes the free load held: ${free.writes.join(", ")}`]),
     ...(held.writes.length === 0 ? [] : [`  writes the held load held: ${held.writes.join(", ")}`]),
+    ...(free.unrefused.length === 0
+      ? []
+      : [`  writes the free load left unrefused at its close: ${free.unrefused.join(", ")}`]),
+    ...(held.unrefused.length === 0
+      ? []
+      : [`  writes the held load left unrefused at its close: ${held.unrefused.join(", ")}`]),
     `  waits on a chunk: ${waits.length === 0 ? "none" : ""}`,
     ...waits.map(({ read, wave }) => `    wave ${wave}  ${read}`),
     `  waste: ${waste.length === 0 ? "none" : ""}`,
@@ -433,10 +527,10 @@ function reportOf({ free, held, landing, waits, waste }: Comparison): string {
     .join("\n");
 }
 
-/** What fails one landing: either list not empty, a held load that never went quiet, and a hold
- *  that reached no route chunk of a page that has one, which would leave the check holding
- *  nothing that page draws with. */
-function faultsOf({ held, landing, waits, waste }: Comparison, entry: Entry): string[] {
+/** What fails one landing: either list not empty, a held load that never went quiet, a hold that
+ *  reached no route chunk of a page that has one, which would leave the check holding nothing that
+ *  page draws with, and a load that closed its context with a write its route had not refused. */
+function faultsOf({ free, held, landing, waits, waste }: Comparison, entry: Entry): string[] {
   const faults: string[] = [];
   if (waits.length > 0) {
     faults.push(
@@ -471,6 +565,19 @@ function faultsOf({ held, landing, waits, waste }: Comparison, entry: Entry): st
       `the held load of the ${landing.name} held no route chunk of its own (${routeChunk}), ` +
         "so the hold reached nothing that page draws with"
     );
+  }
+  for (const [name, load] of [
+    ["free", free],
+    ["held", held],
+  ] as const) {
+    if (load.unrefused.length > 0) {
+      faults.push(
+        `the ${name} load of the ${landing.name} closed its context with ` +
+          `${load.unrefused.length} write(s) its route had not refused within ${WRITES_END_MS} ms ` +
+          `of its page's move to about:blank, which may have reached the server: ` +
+          load.unrefused.join(", ")
+      );
+    }
   }
   return faults;
 }
