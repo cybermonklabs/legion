@@ -1516,6 +1516,10 @@ type PhaseRow struct {
 	// an entry, so the first review of a re-admitted root, of a child run again and of an adopted
 	// member reads the whole change, and a review of an entry before the clear moves nothing,
 	// however late it is applied; a carried hand-over keeps its rows, and the commit with them.
+	// Where claims go by task (ClaimsByTask), the entry of a review step writes on the row it
+	// raises the commit the task's reviewer row raised last holds (workflow's stepRunRow), so a
+	// review step, at any place of its task, names the commit the newest deciding review of that
+	// task read, and no review of another task changes it.
 	// Empty until such a review, and on every row the release before the column wrote.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until

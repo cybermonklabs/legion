@@ -1700,6 +1700,19 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // new row carries the record the role named last and the counts of its rounds, and the row of the
 // role's other step keeps its report. The role's row now (record.RowNow) is raised as it stands,
 // on the step it names.
+//
+// Where claims go by task (Walk.ClaimsByTask: a plan of several tasks), the reviewer's row it
+// raises, for the step's first run or a later one, holds the commit the newest deciding review of
+// the task read (record.PhaseRow.ReviewedHead), at whichever place of the task: the commit of the
+// task's reviewer row raised last (record.PhaseRowOf over the task's rows, rowsOfTask). Each such
+// raise writes it, and the reviewer's own review of the entry that stands moves it on the row
+// raised (Engine.review), so that row always holds it, and every reader of the round reads it
+// there, on the reviewer's row where the task stands (namingTheReviewRound). A review of another
+// task never changes it, though now, which a step's first run takes the rest of its row from, can
+// be another task's row. A row of no step moved to the step keeps what it holds, none after a new
+// generation's clear (record.Store.ClearGeneration). A plan of one task and a run with no plan
+// rows keep it as before: a step's first run takes now's, the row of their one task's reviewer
+// raised last, and a later run keeps its own.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
 	role claim.Role,
 ) (record.PhaseRow, error) {
@@ -1713,6 +1726,11 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place
+	case record.RowNow:
+		return row, nil
+	}
+	if role == claim.RoleReviewer && w.ClaimsByTask {
+		row.ReviewedHead = record.PhaseRowOf(rowsOfTask(rows, w.Task), role).ReviewedHead
 	}
 	return row, nil
 }
