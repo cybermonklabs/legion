@@ -2249,7 +2249,7 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 	if held.Pending == nil || !held.Pending.DeliveredAt.IsZero() || !held.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the pending task = %+v, want it held unacknowledged and unconfirmed", held.Pending)
 	}
-	if run, entry := held.ServingRun(), held.ServingEntry(); run != task.Generation || entry != task.Entry {
+	if run, entry := held.ServingRun(), held.ServingEntry(held.Role); run != task.Generation || entry != task.Entry {
 		t.Fatalf("the claim serves run %d and entry %d, want the held task's %d and %d", run, entry, task.Generation, task.Entry)
 	}
 }

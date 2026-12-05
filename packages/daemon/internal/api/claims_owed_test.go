@@ -163,15 +163,15 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 		where issue = 'LEGION-208' and role = $1`, string(claim.RoleReviewer)); err != nil {
 		t.Fatalf("raise the reviewer's row to entry 2: %v", err)
 	}
-	if serving := reviewer.claimNow(t).ServingEntry(); serving != 1 {
+	if serving := reviewer.claimNow(t).ServingEntry(claim.RoleReviewer); serving != 1 {
 		t.Fatalf("the reviewer serves entry %d, want 1: the case's own premise", serving)
 	}
 	reviewer.owesNothing(t)
 
 	queueTask(t, h, reviewer.token, "outbox:entry-2", "review entry 2", 2, 1)
-	if now := reviewer.claimNow(t); now.GivenEntry != 2 || now.ServingEntry() != 1 {
+	if now := reviewer.claimNow(t); now.GivenEntry != 2 || now.ServingEntry(claim.RoleReviewer) != 1 {
 		t.Fatalf("the reviewer was given entry %d and serves entry %d, want given 2 and serving 1: the task of entry 2 is queued and unconfirmed",
-			now.GivenEntry, now.ServingEntry())
+			now.GivenEntry, now.ServingEntry(claim.RoleReviewer))
 	}
 	reviewer.owesNothing(t)
 }
@@ -496,7 +496,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.Entry != 2 || !row.EntryMovedBack {
 			t.Fatalf("the tester's row = %+v, want entry 2 raised by a move back: the case's own premise", row)
 		}
-		if serving := tester.claimNow(t).ServingEntry(); serving != 1 {
+		if serving := tester.claimNow(t).ServingEntry(claim.RoleTester); serving != 1 {
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
 		}
 		tester.owesNothing(t)

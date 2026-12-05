@@ -1971,9 +1971,9 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // no entry, and a phase task no look, and each leaves what the claim is serving alone. Every
 // retire of a confirmed task of a run writes the row, the second task of one run included: the
 // write is unconditional on the value, not a diff. Which value each takes is the claim's own
-// accessors, read here off the claim this delivery is still pending on, so what the claim is
-// left serving is by construction what ServingRun, ServingEntry and ServingCheck answered while
-// that delivery was pending.
+// accessors, read here off the claim this delivery is still pending on — the entry for the task's
+// own role (ServingEntry of Delivery.Role) — so what the claim is left serving is by construction
+// what ServingRun, ServingEntry and ServingCheck answered while that delivery was pending.
 //
 // A task of an entry the worker never confirmed goes the other way: Claim.GivenEntry is put back
 // to Claim.ServedEntry, so the entry stands above what this claim was given again, the admission
@@ -1987,7 +1987,9 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // (Delivery.Role) moves that role's two numbers alone (Claim.RoleEntries), by the same two rules,
 // and leaves GivenEntry and ServedEntry as they stand: each role numbers its entries apart, so
 // that role's entry the worker took is no entry of the claim's own role, and its retirement puts
-// back nothing the claim's own role was given.
+// back nothing the claim's own role was given. A confirmed task of no entry of that role leaves
+// that role's served entry where it stood, as one of the claim's own role leaves ServedEntry, and
+// lends that role no entry of the claim's own role either: ServingEntry reads each role apart.
 //
 // The claim goes with the delete, in the store's one transaction, and is durable there rather
 // than left for the claim's next write: the wait that follows can be hours long — a tester on CI,
@@ -2067,12 +2069,12 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	case !p.ConfirmedAt.IsZero() && p.Role != "":
 		retired.ServingGeneration, retired.ServingCheckLook, retired.ServingRetroRun =
 			m.claim.ServingRun(), m.claim.ServingCheck(), m.claim.ServingRetro()
-		if p.Entry != 0 {
-			retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Given, Served: p.Entry})
+		if served := m.claim.ServingEntry(p.Role); served != other.Served {
+			retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Given, Served: served})
 		}
 	case !p.ConfirmedAt.IsZero():
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
-			m.claim.ServingRun(), m.claim.ServingEntry(), m.claim.ServingCheck(), m.claim.ServingRetro()
+			m.claim.ServingRun(), m.claim.ServingEntry(p.Role), m.claim.ServingCheck(), m.claim.ServingRetro()
 	case p.Entry != 0 && p.Role != "" && p.Entry == other.Given:
 		retired.RoleEntries = retired.RoleEntries.with(p.Role, RoleEntry{Given: other.Served, Served: other.Served})
 	case p.Entry != 0 && p.Role == "" && p.Entry == m.claim.GivenEntry:

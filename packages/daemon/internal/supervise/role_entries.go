@@ -75,12 +75,30 @@ func (c Claim) otherRole(role claim.Role) claim.Role {
 	return role
 }
 
+// servedEntryOf reads role's retired entry: ServedEntry for the claim's own role, and
+// RoleEntries[role].Served for another. A role with no recorded entry reads 0.
+func (c Claim) servedEntryOf(role claim.Role) int64 {
+	if other := c.otherRole(role); other != "" {
+		return c.RoleEntries[other].Served
+	}
+	return c.ServedEntry
+}
+
+// pendingOf reads c.Pending only when it belongs to role. A task of another role carries no
+// entry for role, even when its entry number is the same.
+func (c Claim) pendingOf(role claim.Role) *Delivery {
+	if p := c.Pending; p != nil && p.Role == c.otherRole(role) {
+		return p
+	}
+	return nil
+}
+
 // HoldsEntryOf says whether c holds pending a task of role's phase entry entry: a task carrying
-// that entry, of role (Delivery.Role, read against c's own role). A task of another role carrying
-// the same number holds none of role's work, since each role numbers its entries apart.
+// that entry, of role (pendingOf). A task of another role carrying the same number holds none of
+// role's work, since each role numbers its entries apart.
 func (c Claim) HoldsEntryOf(role claim.Role, entry int64) bool {
-	p := c.Pending
-	return p != nil && entry > 0 && p.Entry == entry && p.Role == c.otherRole(role)
+	p := c.pendingOf(role)
+	return p != nil && entry > 0 && p.Entry == entry
 }
 
 // EncodeRoleEntries is e as the store keeps it (claims.role_entries): a JSON object by role, `{}`

@@ -300,7 +300,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// it gives for the task the claim holds (noRunCompletion). The owed route reads the same
 	// function (owedBy), so it never tells a claim it owes a completion this route refuses for its
 	// run or its entry.
-	serving, entry, notCurrent := claimServes(c, *issue)
+	serving, entry, notCurrent := claimServes(c, *issue, role)
 	if serving == 0 {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", noRunCompletion(grant.Issue, issue.Generation, issue.Phase, notCurrent))
 		return
@@ -580,12 +580,12 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 	return false
 }
 
-// claimServes is the run and the phase entry a completion from claim c of issue is of, and, where
-// that run is 0, why: what the claim holds instead of the issue's current task
-// (heldTaskNotCurrent). The run and the entry are the ones every reader of what a claim owes its
-// phase reads (supervise.Claim.ServingAt, which says why a claim that has retired no run takes
-// them from the issue's own current task it holds), and this function has two readers. The
-// completion route (answerCompletion) refuses a completion of run 0 HANDOFF_NO_RUN with that
+// claimServes is the run and role's phase entry a completion from claim c of issue is of, and,
+// where that run is 0, why: what the claim holds instead of the issue's current task
+// (heldTaskNotCurrent). Both routes pass the step's role, whose row they compare the entry with.
+// The run and entry are the ones every reader of what a claim owes its phase reads
+// (supervise.Claim.ServingAt), including its fallback for a claim that has retired no run.
+// The completion route (answerCompletion) refuses a completion of run 0 HANDOFF_NO_RUN with that
 // reason (noRunCompletion), one of a run the issue has left HANDOFF_STALE_GENERATION
 // (staleCompletion), and holds one of the current run to the entry its role's phases row stands
 // on (intake.EntryFence). The owed route (owedBy) reads the same answers for the first and the
@@ -618,8 +618,8 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // the engine holds the completion to, the session the handoff record was written under, the
 // record's own checks, the implementer's pull-request check and the idempotency key, whose run is
 // the issue's generation, are untouched.
-func claimServes(c supervise.Claim, issue record.Issue) (serving uint64, entry int64, notCurrent string) {
-	serving, entry = c.ServingAt(issue.Generation, issue.Phase)
+func claimServes(c supervise.Claim, issue record.Issue, role claim.Role) (serving uint64, entry int64, notCurrent string) {
+	serving, entry = c.ServingAt(issue.Generation, issue.Phase, role)
 	if serving == 0 {
 		notCurrent = heldTaskNotCurrent(issue.Key, issue.Generation, issue.Phase, c.Pending)
 	}
@@ -990,7 +990,7 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 		return uint64(run)
 	}
 	if retro != nil && retro.Open() && retro.Entry > 0 && retro.Agent == caller &&
-		c.ServingRun() == retro.Generation && c.ServingEntry() == retro.Entry {
+		c.ServingRun() == retro.Generation && c.ServingEntry(phase.RoleFor(phase.Retro)) == retro.Entry {
 		return retro.Generation
 	}
 	return 0
