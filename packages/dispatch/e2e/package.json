@@ -1,0 +1,64 @@
+{
+  "name": "@legion/dispatch-e2e",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agents": {
+      "types": "./agents.ts",
+      "bun": "./agents.ts",
+      "default": "./agents.ts"
+    },
+    "./api": {
+      "types": "./api.ts",
+      "bun": "./api.ts",
+      "default": "./api.ts"
+    },
+    "./delivery-seed": {
+      "types": "./delivery-seed.ts",
+      "bun": "./delivery-seed.ts",
+      "default": "./delivery-seed.ts"
+    },
+    "./filters": {
+      "types": "./filters.ts",
+      "bun": "./filters.ts",
+      "default": "./filters.ts"
+    },
+    "./harness-start": {
+      "types": "./harness-start.ts",
+      "bun": "./harness-start.ts",
+      "default": "./harness-start.ts"
+    },
+    "./pg-url": {
+      "types": "./pg-url.ts",
+      "bun": "./pg-url.ts",
+      "default": "./pg-url.ts"
+    },
+    "./seed": {
+      "types": "./seed.ts",
+      "bun": "./seed.ts",
+      "default": "./seed.ts"
+    },
+    "./session-ids": {
+      "types": "./session-ids.ts",
+      "bun": "./session-ids.ts",
+      "default": "./session-ids.ts"
+    },
+    "./users": {
+      "types": "./users.ts",
+      "bun": "./users.ts",
+      "default": "./users.ts"
+    },
+    "./workspace": {
+      "types": "./workspace.ts",
+      "bun": "./workspace.ts",
+      "default": "./workspace.ts"
+    }
+  },
+  "dependencies": {
+    "@axe-core/playwright": "^4.14.0",
+    "@legion/cipher-client": "workspace:*",
+    "@playwright/test": "^1.64.1"
+  }
+}

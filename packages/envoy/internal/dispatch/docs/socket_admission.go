@@ -86,7 +86,7 @@ const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 // build does not know (DOCUMENT_NEWER_CONTENT_CLOSE_CODE in packages/contracts). A newer build
 // wrote it while two builds serve one database, and a browser editor would drop it and write the
 // result back. In the pinned @hocuspocus/provider 2.15, onClose
-// (packages/dispatch/node_modules/@hocuspocus/provider/src/HocuspocusProviderWebsocket.ts:483-545)
+// (packages/proof-editor/node_modules/@hocuspocus/provider/src/HocuspocusProviderWebsocket.ts:483-545)
 // stops reconnecting only on 4401 and 1009, which set shouldConnect to false, and on 4403, where
 // it returns before it reconnects unless the provider is quiet. A socket closed before any message
 // rejects its connection attempt, which the provider retries with its backoff (:265-288). So it
