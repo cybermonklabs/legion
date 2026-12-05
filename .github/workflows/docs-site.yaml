@@ -6,9 +6,10 @@ name: Docs site
 # held the two copies equal: a step changed in one copy alone made main build what no pull request
 # built.
 #
-# Three inputs carry the only difference between the callers. Two booleans each add one trailing
-# step that only docs-pages.yaml needs, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok report its own
-# jobs end with. Every other step is the same for both.
+# Three inputs carry the only difference between the callers. Two booleans add trailing steps that
+# only docs-pages.yaml needs, upload-pages-artifact the two uploads of the site and save-cache the
+# cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok report its own jobs end
+# with. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -35,7 +36,9 @@ on:
   workflow_call:
     inputs:
       upload-pages-artifact:
-        description: Upload docs/site/dist as the run's github-pages artifact, for a deploy job to publish.
+        description: >-
+          Upload docs/site/dist twice: as the docs-site-dist artifact, which docs-pages.yaml's
+          site_names job scans, and as the run's github-pages artifact, for a deploy job to publish.
         type: boolean
         default: false
       save-cache:
@@ -209,12 +212,12 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
-      # On docs-pages.yaml's call the built site goes to its site_names job, which checks it for
-      # the deployment's own term list: that check reads the list, and this job, which runs
-      # dependency code (Bun, Astro, the Go builds), holds none. Hidden files too, so that check
-      # reads every file the site ships; `overwrite` lets a re-run of this job replace its first
-      # attempt's copy.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # Only for a caller that publishes the site (docs-pages.yaml), so that its site_names job can
+      # scan what this job built with the deployment's term list: this job runs dependency code
+      # (Bun, Astro, the Go builds) and holds no list. Hidden files too, so that check reads every
+      # file the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
+      - if: inputs.upload-pages-artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-site-dist
           path: docs/site/dist

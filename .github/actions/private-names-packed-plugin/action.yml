@@ -59,9 +59,8 @@ runs:
         name: ${{ inputs.artifact }}
         path: ${{ runner.temp }}/private-names-packed-plugin/artifact
 
-    # The tarball comes from the artifact above or from the caller's directory, exactly one of the
-    # two. Its two directories go below this action's own tree, never into the checkout, where the
-    # job that packed the tarball holds the build tree the pack read.
+    # The tarball's two directories go below this action's own tree, never into the checkout,
+    # where the job that packed the tarball holds the build tree the pack read.
     - name: Lay the packed plugin's dist/ and legion/ out at their repository path
       shell: bash
       env:

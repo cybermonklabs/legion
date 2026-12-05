@@ -273,10 +273,9 @@ check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: 
 check "the example tailnet host is named" "$(contains "$out" "docs/notes.md:2: names a term of the deployment's own list")"
 check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
-echo "case: the built docs site, scanned as docs-site.yaml's build job scans it"
-# That job builds the site to docs/site/dist and runs the check over that path from the
-# checkout's root, public-only; docs-pages.yaml's site_names job downloads it to the same path and
-# runs the check there with the list, on a push, as this case does.
+echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
+# That job downloads the site docs-site.yaml's build job built to docs/site/dist and runs the
+# check over that path from the checkout's root with the list, on a push, as this case does.
 root=$(fixture term-site)
 mkdir -p "$root/docs/site/dist/reference"
 printf '<p>clean</p>\n' > "$root/docs/site/dist/index.html"
