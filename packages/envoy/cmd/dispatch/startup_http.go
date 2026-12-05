@@ -243,8 +243,10 @@ func (state *startupState) serve() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
+	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain)
+	state.exitDeadline = exitDeadline
+	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}

@@ -82,12 +82,11 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// free when the next pass is due. ciInstance is filled in once this process is registered,
 	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
-	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
-	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
-	// Close, so it runs first at the shutdown, while the connection still carries the delete of
-	// its consumer.
+	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
-	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch) }
+	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
+	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
+	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
 	returned := false
 	defer func() {
 		if !returned {

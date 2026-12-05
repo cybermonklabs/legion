@@ -5,6 +5,9 @@ package main
 func main() {
 	startup := prepareStartup()
 	defer startup.cancel()
+	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+	// opened. End the watch while its publisher can still delete the consumer, then close the
+	// agent-stream connection, then the publisher.
 	closeStream, closeNATS := startup.connectMessageBus()
 	defer closeNATS()
 	defer closeStream()

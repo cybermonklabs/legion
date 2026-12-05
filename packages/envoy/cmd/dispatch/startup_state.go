@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -106,6 +107,8 @@ type startupState struct {
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
+	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
+	exitDeadline time.Time
 }
 
 type startupLeases struct {

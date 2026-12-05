@@ -35,7 +35,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		closeNATS = natsClient.Close
+		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -56,7 +56,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			os.Exit(1)
 		}
-		closeStream = streamConn.Close
+		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
