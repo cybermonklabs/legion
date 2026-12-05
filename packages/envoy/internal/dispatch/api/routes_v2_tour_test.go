@@ -187,6 +187,10 @@ func tourSteps() []tourStep {
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
 //     KEY_COMMITTED (R8).
+//   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
+//     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
+//     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
+//     body to its own tag, and a row that names NoETag carries no ETag.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -372,6 +376,40 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the repeat appended %d events, want none", after-events)
 				}
 			})
+		}
+	})
+
+	// A step whose answer is no JSON gets its line and no assertion, since the layer tags only
+	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
+	t.Run("conditional-reads", func(t *testing.T) {
+		held := 0
+		for _, step := range steps {
+			if step.Method != http.MethodGet || step.Status != http.StatusOK {
+				continue
+			}
+			t.Run(step.name(), func(t *testing.T) {
+				route := tour.stepRoute(t, step)
+				request := step.Setup(t, tour)
+				// A write the setup left running would land between two reads and move the answer
+				// as a write does, which is no fault of the layer's.
+				awaitBackgroundWrites(t, tour.served)
+				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+					sending := tour.request(t, route, request, "")
+					if gzip {
+						sending.Header.Set("Accept-Encoding", "gzip")
+					}
+					if ifNoneMatch != "" {
+						sending.Header.Set("If-None-Match", ifNoneMatch)
+					}
+					return tour.serve(sending)
+				}
+				if requireConditionalReads(t, route, read) {
+					held++
+				}
+			})
+		}
+		if held == 0 {
+			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
 	})
 }

@@ -1,11 +1,12 @@
-/** One thread order everywhere, in the surface the Inbox draws itself over one fixed
+/** @stack stub
+ *  One thread order everywhere, in the surface the Inbox draws itself over one fixed
  *  answer: an ask's own thread in the reading pane, with the fold and the reply box the chosen
  *  order places.
  *
  *  Every row reads what the page draws over one fixed answer, the order being the reader's own
  *  choice kept in their browser, so each runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). The rows that read a document block's
- *  thread, a margin thread and the comment thread in the reading pane are in
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that read a document
+ *  block's thread, a margin thread and the comment thread in the reading pane are in
  *  `threads-order.e2e.ts`: all three sit on the live document, since the comment thread is
  *  anchored to the spec and the pane draws it inside the spec's live room (the in-document pane,
  *  R3).
