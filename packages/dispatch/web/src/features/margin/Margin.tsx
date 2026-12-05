@@ -125,8 +125,7 @@ export function Margin({
   // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so the state
   // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
   // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
-  // pads the rail's gutter. While the side panel covers the window's right edge (`railCovered`),
-  // a collapsed margin draws no rail either, and the shell keeps no gutter for it.
+  // pads the rail's gutter.
   return (
     <>
       {railShown && !railCovered ? (

@@ -546,6 +546,11 @@ test("Auto-review says why each row waits, in words, and that a row it let throu
   expect(reviewWords(auto, row(0, { class: "text" }))).toBe(
     "Waits for you: it changes text, which Auto-review never runs"
   );
+  // A stop of an agent session's turn waits in Ask and in Auto-review (going_modes.go), and its
+  // class has words of its own.
+  expect(reviewWords(auto, row(0, { class: "stop", tool: "dispatch_stop_agent_turn" }))).toBe(
+    "Waits for you: it stops an agent session's turn, which Auto-review never runs"
+  );
   expect(reviewWords(auto, row(0, { class: "field" }))).toBe(
     "Waits for you: your words did not ask for this change"
   );

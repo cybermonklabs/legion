@@ -1277,6 +1277,7 @@ const RECORD_WAITS: Readonly<Record<string, string>> = {
  *  `goingAutoReviewClasses`: fields, links, claims, and new issues with a title alone). */
 const CLASS_WAITS: Readonly<Record<string, string>> = {
   create_text: "it makes an item with text, which Auto-review never runs",
+  stop: "it stops an agent session's turn, which Auto-review never runs",
   suggestion: "it suggests a change of text, which Auto-review never runs",
   text: "it changes text, which Auto-review never runs",
 };
