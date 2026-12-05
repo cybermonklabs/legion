@@ -225,12 +225,12 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// close starts or keeps, the agent of a retro after an earlier close that is still open, and
 	// the claim of the worker on the checking role's step of a merged child whose close opens a
 	// production check or records a wait for one (Engine.workerClaim, the claim the check's close
-	// reaches), or whose check still runs at a park, even where the recorded merges cannot be
-	// followed. A spared retro agent holds the pod. The checking role's claim holds it while the
+	// reaches). A spared retro agent holds the pod. The checking role's claim holds it while the
 	// child's check of this generation and merge is still to open or open, or while the check waits
 	// for its base to merge; a check that closed already, as one that closed while the child waited
 	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
-	// writes the one IssueSuspend (podFree).
+	// writes the one IssueSuspend (podFree). That is the first branch below; a park's is the second,
+	// which reads no path.
 	var spared []claim.Token
 	if plan.kind != retroCloseNone {
 		spared = spareClaim(spared, plan.agent)
@@ -239,16 +239,29 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	podFree := len(spared) == 0
-	if (path.carrier != nil || path.waitFor != "" || (merged && !closing)) && e.checkRole() != "" {
+	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
 		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		running := check != nil && check.Open()
-		if running || closing && (path.carrier == nil || check == nil || !e.checkOfMerge(check, issue.Generation, carriedMerge(issue, *path.carrier))) {
+		if path.carrier == nil || check == nil || check.Open() || !e.checkOfMerge(check, issue.Generation, carriedMerge(issue, *path.carrier)) {
 			podFree = false
 		}
-		if closing || running {
+		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		if err != nil {
+			return err
+		}
+		spared = spareClaim(spared, checking)
+	}
+	// A park of a merged child keeps a check that still runs: it spares the checking role's claim
+	// and the pod only while the check is open, and follows no stacked merge.
+	if merged && !closing && e.checkRole() != "" {
+		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if check != nil && check.Open() {
+			podFree = false
 			checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
 			if err != nil {
 				return err
