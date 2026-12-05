@@ -1200,14 +1200,26 @@ test.skipIf(withoutJj)(
       },
     });
 
-    // A pre-tasks reader ignores the new key and reports from the issue's own copy.
-    const legacy = LegionIssueRecordResponse.omit({ tasks: true }).parse(record);
-    expect(legacy).not.toHaveProperty("tasks");
+    // A record read without `tasks`, as a daemon from before tasks serves it, gives the second
+    // task's claim the issue's own copy and branch (`stepCopy`), and the report and the branch head
+    // come from that copy.
+    const legacy = stepCopy(
+      pane,
+      LegionIssueRecordResponse.omit({ tasks: true }).parse(record),
+      "legion-legion-legion-208-implementer-2"
+    );
+    expect(legacy).toEqual({ workspace, bookmark: own, phase: "implementing" });
     const earlier = recordingDispatch({ ...RECORD, body: body(issueHead) });
-    await expect(findHandoffReport({
-      phase: legacy.phase, role: "implementer", env: pane, latestHandoff: earlier.latestHandoff,
-    })).resolves.toEqual({ commit: issueHead, handoffId: RECORD.id, handoffVersion: RECORD.version });
-    await expect(findPushedBranchHead({ env: pane })).resolves.toBe(issueHead);
+    await expect(
+      findHandoffReport({
+        phase: legacy.phase,
+        role: "implementer",
+        env: pane,
+        step: legacy,
+        latestHandoff: earlier.latestHandoff,
+      })
+    ).resolves.toEqual({ commit: issueHead, handoffId: RECORD.id, handoffVersion: RECORD.version });
+    await expect(findPushedBranchHead({ env: pane, step: legacy })).resolves.toBe(issueHead);
   },
   60_000
 );
