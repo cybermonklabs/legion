@@ -9,6 +9,7 @@ import (
 )
 
 func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 3, "A")
 	h.Issue("ACME-2", "ACME", 1, "B")
