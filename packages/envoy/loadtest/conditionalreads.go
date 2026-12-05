@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"math/rand/v2"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -196,12 +194,8 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 			out.MissingValidators++
 		}
 	}
-	b, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return err
-	}
 	path := filepath.Join(st.cfg.out, "conditional-prime.json")
-	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
+	if err := writePGJSON(path, out); err != nil {
 		return err
 	}
 	st.lg.Printf("conditional priming (before the load's clock, not measured): %d GET-IF keys; first pass %s to %s statuses %v; second pass %s to %s, %d with a validator, statuses %v; %d keys hold no ETag; %s",

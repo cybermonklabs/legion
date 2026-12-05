@@ -882,11 +882,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
-	}
-	if cfg.replay == nil {
-		if err := a.primeConditionalRoutes(ctx, st); err != nil {
-			return err
-		}
+	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
+		return err
 	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")

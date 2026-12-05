@@ -7,7 +7,7 @@ No production request, document or name is in them.
 ## The capture
 
 Dispatch was built from the clean public commit `d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd`.
-`loadgen` and the listener were built from the same commit with this change's `loadtest/` files applied.
+`loadgen` and the listener were built from the same commit with the `loadtest/` files of cybermonklabs/legion#7298 applied.
 The Job had 8 CPUs, 25 GiB of memory and the gVisor runtime, with `LOADTEST_GOMAXPROCS=8` and no CPU list; the stack ran under a private `LOADTEST_ROOT` on the Job's own volume.
 
 ```sh

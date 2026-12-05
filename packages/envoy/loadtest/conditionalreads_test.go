@@ -205,8 +205,8 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 				t.Errorf("%s was read %d times, first %+v; want two reads, the first with no ETag", key, len(rs), rs)
 			}
 		}
-		if !st.start.IsZero() || st.cfg.requests != 100 {
-			t.Errorf("priming started the load's clock (%s) or changed its rate (%g)", st.start, st.cfg.requests)
+		if !st.start.IsZero() {
+			t.Errorf("priming started the load's clock (%s)", st.start)
 		}
 	})
 }

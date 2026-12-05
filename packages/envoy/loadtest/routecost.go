@@ -238,13 +238,13 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 			return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s) has no bytes field, which Dispatch writes right after elapsed_ms: the line was cut", path, n, name)
 		}
 		started := ended.Add(-time.Duration(ms) * time.Millisecond)
-		inWindow := !started.Before(meta.WindowStart) && started.Before(meta.WindowEnd)
+		within := inWindow(started, meta.WindowStart, meta.WindowEnd)
 		switch {
-		case unvalidated && inWindow:
+		case unvalidated && within:
 			row.Unvalidated.InWindow++
 		case unvalidated:
 			row.Unvalidated.OutsideWindow++
-		case !inWindow:
+		case !within:
 			row.OutsideWindow++
 		default:
 			row.Count++
@@ -288,8 +288,9 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 	return report, missing, nil
 }
 
-// openDocsParseLogfmt deliberately tolerates malformed input. A cost report cannot use that
-// tolerance: reject incomplete fields and broken quoted strings before trusting the parsed values.
+// routeCostCheckLogfmt refuses a line with an incomplete field or a broken quoted string.
+// openDocsParseLogfmt deliberately tolerates malformed input, and a cost report cannot use that
+// tolerance, so every line passes this check before its parsed values are trusted.
 func routeCostCheckLogfmt(line string) error {
 	seen := make(map[string]bool)
 	for line = strings.TrimSpace(line); line != ""; line = strings.TrimSpace(line) {
@@ -306,9 +307,6 @@ func routeCostCheckLogfmt(line string) error {
 		if strings.HasPrefix(line, `"`) {
 			quoted, err := strconv.QuotedPrefix(line)
 			if err != nil {
-				return fmt.Errorf("unparseable quoted %s: %w", key, err)
-			}
-			if _, err := strconv.Unquote(quoted); err != nil {
 				return fmt.Errorf("unparseable quoted %s: %w", key, err)
 			}
 			line = line[len(quoted):]

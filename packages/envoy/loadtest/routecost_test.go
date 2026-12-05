@@ -176,7 +176,10 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 			}
 		}
 		_, err := routeCost(step(t, meta, []byte(kept.String())))
-		for _, name := range routeCostRoutes[5:] {
+		for _, name := range routeCostRoutes {
+			if !strings.HasPrefix(name, conditionalMethod+" ") {
+				continue
+			}
 			if err == nil || !strings.Contains(err.Error(), name+" (") {
 				t.Errorf("a log with no validated GET-IF line: %v, want it to name %s", err, name)
 			}
@@ -204,7 +207,7 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		{"unparseable elapsed", strings.Replace(inbox, "elapsed_ms=", "elapsed_ms=bad", 1), "elapsed_ms"},
 		{"unparseable time", "time=not-a-time " + inbox[strings.IndexByte(inbox, ' ')+1:], "time"},
 		{"unparseable status", strings.Replace(inbox, "status=", "status=bad", 1), "status"},
-		{"broken quoted user agent", strings.TrimSuffix(inbox, "\n") + " user_agent=\"unfinished\n", "user_agent"},
+		{"broken quoted user agent", strings.Replace(inbox, "user_agent=Go-http-client/1.1 ", `user_agent="unfinished `, 1), "user_agent"},
 		{"untagged references", strings.Replace(references, `"`+routeCostReferencesTo+`"`, "Go-http-client/1.1", 1), "direction"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
