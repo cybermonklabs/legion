@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -76,7 +77,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 	if kind == ItemAsk {
 		part = "b.type"
 	}
-	scope, built := itemBlockNodeScopes[kind]
+	scope, built := itemBlockNodeScopes()[kind]
 	if !built {
 		scope = ScopeColumn(string(kind), "t.id", "$3")
 	}
@@ -158,7 +159,7 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+ItemMessage.postMarkColumns("m")+`,
-		       `+messageBlockNodeScope+`
+		       `+messageBlockNodeScope()+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
@@ -207,13 +208,17 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 // itemBlockNodeScopes is the scope column itemBlockNodes selects last for the item aliased t, of
 // each kind it reads blocks of, and messageBlockNodeScope loadMessageBlockNodes' for the message
 // aliased m, each for the reader bound at the statement's credential and built once
-// (ScopeColumn): the scope the block's parent names (itemParentNamed).
+// (ScopeColumn): the scope the block's parent names (itemParentNamed). Each is rendered at its
+// first use, as linksOutQuery is: the predicates a scope column binds read the registry, which
+// init fills after every variable of the package (nodeRegistry).
 var (
-	itemBlockNodeScopes = map[ItemKind]string{
-		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
-		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
-	}
-	messageBlockNodeScope = ScopeColumn("message", "m.id", "$2")
+	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
+		return map[ItemKind]string{
+			ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+			ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+		}
+	})
+	messageBlockNodeScope = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
 )
 
 // CurrentItemBlockText is the whole current text of block nodeID of an item of kind, the text a

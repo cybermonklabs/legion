@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1095,7 +1096,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end,
-		       `+askNodeScopes+`
+		       `+askNodeScopes()+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
@@ -1167,7 +1168,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
-		       `+commentNodeScopes+`
+		       `+commentNodeScopes()+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
@@ -1229,7 +1230,7 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
-		       `+messageNodeScopes+`
+		       `+messageNodeScopes()+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		where m.id::text = any($1) and `+VisibleKind("message", "m.id::text", "$2"), ids, VisibilityArg(who))
@@ -1336,17 +1337,23 @@ func itemParentNamed(kind string, issueKey *string, project, slug, id string, sc
 // askNodeScopes, commentNodeScopes and messageNodeScopes are the scope columns the ask, comment
 // and message node loaders select last, for the reader bound at $2, each built once: the item's
 // own scope (ScopeColumn), and for a comment or a message the scope of the item it replies to, which
-// its parent names (itemParentNamed), null for a reply that names a block and for no reply.
+// its parent names (itemParentNamed), null for a reply that names a block and for no reply. Each
+// is rendered at its first use, as linksOutQuery is: the predicates a scope column binds read the
+// registry, which init fills after every variable of the package (nodeRegistry).
 var (
-	askNodeScopes     = ScopeColumn("ask", "k.id", "$2")
-	commentNodeScopes = ScopeColumn("comment", "c.id", "$2") + `,
+	askNodeScopes     = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
+	commentNodeScopes = sync.OnceValue(func() string {
+		return ScopeColumn("comment", "c.id", "$2") + `,
 		       case
 		         when c.replies_to_block is not null then null
 		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
 		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
 		       end`
-	messageNodeScopes = ScopeColumn("message", "m.id", "$2") + `,
+	})
+	messageNodeScopes = sync.OnceValue(func() string {
+		return ScopeColumn("message", "m.id", "$2") + `,
 		       case when m.replies_to_block is null and m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`
+	})
 )
 
 // noParentDocument is the question_document of a parent whose text belongs to no document for

@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -264,7 +265,7 @@ func itemPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, kind
 	if viewer.Documents {
 		// The reader is the statement's first argument, so the column is the one built for $1.
 		args.reader(who)
-		documents = `, ` + candidateScopeColumns[kind]
+		documents = `, ` + candidateScopeColumns()[kind]
 	}
 	query := `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.` + column + `,
 		       ` + ItemKind(kind).postMarkColumns("item") + documents + `
@@ -328,7 +329,7 @@ func messagePrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, s
 		// The reader is the statement's first argument, which the predicate below binds too, so
 		// the column is the one built for $1.
 		args.reader(who)
-		documents = `, ` + candidateScopeColumns["message"]
+		documents = `, ` + candidateScopeColumns()["message"]
 	}
 	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
@@ -400,11 +401,15 @@ func messagePrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, s
 // candidateScopeColumns is the scope column of a candidate of each item kind, for the reader its
 // read binds first, at $1 (ScopeColumn), built once: an ask's or a comment's aliased item, as
 // itemPrefixCandidates reads them, and a message's aliased c, as messagePrefixCandidates does.
-var candidateScopeColumns = map[string]string{
-	"ask":     ScopeColumn("ask", "item.id", "$1"),
-	"comment": ScopeColumn("comment", "item.id", "$1"),
-	"message": ScopeColumn("message", "c.id", "$1"),
-}
+// It is rendered at its first use, as linksOutQuery is: the predicates a scope column binds read
+// the registry, which init fills after every variable of the package (nodeRegistry).
+var candidateScopeColumns = sync.OnceValue(func() map[string]string {
+	return map[string]string{
+		"ask":     ScopeColumn("ask", "item.id", "$1"),
+		"comment": ScopeColumn("comment", "item.id", "$1"),
+		"message": ScopeColumn("message", "c.id", "$1"),
+	}
+})
 
 // itemCandidate is one ask, comment or message row as a candidate, addressed as the graph
 // addresses it (itemRef), owned by its issue, or by the project document it is written on, and

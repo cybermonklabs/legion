@@ -145,11 +145,29 @@ func VisibilityArg(who model.Actor) any {
 // only once it has an entry here, exactly as that entry's loader decides whether the kind
 // resolves at all.
 // TestEveryNodeKindAnswersAVisibilityPredicate is what keeps that branch unreachable.
+//
+// It panics when rendered before init has filled the registry (registered).
 func VisibleKind(kind, address, param string) string {
-	if _, held := nodeRegistry[kind]; !held {
+	if !registered(kind) {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */` + visibleWhere(`'`+kind+`'`, address, param)
+}
+
+// registered reports whether the registry holds kind, the test VisibleKind and VisibleKindRow
+// make before they render. It panics while the registry is still empty, before init has filled
+// it (nodeRegistry): every kind would answer false then, and a statement a variable of the
+// package renders as it is initialized would keep those predicates for the life of the process
+// and answer a reader nothing, or null for every text's document. A statement that binds a
+// predicate is rendered at its first use instead (linksOutQuery), and a variable that renders
+// one at initialization fails every program and test that imports this package, at its start.
+func registered(kind string) bool {
+	if nodeRegistry == nil {
+		panic("refs: a visibility predicate of " + kind + " was rendered before init filled nodeRegistry; " +
+			"render the statement at its first use (sync.OnceValue), as linksOutQuery is")
+	}
+	_, held := nodeRegistry[kind]
+	return held
 }
 
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
@@ -189,7 +207,7 @@ func VisibleRow(alias, param string) string {
 // the one difference, and it is the caller's to keep: a test over a row is a test of a row that
 // is there, and a read binds this only where it answers nothing for a node that has none.
 func VisibleKindRow(kind, alias, param string) string {
-	if _, held := nodeRegistry[kind]; !held {
+	if !registered(kind) {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */` + visibleHeldRow(alias, param)
