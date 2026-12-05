@@ -4818,6 +4818,21 @@ the permission contents: read and the call, with no secrets:, with:, name: or if
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
 
+Because main's jobs run on a branch's checkout, a value that the checkout's files decide, written
+in ci-results.yaml itself, is main's value on every branch. The Postgres service of go-checks was
+the case: its server's settings are .github/scripts/postgres-service-settings.sh's, and with the
+command line written in the workflow, a branch that changed a setting got main's server. Its
+read-back step named the job's workflow revision (WORKFLOW_REPOSITORY and WORKFLOW_SHA; that
+script's header says why), so it held the server to main's list and passed, while the branch's
+tests ran on settings they were not written for. So job postgres-command runs the checkout's
+script with --command and outputs its line, and the service's `command:` takes it through needs:
+the server starts on what the checkout's script and tests ask for. Its read-back step names no
+revision, so the script holds the server to the checked-out commit's list, the one it started on;
+with the revision it would hold a branch's server to main's list, and the push run of every branch
+that changes a setting would fail. Rule 7 of .github/scripts/check-workflow-files.sh
+(.github/scripts/postgres_service_steps.py) holds each link of that chain, and refuses a read-back
+step of such a service that names a revision.
+
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet
 identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked
