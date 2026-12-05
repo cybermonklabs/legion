@@ -126,16 +126,12 @@ func startRole(payload record.SuperviseRequest) claim.Role {
 // with, so the start asks it to suspend, as the daemon and keeping its session (suspendClaim), and
 // the start waits on the row's backoff: a claim in a turn holds the suspension for the turn's end
 // and a launching one until its agent is ready (supervise's suspend rows), as stopElsewhere's
-// suspension is held, so the work before it is not cut off mid-turn. A task of the role the claim
-// holds that no turn has taken and whose work stands goes first, in that role (supervise's
-// untakenRoleWorkStands): the start asks no suspension while the claim holds one
-// (readyClaimForStart, supervise.Machine.ReroleWaits), and the suspension it asks is marked a
-// re-role's (supervise.RequestSuspend.Rerole), so a hold of it gives way where such a task reaches
-// the claim after it was asked, by another start's queue or a death's take-back: it is dropped
-// rather than landed (supervise's giveWayToRoleWork), the task is sent, and this start, tried
-// again, waits for that task's turn and asks again. A claim that failed or retired is the one
-// exception: it sends the task it kept only when a start retries it, this start is that start, so
-// it does not wait, and the re-role retires the task. Once the claim runs nothing it takes the role
+// suspension is held, so the work before it is not cut off mid-turn. The suspension it asks is
+// marked a re-role's (supervise.RequestSuspend.Rerole): where a task of the role the claim holds
+// that no turn has taken and whose work stands (supervise's untakenRoleWorkStands) reaches the
+// claim after it was asked, by another start's queue or a death's take-back, a hold of it gives
+// way to that task rather than land over it (supervise's giveWayToRoleWork), the task is sent, and
+// this start is tried again (readyClaimForStart). Once the claim runs nothing it takes the role
 // (supervise.Machine.Rerole), and the start resumes it on its session with that role. This is the
 // one place a claim's role changes.
 //

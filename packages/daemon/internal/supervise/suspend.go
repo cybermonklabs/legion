@@ -130,6 +130,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(RequestSuspend).By.Holds() {
 		deadline = m.deps.Clock.Now().Add(m.deps.Timeouts.Stop)
 	}
+	// Read before the switch replaces the hold: the new hold's literal carries no mark.
 	rerole := reroleMark(m.held, ev.(RequestSuspend))
 	switch {
 	case m.held == nil:
@@ -144,8 +145,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 			"heldPause", m.held.Pause, "held", m.held.Reason)
 		m.held.Pause, m.held.Reason = request.Pause, request.Reason
 	}
-	// The held suspension's mark follows this request by the rank rule (stepMark), and its re-role
-	// mark by the merge rule (reroleMark).
+	// The held suspension's mark follows this request by the rank rule (stepMark).
 	m.held.StepSuspend = stepMark(m.held.By, m.held.StepSuspend, request)
 	m.held.Rerole = rerole
 	// The held deadline only moves earlier, and the timer is re-armed only when that deadline comes
@@ -254,6 +254,7 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 			"reason", request.Reason, "pause", request.Pause, "kind", m.wake.kind, "due", m.wake.due(), "incarnation", m.claim.Locator.Incarnation)
 		return m.letProcessGoFor(ctx, request, true, stopOwed)
 	}
+	// Read before the switch replaces the hold with this request, which carries its own mark.
 	rerole := reroleMark(m.held, ev.(RequestSuspend))
 	switch held := m.held; {
 	case held != nil && request.By == SuspendedByReleased && held.By != SuspendedByReleased:
@@ -266,7 +267,6 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 		m.held, m.heldLaunch = &request, true
 		m.log.Info("supervise: the suspension waits for the rule-resuming agent to become ready", "reason", request.Reason, "by", request.By)
 	}
-	// The hold's re-role mark follows the merge rule (reroleMark).
 	m.held.Rerole = rerole
 	return ErrSuspendHeld
 }
@@ -618,10 +618,9 @@ func (m *Machine) dropHeld() {
 // suspension would stop the claim before the task is sent, the claim would hold it running
 // nothing, and the re-role would retire it unsent (Rerole). Dropped, the caller goes on as over no
 // hold: the ready sends the task, the turn's end sends it at once, and a process that ended is
-// relaunched to send it. The start that asked waits on its row, and on its next try waits for that
-// task's turn (ReroleWaits) and asks the suspension again once a turn has taken the task, which
-// holds it for that turn's end. A read of the task's work that fails drops the hold too: the start
-// asks again, where a landed suspension could lose the task.
+// relaunched to send it. The start that asked waits on its row, and asks the suspension again once
+// its own wait lets it (ReroleWaits). A read of the task's work that fails drops the hold too: the
+// start asks again, where a landed suspension could lose the task.
 func (m *Machine) giveWayToRoleWork(ctx context.Context) {
 	if m.held == nil || !m.held.Rerole {
 		return

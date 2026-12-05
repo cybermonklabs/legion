@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -426,14 +427,16 @@ func TestAReroleWaitsForAnUntakenTaskOfTheRolesWorkThatStands(t *testing.T) {
 //     one queued during a turn at that turn's end (turnEnded);
 //   - one queued after the runtime refused the hold's stop at the agent's ready is sent when the
 //     hold's timer tries the stop again (suspendAtTimeout), or at the agent's next ready
-//     (reready); one queued after a refused stop at the turn's end is sent at that timer, and one
-//     queued before a turn the agent then started on its own at that turn's end;
+//     (reready), each readying the claim as that ready would (finishReady); one queued after a
+//     refused stop at the turn's end is sent at that timer, and one queued before a turn the agent
+//     then started on its own at that turn's end, neither readying it;
 //   - one queued during a compaction is sent at the compaction's end (compactEnded);
 //   - one a death, or a stale address, took back from its turn is sent again to the process
 //     relaunched after it (died, replaceNow), and so is one a death took back whose relaunch then
 //     waits for its paced turn, at that turn (wakeNow);
 //   - one a launch whose write failed kept is sent to the process its retry starts
-//     (relaunchAgain).
+//     (relaunchAgain), and one whose last prompt met the prompt-failure limit to the process the
+//     retirement relaunches (chargePrompt), the hold put on the machine there as no request can.
 //
 // The controls land the hold and leave the claim suspended, holding the task unsent: a suspension
 // of the daemon's that no re-role asked, at each of those places, and a re-role's whose retro has
@@ -483,22 +486,28 @@ func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T
 	// A place is where a held suspension stands over the retro's task: reach brings a claim there
 	// under the suspensions asked, holding that task, and answers the event at which the hold lands
 	// or gives way; goesOn, where it is not nil, is what a claim whose hold gave way meets before
-	// the task's send.
+	// the task's send. readies is whether the claim whose hold gave way is readied at that event
+	// (finishReady), which writes its ready and reports it (Machine.OnDurableState): no other branch
+	// does either, so a wrong branch there fails the case however the task goes on.
 	type place struct {
-		reach  func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func())
-		goesOn func(h *harness)
+		reach   func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func())
+		goesOn  func(h *harness)
+		readies bool
 	}
-	launching := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
-		h := claimed(t, open)
-		h.reach(StateLaunching)
-		held(h, asked)
-		h.must(retroTask)
-		return h, func() {
-			h.connect()
-			h.register()
-			h.ready()
-		}
-	}}
+	launching := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := claimed(t, open)
+			h.reach(StateLaunching)
+			held(h, asked)
+			h.must(retroTask)
+			return h, func() {
+				h.connect()
+				h.register()
+				h.ready()
+			}
+		},
+		readies: true,
+	}
 	inATurn := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
 		h := claimed(t, open)
 		h.reach(StateWorking)
@@ -520,14 +529,20 @@ func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T
 		h.must(retroTask)
 		return h
 	}
-	timerAfterTheReady := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
-		h := refusedAtReady(t, open, asked)
-		return h, func() { h.advance(testProbe) }
-	}}
-	readyAgain := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
-		h := refusedAtReady(t, open, asked)
-		return h, func() { h.ready() }
-	}}
+	timerAfterTheReady := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := refusedAtReady(t, open, asked)
+			return h, func() { h.advance(testProbe) }
+		},
+		readies: true,
+	}
+	readyAgain := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := refusedAtReady(t, open, asked)
+			return h, func() { h.ready() }
+		},
+		readies: true,
+	}
 	// refusedAtTurnsEnd is a claim whose hold's stop the runtime refused at the turn's end, with the
 	// retro's task queued after it.
 	refusedAtTurnsEnd := func(t *testing.T, open bool, asked []RequestSuspend) *harness {
@@ -615,6 +630,31 @@ func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T
 		},
 		goesOn: func(h *harness) { h.relaunched() },
 	}
+	// atAPromptRetirement is a ready claim whose prompt of the retro's task meets the prompt-failure
+	// limit (chargePrompt) under the suspensions asked. No request leaves a hold over that task
+	// untaken there: a held suspension holds the task's send back (sendPending), one asked of a ready
+	// claim lands at once, and in a turn the agent's refusal is its busy answer, charged nothing
+	// (agentRefusalOutcome), and the retro's task adopts no working copy, whose refusal is charged.
+	// So the hold is put on the machine as those suspensions would leave it (reroleMark), over the
+	// task's last prompt, whose wait for its turn then runs out.
+	atAPromptRetirement := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := claimed(t, open)
+			h.reach(StateReady)
+			h.must(retroTask)
+			for range testLimits().PromptFailures - 1 {
+				h.advance(testRPC)
+				h.observe(runtime.Alive)
+			}
+			h.m.mu.Lock()
+			for _, suspend := range asked {
+				h.m.held = &RequestSuspend{Claim: suspend.Claim, Reason: suspend.Reason, By: suspend.By, Rerole: reroleMark(h.m.held, suspend)}
+			}
+			h.m.mu.Unlock()
+			return h, func() { h.advance(testRPC) }
+		},
+		goesOn: func(h *harness) { h.relaunched() },
+	}
 	type giveWayCase struct {
 		name  string
 		at    place
@@ -638,6 +678,7 @@ func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T
 		{"taken back by a stale address in its turn", repointedInItsTurn},
 		{"taken back by a death whose relaunch waits for its paced turn", atAPacedRelaunchsTurn},
 		{"kept by a launch whose write failed, at its retry", atARelaunchsRetry},
+		{"sent before the hold, at the prompt retirement its last prompt's wait makes", atAPromptRetirement},
 	} {
 		cases = append(cases,
 			giveWayCase{name: p.name, at: p.at, asked: []RequestSuspend{reroles}, open: true},
@@ -658,6 +699,12 @@ func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T
 				t.Fatalf("the claim is %s holding %+v, a suspension held: %t; want the retro's task under a held suspension: the case's premise",
 					held.State, held.Pending, held.SuspensionHeld)
 			}
+			var readied atomic.Bool
+			h.m.OnDurableState(func(_ Claim, state ClaimState) {
+				if state == StateReady {
+					readied.Store(true)
+				}
+			})
 			before := len(h.prompts())
 			land()
 
@@ -670,8 +717,12 @@ func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T
 				}
 				return
 			}
-			if after.State == StateSuspended || after.SuspensionHeld {
-				t.Fatalf("the claim is %s, a suspension held: %t; want it running with the re-role's suspension dropped", after.State, after.SuspensionHeld)
+			if after.State == StateSuspended || after.SuspensionHeld || after.Pending == nil || after.Pending.RetroRun != retroTask.RetroRun {
+				t.Fatalf("the claim is %s holding %+v, a suspension held: %t; want it running with the re-role's suspension dropped and the retro's task kept",
+					after.State, after.Pending, after.SuspensionHeld)
+			}
+			if readied.Load() != tc.at.readies {
+				t.Fatalf("the claim's ready was reported: %t, want %t: readied (finishReady) where the hold gave way", readied.Load(), tc.at.readies)
 			}
 			if tc.at.goesOn != nil {
 				tc.at.goesOn(h)

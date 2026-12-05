@@ -5372,6 +5372,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
 		return err
 	}
+	// After the take-back: before it, a task the dead process's turn took reads as taken, and the
+	// hold would land over it rather than give way.
 	m.giveWayToRoleWork(ctx)
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
