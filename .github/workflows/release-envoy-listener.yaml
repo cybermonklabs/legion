@@ -995,9 +995,9 @@ jobs:
       # A lightweight tag has no tagger, so no git user is configured.
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
-        timeout-minutes: 2 # 1.5 × 20 s
+        timeout-minutes: 5 # 250 s + 1.5 × 20 s
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.release_build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -1023,9 +1023,9 @@ jobs:
       - name: Create or update GitHub release
         id: release
         if: steps.confirm.outputs.release == 'true'
-        timeout-minutes: 2 # 1.5 × 12 s
+        timeout-minutes: 5 # 250 s + 1.5 × 12 s
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
           FILES: ${{ steps.assets.outputs.files }}
@@ -1052,9 +1052,9 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#how-the-changelog-is-written-into-the-release-body
       - name: Write the changelog into the release body
         if: steps.notes.outcome == 'success'
-        timeout-minutes: 2 # 1.5 × 3 s
+        timeout-minutes: 5 # 250 s + 1.5 × 3 s
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
         run: |

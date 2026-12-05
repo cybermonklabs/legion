@@ -140,7 +140,7 @@ jobs:
       volumes:
         - /home/runner/actions-runner:/home/runner/actions-runner:ro
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 1,080 + 180 + 120 + 120 + 120 + 180 + 120 + 960 + 300 + 240 + 407 = 3,827 s, 63 min 47 s, above the 40
+    # 1,080 + 180 + 240 + 120 + 180 + 180 + 120 + 960 + 300 + 240 + 407 = 4,007 s, 66 min 47 s, above the 40
     # minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 40
     strategy:
@@ -170,7 +170,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
       - name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 24 s
+        timeout-minutes: 4 # 160 s + 1.5 × 24 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
@@ -211,7 +211,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 3 s
+        timeout-minutes: 3 # 160 s + 1.5 × 3 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -301,7 +301,7 @@ jobs:
       volumes:
         - /home/runner/actions-runner:/home/runner/actions-runner:ro
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 180 + 180 + 120 + 120 + 120 + 120 + 360 + 240 + 370 = 1,810 s, 30 min 10 s, above the 18 minutes
+    # 180 + 180 + 240 + 120 + 180 + 120 + 360 + 240 + 370 = 1,990 s, 33 min 10 s, above the 18 minutes
     # below, which did not rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 18
     strategy:
@@ -335,7 +335,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
       - name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 35 s
+        timeout-minutes: 4 # 160 s + 1.5 × 35 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
@@ -375,7 +375,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 2 s
+        timeout-minutes: 3 # 160 s + 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -427,7 +427,7 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 2 + 2 + 4 + 4 + 4 + 2 + 2 + 3 + 6 + 2 + 4 + 2 = 37 min before the steps that carry none, above the
+    # 2 + 2 + 4 + 4 + 4 + 2 + 3 + 3 + 6 + 2 + 4 + 2 = 38 min before the steps that carry none, above the
     # 22 minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
     timeout-minutes: 22
     steps:
@@ -479,7 +479,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 2 s
+        timeout-minutes: 3 # 160 s + 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -547,7 +547,7 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 2 + 2 + 2 + 4 + 4 + 2 + 2 + 6 + 6 + 2 + 4 = 36 min before the steps that carry none, above the
+  # 2 + 2 + 2 + 4 + 4 + 2 + 3 + 6 + 6 + 2 + 4 = 37 min before the steps that carry none, above the
   # 19 minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
   embedder:
     needs: dashboard
@@ -604,7 +604,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 2 s
+        timeout-minutes: 3 # 160 s + 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
@@ -657,7 +657,7 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 240 + 120 + 120 + 120 + 120 + 360 + 240 + 240 + 420 + 240 + 3 = 2,223 s, 37 min 3 s, above the 15
+  # 240 + 120 + 120 + 120 + 180 + 360 + 240 + 240 + 420 + 240 + 3 = 2,283 s, 38 min 3 s, above the 15
   # minutes below, which did not rise with its steps' own limits: the job's limit no longer holds them.
   visual:
     needs: dashboard
@@ -713,7 +713,7 @@ jobs:
         run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard-cut.outputs.cut == 'true'
-        timeout-minutes: 2 # 1.5 × 2 s
+        timeout-minutes: 3 # 160 s + 1.5 × 2 s
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"

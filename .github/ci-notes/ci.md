@@ -4633,12 +4633,8 @@ on, so the step skips any attempt above the first. The reconcile step after it i
 exactly the case it runs, so it is the job's last step there and the job's check run concludes
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is.
-Its own timeout-minutes was 175, which let a run created moments before it hold for nearly the
-whole age, 170 minutes, and for its last pause and read, whose ladder is 30 s, then attempts that
-start within two minutes, the last of them bounded at 30 s.
-At this head it is 91, 1.5 times the step's longest successful run in the 7-day reading, since
-the step reads through gh-read.sh (.github/ci-notes/step-limits.md#the-reading): a hold that
-lasts 91 minutes is ended by the step's limit and not by the age.
+Its own timeout-minutes, 174, lets a run created moments before it hold for nearly the whole age, 170 minutes, and for its last pause, 30 s, and its last read, whose attempts start within two minutes, the last of them bounded at 30 s, and keeps the 30 s before the step's limit past which gh-read.sh starts no attempt and cuts any, so that read ends whole: 10,410 s, the bound of a step that runs its bounded command alone (.github/ci-notes/step-limits.md#the-reading).
+It was 175 before dispatch://INFRA-7846, when that read made three attempts in two minutes.
 The verdict and reconcile steps carry 10 each, the whole job's limit before this step, so their
 wait for a spent API budget is as long as it was.
 

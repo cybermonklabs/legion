@@ -116,10 +116,10 @@ jobs:
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
     # step, so no leg needs more.
-    # The two forced-order steps now carry limits of their own, 2 minutes each, from their runs
-    # (.github/ci-notes/step-limits.md#the-reading), below their compile and forced-order.sh's
-    # -timeout: the step's limit, not the -timeout, ends one that hangs, and a hung forced-order
-    # test prints no dump.
+    # The two forced-order steps now carry limits of their own, 14 minutes each, from forced-order.sh's
+    # -timeout and go test's two minutes past it, and 1.5 times each step's own longest run for its
+    # compile (.github/ci-notes/step-limits.md#the-reading): the -timeout, not the step's limit, ends
+    # one that hangs, and its dump names the test.
     timeout-minutes: 88
     services:
       postgres:
@@ -365,11 +365,11 @@ jobs:
       # the wall time there.
       - name: Forced-order tests of the daemon on the hooked nats-server the module links
         if: matrix.leg == 2
-        timeout-minutes: 2 # 1.5 × 46 s
+        timeout-minutes: 14 # 720 s + 1.5 × 46 s
         run: packages/envoy/scripts/forced-order.sh -C packages/daemon ./internal/testnats/
       - name: Forced-order tests of the daemon on the hooked nats-server v2.15.3
         if: matrix.leg == 2
-        timeout-minutes: 2 # 1.5 × 43 s
+        timeout-minutes: 14 # 720 s + 1.5 × 43 s
         run: packages/envoy/scripts/forced-order.sh -C packages/daemon -server 2.15.3 ./internal/testnats/
 
       # The proof builds the daemon's ./cmd/legion and boots it against the Postgres above, so it

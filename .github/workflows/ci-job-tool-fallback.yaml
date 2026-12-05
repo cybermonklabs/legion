@@ -37,7 +37,7 @@ jobs:
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row
       - name: Check the package holds the blob of every mirrored row
-        timeout-minutes: 2 # 1.5 × 78 s
+        timeout-minutes: 6 # 190 s + 1.5 × 78 s
         run: .github/scripts/tool-fallback-package-blobs.sh
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest

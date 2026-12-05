@@ -64,8 +64,8 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 36 minutes: the Go install's 7, Bun's setup's 5 and
-    # its install's 4, 3 each for the filter generation, the upload and the paths filter, 2 each for
+    # Below the sum of its steps' own timeouts, 42 minutes: the filter generation's 9, the Go install's
+    # 7, Bun's setup's 5 and its install's 4, 3 each for the upload and the paths filter, 2 each for
     # the two cache restores, the checkout and the merge base, and 1 each for the ref, the scope and
     # the statement of what decided each slow suite.
     timeout-minutes: 40
@@ -228,9 +228,9 @@ jobs:
           key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
       - name: Compute every filter from what each job reads
         id: generate
-        timeout-minutes: 3
+        timeout-minutes: 9
         env:
-          STEP_TIMEOUT_MINUTES: 3
+          STEP_TIMEOUT_MINUTES: 9
           CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
@@ -1152,8 +1152,8 @@ jobs:
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
-    # The verdict step's 10 and the hold step's 91 (the reconcile step's 10 runs only when the
-    # hold does not), the checkout's 2 and the classes' read's 1: 104; 189 was set for a 175 hold.
+    # The verdict step's 10 and the hold step's 174 (the reconcile step's 10 runs only when the
+    # hold does not), the checkout's 2 and the classes' read's 1: 187; 189 was set for a 175 hold.
     timeout-minutes: 189
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1208,9 +1208,9 @@ jobs:
       # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front
       - name: Hold a failing verdict until this group is the front of the queue
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        timeout-minutes: 91
+        timeout-minutes: 174
         env:
-          STEP_TIMEOUT_MINUTES: 91 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 174 # this step's timeout-minutes, for gh-read.sh's wait
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.merge_group.base_ref }}

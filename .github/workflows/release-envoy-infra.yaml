@@ -356,9 +356,9 @@ jobs:
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       - name: Tag release
-        timeout-minutes: 2 # 1.5 × 22 s
+        timeout-minutes: 5 # 250 s + 1.5 × 22 s
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -376,9 +376,9 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create GitHub release
-        timeout-minutes: 2 # 1.5 × 19 s
+        timeout-minutes: 5 # 250 s + 1.5 × 19 s
         env:
-          STEP_TIMEOUT_MINUTES: 2
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.assets.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}

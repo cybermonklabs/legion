@@ -65,10 +65,10 @@ jobs:
     # The connections report's own minute makes 102 in all, under 105. "Test forced-order.sh's
     # refusals" took 6 s at head d3598391 in run 46117989670 (job 140896159680), against 3 s at
     # main c1ab2b6f in run 46117567959.
-    # The three forced-order steps now carry limits of their own, 4, 3 and 2 minutes, from their
-    # runs (.github/ci-notes/step-limits.md#the-reading), each below its compiles and
-    # forced-order.sh's -timeout: the step's limit, not the -timeout, ends one that hangs, and a
-    # hung forced-order test prints no dump.
+    # The three forced-order steps now carry limits of their own, 16, 15 and 14 minutes, from
+    # forced-order.sh's -timeout and go test's two minutes past it, and 1.5 times each step's own
+    # longest run for its compiles (.github/ci-notes/step-limits.md#the-reading): the -timeout, not
+    # the step's limit, ends one that hangs, and its dump names the test.
     timeout-minutes: 105
     services:
       postgres:
@@ -201,17 +201,17 @@ jobs:
         working-directory: packages/envoy
       - name: Forced-order tests on the hooked nats-server the module links
         if: matrix.leg == 6
-        timeout-minutes: 4 # 1.5 × 141 s
+        timeout-minutes: 16 # 720 s + 1.5 × 141 s
         run: scripts/forced-order.sh ./internal/testnats/hooktest/ ./cmd/listener/
         working-directory: packages/envoy
       - name: Forced-order tests on the hooked nats-server v2.15.3
         if: matrix.leg == 6
-        timeout-minutes: 3 # 1.5 × 107 s
+        timeout-minutes: 15 # 720 s + 1.5 × 107 s
         run: scripts/forced-order.sh -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/
         working-directory: packages/envoy
       - name: Forced-order tests on the hooked nats-server v2.10.29
         if: matrix.leg == 6
-        timeout-minutes: 2 # 1.5 × 69 s
+        timeout-minutes: 14 # 720 s + 1.5 × 69 s
         run: scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
         working-directory: packages/envoy
 

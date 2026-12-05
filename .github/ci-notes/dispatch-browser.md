@@ -261,7 +261,7 @@ instead of running `bun run build:web`. The action writes to
 The first read uses `actions/download-artifact` and has a two-minute limit.
 In [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205), the thirteen reads took 0–3 seconds each.
 That run does not measure the rate of stalled reads.
-If the first read's own limit cuts it, the job has two minutes to read the same caller's artifact from the same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`.
+If the first read's own limit cuts it, the job reads the same caller's artifact from the same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`, in a step whose limit is that script's artifact-list ladder and 1.5 times its own longest run, 3 minutes (.github/ci-notes/step-limits.md#the-reading).
 A first read that ends in any other way fails the job, since a second read of the same artifact would get the same answer (the section on why a second read runs only after its limit cut the first read).
 The first attempt writes outside the served directory: a process that outlives its timeout cannot alter the fallback's files.
 The job moves only the successful attempt's directory into `web/dist`.
@@ -420,7 +420,7 @@ job of each (`run/job`):
   bun install --frozen-lockfile                         52   44495468251/135462529348
   Build contracts for dispatch e2e                       2   44495468251/135462529348
   Build dispatch dashboard                              45   44430694686/135248042392   (the dashboard job makes it now)
-  Download dashboard, first and fallback attempts        -   not in this census         (each has a two-minute limit)
+  Download dashboard, first and fallback attempts        -   not in this census         (each has a limit of its own)
   Read the lanes' PostgreSQL and time its provider      10   44495468251/135462529348
   Start an S3-compatible server for uploaded files       1   44917243574/136888280815
   Wait for the S3-compatible server                     35   44495468251/135462529348
@@ -487,9 +487,9 @@ carry limits of their own from .github/ci-notes/step-limits.md#the-reading, 16, 
 minutes, where the sum above counted the first three at their maxima, 20, 7 and 52 s, and the
 read at 2 minutes.
 So the steps without a limit come to 486 - 20 - 7 - 52 = 407 s, and the sum is the browser step
-(1,080 s), the four reads (180, 120, 120 and 120 s), the two file-store steps (180 and 120 s),
-the checkout, Bun's setup and its install (960, 300 and 240 s) and those 407 s: 3,827 s, or
-63 min 47 s.
+(1,080 s), the four reads (180, 240, 120 and 180 s, each second read its artifact list's ladder
+and its own runs), the two file-store steps (180 and 120 s), the checkout, Bun's setup and its
+install (960, 300 and 240 s) and those 407 s: 4,007 s, or 66 min 47 s.
 That is above the job's 40 minutes, which did not rise for those limits: the job's limit no
 longer holds the sum of its steps' own, so no step's limit is sure to fire before the job's.
 
@@ -603,7 +603,8 @@ after the last one's (`--continue-at`), and the whole zip is held to the artifac
 digest before it is unzipped. Each attempt prints its bytes, its speed and the TCP segments
 the leg retransmitted during it, so the next stall says whether the connection was silent or
 slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
-one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
+one leg in a thousand. The script runs in its step's own limit, its artifact list's ladder and 1.5
+times its longest run (.github/ci-notes/step-limits.md#the-reading), with the same directory of
 its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
 given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
 rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
@@ -1078,8 +1079,9 @@ carry limits of their own from .github/ci-notes/step-limits.md#the-reading, 2, 6
 minutes, where the sum above counted the first three at their maxima, 9, 20 and 9 s, and the
 read at 2 minutes.
 So the steps without a limit come to 408 - 9 - 20 - 9 = 370 s, and the sum is the browser step
-(180 s), the four reads (180, 120, 120 and 120 s), the checkout, Bun's setup and its install
-(120, 360 and 240 s) and those 370 s: 1,810 s, or 30 min 10 s.
+(180 s), the four reads (180, 240, 120 and 180 s, each second read its artifact list's ladder and
+its own runs), the checkout, Bun's setup and its install (120, 360 and 240 s) and those 370 s:
+1,990 s, or 33 min 10 s.
 That is above the job's 18 minutes, which did not rise for those limits: the job's limit no
 longer holds the sum of its steps' own, so the browser step's limit is no longer sure to fire
 first.
@@ -1306,7 +1308,7 @@ the stack's container and builds the stall library, and its four runs since took
 the 202 s its 4 min derives from. With budgets on the steps, the
 `if: failure()` upload of `${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}` still runs, which a cancelled job skips.
 
-The two dashboard downloads have separate two-minute limits. B's distinct `bun run build:web-b`
+The two dashboard downloads had separate two-minute limits then. B's distinct `bun run build:web-b`
 remains local to this job. Counting B's build at the previous dashboard build's 45 s and
 dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
 The total is 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
@@ -1320,10 +1322,10 @@ Since dispatch://INFRA-7846 each step that installs or downloads something carri
 own from .github/ci-notes/step-limits.md#the-reading, the Chromium install's 3 minutes and the
 image's pull's 6 among them, where the sum above counted the pull at 120 s.
 The steps' own limits are then the checkout's 2, the Go setup's 2, the cache restore's 4, Bun's
-setup's 4 and its install's 4, the two dashboard reads' 2 each, the install's 3, the pull's 6,
-the connections read's 2, the dashboard step's 4 and the sign-in step's 2: 37 minutes before the
-steps that carry none, above the job's 22, which did not rise for them, so the job's limit no
-longer holds the sum of its steps' own.
+setup's 4 and its install's 4, the dashboard's first read's 2 and its second's 3, the install's 3,
+the pull's 6, the connections read's 2, the dashboard step's 4 and the sign-in step's 2: 38
+minutes before the steps that carry none, above the job's 22, which did not rise for them, so the
+job's limit no longer holds the sum of its steps' own.
 
 The move into this workflow changed none of that: the job runs the same steps on the same
 machine, and full-lane run 42316487530 falls inside every figure above - 9 s install,
@@ -1471,17 +1473,17 @@ their own, as this file's head requires. Its Postgres then moved from a `service
 container to the harness's own, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
--> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
+-> 15 min. The two dashboard download attempts then added up to four minutes. The job's limit is
 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
 
 Since dispatch://INFRA-7846 each step that installs or downloads something carries a limit of its
 own from .github/ci-notes/step-limits.md#the-reading, the Chromium install's 6 minutes and the
 image's pull's 6 among them.
 The steps' own limits are then the checkout's 2, the Go setup's 2, the cache restore's 2, Bun's
-setup's 4 and its install's 4, the two dashboard reads' 2 each, the install's 6, the pull's 6, the
-connections read's 2 and the browser step's 4: 36 minutes before the steps that carry none, above
-the job's 19, which did not rise for them, so the job's limit no longer holds the sum of its
-steps' own.
+setup's 4 and its install's 4, the dashboard's first read's 2 and its second's 3, the install's 6,
+the pull's 6, the connections read's 2 and the browser step's 4: 37 minutes before the steps that
+carry none, above the job's 19, which did not rise for them, so the job's limit no longer holds the
+sum of its steps' own.
 
 ## Why the embedder job builds contracts
 
@@ -1596,10 +1598,11 @@ and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job
 
 Since dispatch://INFRA-7846 each step that installs or downloads something carries a limit of its
 own from .github/ci-notes/step-limits.md#the-reading: the checkout's 2 minutes, the Go setup's 2,
-the cache restore's 6, Bun's setup's 4 and its install's 4, the two dashboard reads' 2 each, the
-Playwright copy's pull, the image pull of the table above, 7, and the stack's Postgres image's 4.
+the cache restore's 6, Bun's setup's 4 and its install's 4, the dashboard's first read's 2 and its
+second's 3, the Playwright copy's pull, the image pull of the table above, 7, and the stack's
+Postgres image's 4.
 So the steps without a limit come to 297 - 8 - 9 - 17 - 218 - 7 - 35 = 3 s, and the sum is the
-browser step's 240 s, those limits' 1,980 s and those 3 s: 2,223 s, or 37 min 3 s, above the
+browser step's 240 s, those limits' 2,040 s and those 3 s: 2,283 s, or 38 min 3 s, above the
 job's 15 minutes, which did not rise for them, so the job's limit no longer holds the sum of its
 steps' own.
 

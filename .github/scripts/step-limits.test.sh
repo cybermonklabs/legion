@@ -1827,6 +1827,47 @@ check "install-omp, 120 + 60 s and 31 s, gives 4" "$(is "$(calc 'sl.bounded_limi
 check "install-zsh, 2 x 22 s and 34 s, gives 2" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).final')" 2)"
 check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).arithmetic')" "44 s + 1.5 × 34 s")"
 
+echo "case: a step that runs only a command that bounds its own run takes that bound alone"
+check "ci-filters-generate.sh: 300 s for both trees, killed 15 s later, and the base's fetch, 175 s killed 5 s later" \
+  "$(is "$(calc 'sl.match_bound("", ".github/scripts/ci-filters-generate.sh out.yaml").bound_seconds, sl.match_bound("", ".github/scripts/ci-filters-generate.sh out.yaml").case')" "(495, 'alone')")"
+check "which gives 9 minutes, whatever its 112-s run" "$(is "$(calc 'sl.bounded_limit(495, "alone", 112, 40).final')" 9)"
+hold() { calc "getattr(sl.match_bound('', '.github/scripts/ci-ok-hold.sh', None, $1), 'bound_seconds', None)"; }
+check "ci-ok-hold.sh: the age its env sets, its 30-s pause, its last read's 120 + 30 s and gh-read.sh's 30-s margin" \
+  "$(is "$(hold "{'CI_OK_HOLD_AGE_SECONDS': 10200}")" 10410)"
+check "and the pause its env sets" \
+  "$(is "$(hold "{'CI_OK_HOLD_AGE_SECONDS': '600', 'CI_OK_HOLD_POLL_SECONDS': '5'}")" 785)"
+check "a hold whose env sets no age, which the script refuses before it waits, bounds nothing" \
+  "$(is "$(hold "{}") $(hold "{'CI_OK_HOLD_AGE_SECONDS': '0'}")" "None None")"
+check "the real tree's hold, 10,410 s, gives 174 minutes in its 189-minute job" \
+  "$(is "$(calc "[(r.bound.bound_seconds, sl.bounded_limit(r.bound.bound_seconds, r.bound.case, 3624, 189).final) for r in sl.inventory_steps(sl.Path('$repo_root')) if r.key == '.github/workflows/ci.yaml::ci-ok::run:.github/scripts/ci-ok-hold.sh::1']")" "[(10410, 174)]")"
+
+echo "case: a step whose command bounds a part of its run adds 1.5 times its longest run to that bound"
+check "forced-order.sh: go test's 10-minute -timeout and go test's two minutes past it before it kills the binary" \
+  "$(is "$(calc 'sl.match_bound("", "scripts/forced-order.sh ./cmd/listener/").bound_seconds, sl.match_bound("", "scripts/forced-order.sh ./cmd/listener/").case')" "(720, 'other work')")"
+check "which with a 141-s run gives 16 minutes" "$(is "$(calc 'sl.bounded_limit(720, "other work", 141, 105).final')" 16)"
+check "forced-order.sh's own test bounds nothing" "$(is "$(calc 'sl.match_bound("", "scripts/forced-order.test.sh")')" None)"
+check "dispatch-browser-fetch-artifact.sh: its artifact list's ladder, 130 + 30 s" \
+  "$(is "$(calc 'sl.match_bound("", ".github/scripts/dispatch-browser-fetch-artifact.sh out name").bound_seconds')" 160)"
+check "release-push.sh's release, release-section and push-tag: the leak guard's fetch, 130 + 120 s; its tag, none" \
+  "$(is "$(calc '[getattr(sl.match_bound("", f"release-push.sh {c} v"), "bound_seconds", None) for c in ("release", "release-section", "push-tag", "tag")]')" "[250, 250, 250, None]")"
+mirror=$(with_sl "$repo_root/.github/ci-tools.yaml" <<'PY'
+import sys
+
+import yaml
+
+rows = [r for r in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["tools"] if r.get("second_source") == "ghcr-mirror"]
+bound = sl.match_bound("", ".github/scripts/mirror-ci-tools.sh")
+print(bound.bound_seconds == (1 + len(rows)) * 190 and bound.case == "other work")
+print(sl.bounded_limit(bound.bound_seconds, bound.case, 71, 25, None, None, bound.min_seconds, bound.one_fetch).final)
+PY
+)
+check "mirror-ci-tools.sh: the token's ladder and one for each ghcr-mirror row of .github/ci-tools.yaml" \
+  "$(is "$(sed -n 1p <<<"$mirror")" True)"
+check "which no 25-minute job holds, so it takes one fetch's 190 s and its 71-s run: 5 minutes" \
+  "$(is "$(sed -n 2p <<<"$mirror")" 5)"
+check "tool-fallback-package-blobs.sh: its token's ladder" \
+  "$(is "$(calc 'sl.match_bound("", ".github/scripts/tool-fallback-package-blobs.sh").bound_seconds')" 190)"
+
 echo "case: a step that sets CI_TOOLS_RETRY_WINDOW is sized from its ladders under that window"
 jj_bound() { calc "sl.match_bound('./.github/actions/install-jj', '', None, $1).bound_seconds"; }
 check "install-jj's three ladders under the whole window: 3 x (120 + 10 + 60 s) = 570 s" "$(is "$(jj_bound None)" 570)"
