@@ -81,11 +81,12 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the three tests of an older schema seed at
+// oldSchemaScale is the scale the four tests of an older schema seed at
 // (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable). At this scale every table, graph arm, size band and
-// anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
-// asserts (assertSeedKeepsItsShapes), and the third's seed writes the issues it counts.
+// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable). At
+// this scale every table, graph arm, size band and anchor shape of the first two tests' censuses
+// at 0.01 still holds rows, which each of them asserts (assertSeedKeepsItsShapes), the third's seed
+// writes the issues it counts, and the fourth's the issues and the recorded mentions it counts.
 const oldSchemaScale = 0.001
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
@@ -106,7 +107,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameChecksums(t, first, second)
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
-		assertNoOwedWork(t, first)
+		assertNoOwedWork(t, first, staleExcerptCounts)
 	})
 	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
 		assertSearchTableHoldsEveryItem(t, first)
@@ -373,11 +374,12 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 
 // TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
 // schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
-// seeds with --no-migrate (Seed). The step that drains the search table's queue reads the
-// catalogue for it (searchItemsQueueTable), finds none and so nothing owed, and the seed runs to
-// its end. As TestSeedBuildsTermStatisticsOnMainsSchema does, the test drops what those migrations
-// made from a database migrated to the head, since a test process has no checkout of that release
-// to migrate from: their trigger functions, whose triggers go with them, and their three tables.
+// seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
+// it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
+// nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
+// the test drops what those migrations made from a database migrated to the head, since a test
+// process has no checkout of that release to migrate from: their trigger functions, whose
+// triggers go with them, and their three tables.
 //
 // Negative control: with settleOwedWork draining and counting the queue whatever the schema
 // holds, the seed fails on the search_items_queue the database does not hold.
@@ -399,6 +401,44 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
 	}
+}
+
+// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable seeds a database whose schema has no
+// reference_excerpt_freshness, the schema of a release before 20261204150510, which the
+// measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table
+// (seedRun.excerptFreshness), finds none, records each document's excerpts with that release's
+// statement (recordExcerptsBeforeFreshness) and counts its stale mentions by that release's rule
+// (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
+// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a
+// database migrated to the head, since a test process has no checkout of that release to migrate
+// from: the one table, which no trigger, view or function names.
+//
+// Negative control: with writeDocument queuing refs.QueueRecordExcerpts whatever the schema holds,
+// the seed fails on the reference_excerpt_freshness the database does not hold.
+func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
+		t.Fatalf("drop what 20261204150510 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues, recorded int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from issues),
+		       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is not null)
+	`).Scan(&issues, &recorded); err != nil {
+		t.Fatalf("count the seeded issues and recorded mentions: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the excerpt freshness table")
+	}
+	// A data set with no recorded mention would owe no excerpt for want of any, and the counts
+	// below would hold it to nothing.
+	if recorded == 0 {
+		t.Fatal("the seed recorded no mention's excerpt on the schema before the excerpt freshness table")
+	}
+	assertNoOwedWork(t, database, staleExcerptCountsBeforeFreshness)
 }
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
@@ -699,6 +739,7 @@ var checksums = []struct {
 		made_at, changed_at, removed_at`},
 	{"message_block_state", `message_id::text, body_sha256, owed_at`},
 	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
+	{"reference_excerpt_freshness", `artifact_id::text, version`},
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
@@ -751,20 +792,30 @@ func checksumsOf(database *store.Store) ([]string, error) {
 	return sums, nil
 }
 
-// assertNoOwedWork holds the seeded database to the six counts settle.go's owedWorkCounts
-// leaves at zero, the stale-excerpt count and the document_search fill record included, and to
-// its count of the items owed a search table row (searchItemsOwed), since the test's database
-// carries the search table's queue. A Dispatch server started on a database that answered
-// anything else would rewrite every document's document_search row (queuing each document for
-// the search table again), reindex the documents, rebuild the item blocks, count the tasks
-// again, rewrite the excerpts and write the search table's rows, and a measurement taken across
-// that churn would read two different data sets.
-func assertNoOwedWork(t *testing.T, database *store.Store) {
+// assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
+// leaves at zero, the document_search fill record included, to the two counts of staleCounts
+// (staleExcerptCounts, or staleExcerptCountsBeforeFreshness on a schema with no
+// reference_excerpt_freshness), and to its count of the items owed a search table row
+// (searchItemsOwed), since each test's database that calls it carries the search table's queue. A
+// Dispatch server started on a database that answered anything else would rewrite every
+// document's document_search row (queuing each document for the search table again), reindex the
+// documents, rebuild the item blocks, count the tasks again, rewrite the excerpts or their
+// documents' freshness and write the search table's rows, and a measurement taken across that
+// churn would read two different data sets.
+//
+// Negative control: with writeDocument recording with recordExcerptsBeforeFreshness on a schema
+// that carries reference_excerpt_freshness, the seed's own check of these counts (checkNoOwedWork)
+// refuses the data set: every mention is stamped at its document's latest version, so none is
+// owed again, and every document holding one is counted as holding no freshness row.
+func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale, docSearchFill, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
+		t.Fatalf("count the stale excerpts: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
@@ -777,8 +828,9 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
-		{"mentions whose excerpt is older than their document's latest version", stale},
 		{"document_search fills not finished", docSearchFill},
+		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
+		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {
