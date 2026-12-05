@@ -354,10 +354,10 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 }
 
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
-// with the phase to (moveTask on each task's scope, leaveState), on the scopes read on issue as
-// the caller passes it, and gives issue the running steps the last move left. A leave ends its
-// tasks here (endTaskWithLeave), and so does the end of a next change with no pull request
-// (endChange).
+// with the phase to (moveTask on each task's scope, leaveState), at the place the task stands
+// (Walk.Place), whether to is done or verifying, on the scopes read on issue as the caller passes
+// it, and gives issue the running steps the last move left. A leave ends its tasks here
+// (endTaskWithLeave), and so does the end of a next change with no pull request (endChange).
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
@@ -365,7 +365,7 @@ func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, t
 	}
 	for i := range scopes {
 		s := &scopes[i]
-		if err := e.moveTask(ctx, tx, s, to, leaveState(s.walk, status)); err != nil {
+		if err := e.moveTask(ctx, tx, s, to, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
 		// The issue stands where the last move left its running steps, read fresh after it.

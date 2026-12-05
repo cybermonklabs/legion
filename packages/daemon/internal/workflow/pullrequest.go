@@ -875,7 +875,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 		return err
 	}
 	if !lingers {
-		return e.transition(ctx, tx, s, TriggerPullRequestMerged, "", record.PhaseRow{}, pr, "")
+		return e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}
 	w := s.walk
 	now := e.now()
@@ -889,7 +889,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if err != nil {
 		return err
 	}
-	row, ok := w.row(s.issue.Phase, TriggerPullRequestMerged, "", Snapshot{Phase: s.issue.Phase, CloseWaits: !view.wait.Done()})
+	row, ok := w.row(s.issue.Phase, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: s.issue.Phase, CloseWaits: !view.wait.Done()})
 	if !ok {
 		return nil
 	}
@@ -898,11 +898,13 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 		return err
 	}
 	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
-	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd).
-	if err := e.nameMoveEnd(ctx, w, s.issue, TriggerPullRequestMerged, row.To, record.PhaseRow{}); err != nil {
+	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
+	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), whether the member
+	// waits in verifying or closes.
+	if err := e.nameMoveEnd(ctx, w, s.issue, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
 		return err
 	}
-	if err := e.moveTask(ctx, tx, &s, row.To, record.TaskDone); err != nil {
+	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
 		return err
 	}
 	s.issue.Hold = nil
