@@ -753,6 +753,7 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
+	t.Setenv(ghconfig.SessionRESTBudgetVariable, "731")
 	baseline := map[string]string{}
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
@@ -803,6 +804,11 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 
 	env := c.env()
+	for kind, environment := range map[string]map[string]string{"load probe": c.probeEnv(), "controller": env} {
+		if value, set := environment[ghconfig.SessionRESTBudgetVariable]; set {
+			t.Errorf("the %s inherits %s=%q, want it unset so legion gh uses the built-in default", kind, ghconfig.SessionRESTBudgetVariable, value)
+		}
+	}
 	added := map[string]string{}
 	for name, value := range env {
 		if old, ok := baseline[name]; !ok || old != value {
