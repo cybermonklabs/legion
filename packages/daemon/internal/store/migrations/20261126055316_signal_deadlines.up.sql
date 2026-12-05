@@ -1,0 +1,33 @@
+-- 20261126055316_signal_deadlines.up.sql — each project's one deadline of admission by signals, the
+-- moment a signal with a limit would next cross it with no event.
+--
+--   - signal_deadlines is one row per project: due, the deadline (null for none), and fence, which
+--     rises by one at each change of due. Admission writes it, and the daemon's one timer of the
+--     project fires at due, applying intake.SignalDeadline under an event id that names the fence.
+--     admit's commitDeadline states when the row is written and kept, when the timer is armed,
+--     and which firing is stale.
+--
+-- Every time is the daemon's clock's, never a column default. The migration adds one table and
+-- changes none that an earlier release reads, so a daemon of the release before runs over the
+-- migrated database, as a rollback leaves it: it arms no timer and reads no row of it.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon that shares the database stopped and before
+-- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Dropping the
+-- table and deleting this version row lets the roll-forward apply this migration anew, and
+-- admission then writes the row again (admit's commitDeadline). Deleting the 'signals'
+-- processed_events marks clears old fence ids so a roll forward starting from fence 1 runs each
+-- firing anew; docs/kubernetes.md ("Rolling back the release that admits by signals") states the
+-- order of the release's ways back.
+--
+-- begin;
+-- drop table if exists signal_deadlines;
+-- delete from processed_events where source = 'signals' and event_id like 'signal-deadline:%';
+-- delete from schema_version where version = 20261126055316;
+-- commit;
+create table signal_deadlines (
+    project text        primary key check (project <> ''),
+    due     timestamptz,
+    fence   bigint      not null check (fence >= 1)
+);

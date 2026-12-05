@@ -133,10 +133,12 @@ type stallFloor struct {
 
 // readStallFloor is whether the project stands paused and, where it does not, the floor of its
 // stall reading, in one read through tx (store.OpenOrLastPauseTx, the project's open pause or
-// else its newest ended one); a paused project has no floor. Each of its readers reads it once,
-// before anything else, and hands the floor to what counts from it (tellStalledTrees,
+// else its newest ended one); a paused project has no floor. Each of its readers but one reads it
+// once, before anything else, and hands the floor to what counts from it (tellStalledTrees,
 // architectStalls): the admission pass (promoteHolds), the entry sweep's pass (convergeEntries),
-// the sweep's gate (OwesEntryWork) and the state's reading of the arms (ArchitectStallArms).
+// the sweep's gate (OwesEntryWork) and the state's reading of the arms (ArchitectStallArms). The
+// one exception, the series-moved pass rule (signalFactMoved), reads only the pause, and reads it
+// after the switch, so that a report with the rule off reads no pause.
 //
 // The pause is read on the reader's own transaction rather than from the daemon's flag
 // (internal/pause's Service.Paused): the reader then judges the pause in the snapshot it judges

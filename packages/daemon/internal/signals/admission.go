@@ -103,19 +103,19 @@ func (v Verdict) Lets() bool { return v == Starts }
 
 // Decide is what the rule decides, in mode, for an entry below P0 that takes a slot of the cap at a
 // pass of kind, given the snapshot s the pass read, the holders below P0 that the cap counts
-// (capped) and the cap as a ceiling. Under Off it is the cap alone. Otherwise a tick
-// lets nothing start; a pass at an event or a deadline holds the entry where the holders fill the
-// ceiling, and where a signal with a limit binds. It is a pure function of its arguments, and it
-// takes no slot from a holder.
+// (capped) and the cap as a ceiling. A pass that starts no such entry (StartsBelowP0) holds it.
+// Under Off it is the cap alone. Otherwise a pass at an event or a deadline holds the entry where
+// the holders fill the ceiling, and where a signal with a limit binds. It is a pure function of its
+// arguments, and it takes no slot from a holder.
 func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
+	if !StartsBelowP0(mode, kind) {
+		return HeldByTick
+	}
 	if mode == Off {
 		if capped < ceiling {
 			return Starts
 		}
 		return HeldByCap
-	}
-	if kind == PassTick {
-		return HeldByTick
 	}
 	switch {
 	case capped >= ceiling:
@@ -125,6 +125,14 @@ func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	default:
 		return Starts
 	}
+}
+
+// StartsBelowP0 says whether a pass of kind in mode may start an entry below P0 that takes a slot
+// of the cap: every pass under Off, and every pass but a tick's in another mode. Decide holds every
+// such entry at a pass it answers false for (HeldByTick), and admit's commitDeadline states the
+// rule of the deadline it serves (KeepsDue).
+func StartsBelowP0(mode Mode, kind PassKind) bool {
+	return mode == Off || kind != PassTick
 }
 
 // Crossing is the moment a signal would next cross with no event.

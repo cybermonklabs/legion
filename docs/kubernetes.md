@@ -4840,6 +4840,62 @@ After the roll forward, each state that began before it reads with no time, as a
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and the two tables, the claims table and the outbox hold the rows of every project.
 Upgrade, and roll back, every daemon of one database in the same change.
 
+#### Rolling back the release that admits by signals
+
+This release keeps what the five signals of admission by signals read, a person's settings of the rule and the record of its changes ([Admission by signals](https://cybermonklabs.github.io/legion/legion/admission-signals/)).
+Its seven migrations add tables, a column and an outbox kind, and change nothing that an earlier release reads:
+
+- `20261126011110_memory_kills` adds `memory_kills`, one row for each memory kill of a project's issue pods, kept once by the report's guard and sequence at the moment the launcher named it, and `signal_inputs`, the moment the daemon began to keep each input of a signal for each project, which the first boot of this release writes.
+  [`kills`](https://cybermonklabs.github.io/legion/legion/admission-signals/#kills) says what the daemon keeps in them.
+
+- `20261126020201_queue_events` adds `queue_events`, each merge-queue event of GitHub's timeline of a project's pull requests, once by GitHub's event id, `queue_progress`, how many entries and exits of each pull request the daemon has kept, and the column `signal_inputs.read_error`, why the boot's read of the merge queue failed.
+  The daemon deletes a pull request's events once the newest of them is an exit six hours old, and that delete leaves its counts in `queue_progress`, against which each notified move is checked.
+  Where GitHub answers a pull request's timeline with 404 or 410, the daemon forgets that pull request's kept events, and keeps its counts.
+
+- `20261126025927_approval_asks` adds `approval_asks`, `approval_assignees` and `approval_default_assignees` for the `approvals` signal (`record.ApprovalAsk`).
+
+- `20261126042544_model_requests` adds `model_requests`, each model request a host reported, `model_request_minutes`, the uncached input tokens of each minute's counted requests, which the provider's headroom reads, and how many of them their host reported with no token count (`untold`), `signal_token_limits`, the token limit a minute each boot found configured, and `claim_turns`, each turn of each claim with the plugin contract its host registered with.
+  [`provider` `headroom`](https://cybermonklabs.github.io/legion/legion/admission-signals/#provider-headroom) says what the daemon keeps in them.
+
+- `20261126055316_signal_deadlines` adds `signal_deadlines`, each project's one deadline of the rule with its fence.
+
+- `20261126072843_signal_settings` adds `signal_settings`, each project's switch and limits with who set each, when and why, `signal_changes`, the record of changes, and `signal_change_ids`, the last id each project's record gave out.
+
+- `20261203151000_outbox_kind_queue_timeline_read` inserts the outbox kind `queue_timeline_read` into `outbox_kinds`, the table `20261203030347_outbox_kinds` adds.
+
+An earlier release runs over the migrated database as it stands, and needs none of the statements below.
+It names none of the tables and not the column, so it keeps nothing in them and moves no row; it puts `queue_timeline_read` in no outbox lane, so it never decodes or runs such a row, and the row in `outbox_kinds` refuses nothing it writes.
+It reads no setting of the rule, so every project admits under the cap alone, whatever a person set, and it arms no deadline's timer.
+It sets no `noRoleKills` on its answer to a launcher, so a launcher of this release sends it no report of a kill of no role ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
+
+The earlier release refuses the two keys of the provider's headroom, though, so a rollback takes `signal_token_limit_per_minute` and `signal_token_model_pattern` out of each project of `legion.yaml` first.
+An earlier loader refuses a project key it does not know (`Unknown key "projects.<KEY>.signal_token_limit_per_minute"`), and a refused file is refused whole, so with either key left in `legion.yaml` the earlier daemon does not boot.
+
+The way back is owed to the roll forward.
+Kept in place, the tables would read the time the earlier release ran as kept with nothing in it: `signal_inputs` would say the kills and the queue were kept all along, and the provider's minutes of that time would hold no request, so for up to an hour after the roll forward the kills, and the provider's headroom of a minute the earlier release ran in, would read too low, and the queue for up to six hours could miss a wait, as if each held its whole span.
+The header of each of these seven migration files in `packages/daemon/internal/store/migrations` ends with its way back, one transaction in its last paragraph (`migrations.WayBack` reads it), which this section names rather than copies.
+Run each of them, its comment markers taken off, with every daemon of the database stopped and before the earlier image is pinned, through `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, one after another, newest first:
+
+1. `20261203151000_outbox_kind_queue_timeline_read`, the newest, which deletes the queued `queue_timeline_read` rows of the outbox first, since the foreign key `outbox_kind_fkey` refuses the delete of a kind that a queued row still carries, then deletes that kind's row of `outbox_kinds`, and then deletes its version row:
+   it runs before the way back of `20261203030347_outbox_kinds` on a rollback that goes on past that release, since that way back drops `outbox_kinds` and its roll forward inserts its own forty-one kinds alone, so `20261203151000_outbox_kind_queue_timeline_read` must have no version row then to insert `queue_timeline_read` again after it;
+
+2. `20261126072843_signal_settings`, whose drops cost each project's settings, which a person sets again, and its record of changes, which starts again from id 1;
+
+3. `20261126055316_signal_deadlines`, which also deletes the marks in `processed_events` of the deadline's firings, since each firing is applied once under an event id that names its fence (`signal-deadline:<project>:<fence>`), the fence starts again from 1 at the roll forward, and a mark kept would take each firing of a fence that fired before the rollback for a duplicate that runs no pass;
+
+4. `20261126042544_model_requests`;
+
+5. `20261126025927_approval_asks`;
+
+6. `20261126020201_queue_events`;
+
+7. `20261126011110_memory_kills` last, since it drops `signal_inputs`, from which steps 4 to 6 delete their rows.
+
+Each transaction deletes its own version row of `schema_version`, so the newer image's `Migrate` applies each migration again at the roll forward, and the roll forward's first boot writes each project's `signal_inputs` anew: each signal that counts over a span then reads as not recorded until its span is whole, rather than as a count that misses what the earlier release did not keep.
+
+**Every daemon sharing the database moves together.**
+Each of these tables holds the rows of every project of the database, and `schema_version` records each migration once for all of them, so roll back, and roll forward, every daemon of one database in the same change.
+
 #### Rolling back the release whose design gate follows Dispatch's approval verdict
 
 This release records on each `design_gates` row Dispatch's verdict on whether the approval of the row's document stands (dispatch://INFRA-6065).
@@ -5470,7 +5526,8 @@ A rollback of a store that cybermonklabs/legion#5310's release or a later one mi
 A rollback of a store that the release that backs a production check off a checking role that keeps failing migrated runs the way back in the header of `20261125000600_production_check_failed_looks.up.sql` first, with every daemon of the database stopped, which takes `wakeAt` off every queued `check_wake` row, drops `production_checks.failed_looks` and deletes that version's row, and then #5303's, since that release carries #5303; that store then reports the highest version it still records after the two blocks, #4392's 20261124182040, which that release carries too and which has no way back.
 A rollback of a store that the release that lets a message wake go ahead of the other paced wakes migrated runs the way back in the header of `20261125163328_message_wake_pacing.up.sql` first, with every daemon of the database stopped, which makes every catch-up that the wake pacing still holds due at once, takes `paced_turns` off every queued catch-up and clears every claim's message mark; it drops no column and deletes no version row, so that store then reports 20261125163328, whose two columns an earlier release names in no statement.
 A rollback of a store that #5285's release migrated runs the way back of the line above first, since #5285's release carries the release that lets a message wake go ahead and `20261125163328_message_wake_pacing` is the newest of the three migrations, then the ways back in the headers of `20261125023100_pod_replacements.up.sql` and `20261125023041_idle_release_declines_told_pod.up.sql`, newest first ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)), which delete those two versions' rows, and then the steps of the line for the release that backs a production check off, since #5285's release carries that release too.
-A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
+A rollback of a store that the release that admits by signals migrated runs the seven ways back ordered in [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) first, and where the rollback goes on past those seven, then the order lines below, newest first: the ways back of `20261204000300_delivery_branch`, then `20261204000201_waited_starts`, then `20261204000200_step_wait`, then `20261204000100_task_held` and then `20261203110224_claim_session_agent`, as the lines below for their releases give them, then that of `20261203085337_phase_step_key` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), each where its release migrated the store, then that of `20261203030347_outbox_kinds` ([Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table)), and then the rest (`internal/store`'s `TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySignalsAndItsRollForward` runs this order through `20261203030347_outbox_kinds`).
+A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them, except on a store that also carries the release of the line above.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 A rollback of a store that the release that removes the project merge holds migrated runs the way back in the header of `20261129041016_drop_merge_holds.up.sql` too, with every daemon of the database stopped, before or after the line above's, since the two touch no row in common: it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
 A rollback of a store that the task copies' release of dispatch://INFRA-4113 migrated runs the way back in the header of `20261202072600_task_copies.up.sql` before the line above's, after the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, which the task copies' way back drops (and, where the merged-new-work release or the done-by-checks release migrated the store, runs the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and then the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) after it, and, where `20261201022639_project_controller_publish` migrated the store, deletes pending `project_controller_publish` rows per **Rolling back or recovering controller publication** below before the line above restores an older check), with every daemon of the database stopped, since it is the newest of the five and all five write the outbox's kind check: it deletes each queued `task_branch` row, writes the check again as `20261201223438_merged_new_work` wrote it, drops `plan_tasks.branch`, `plan_tasks.join_conflicts` and `plan_branches` and deletes that version's row ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
@@ -5618,6 +5675,12 @@ A rollback past it takes `admission_p0_bound` out of `legion.yaml` first, since 
 The same release writes the outbox key `decided` on each supervise start a person, the controller or the issue's architect decided (`record.SuperviseRequest.Decided`), and an earlier release decodes outbox rows strictly, so a row that carries it fails there on every attempt: before the earlier image boots, with every daemon of the database stopped, run `update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';`, which takes that key off each supervise row and leaves every other key, and every row of another kind, a catch-up notice's own `decided` among them; the earlier release then runs such a start as one of its own.
 That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scratch `outbox` table with the `kind` check and the `payload jsonb` column `0004_record.up.sql` gives it, holding a supervise start that carried `decided` beside `resendEntry`, a supervise start without it and a `notice` row carrying `decided` at the top and under `catch_up`: the first run printed `UPDATE 1` and the second `UPDATE 0`, the first row kept `resendEntry`, and the `notice` row kept both keys.
 20261126001514_pod_release_give_ups, of dispatch://INFRA-3589, adds the table `pod_release_give_ups` and touches none of the six, so the block holds over it and leaves the table standing, which the earlier release names in no statement; it carries no way back.
+20261126011110_memory_kills, of cybermonklabs/legion#5603, adds `memory_kills` and `signal_inputs` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) (step 7).
+20261126020201_queue_events, of cybermonklabs/legion#5603, adds `queue_events`, `queue_progress` and `signal_inputs.read_error` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) (step 6).
+20261126025927_approval_asks, of cybermonklabs/legion#5603, adds `approval_asks`, `approval_assignees` and `approval_default_assignees` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) (step 5).
+20261126042544_model_requests, of cybermonklabs/legion#5603, adds `model_requests`, `model_request_minutes`, `signal_token_limits` and `claim_turns` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) (step 4).
+20261126055316_signal_deadlines, of cybermonklabs/legion#5603, adds `signal_deadlines` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) (step 3).
+20261126072843_signal_settings, of cybermonklabs/legion#5603, adds `signal_settings`, `signal_changes` and `signal_change_ids` and touches none of the six, so the block holds over it; its rollback follows [Rolling back the release that admits by signals](#rolling-back-the-release-that-admits-by-signals) (step 2).
 20261126110259_merge_holds_changed, of cybermonklabs/legion#4065, writes the outbox's kind check again with `merge_holds_changed` added to the list of 20261122154643 and touches none of the six either, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold](#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold).
 20261126163320_state_events, of dispatch://INFRA-3931, writes the outbox's kind check again after 20261126110259_merge_holds_changed does, with the three state kinds added to that migration's list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed` and `merge_holds_changed` among it, and adds the tables `state_publication` and `state_admission_blocks`, the columns `outbox.state_seq`, `outbox.state_at` and `outbox.state_tx`, and the commit trigger that fills them; it touches none of the six, so the block holds over it and leaves what it adds standing, and a rollback to a release before it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
 20261126164240_run_retros, of dispatch://INFRA-5602, adds the table `run_retros` and the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, writes the outbox's kind check again after 20261126163320_state_events does, with `retro_bound` added to that migration's list, the three state kinds and `merge_holds_changed` among it, reads `phases.entry_raised_at` in its fill and writes none of the six, so the block holds over it; a rollback to a release before it takes the steps of its own section first, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), which delete the queued rows the release before cannot decode, drop the table and the two columns and delete its version row, with every daemon of the database stopped: `outbox`, `claims` and `pending_task_deliveries` hold the rows of every project that shares the database.
@@ -7943,8 +8006,8 @@ For a process of a role, the watch also gives a report to that role's part of th
   <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no kernelKills, so the daemon behind it may not know the report
   ```
 
-A process of no role has its `ended` line and no report, whether the classifier protects it or not.
-The daemon chooses the note by the report's cause (`memoryGuardKill`, `packages/daemon/internal/workflow/engine.go`) and queues it to the role's topic with the sizes in binary units.
+A kill of a process of no role is also logged and reported, whether the classifier protects it or not, carrying `cause` as above and `noRole: true` on a connection whose answer carries `noRoleKills: true` beside `kernelKills: true` ("The report and the note" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod) states the launcher queue, daemon keeping and silence toward roles).
+For a process of a role, the daemon chooses the note by the report's cause (`memoryGuardKill`, `packages/daemon/internal/workflow/engine.go`) and queues it to the role's topic with the sizes in binary units.
 
 For `cause: kernel` the note is `kernelKillNote`'s, and the daemon logs `workflow: the role whose process the pod's kernel stopped is told why` with the report's `cause`:
 
@@ -10460,13 +10523,21 @@ A `kill` line's scan starts after the kill is sent, and a killed process took up
 Under gVisor a fork reports the pages it shares with its parent as its own, so the sizes can sum to more than the reading, which the line gives beside them.
 Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: processes '`.
 
-The launcher writes four lines of its own about the reports below, each behind the role's `<role>: ` prefix:
+The launcher writes four lines of its own about the reports of a role's processes below, each behind the role's `<role>: ` prefix:
 
 ```text
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=32 reports already wait for a connection, the most a role keeps
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no agentKills, so the daemon behind it may not know the report
 <role>: launcher: memory guard: report unsent sequence=<n> pid=<pid> reason=<why>; the next connection carries it
+```
+
+It writes three more about the reports of processes of no role, behind no role's prefix, as the guard's own lines are:
+
+```text
+launcher: memory guard: report dropped sequence=<n> pid=<pid> role=none reason=32 reports of no role already wait for a connection, the most the pod keeps
+launcher: memory guard: report dropped sequence=<n> pid=<pid> role=none reason=no connection's acknowledgement says the daemon behind it knows a report of a process of no role (noRoleKills)
+launcher: memory guard: report unsent sequence=<n> pid=<pid> role=none reason=<why>; the next connection that can carry it does
 ```
 
 **The report and the note.**
@@ -10478,10 +10549,17 @@ A report of a role's agent goes only on a connection whose own answer carried `a
 On any other connection the launcher drops it with a line and still sends the reports behind it, each report read against the connection that sends it, so one queued across a reconnect goes by the new connection's answer.
 The guard ends a role's agent only where that role's own newest answer carried `agentKills`, so a launcher that meets a daemon of an earlier release ends no agent, and a launcher of an earlier release ignores the member.
 Up to 32 reports wait while the role has no connection, and a 33rd drops the oldest with a line, or the next oldest while the oldest is being written.
-A process of no role has its `ended` line and no report.
+A process of no role has its `ended` line and a report too, marked `noRole: true`, which waits in one queue of the pod's rather than in a role's (`noRoleReports`, `packages/daemon/internal/launcher/memoryguard.go`).
+It goes once, on the connection of the first role of the pod's role list whose answer carried `noRoleKills: true` beside the settings.
+A daemon that keeps the kills for admission by signals (the `admission-signals` entry of the daemon API contract) sets `noRoleKills` on its answer to every issue pod's launcher, and never on its answer to the controller pod's.
+While no connection is up the report waits, up to 32 as a role's do;
+where connections are up and none of their answers carried `noRoleKills`, the launcher drops every report of no role waiting then with a line, since an earlier daemon would tell the role whose connection carried it of a kill that was not its own.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, so a report sent twice tells the role once.
 It credits the report to the issue, the role and the pod that the connection authenticated as, and never to anything the report says.
-It then queues one message to that role's topic, `notifications.role.<role token>` (`memoryGuardNote`, `packages/daemon/internal/workflow/engine.go`), with the sizes in binary units (`3.13 GiB`).
+It keeps each report of an issue pod, of a role's process or of one of no role, for the project's kills signal.
+[`kills`](https://cybermonklabs.github.io/legion/legion/admission-signals/#kills) says how each kill counts.
+For a process of no role it tells no role.
+For a process of a role it then queues one message to that role's topic, `notifications.role.<role token>` (`memoryGuardNote`, `packages/daemon/internal/workflow/engine.go`), with the sizes in binary units (`3.13 GiB`).
 The message names the process as the lines do, by its executable's base name or its `comm`, escaped and cut, and prints no argument, since an argument may hold a credential that no masking rule names, and the role that started the process already has its arguments:
 
 ```text
@@ -10508,7 +10586,7 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
   a report that fails the frame's own checks, and a valid report it could not record, because its store write failed or the bounded time it gives each report ran out.
   The launcher counted the report as sent once it was written, so it does not send it again.
 
-- The workflow dropped the report, with a line in the daemon's log, because the daemon records no such issue.
+- The workflow told no role, with a line in the daemon's log, because the daemon records no such issue; the daemon keeps the kill all the same.
 
 - The role's session held no topic when the outbox row ran, so the message was not delivered:
   the outbox finishes the row with one log line (`roleMessage`, `packages/daemon/internal/daemon/outbox.go`).

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The plugin reports its sessions' model requests to the daemon for admission by signals
+  (`POST /legion/v1/claims/model-requests`, daemon API entry `20261203164610`), and the
+  controller's `legion` tool adds `signals_on`, `signals_off`, `set_signal_limit` and
+  `clear_signal_limit`. `packages/pi-legion/src/model-requests.ts` (`createModelRequestsReporter`)
+  states the reporting rules and `docs/site/src/content/docs/legion/admission-signals.md` covers
+  the signals and controller actions.
+time: 2026-11-26T05:33:15Z
+custom:
+    Issue: pr5603

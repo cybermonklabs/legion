@@ -373,7 +373,6 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 	}
-
 	notices, err := conn.run(t, blockA, "ACME")
 	if err != nil {
 		t.Fatalf("run block A for ACME: %v", err)

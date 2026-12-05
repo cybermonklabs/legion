@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -68,6 +70,17 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// approvals is Dispatch as the boot's read for the approvals signal reads it (readApprovalsOnce):
+	// the same client as dispatch in the daemon, which has the reads Client leaves out. Nil, in a
+	// runtime a test builds by hand that runs no such read.
+	approvals dispatch.ApprovalReads
+	// signals is the project's live signals, which each pass admits by and the state reads at each
+	// read (admit.LiveSignals.State).
+	signals *admit.LiveSignals
+	// signalTimer is the project's admit.DeadlineTimer (armed per admit's commitDeadline);
+	// signalDue delivers its newest unapplied firing to runSignalDeadline.
+	signalTimer *admit.DeadlineTimer
+	signalDue   chan record.SignalDeadline
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -867,7 +880,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, approvals: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -933,7 +946,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
-	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	// Wire live signals and the signal deadline timer (admit.Admission.UseLiveSignals, runSignalDeadline).
+	w.signalDue = make(chan record.SignalDeadline, 1)
+	w.signalTimer = admit.NewDeadlineTimer(w.signalDeadlineDue)
+	if w.admission, w.signals, err = workflowAdmission(w.records, w.engine, cfg, clock, log, w.signalTimer.Arm); err != nil {
+		return nil, err
+	}
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1602,10 +1620,15 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 }
 
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
-// from cfg, on the daemon's one clock. The state's architect-stalled arms are this admission's
-// reading (source.architectStalls), so the state fixtures build theirs with it too
-// (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds).
-func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config.Config, clock func() time.Time, log *slog.Logger) *admit.Admission {
+// from cfg, on the daemon's one clock, and the live signals it admits by, which hand their deadline
+// to armSignalDeadline (admit.UseLiveSignals; admit's commitDeadline states when). The state's
+// architect-stalled arms are this admission's reading (source.architectStalls), and its reading of
+// admission by signals is these live signals' (source.signals), so the state fixtures build theirs
+// with it too (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds). It fails where the
+// project's model selector does not compile.
+func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config.Config, clock func() time.Time, log *slog.Logger,
+	armSignalDeadline func(record.SignalDeadline),
+) (*admit.Admission, *admit.LiveSignals, error) {
 	admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, log)
 	// The admission stamps and measures on the same one clock as the engine, so the
 	// architect-stalled arms the state serves are judged at the state's own instant.
@@ -1619,6 +1642,18 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// has stopped at: the loader gives six hours to a file that names no key, so the pass
 	// always runs under a number somebody chose.
 	admission.UseStalledTreeNotice(cfg.StalledTreeNotice)
+	// The project's token limit and model selector are what admission keeps each boot's limit and
+	// each reported model request by (config.Project.Provider); the selector is a Go regular
+	// expression the loader compiled, so it compiles here too.
+	provider := cfg.Projects[cfg.Project].Provider
+	var models *regexp.Regexp
+	if provider.TokenModels != "" {
+		var err error
+		if models, err = regexp.Compile(provider.TokenModels); err != nil {
+			return nil, nil, fmt.Errorf("signal_token_model_pattern: %w", err)
+		}
+	}
+	admission.UseModelRequests(provider.TokenLimit, models)
 	// The bounds `worker_silence_minutes` and `worker_background_hours` set are what the tick's
 	// silent list is read against (admit's UseWorkerSilence, config.Config.WorkerSilence and
 	// config.Config.WorkerBackground).
@@ -1626,7 +1661,9 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// legion.yaml's P0 bound is the bound every pass admits under while no value set while the
 	// daemon runs stands (admit's UseP0Bound, config.Config.AdmissionP0Bound).
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
-	return admission
+	// Register live signals, change recording and deadline arming (admit.Admission.UseLiveSignals).
+	live := admission.UseLiveSignals(admit.StoreSignalSettings{}, api.ModelRequestsContract(), armSignalDeadline)
+	return admission, live, nil
 }
 
 // engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
@@ -2748,6 +2785,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
+	w.outbox.readQueueTimeline = w.readQueueTimeline
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
@@ -2758,6 +2796,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
+	supervision.supervisor.OnTurnEdge(w.turnEdge)
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
@@ -2961,25 +3000,44 @@ const (
 // second census or repair. Only the daemon's stop leaves them unapplied, and the next boot applies
 // its own.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
+	retryUntilApplied(ctx, bootRetryFirst, bootRetryMax, func(ctx context.Context, _ int) error {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
 		return w.repairOwnersAcceptances(ctx, bootID)
+	}, func(attempt int, wait time.Duration, err error) {
+		w.log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
 	})
+	// Run boot reads for merge queue (readQueueOnce) and open asks (readApprovalsOnce) concurrently
+	// on retryUntilApplied backoff, each keyed by "<bootID>.<attempt>" with its own
+	// store.ForConcurrentWorker context so a failure in one does not block the other.
+	var reads sync.WaitGroup
+	for _, read := range []func(ctx context.Context, id string) error{w.readQueueOnce, w.readApprovalsOnce} {
+		reads.Go(func() {
+			retryUntilApplied(store.ForConcurrentWorker(ctx), bootRetryFirst, bootRetryMax, func(ctx context.Context, attempt int) error {
+				return read(ctx, fmt.Sprintf("%d.%d", bootID, attempt))
+			}, nil)
+		})
+	}
+	reads.Wait()
 }
 
-// retryUntilApplied runs apply until it succeeds or ctx ends, waiting first, then twice as long up
-// to most, between attempts, and logging each failure at ERROR. A failure once ctx has ended is the
-// stop, and logs nothing.
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+// retryUntilApplied runs apply, numbering each attempt from 1, until it succeeds or ctx ends,
+// waiting first, then twice as long up to most, between attempts, and telling retrying, where
+// given, of each failure and the wait before the next attempt. A failure once ctx has ended is the
+// stop, and tells nothing. The boot's fact, the boot's reads of the signals' sources and of the
+// signal deadline, each firing of the signal deadline and the resume's admission pass
+// (applyResumePass) retry by it, each with a line of its own.
+func retryUntilApplied(ctx context.Context, first, most time.Duration, apply func(ctx context.Context, attempt int) error, retrying func(attempt int, wait time.Duration, err error)) {
 	wait := first
 	for attempt := 1; ; attempt++ {
-		err := apply(ctx)
+		err := apply(ctx, attempt)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		if retrying != nil {
+			retrying(attempt, wait, err)
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -3275,6 +3333,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickController(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.runSignalDeadline(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -3589,6 +3651,115 @@ func (w *workflowRuntime) tickController(ctx context.Context) {
 		case at := <-ticker.C:
 			w.applyControllerTick(ctx, at)
 		}
+	}
+}
+
+// signalDeadlineSource is the source the timer's firings of the signal deadline apply under, and
+// signalDeadlineEventID their event: the project and the deadline's fence, so the firing of each
+// fence is a fact of its own (admit's commitDeadline states the fence and a stale firing).
+const signalDeadlineSource = "signals"
+
+func signalDeadlineEventID(project string, fence int64) string {
+	return fmt.Sprintf("signal-deadline:%s:%d", project, fence)
+}
+
+// signalDeadlineRetryFirst and signalDeadlineRetryMax bound the waits between the tries of a
+// firing whose transaction failed (applySignalDeadline).
+const (
+	signalDeadlineRetryFirst = time.Second
+	signalDeadlineRetryMax   = time.Minute
+)
+
+// signalDeadlineDue is the timer's firing of deadline: it hands it to runSignalDeadline's loop,
+// the newest in place of one the loop has not taken yet. The timer calls it under its lock
+// (admit.NewDeadlineTimer), so it never waits and never calls the timer.
+func (w *workflowRuntime) signalDeadlineDue(deadline record.SignalDeadline) {
+	for {
+		select {
+		case w.signalDue <- deadline:
+			return
+		default:
+		}
+		select {
+		case <-w.signalDue:
+		default:
+		}
+	}
+}
+
+// runSignalDeadline is the runtime of the project's one timer of admission by signals: at the
+// boot it reads the deadline the store holds, retrying a failed read on the boot's backoff, each
+// failure logged at ERROR, until it succeeds, and arms the timer for it; then it applies each
+// deadline the timer fires (applySignalDeadline), and stops the timer when ctx ends, the daemon's
+// stop, which ends the retries too. admit's commitDeadline states when the timer is armed.
+func (w *workflowRuntime) runSignalDeadline(ctx context.Context) {
+	defer w.signalTimer.Stop()
+	var committed record.SignalDeadline
+	retryUntilApplied(ctx, bootRetryFirst, bootRetryMax, func(ctx context.Context, _ int) error {
+		return store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			committed, err = w.records.SignalDeadline(ctx, tx, w.dispatchProject)
+			return err
+		})
+	}, func(attempt int, wait time.Duration, err error) {
+		w.log.Error("legion daemon could not read the signal deadline at its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+	})
+	// retryUntilApplied returns with ctx alive only once the read succeeded.
+	if ctx.Err() != nil {
+		return
+	}
+	w.signalTimer.Arm(committed)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case deadline := <-w.signalDue:
+			w.applySignalDeadline(ctx, deadline)
+		}
+	}
+}
+
+// applySignalDeadline applies the firing of deadline (intake.SignalDeadline); admit's
+// commitDeadline states when its pass runs. A firing whose transaction fails leaves the committed
+// deadline and the timer as they stood, and is tried again, the wait doubling up to
+// signalDeadlineRetryMax, until it applies or ctx ends; one admission leaves unspent
+// (intake.Result.Unspent) is armed again for its moment.
+func (w *workflowRuntime) applySignalDeadline(ctx context.Context, deadline record.SignalDeadline) {
+	retryUntilApplied(ctx, signalDeadlineRetryFirst, signalDeadlineRetryMax, func(ctx context.Context, _ int) error {
+		result, err := intake.ApplyFact(ctx, w.pool, signalDeadlineSource, signalDeadlineEventID(w.dispatchProject, deadline.Fence),
+			intake.SignalDeadline{At: deadline.Due, Fence: deadline.Fence}, w.handlers...)
+		if err == nil && result.Unspent {
+			w.signalTimer.Arm(deadline)
+		}
+		return err
+	}, func(_ int, wait time.Duration, err error) {
+		w.log.Error("the signal deadline's pass did not apply; retrying", "at", deadline.Due, "fence", deadline.Fence, "retryIn", wait, "error", err)
+	})
+}
+
+// turnEdgeEventID is the event of the start (start) or end of a turn of token at at, which names
+// the fact; it marks nothing, since a turn edge keeps no processed mark (intake's keepsMark).
+func turnEdgeEventID(token claim.Token, start bool, at time.Time) string {
+	edge := "end"
+	if start {
+		edge = "start"
+	}
+	return fmt.Sprintf("turn-%s:%s:%d", edge, token, at.UnixNano())
+}
+
+// turnEdge applies the start or end of a turn of c at at as an intake.TurnEdge, for the idle
+// signal of admission by signals (supervise.Machine.OnTurnEdge says which edges are told, and
+// when): a claim on no issue, the controller's, holds no slot, so it applies none. It applies
+// under a hold mark of its own, as terminal does; a failed apply is logged, and the next edge,
+// pass or deadline reads the claim again. An edge told again would keep nothing twice.
+func (w *workflowRuntime) turnEdge(c supervise.Claim, start bool, at time.Time) {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return
+	}
+	ctx := store.ForConcurrentWorker(context.Background())
+	if _, err := intake.ApplyFact(ctx, w.pool, terminalSource, turnEdgeEventID(c.Token, start, at),
+		intake.TurnEdge{Claim: c.Token, Issue: c.Issue, Start: start, At: at}, w.handlers...); err != nil {
+		w.log.Error("apply a turn edge for the idle signal", "claim", c.Token, "start", start, "at", at, "error", err)
 	}
 }
 

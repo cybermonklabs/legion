@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Claude bridge's turn report: a report through the client startTurnReports builds, to a daemon
+// The Claude bridge's turn report: a report through the client startDaemonPoster builds, to a daemon
 // that takes the connection and never answers TLS, fails after http.DefaultTransport's 10 s with
 // the error the report's client with no record (&http.Client{}) gives the same report, and the
 // record under it (turnTLSTimeouts) writes one line naming legion, the host and port alone and the
@@ -38,12 +38,12 @@ func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.
 	if err := os.WriteFile(tokenFile, []byte(bootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reports := startTurnReports(Config{DaemonURL: "https://" + host, BootTokenFile: tokenFile, Generation: 1}, log.New(io.Discard, "", 0))
-	if reports == nil {
-		t.Fatal("startTurnReports made no reporter for a pane that names a daemon, a boot token file and a generation")
+	poster := startDaemonPoster(Config{DaemonURL: "https://" + host, BootTokenFile: tokenFile, Generation: 1}, log.New(io.Discard, "", 0))
+	if poster == nil {
+		t.Fatal("startDaemonPoster made no poster for a pane that names a daemon, a boot token file and a generation")
 	}
 	report := func(client *http.Client) error {
-		req, err := http.NewRequest(http.MethodPost, reports.url, strings.NewReader(`{"boot_token":"`+bootToken+`","generation":1,"sequence":1}`))
+		req, err := http.NewRequest(http.MethodPost, poster.url+"/legion/v1/claims/turn-outcome", strings.NewReader(`{"boot_token":"`+bootToken+`","generation":1,"sequence":1}`))
 		if err != nil {
 			return err
 		}
@@ -58,7 +58,7 @@ func TestTheClaudeBridgesTurnReportClientRecordsATLSHandshakeTimeout(t *testing.
 	// once.
 	bare := make(chan error, 1)
 	go func() { bare <- report(&http.Client{}) }()
-	recorded := report(reports.client)
+	recorded := report(poster.client)
 	unrecorded := testwait.Receive(t, "the report through a client with no record", bare)
 	if !tlstimeout.IsTimeout(recorded) || unrecorded == nil || recorded.Error() != unrecorded.Error() {
 		t.Errorf("the report answered %v, want net/http's TLS handshake timeout, as the client with no record answered: %v", recorded, unrecorded)

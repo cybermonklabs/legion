@@ -20,7 +20,7 @@ import (
 // The launcher's part of the guard's end of a role's grown agent: which process is each role's
 // agent (podClassifier, memoryguard.Class.Agent), how each role's acknowledgement reaches the guard
 // (Guard.Apply), and which connection a report of an agent the guard ended goes on
-// (sendMemoryKills).
+// (manager.reportCarrier).
 
 // The pids of TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse's pod, besides the launcher,
 // which is the test process.

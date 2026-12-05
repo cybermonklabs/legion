@@ -336,9 +336,14 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 
 	remade := &remadeFailures{}
+	// The Dispatch durable hears every issue event and this project's one settings event the
+	// approvals signal reads, the move of its default assignee (defaultAssigneeSubject), and no
+	// other setting. A durable an earlier daemon created with other filters takes the whole list
+	// here and keeps its position (openConsumer): JetStream keeps the stream sequence it delivers
+	// next, so an event at or past that sequence is delivered to it, and one it has passed is not.
 	dispatch, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
-		FilterSubjects: []string{"notifications.dispatch.issue.>"},
+		FilterSubjects: []string{"notifications.dispatch.issue.>", defaultAssigneeSubject(spec.Project)},
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
 	})

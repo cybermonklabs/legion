@@ -75,6 +75,13 @@ func (g *branchGitHub) handle(t *testing.T, rt *fake.Runtime) http.HandlerFunc {
 			_, _ = io.WriteString(w, `[]`)
 			return
 		}
+		// A booted daemon reads the merge queue of each repository its live issues work in, the
+		// queue signal's boot read (readQueueOnce), whatever the test drives: answer a queue that
+		// holds no entry.
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+			_, _ = io.WriteString(w, `{"data":{"repository":{"mergeQueue":null}}}`)
+			return
+		}
 		g.mu.Lock()
 		base := g.defaultBranch
 		if r.Method == http.MethodGet {

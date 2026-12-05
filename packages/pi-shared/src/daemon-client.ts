@@ -25,6 +25,8 @@ import {
   type LegionIssue,
   LegionIssueRecordResponse,
   LegionIssueStatusRequest,
+  LegionModelRequestsRequest,
+  LegionModelRequestsResponse,
   type LegionOwed,
   LegionOwedRequest,
   LegionOwedResponse,
@@ -41,6 +43,8 @@ import {
   LegionProjectPauseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
+  LegionProjectSignalsRequest,
+  LegionProjectSignalsResponse,
   type LegionReadyForUpdateRequest,
   type LegionReadyRequest,
   LegionRegisterResponse,
@@ -153,6 +157,18 @@ export interface LegionDaemonClient {
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse>>;
+  /** `claim.ModelRequestsRequest`: a batch of the model requests of the sessions this host runs
+   * for one launch of a claim, each under the id this host gave it
+   * (`packages/pi-legion/src/model-requests.ts`). The answer is every id of the batch the daemon
+   * now holds (`LegionModelRequestsResponse`). `signal` aborts the request, its answer's body
+   * included: the reporter bounds each report's call and aborts it at its timeout
+   * (`MODEL_REQUEST_REPORT_TIMEOUT_MS`) rather than leave it open. A refusal is a
+   * `LegionDaemonApiError` of its status even where its body cannot be read: the reporter reads a
+   * refusal by its status alone. */
+  readonly modelRequests: (
+    input: z.input<typeof LegionModelRequestsRequest>,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<z.output<typeof LegionModelRequestsResponse>>;
   /** The session's report of what it is doing, after each of its turns and whenever the report's
    * content changes. It is authenticated by the claim, as `ready` is, and answers 204. `signal`
    * aborts the request, its answer's body included: both hosts send a turn-end report under
@@ -291,6 +307,13 @@ export interface LegionDaemonClient {
   readonly projectResume: (
     input: z.input<typeof LegionProjectResumeRequest>
   ) => Promise<z.output<typeof LegionProjectResumeResponse>>;
+  /** Controller admission-by-signals mutation (`signals_on`, `signals_off`, `set_signal_limit`,
+   * `clear_signal_limit`), the controller counterpart of `legion project signals`;
+   * `api.ProjectSignalsRequest`, `api`'s `changeSignals`, and `api.ProjectSignalsResponse` state
+   * the fields, refusals, and answer. */
+  readonly projectSignals: (
+    input: z.input<typeof LegionProjectSignalsRequest>
+  ) => Promise<z.output<typeof LegionProjectSignalsResponse>>;
   /** The controller's `set_p0_bound`: the daemon sets how many P0 issues may hold a slot at once
    * outside the cap, `bound`, or none with `unbounded`, from the change's own admission pass on, and
    * records who set it and why; the effect `legion project set-p0-bound` runs for an operator. The
@@ -357,14 +380,16 @@ export interface LegionDaemonClient {
 /** A request was answered with a status that is not success. `refusalShape` says by whom: true
  * where the body was the daemon's refusal shape (`LegionErrorResponse`), which is the daemon's
  * own answer, and false for any other body, such as a proxy's page in front of the daemon or an
- * empty body. In the refusal shape, `detail` is the sentence the daemon put under `error`, and
+ * empty body, or one that could not be read (the model-requests route's alone, `call`'s
+ * `statusAlone`). In the refusal shape, `detail` is the sentence the daemon put under `error`, and
  * `code` the stable code workflow and credential refusals carry beside it; a refusal the daemon
  * wrote says what it refused. Any other body carries no code, and its `detail` names the body's
  * length in bytes, the contract this build speaks, the contract the daemon stated and which side
  * is behind, and quotes no part of the body, as `LegionDaemonContractError` does for a success
- * this build cannot read. `retryAfterMs` is the wait the answer's `Retry-After` header asked for
- * (`retryAfterMs` of `@legion/contracts/http-status`), 0 where it sent none: a proxy's 429 or 503
- * can send one, which the ready's retry waits within its bound (`callReadyWithRetry`). */
+ * this build cannot read; a body that could not be read is named by the read's error instead.
+ * `retryAfterMs` is the wait the answer's `Retry-After` header asked for (`retryAfterMs` of
+ * `@legion/contracts/http-status`), 0 where it sent none: a proxy's 429 or 503 can send one, which
+ * the ready's retry waits within its bound (`callReadyWithRetry`). */
 export class LegionDaemonApiError extends Error {
   constructor(
     readonly method: string,
@@ -771,12 +796,16 @@ export function createLegionDaemonClient(
   /** The response's status, body and stated contract once the daemon answered success; a
    * refusal throws. Every request carries this build's contract, a GET as much as a POST: the
    * daemon serves each caller the shape that contract describes, and a caller that states none
-   * is served the shape of the pod the daemon places it in. */
+   * is served the shape of the pod the daemon places it in. A body that cannot be read throws the
+   * read's own error, but a refusal's where `statusAlone` is set: that is a `LegionDaemonApiError`
+   * of the refusal's status all the same, for the one caller that reads a refusal by its status
+   * alone (`modelRequests`). Every other caller classifies the read's error as it always did. */
   const call = async (
     method: "GET" | "POST",
     path: string,
     body?: object,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    statusAlone = false
   ): Promise<{
     readonly status: number;
     readonly text: string;
@@ -791,7 +820,18 @@ export function createLegionDaemonClient(
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       ...(signal === undefined ? {} : { signal }),
     });
-    const text = await response.text();
+    const text = await response.text().catch((error: unknown) => {
+      if (!statusAlone || response.ok) throw error;
+      throw new LegionDaemonApiError(
+        method,
+        path,
+        response.status,
+        undefined,
+        `the body could not be read: ${messageFor(error)}`,
+        false,
+        retryAfterMs(response.headers)
+      );
+    });
     const daemonContract = statedContract(response.headers);
     if (response.ok) return { status: response.status, text, daemonContract };
     const asked = retryAfterMs(response.headers);
@@ -825,9 +865,10 @@ export function createLegionDaemonClient(
     path: string,
     schema: z.ZodType<T>,
     body?: object,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    statusAlone = false
   ): Promise<T> => {
-    const { status, text, daemonContract } = await call(method, path, body, signal);
+    const { status, text, daemonContract } = await call(method, path, body, signal, statusAlone);
     const parsed = parseBody(schema, text);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
@@ -843,14 +884,16 @@ export function createLegionDaemonClient(
   };
 
   /** Parses the request before it leaves the pane, then reads the route's success body. `signal`
-   * aborts the request, its answer's body included. */
+   * aborts the request, its answer's body included; `statusAlone` is `call`'s. */
   const post = <Input, Output>(
     path: string,
     request: z.ZodType<Input>,
     response: z.ZodType<Output>,
     body: Input,
-    signal?: AbortSignal
-  ): Promise<Output> => read("POST", path, response, request.parse(body) as object, signal);
+    signal?: AbortSignal,
+    statusAlone = false
+  ): Promise<Output> =>
+    read("POST", path, response, request.parse(body) as object, signal, statusAlone);
 
   /** The claim routes that answer 204 and nothing else. */
   const acknowledge = async (path: string, body: object, signal?: AbortSignal): Promise<void> => {
@@ -911,6 +954,17 @@ export function createLegionDaemonClient(
         LegionTurnOutcomeResponse,
         input
       ),
+    // async, so a request the contract refuses comes back as a rejected promise, not a throw. Its
+    // refusal is read by its status alone (`call`'s `statusAlone`).
+    modelRequests: async (input, options) =>
+      post(
+        "/legion/v1/claims/model-requests",
+        LegionModelRequestsRequest,
+        LegionModelRequestsResponse,
+        input,
+        options?.signal,
+        true
+      ),
     activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
@@ -965,6 +1019,13 @@ export function createLegionDaemonClient(
         "/legion/v1/project/resume",
         LegionProjectResumeRequest,
         LegionProjectResumeResponse,
+        input
+      ),
+    projectSignals: (input) =>
+      post(
+        "/legion/v1/project/signals",
+        LegionProjectSignalsRequest,
+        LegionProjectSignalsResponse,
         input
       ),
     p0Bound: (input) =>

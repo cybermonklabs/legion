@@ -17,6 +17,8 @@
  * `dispatch artifact` (`packages/envoy-client/src/dispatch-commands/documents.ts`), against the
  * Dispatch server's blank content; a rating's `planReason` (`./legion-api.ts`, and the `legion`
  * tool's `plan_reason` in `packages/pi-shared/src/legion-phase-ops.ts`), against the daemon's;
+ * a model request's `id`, `session` and `model` (`modelRequestField` in `./legion-api.ts`),
+ * against the daemon's `claim.ModelRequestProblem` (`packages/daemon/internal/claim/wire.go`);
  * the `dispatch` command's refusal of a flag value that is only white space
  * (`packages/envoy-client/src/dispatch-command.ts`) and the patterns
  * `packages/envoy-client/src/go-space.ts` builds from its source; and `goTrimSpace` below. It

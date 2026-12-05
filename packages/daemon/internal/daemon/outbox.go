@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -154,6 +155,7 @@ type outbox struct {
 	// outbox by hand leaves them nil, and a read row then fails with an error that names the
 	// missing read.
 	readPullRequest       func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
+	readQueueTimeline     func(context.Context, string, int) ([]signals.QueueEvent, error)
 	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
 	mergeStateWait        func() time.Duration
 	queueMergeStateFollow func(issue string, follow *record.PullRequest)
@@ -1198,6 +1200,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
+	case record.QueueTimelineRead:
+		return r.queueTimelineRead(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
@@ -3206,8 +3210,8 @@ type stateMessage struct {
 // stateEvent is one event of a stateMessage: one state row's payload with its project and run taken
 // off, its sequence (OutboxRow.StateSeq) put on, and the kind the contract names it by. A change
 // (record.StateChange) names its issue and each field the write moved; an admission
-// (record.StateAdmission) carries the judged admission block (record.AdmissionBlock, including
-// `p0Holders` and without `p0Bound`, which the state route adds separately); a boot
+// (record.StateAdmission) carries record.AdmissionBlock (including `p0Holders` and
+// `signalChanges`, without `p0Bound`, which the state route adds separately); a boot
 // (record.StateBoot) carries the settings and the schema version stateevent.Boot names.
 type stateEvent struct {
 	Seq           int64                     `json:"seq"`

@@ -508,27 +508,18 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
 // docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
-// and that key with them. The ways back of the later migrations of those tables run too, newest
-// first as their migrations' headers give them, before it, but for the delivery branch's, the step
-// wait's two and the held task's, the newest of them, which run before every other way back of the
-// walk's rollback (rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The first of these
-// is the way back of the outbox kinds, in the header of the migration whose name ends
-// _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
-// outbox_kind_check again from the table's rows, and drops the table and deletes its version row:
-// that migration stands above the task copies', whose way back writes the check again, and run
-// while the outbox kinds' version stayed recorded, that way back would leave the check and the
-// foreign key together. Then the task copies', in the header of the one whose name ends
-// _task_copies.up.sql, which drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches
-// and deletes its version row; then the name of each step's agent, in the header of the one whose
-// name ends _plan_step_agent.up.sql, which drops plan_steps.agent and deletes its version row; and
-// then the givers of a plan version's, in the header of the one whose name ends
-// _plan_earlier_givers.up.sql. So the roll forward adds their columns and table again to the
-// tables it creates, which this release reads, and puts the outbox kinds' table and foreign key
-// back: left standing, a version row would keep its migration from running again, and every read
-// of the plan rows would fail.
+// and that key with them. Before it run the ways back of the later migrations of those tables and
+// of the outbox's kinds, newest first, in the order of the suffixes below, but for the four newest,
+// the delivery branch's, the step wait's two and the held task's, which run before every other way
+// back of the walk's rollback (rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The
+// first suffix is step 1 of docs/kubernetes.md's "Rolling back the release that admits by
+// signals", which says why it runs before the outbox kinds'. So the roll forward adds their
+// columns and tables again to the tables it creates, which this release reads, and puts the outbox
+// kinds' table and foreign key back: left standing, a version row would keep its migration from
+// running again, and every read of the plan rows would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
-	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_outbox_kind_queue_timeline_read.up.sql", "_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		r.exec(strings.ReplaceAll(r.wayBackEnding(suffix), "<PROJECT>", r.cfg.Project))
 	}
 }

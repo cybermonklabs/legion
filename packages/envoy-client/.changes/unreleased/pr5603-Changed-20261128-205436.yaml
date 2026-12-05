@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch --as-of` names the project's default assignee, the `default_assignee` of
+  `GET /api/v1/asks/open?project=`, in its "Left out" line as "the project's default assignee"
+  where a read at a cut leaves it out.
+time: 2026-11-28T20:54:36Z
+custom:
+    Issue: pr5603

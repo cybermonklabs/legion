@@ -1,6 +1,7 @@
 package signals
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -398,5 +399,45 @@ func TestFirstChangeIsTheFirstMomentAfterAtWhereTheAnswerChanges(t *testing.T) {
 	}
 	if got, due := FirstChange(clock(11, 30), slices.Clone(moments), binds); due {
 		t.Errorf("from 11:30 the first change is %v, want none", got)
+	}
+}
+
+// A committed deadline that is due at a writer's moment stands unless the writer may start an issue
+// below P0 that takes a slot (StartsBelowP0).
+func TestADueDeadlineStandsUnlessItsWriterMayStartAnIssueBelowP0ThatTakesASlot(t *testing.T) {
+	t.Parallel()
+	due := clock(10, 40)
+	for _, tc := range []struct {
+		name          string
+		set           bool
+		at            time.Time
+		startsBelowP0 bool
+		want          bool
+	}{
+		{"due at the writer's very moment, a writer that starts no issue below P0 that takes a slot", true, due, false, true},
+		{"due before the writer's moment, a writer that starts no issue below P0 that takes a slot", true, clock(10, 45), false, true},
+		{"due at the writer's moment, a writer that may start an issue below P0 that takes a slot", true, due, true, false},
+		{"not yet due, a writer that starts no issue below P0 that takes a slot", true, clock(10, 35), false, false},
+		{"none committed", false, due, false, false},
+	} {
+		if got := KeepsDue(due, tc.set, tc.at, tc.startsBelowP0); got != tc.want {
+			t.Errorf("%s: the deadline stands %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Each series' value moves by its own step (steps, ValueMoved): 0.05 of the idle share, 0.25
+// hours of the merge queue's wait, 0.10 of the provider's headroom, and 5 of the kills and of the
+// approvals, one step for each series of Names() and none for any other.
+func TestEachSeriesStepIsItsValueStep(t *testing.T) {
+	t.Parallel()
+	want := map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
+	if !maps.Equal(steps, want) {
+		t.Errorf("the steps are %v, want %v", steps, want)
+	}
+	for _, name := range Names() {
+		if _, set := steps[name]; !set {
+			t.Errorf("the series %s has no step", name)
+		}
 	}
 }

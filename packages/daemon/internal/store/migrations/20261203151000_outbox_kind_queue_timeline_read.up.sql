@@ -1,0 +1,29 @@
+-- 20261203151000_outbox_kind_queue_timeline_read.up.sql — the outbox kind that reads a pull
+-- request's merge-queue timeline for the queue signal of admission by signals
+-- (record.OutboxKindQueueTimelineRead).
+--
+-- The queue signal reads each pull request's merge-queue events from GitHub's timeline outside the
+-- fact lock: each enqueued, dequeued or merged pull request notification on a project's issue
+-- branch queues a queue_timeline_read row in the fact's own transaction. Since
+-- 20261203030347_outbox_kinds moved the outbox's kinds from outbox_kind_check into the table
+-- outbox_kinds with a foreign key from outbox.kind, this migration inserts the kind's one row into
+-- outbox_kinds and rewrites no constraint.
+--
+-- An earlier release runs over the migrated database as it stands: it puts no queue_timeline_read
+-- row on any lane and never decodes one, and the row in outbox_kinds refuses nothing it writes.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the earlier image is pinned, through psql '<postgres_dsn>' -X -v
+-- ON_ERROR_STOP=1. docs/kubernetes.md ("Rolling back the release that admits by signals") states
+-- the order of the release's ways back (including its ordering against 20261203030347_outbox_kinds).
+-- This transaction deletes queued queue_timeline_read rows before deleting the kind row from
+-- outbox_kinds (for outbox_kind_fkey) and this migration's schema_version row so a roll forward
+-- inserts the kind again; each statement is idempotent.
+--
+-- begin;
+-- delete from outbox where kind = 'queue_timeline_read';
+-- delete from outbox_kinds where kind = 'queue_timeline_read';
+-- delete from schema_version where version = 20261203151000;
+-- commit;
+insert into outbox_kinds (kind) values ('queue_timeline_read') on conflict do nothing;

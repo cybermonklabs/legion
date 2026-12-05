@@ -1138,9 +1138,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
 // readmitted_approvals). The project pause's 20261115194357 is in it as well, though it rewrites
 // no kind list: a database migrated before the pause takes it in the upgrade, over a row of every
-// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any
-// other version left out makes the cases below weaker, never red, which is why the comment says
-// where the list comes from.
+// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any other
+// version left out makes the cases below weaker, never red, which is why the comment says where
+// the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1152,7 +1152,9 @@ var thisRelease = map[int]bool{
 	20261116144907: true, 20261116165926: true, 20261117000528: true, 20261117004117: true,
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
-	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
+	20261124033010: true, 20261125171320: true, 20261126011110: true, 20261126020201: true,
+	20261126025927: true, 20261126042544: true, 20261126055316: true, 20261126072843: true,
+	20261126110259: true, 20261126163320: true, 20261126164240: true,
 	20261128145833: true, 20261128211638: true,
 	20261129041016: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
@@ -1179,6 +1181,22 @@ func inThisRelease(version int) bool {
 
 const idleRelease = 20261101222956
 
+// laneKinds is every kind the outbox's lanes run (record.OutboxLanes, record.LaneKinds) but the
+// kinds of but, in name order: read from the lanes rather than listed in a test, so a kind added
+// to a lane reaches every test that asks for them.
+func laneKinds(but ...record.OutboxKind) []record.OutboxKind {
+	var kinds []record.OutboxKind
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if !slices.Contains(but, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
 // retiredOutboxKinds are the kinds no lane holds any more: the three of the merge the daemon no
 // longer submits, which 20261029120800 deletes. A database of a release that still queued them is
 // upgraded with such a row pending, so the seeds below offer them too and keep the ones the
@@ -1200,9 +1218,9 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // the role-holders kind's 20261116165926 or the merge forward's 20261119003157, whose lists leave
 // it out, the three state kinds would be, had the state events' 20261126163320 stood below
 // 20261126110259, whose list leaves them out, retro_bound would be, had the run retros'
-// 20261126164240 stood below 20261126163320, and task_branch would be, had the task copies'
-// 20261202072600 stood below the close wait's 20261201223437 or 20261201223438, controller
-// publication's 20261201022639 or the merge holds' removal 20261129041016. step_record,
+// 20261126164240 stood below the state events' 20261126163320, and task_branch would be, had the
+// task copies' 20261202072600 stood below the close wait's 20261201223437 or 20261201223438,
+// controller publication's 20261201022639 or the merge holds' removal 20261129041016. step_record,
 // plan_record, conflict_confirm, merge_forward, design_changes, the two basis seeds of
 // 20261122154643 (pending_basis_seed, reparent_seed), the three state kinds of 20261126163320
 // (state_change, state_admission, state_boot), retro_bound of 20261126164240 and
@@ -1227,10 +1245,7 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 	// and it is how a kind of the role-message lane came to be missing from two rewrites of an
 	// earlier release. Every lane is read, the claim lane's claim_release, the documents lane's
 	// design_changes and the record lane's step_record and plan_record among them.
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
+	kinds := laneKinds()
 	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
 	for _, tc := range []struct {
 		name  string

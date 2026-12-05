@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v1/asks/open?project=<P>` now returns `default_assignee`, the login of project P's
+  stored default assignee, so a credential without the `person` scope can read it alongside P's
+  open asks. `openAsksResponse.DefaultAssignee` in `packages/envoy/internal/dispatch/api/asks.go`
+  states when the member is present, `null`, or omitted at an `--as-of` cut.
+time: 2026-11-26T00:32:53Z
+custom:
+    Issue: pr5603
