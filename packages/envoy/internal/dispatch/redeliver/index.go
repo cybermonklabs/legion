@@ -259,10 +259,11 @@ type indexMarker struct {
 // The marker is what holds this off between back-fills, and the moment it holds is what brings it
 // back: a sweep back-fills once that moment is further behind than Lookback. That is what reaches
 // a record a build without the Pending field created at its first claim, with no entry and no
-// Pending, which is listed only while its failed attempt is inside Lookback and read by nothing
-// after that. Reading every record once a Lookback finds such a record whatever that build did,
-// including the build whose sweeps are all cut short -- a SIGTERM in the pace wait, the cap of 300
-// requests, a rate limit -- and so writes no cursor of its own at all.
+// Pending, which is listed only while its failed attempt is no older than the cursor less
+// cursorOverlap, and read by nothing after that. Reading every record once a Lookback finds such a
+// record whatever that build did, including the build whose sweeps are all cut short -- a SIGTERM
+// in the pace wait, the cap of 300 requests, a rate limit -- and so writes no cursor of its own at
+// all.
 //
 // olderBuild is the other way past the marker: a sweep that reads a cursor without the mark this
 // build always writes (cursorRecord) knows a build that writes no entry has swept since, and
