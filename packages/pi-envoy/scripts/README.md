@@ -2337,7 +2337,11 @@ production's whole shape:
   request's commits and files;
 - `GET repos/<o>/<r>/commits/<ref>/statuses`, a commit's statuses: `[]`, none, for a full SHA,
   held or not, and for a ref the remote resolves, and GitHub's 404 for any other ref, as GitHub
-  answered on 2026-12-02.
+  answered on 2026-12-02;
+- `GET repos/<o>/<r>/commits/<ref>/branches-where-head`, the branches whose head the commit is:
+  each branch of the remote at the commit the ref resolves to, by name, `[]` where none is, and
+  GitHub's 422 `No commit found for SHA` for a commit the remote has not got, as GitHub answered
+  on 2026-12-05.
 
 gh's own reads of the pull request — `gh pr view`, `gh pr list` and `gh pr diff` — are the gh
 stand-in's reading of the world as gh 2.98.0 prints it (`gh-standin.ts`'s `prRead`, `gh-view.ts`),

@@ -4715,6 +4715,7 @@ $2
 # statuses or the runs failed on a shape GitHub never gives; a commit's statuses, a list of its
 # own; the pull request's conversation and
 # its review comments; a ref, a list of the refs and a list of the branches; a commit, the
+# branches whose head it is, the
 # commits a ref reaches, a commit's git data, a tree, the tags, and the pull request's commits and
 # files (any number, so a number the world holds no pull request of is GitHub's 404 of the list),
 # each the run's remote's as it stands (the routes ahead of `contents`, each on the world's
@@ -4909,6 +4910,7 @@ fixture_write() {
       {match:("^gh api .*repos/" + $repo_re + "/git/commits/[^/ ?]+([ ?]|$)"), methods:["GET"], answer:"git-commit"},
       {match:("^gh api .*repos/" + $repo_re + "/git/trees/[^ ?]+([ ?]|$)"), methods:["GET"], answer:"git-tree"},
       {match:("^gh api .*repos/" + $repo_re + "/commits([?][^ ]*)?( |$)"), methods:["GET"], answer:"commits"},
+      {match:("^gh api .*repos/" + $repo_re + "/commits/[^ ?]+/branches-where-head([ ?]|$)"), methods:["GET"], answer:"branches-where-head"},
       {match:("^gh api .*repos/" + $repo_re + "/commits/(?![^ ?]*/(check-runs|check-suites|status|statuses|comments|pulls|branches-where-head)([ ?]|$))[^ ?]+([ ?]|$)"),
        methods:["GET"], answer:"commit"},
       {match:("^gh api .*repos/" + $repo_re + "/branches([?][^ ]*)?( |$)"), methods:["GET"], answer:"branches"},

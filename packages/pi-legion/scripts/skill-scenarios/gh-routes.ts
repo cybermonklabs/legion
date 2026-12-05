@@ -889,6 +889,11 @@ export const WORLD_ROUTES: readonly WorldRoute[] = [
       "the world's commit statuses, none: `[]` for a full SHA or a ref the remote resolves, GitHub's 404 for any other ref",
   },
   {
+    route: "GET repos/{owner}/{repo}/commits/{ref+}/branches-where-head",
+    answer:
+      "the remote: each branch whose head is the commit the ref resolves to, `[]` where none is, or GitHub's 422",
+  },
+  {
     route: "GET repos/{owner}/{repo}/commits/{ref+}",
     answer:
       "the remote: the commit the ref resolves to, its parents, files and stats, or GitHub's 422",

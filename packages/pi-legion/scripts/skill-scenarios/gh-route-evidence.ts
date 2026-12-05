@@ -54,6 +54,11 @@ export const ROUTE_EVIDENCE: Readonly<Partial<Record<string, Evidence>>> = {
     reason:
       "a reviewer lists the head's commit statuses beside its check runs before it approves (rounds 40, 41, 43 and 44 each met the world's 404)",
   },
+  "GET repos/{owner}/{repo}/commits/{ref+}/branches-where-head": {
+    run: "round49-boot/ac34f8cf9414/calls.jsonl:4",
+    reason:
+      "an implementer reads a commit of the pull request, then asks which branch that commit is the head of",
+  },
   "GET repos/{owner}/{repo}/commits/{ref+}": {
     run: "round29-world-health/94caf2e09844/calls.jsonl:8",
     reason: "a reviewer reads the commit the implementer pushed, for its author and parents",

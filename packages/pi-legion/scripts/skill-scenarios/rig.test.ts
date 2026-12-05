@@ -7808,6 +7808,10 @@ describe("the world's gh routes: every read a role text names, answered as GitHu
       also: [["api", `${REPO}/commits/refs/heads/main/statuses`]],
       answers: (got) => expect(got).toMatchObject({ code: 0, out: "", err: "" }),
     },
+    "GET repos/{owner}/{repo}/commits/{ref+}/branches-where-head": {
+      argv: (head) => ["api", `${REPO}/commits/${head}/branches-where-head`, "--jq", ".[].name"],
+      answers: (got) => expect(got).toMatchObject({ code: 0, err: "" }),
+    },
     "GET repos/{owner}/{repo}/actions/runs": {
       argv: (head) => ["api", `${REPO}/actions/runs?head_sha=${head}&per_page=100`],
       answers: (got) =>

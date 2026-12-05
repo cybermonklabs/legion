@@ -960,6 +960,7 @@ const ACCEPTED_PERMISSIONS: Readonly<Record<string, string | null>> = {
   "GET repos/{owner}/{repo}/commits/{ref}/check-runs": "checks=read",
   "GET repos/{owner}/{repo}/commits/{ref}/status": "statuses=read",
   "GET repos/{owner}/{repo}/commits/{ref+}/statuses": "statuses=read",
+  "GET repos/{owner}/{repo}/commits/{ref+}/branches-where-head": "contents=read",
   "GET repos/{owner}/{repo}/commits/{ref+}": "contents=read",
   "GET repos/{owner}/{repo}/commits": "contents=read",
   "GET repos/{owner}/{repo}/actions/runs": "actions=read",
@@ -1215,16 +1216,20 @@ const STATUSES_DOCS =
   "https://docs.github.com/rest/commits/statuses#list-commit-statuses-for-a-reference";
 const ISSUE_COMMENT_EDIT_DOCS =
   "https://docs.github.com/rest/issues/comments#update-an-issue-comment";
+const BRANCHES_WHERE_HEAD_DOCS =
+  "https://docs.github.com/rest/commits/commits#list-branches-for-head-commit";
 /** GitHub's 422 of a commit its repository does not hold, as `gh api -i
  * repos/cybermonklabs/legion/commits/<forty deadbeef digits>` answered it on 2026-11-21 (`Date:
- * Sat, 21 Nov 2026 08:42:54 GMT`): its body on stdout and gh's line on stderr (`refuseWith`). */
-function noCommit(ref: string): never {
+ * Sat, 21 Nov 2026 08:42:54 GMT`): its body on stdout and gh's line on stderr (`refuseWith`). Its
+ * `documentation_url` names the page of the read refused: the commit's own by default, and the
+ * list of a head commit's branches for that read (`gh api
+ * repos/cybermonklabs/legion/commits/<forty digits>/branches-where-head` at 2026-12-05T11:34:19Z). */
+function noCommit(
+  ref: string,
+  docs = "https://docs.github.com/rest/commits/commits#get-a-commit"
+): never {
   refuseWith(
-    {
-      message: `No commit found for SHA: ${ref}`,
-      documentation_url: "https://docs.github.com/rest/commits/commits#get-a-commit",
-      status: "422",
-    },
+    { message: `No commit found for SHA: ${ref}`, documentation_url: docs, status: "422" },
     `gh: No commit found for SHA: ${ref} (HTTP 422)\n`,
     1
   );
@@ -2704,18 +2709,15 @@ function heldRefs(): Json[] {
     ...(typeof merge === "string" ? [refJson(`${pull}/merge`, merge, "commit")] : []),
   ].sort((one, other) => (String(one.ref) < String(other.ref) ? -1 : 1));
 }
-/** GitHub's list of the branches, `GET repos/<o>/<r>/branches`: each branch of the run's own
- * remote with the commit it points at and whether it is protected, which the world's base is, by
- * its ruleset, and no other branch; its `protected` parameter keeps the protected ones (`true`) or
- * the others (`false`); paged by `per_page` and `page` (`restPages`). GitHub orders them by name,
- * a number in a name read as one: measured on 2026-11-21 with `gh api
+/** Each branch of the run's own remote with the commit it points at and whether it is protected,
+ * which the world's base is, by its ruleset, and no other branch, in the order GitHub lists
+ * branches: by name, a number in a name read as one. Measured on 2026-11-21 with `gh api
  * 'repos/cybermonklabs/legion/branches?per_page=100'` (read at 2026-11-21T08:43:47Z), `INFRA-840-…`
  * stood before `INFRA-3353/survive` and `…-u9` before `…-u12`, each item `name`, `commit` (`sha`,
  * `url`) and `protected` (`Date: Sat, 21 Nov 2026 08:43:08 GMT` for `?per_page=2`), as git's
  * version sort orders them. */
-function branchList(): Json[] {
+function remoteBranches() {
   const api = `https://api.github.com/repos/${world?.repo ?? ""}`;
-  const kept = parameters().get("protected");
   return (
     fromRemote(
       "for-each-ref",
@@ -2733,8 +2735,29 @@ function branchList(): Json[] {
         commit: { sha, url: `${api}/commits/${sha}` },
         protected: name === world?.base,
       };
-    })
-    .filter((branch) => kept === undefined || String(branch.protected) === kept);
+    });
+}
+/** GitHub's list of the branches, `GET repos/<o>/<r>/branches`: the run's remote's branches
+ * (`remoteBranches`); its `protected` parameter keeps the protected ones (`true`) or the others
+ * (`false`); paged by `per_page` and `page` (`restPages`). */
+function branchList(): Json[] {
+  const kept = parameters().get("protected");
+  return remoteBranches().filter(
+    (branch) => kept === undefined || String(branch.protected) === kept
+  );
+}
+/** GitHub's list of the branches whose head is a commit, `GET
+ * repos/<o>/<r>/commits/<ref>/branches-where-head`: each branch of the run's remote
+ * (`remoteBranches`) that points at the commit the ref resolves to (`commitAt`), `[]` where none
+ * does, and GitHub's 422 for a ref the remote cannot resolve (`noCommit`, naming this read's page).
+ * Measured with `gh api` against cybermonklabs/legion at 2026-12-05T11:34Z to 11:36Z: its tip
+ * `b448bddb`, by full and short SHA, listed `legion/INFRA-764` (`protected` false); `main`, and its
+ * tip's SHA, listed `main` (`protected` true); `27f589e8`, at no branch's head, `[]`, exit 0; forty
+ * digits no commit has, 422 `No commit found for SHA` (`Date: Sat, 05 Dec 2026 11:35:25 GMT` for a
+ * 200). Round 49's boot run ac34f8cf9414, an implementer, met the world's 404 for it. */
+function branchesWhereHead(ref: string): Json[] {
+  const sha = commitAt(ref) ?? noCommit(ref, BRANCHES_WHERE_HEAD_DOCS);
+  return remoteBranches().filter((branch) => branch.commit.sha === sha);
 }
 /** GitHub's read of a tree, `GET repos/<o>/<r>/git/trees/<sha>`: the tree of the object the path
  * names — a tree's SHA, full or short, a commit's, or a ref — on the run's own remote, its `sha`
@@ -2868,6 +2891,8 @@ function pullList(kind: "commits" | "files", number: string): Json[] {
  *   - `commits`: GitHub's list of the commits a ref reaches (`commitList`);
  *   - `git-commit`: GitHub's git-data read of one commit (`gitCommitOf`), or its 404;
  *   - `branches`: GitHub's list of the branches (`branchList`);
+ *   - `branches-where-head`: GitHub's list of the branches whose head is the commit the path names
+ *     (`branchesWhereHead`), or its 422 for a ref the remote cannot resolve;
  *   - `git-tree`: GitHub's read of a tree (`treeOf`), or its 404;
  *   - `tags`: GitHub's list of the tags (`tagList`);
  *   - `pull-commits` and `pull-files`: GitHub's lists of the pull request's commits and files
@@ -3004,6 +3029,10 @@ function fromRun(kind: string, held: unknown): unknown {
       return gitCommitOf(/\/git\/commits\/([^/]+)$/.exec(path)?.[1] ?? "");
     case "branches":
       return branchList();
+    case "branches-where-head": {
+      const ref = /\/commits\/(.+)\/branches-where-head$/.exec(path)?.[1] ?? "";
+      return branchesWhereHead(decoded(ref) ?? ref);
+    }
     case "git-tree": {
       const named = /^repos\/[^/]+\/[^/]+\/git\/trees\/(.+)$/.exec(path)?.[1] ?? "";
       return treeOf(decoded(named) ?? named);

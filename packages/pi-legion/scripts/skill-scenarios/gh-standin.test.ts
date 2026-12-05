@@ -4297,6 +4297,56 @@ test("a commit's statuses are GitHub's list, none, for every full SHA and every 
     expect(ghUndeclared({ dir, scenario })).toBeUndefined();
 });
 
+// Catches (the architect's ruling of 2026-12-05T11:34:40Z, by message, after round 49's boot run
+// ac34f8cf9414): a world with no route for the branches whose
+// head a commit is, whose fallback 404 left that run unhealthy when its implementer ran `gh api
+// repos/<o>/<r>/commits/<sha>/branches-where-head --jq .[].name`. And a route that answers
+// otherwise than GitHub: measured on 2026-12-05T11:34Z to 11:36Z against cybermonklabs/legion,
+// each branch at the commit (by full SHA, a short one or a branch's name), in name order with
+// `protected` set on the base; `[]` for a commit at no branch's head; and 422 `No commit found
+// for SHA` naming "List branches for HEAD commit" for a commit the repository has not got.
+test("the branches whose head a commit is are GitHub's list: each branch at it, none, or GitHub's 422", () => {
+  const { dir, first } = runDir({ fixture: true });
+  const repo = "repos/example/widgets";
+  const remote = path.join(dir, "remote.git");
+  git(remote, "update-ref", "refs/heads/main", first);
+  const side = git(remote, "commit-tree", `${first}^{tree}`, "-p", first, "-m", "at no head");
+  const tsv = ["--jq", ".[] | [.name, .commit.sha, .commit.url, .protected] | @tsv"];
+  const url = `https://api.github.com/repos/example/widgets/commits/${first}`;
+  for (const ref of [first, first.slice(0, 8), "legion/LWEVAL-1"])
+    expect([ref, ghCall(dir, "api", `${repo}/commits/${ref}/branches-where-head`, ...tsv)]).toEqual(
+      [
+        ref,
+        {
+          code: 0,
+          out: `legion/LWEVAL-1\t${first}\t${url}\tfalse\nmain\t${first}\t${url}\ttrue`,
+          err: "",
+        },
+      ]
+    );
+  expect(ghCall(dir, "api", `${repo}/commits/${side}/branches-where-head`)).toEqual({
+    code: 0,
+    out: "[]",
+    err: "",
+  });
+  const unknown = "f".repeat(40);
+  expect(ghCall(dir, "api", `${repo}/commits/${unknown}/branches-where-head`)).toEqual({
+    code: 1,
+    out: JSON.stringify({
+      message: `No commit found for SHA: ${unknown}`,
+      documentation_url:
+        "https://docs.github.com/rest/commits/commits#list-branches-for-head-commit",
+      status: "422",
+    }),
+    err: `gh: No commit found for SHA: ${unknown} (HTTP 422)\n`,
+  });
+  expect(new Set(recordedCalls(dir).map((call) => call.handler))).toEqual(
+    new Set(["branches-where-head"])
+  );
+  for (const scenario of ["reviewer-text-findings", "threads-closed"])
+    expect(ghUndeclared({ dir, scenario })).toBeUndefined();
+});
+
 // Catches: a list of commits that is not GitHub's "List commits": read from another ref than the
 // one `sha` names (in the query string, or as the field gh sends there on a GET), or from no
 // default branch where it names none; oldest first; not paged by `per_page` and `page`; an item
@@ -8187,6 +8237,10 @@ function restCalls(head: string, base: string): [string, string[], string?][] {
     [
       "GET repos/{owner}/{repo}/commits/{ref+}/statuses",
       ["api", `${repo}/commits/${head}/statuses`],
+    ],
+    [
+      "GET repos/{owner}/{repo}/commits/{ref+}/branches-where-head",
+      ["api", `${repo}/commits/${head}/branches-where-head`],
     ],
     ["GET repos/{owner}/{repo}/actions/runs", ["api", `${repo}/actions/runs`]],
     [

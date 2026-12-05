@@ -22,6 +22,7 @@
     "GET repos/{owner}/{repo}/branches/{branch}/protection": "GET /repos/{owner}/{repo}/branches/{branch}/protection",
     "GET repos/{owner}/{repo}/commits": "GET /repos/{owner}/{repo}/commits",
     "GET repos/{owner}/{repo}/commits/{ref+}": "GET /repos/{owner}/{repo}/commits/{ref}",
+    "GET repos/{owner}/{repo}/commits/{ref+}/branches-where-head": "GET /repos/{owner}/{repo}/commits/{commit_sha}/branches-where-head",
     "GET repos/{owner}/{repo}/commits/{ref+}/statuses": "GET /repos/{owner}/{repo}/commits/{ref}/statuses",
     "GET repos/{owner}/{repo}/commits/{ref}/check-runs": "GET /repos/{owner}/{repo}/commits/{ref}/check-runs",
     "GET repos/{owner}/{repo}/commits/{ref}/status": "GET /repos/{owner}/{repo}/commits/{ref}/status",
@@ -203,6 +204,16 @@
       "schema": {
         "items": {
           "ref": "commit"
+        }
+      }
+    },
+    "GET /repos/{owner}/{repo}/commits/{commit_sha}/branches-where-head": {
+      "operation_id": "repos/list-branches-for-head-commit",
+      "status": 200,
+      "media": "application/json",
+      "schema": {
+        "items": {
+          "ref": "branch-short"
         }
       }
     },
@@ -760,6 +771,16 @@
               }
             }
           }
+        }
+      }
+    },
+    "branch-short": {
+      "required": ["name", "commit", "protected"],
+      "keys": ["name", "commit", "protected"],
+      "properties": {
+        "commit": {
+          "required": ["sha", "url"],
+          "keys": ["sha", "url"]
         }
       }
     },
