@@ -112,7 +112,6 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
-import { heldLazy } from "./lib/held-lazy";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -152,20 +151,22 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
-/** The three route chunks a cold landing can need, each loaded by one loader: the router renders
- *  each page, and the entry's preload (`preloadRouteChunk`) starts the same page's `load`, so the
- *  chunk the entry starts cannot be another than the one the router renders, and a page whose
- *  chunk has arrived renders without suspending (`heldLazy`). The Inbox at `/` has no chunk of
+/** The three route chunks a cold landing can need, each loaded by one loader: the router's `lazy`
+ *  below and the entry's preload (`preloadRouteChunk`) call the same loader, so the chunk the
+ *  entry starts cannot be another than the one the router renders, and a chunk the preload has
+ *  started costs one download. The preload starts each chunk beside the landing read, and the
+ *  page still suspends once on its first render, as `lazy` does. The Inbox at `/` has no chunk of
  *  its own - the entry carries it (`InboxPage` below) - so a landing there starts none. */
-const IssuePage = heldLazy(() =>
-  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
-);
-const ProjectPage = heldLazy(() =>
-  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
-);
-const DocumentPage = heldLazy(() =>
-  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
-);
+const loadIssuePage = () =>
+  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }));
+const loadProjectPage = () =>
+  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }));
+const loadDocumentPage = () =>
+  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }));
+
+const IssuePage = lazy(loadIssuePage);
+const ProjectPage = lazy(loadProjectPage);
+const DocumentPage = lazy(loadDocumentPage);
 
 /** The chunks the live document pulls as it renders, which the route chunk does not carry: the
  *  editor's own library (`features/doc/editor.ts`, `loadEditorLibrary`) and the Yjs transport it
@@ -219,13 +220,13 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * document and to no others: a project's document page always draws one, and an issue page
  * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
  * issue downloads no editor. The margin's chunk goes to the two pages that draw the margin, an
- * issue page and a project's document page, beside the page's own, and a page or a margin whose
- * module has arrived renders without suspending (`heldLazy`). The board draws no document and no
- * margin; the Inbox draws no margin, and whether its column draws a document is known only once
- * the landing names the row it opens, so neither takes these, and an address that is no page of
- * a cold landing starts nothing. A chunk that fails here is left to the router: the page's
- * `lazy` asks for the same import again, and a failure there is what `DeploymentResilience`
- * already decides about (`vite:preloadError`).
+ * issue page and a project's document page, beside the page's own: each comes down beside the
+ * landing read, and the page and the margin each suspend once on their first render, as `lazy`
+ * does. The board draws no document and no margin; the Inbox draws no margin, and whether its
+ * column draws a document is known only once the landing names the row it opens, so neither
+ * takes these, and an address that is no page of a cold landing starts nothing. A chunk that
+ * fails here is left to the router: the page's `lazy` asks for the same import again, and a
+ * failure there is what `DeploymentResilience` already decides about (`vite:preloadError`).
  */
 export function preloadRouteChunk(pathname: string): void {
   let chunks: readonly (() => Promise<unknown>)[] = [];
@@ -236,15 +237,15 @@ export function preloadRouteChunk(pathname: string): void {
       const issue = parseIssuePath(pathname);
       chunks =
         issue !== undefined && issueDrawsDocument(issue)
-          ? [loadDocumentChunks, IssuePage.load, loadMargin]
-          : [IssuePage.load, loadMargin];
+          ? [loadDocumentChunks, loadIssuePage, loadMargin]
+          : [loadIssuePage, loadMargin];
       break;
     }
     case "document":
-      chunks = [loadDocumentChunks, DocumentPage.load, loadMargin];
+      chunks = [loadDocumentChunks, loadDocumentPage, loadMargin];
       break;
     case "board":
-      chunks = [ProjectPage.load];
+      chunks = [loadProjectPage];
       break;
   }
   // A failure is swallowed here and nowhere else: the same imports run again under the router,

@@ -1,8 +1,13 @@
-import { type ReactNode, Suspense } from "react";
+import { lazy, type ReactNode, Suspense } from "react";
 
-import { heldLazy } from "../../lib/held-lazy";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
+
+/** Fetches the margin's module: what the entry starts beside the landing read of a page that
+ *  draws the margin (`app.tsx`, `preloadRouteChunk`), and what `Margin` below loads through
+ *  `lazy`, so the two cannot fetch different chunks and a module the entry started costs one
+ *  download. */
+export const loadMargin = () => import("./Margin").then((module) => ({ default: module.Margin }));
 
 /**
  * Where the shell places the margin, and where the margin's own code is fetched: after the first
@@ -17,9 +22,8 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
  * what it draws is the margin's own (`useMarginLayout.ts`, which this file reads without loading
  * the margin). An issue page and a project's document page draw it, and its cards read what they
  * show as they mount, so the entry starts its load beside the landing read of either
- * (`loadMargin`), and the margin renders without suspending where its module has arrived by the
- * time the shell draws it (`heldLazy`), so where the page's has too, the margin's reads go out
- * beside the page's.
+ * (`loadMargin`), and the margin, like the page beside it, suspends once on its first render, as
+ * `lazy` does.
  *
  * It stays mounted once it arrives, as it always was: the tab, the open thread and the composer
  * the reader left behind on an issue are still there when they come back to it
@@ -37,11 +41,7 @@ import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
  *   page it is Details, a drawer over the page; and below the compact layout it is a sheet fixed
  *   at the foot of the screen. The rail, Details and the sheet appear when the margin's code does.
  */
-const Margin = heldLazy(() => import("./Margin").then((module) => ({ default: module.Margin })));
-
-/** Fetches the margin's module, which `Margin` above renders: what the entry starts beside the
- *  landing read of a page that draws the margin (`app.tsx`, `preloadRouteChunk`). */
-export const loadMargin = Margin.load;
+const Margin = lazy(loadMargin);
 
 export function MarginColumn(props: MarginProps): ReactNode {
   return (
