@@ -59,6 +59,7 @@ func TestExpertPressRouteTrace(t *testing.T) {
 }
 
 func TestExpertPressStatementCounts(t *testing.T) {
+	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
 	issueKey, askID := seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
 
