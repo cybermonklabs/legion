@@ -579,7 +579,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       if (to !== undefined) {
         const target = to();
         if (target !== null) {
-          if (landMarkedControl(target, bar, head)) {
+          if (landNearest(target, head, undefined, over, foot)) {
             refitAfterLand(live, target);
           }
         } else {
@@ -599,7 +599,7 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       }
       const mark = id === null ? null : live.control(id);
       if (mark !== null) {
-        if (landMarkedControl(mark, bar, head)) {
+        if (landNearest(mark, head, undefined, over, foot)) {
           refitAfterLand(live, mark);
         }
         return;
@@ -991,23 +991,16 @@ function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
   focusNoScroll(mark);
 }
 
-/** Lands a mark whole between the list's head and its own bar's covering edges. The owning row's
- *  columns decide the foot bar's cover, but the mark's own edges determine the nearest scroll.
- *  A window that draws the mark later uses the same edges as an already drawn mark's hand-off. */
+/** Lands a mark whole between the list's head and its own bar's covering edges. A bar beside the
+ *  mark covers nothing. A window that draws the mark later uses the same rule as an already drawn
+ *  mark's hand-off. */
 export function landMarkedControl(
   mark: HTMLElement,
   bar: Element | null,
   head: Element | null = null
 ): boolean {
   const foot = barAtFoot(bar);
-  return landNearest(
-    mark,
-    head,
-    undefined,
-    foot === null ? bar : null,
-    foot,
-    mark.closest(ROW_SELECTOR) ?? mark
-  );
+  return landNearest(mark, head, undefined, foot === null ? bar : null, foot);
 }
 
 /** Runs the foot's own pass early after a landing's scroll, fits the list's box again and checks
@@ -1023,14 +1016,7 @@ function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
   if (document.activeElement === mark) {
     const bar = live.bar();
     const foot = barAtFoot(bar);
-    scrollToNearest(
-      mark,
-      live.head?.() ?? null,
-      undefined,
-      foot === null ? bar : null,
-      foot,
-      mark.closest(ROW_SELECTOR) ?? mark
-    );
+    scrollToNearest(mark, live.head?.() ?? null, undefined, foot === null ? bar : null, foot);
   }
 }
 

@@ -3424,17 +3424,14 @@ test("a landing while the bar stays scrolls a cut mark wholly above the desktop 
   }
 });
 
-// A centred bar can miss the checkbox's columns while covering its owning row. Only the mark's
-// 16 px height determines the nearest scroll, even when its row is taller than the visible list.
-// A bar in an adjacent column still covers nothing.
+// A centred bar beside the checkbox covers nothing, even where it overlaps the wide owning row.
+// Neither the window nor a clipping box scrolls the small mark or its tall row.
 test.each([
-  ["the window with the bar over the row", false, 272, 8],
-  ["a scroll box with the bar over the row", true, 272, 8],
-  ["the window with the bar beside the row", false, 900, 0],
-  ["a scroll box with the bar beside the row", true, 900, 0],
+  ["the window", false],
+  ["a scroll box", true],
 ] as const)(
-  "Select all keeps the checkbox focused and clear of its row's bar in %s",
-  async (_placement, inBox, barLeft, moved) => {
+  "Select all keeps the small checkbox focused without scrolling its wide row in %s when the bar is beside the checkbox",
+  async (_placement, inBox) => {
     const restoreWidth = windowWidth(inBox ? 1440 : 1000);
     const scroll = layRowsOutWithScroll("[data-row]", 4);
     const view = render(<PlacedList count={1} last="CORE-11" listed={PLACED_KEYS} selectAll />);
@@ -3457,8 +3454,9 @@ test.each([
         list.getBoundingClientRect = () => new DOMRect(0, 100, 800, 600);
       }
       const bar = screen.getByRole("toolbar", { name: "Selected rows" });
-      bar.getBoundingClientRect = () => new DOMRect(barLeft, 692, 455, 60);
-      expect(mark.getBoundingClientRect().right).toBeLessThan(barLeft);
+      bar.getBoundingClientRect = () => new DOMRect(272, 692, 455, 60);
+      expect(mark.getBoundingClientRect().right).toBeLessThan(272);
+      expect(row.getBoundingClientRect().right).toBeGreaterThan(272);
       expect(mark.getBoundingClientRect().bottom).toBe(700);
       pressInBar("Select all");
       view.rerender(<PlacedList count={20} last="CORE-11" listed={PLACED_KEYS} />);
@@ -3468,11 +3466,11 @@ test.each([
       expect(mark).toHaveFocus();
       expect(moves.focused.at(-1)).toEqual({ options: { preventScroll: true }, target: mark });
       expect(moves.scrolled).toEqual([]);
-      expect(mark.getBoundingClientRect().bottom).toBe(700 - moved);
-      expect(mark.getBoundingClientRect().top).toBe(684 - moved);
+      expect(mark.getBoundingClientRect().bottom).toBe(700);
+      expect(mark.getBoundingClientRect().top).toBe(684);
       expect(row.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
-      expect(list.scrollTop).toBe(inBox ? moved : 0);
-      expect(scroll.scrolls()).toEqual(!inBox && moved > 0 ? [[0, moved]] : []);
+      expect(list.scrollTop).toBe(0);
+      expect(scroll.scrolls()).toEqual([]);
     } finally {
       moves.restore();
       view.unmount();

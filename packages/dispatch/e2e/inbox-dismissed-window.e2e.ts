@@ -7,6 +7,7 @@ import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
+import { boxesApart } from "./layout";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -221,9 +222,11 @@ async function scrollListBy(
 }
 
 // Select all goes once every row is marked, so the bar's hand-off lands on the row marked last.
-// The window draws that row again, and its mark must stand clear of the bar, as a drawn mark's
-// landing does: above the foot bar from `sm` up, and below the top bar under 768 px, where Select
-// all is in More selection actions. A bare scroll to the row leaves its mark behind the foot bar.
+// The window draws that row again, and its mark's own box must not intersect the bar's box, as a
+// drawn mark's landing requires: a bar beside the checkbox covers nothing, even over its row.
+// Under 768 px the bar is at the top, and Select all is in More selection actions.
+// The Dismissed-window unit cases force the bar over the checkbox to guard bar-aware landing;
+// these browser layouts keep the real bar beside the checkbox or above it.
 for (const [width, scroller, phone] of [
   [WIDE.width, "box", false],
   [1000, "page", false],
@@ -285,18 +288,14 @@ for (const [width, scroller, phone] of [
       // Read the bar's geometry after the hand-off. A missing box must fail this landing check.
       const barBox = await bar.boundingBox();
       if (markBox === null || barBox === null) throw new Error("the mark or the bar draws no box");
-      if (phone) {
-        expect(markBox.y, "the mark starts below the top bar").toBeGreaterThanOrEqual(
-          barBox.y + barBox.height
-        );
-        expect(markBox.y + markBox.height, "the mark is in the viewport").toBeLessThanOrEqual(
-          WIDE.height
-        );
-      } else {
-        expect(markBox.y + markBox.height, "the mark ends above the foot bar").toBeLessThanOrEqual(
-          barBox.y
-        );
-      }
+      expect(
+        boxesApart(markBox, barBox),
+        "the mark's box does not intersect the selection bar's box"
+      ).toBe(true);
+      expect(markBox.y, "the mark is in the viewport").toBeGreaterThanOrEqual(0);
+      expect(markBox.y + markBox.height, "the mark is in the viewport").toBeLessThanOrEqual(
+        WIDE.height
+      );
     } finally {
       await alice.close();
     }
