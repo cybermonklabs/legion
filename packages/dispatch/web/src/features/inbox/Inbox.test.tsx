@@ -7140,6 +7140,77 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   }
 });
 
+// The same withdrawal in the other order the two reads can land in: the question's own read says
+// it is closed first, and the reader's `j` comes before the Inbox's read that takes its row away.
+// As when that read lands first, the row leaves the list once that read lands.
+test("in the reading column, a j taken before the Inbox's read drops a withdrawn question leaves its row to go when that read lands", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  let served = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <main>
+            <Inbox />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(selectedIds()).toEqual(["ask-a"]);
+    const draft = within(pane).getByLabelText("Your answer");
+    await user.clear(draft);
+    await user.click(draft);
+    await user.paste("Only on a cold start, and only back to the last lease.");
+    await afterFrameAndTasks();
+    expect(draft).toHaveFocus();
+
+    // The question's own read lands first: the card swaps to its closed state and hands the
+    // focus to the column's stop, while the Inbox's read still lists the row.
+    await act(async () => {
+      queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
+    });
+    const kept = within(screen.getByTestId("inbox-pane"));
+    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
+
+    // The reader steps on before the Inbox's read has been asked again.
+    await user.keyboard("j");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+    expect(document.activeElement?.closest("[data-inbox-row]") ?? null).toBeNull();
+
+    // The Inbox's read without the row lands: the row goes.
+    served = [second];
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+    });
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(selectedIds()).toEqual(["ask-b"]);
+  } finally {
+    view.unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // A question the server takes off the list while the reader's focus is in its answer box, with
 // nothing typed there, so the column keeps nothing of it, in the shell's main content, as the app
 // shell draws it. The column goes in the commit that drops the row: React lets go of the column's

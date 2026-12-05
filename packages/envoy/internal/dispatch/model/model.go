@@ -2043,15 +2043,17 @@ type CheckResultRetracted struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// SpecCheckResultKindRun is the kind of every result a CI job writes for a check of the spec
-// files: one run of the check's test (SpecCheckResult.Kind).
+// SpecCheckResultKindRun is the kind of every result of a check of the spec files, whether a CI
+// job wrote it with its results token or Dispatch's own read of a CI-results run wrote it: one run
+// of the check's test (SpecCheckResult.Kind).
 const SpecCheckResultKindRun = "run"
 
-// SpecCheckResult is one result a CI job wrote for a check of the spec files at the commit it
-// tested (POST /api/v1/projects/{key}/results): Dispatch's id and record number for it, its kind,
-// and the in-toto statement of the run. Seq orders the results as Dispatch recorded them, and
-// the read orders by it. Nothing updates a stored result: another run, attempt or leg is another
-// one.
+// SpecCheckResult is one result of a check of the spec files at the commit a CI run tested, which
+// a CI job wrote with its results token (POST /api/v1/projects/{key}/results) or Dispatch's own
+// read of a CI-results run wrote (SpecCheckRecorder names which): Dispatch's id and record number
+// for it, its kind, and the in-toto statement of the run. Seq orders the results as Dispatch
+// recorded them, and the read orders by it. Nothing updates a stored result: another run, attempt
+// or leg is another one.
 type SpecCheckResult struct {
 	ID          string               `json:"id"`
 	Seq         int64                `json:"seq"`
@@ -2138,6 +2140,24 @@ type SpecCheckRead struct {
 	Repository string `json:"repository"`
 	RunID      string `json:"run_id"`
 	Attempt    int    `json:"attempt"`
+}
+
+// SpecCheckRunRead is one read Dispatch recorded of an attempt of a CI-results run
+// (spec_check_run_reads): the run's repository (owner/name, lowercased), its id and the attempt
+// read, spelled as the recorder.read of a result that read wrote spells them; the path of the
+// run's own workflow file and its event as GitHub names them; the outcome, recorded (the read
+// wrote the run's results) or refused (the run failed a condition of the read and it wrote
+// none); a refusal's code and words, each the empty string on a recorded read; how many results
+// the read wrote, 0 on a refusal; and when its row was written, in UTC.
+type SpecCheckRunRead struct {
+	SpecCheckRead
+	WorkflowPath string    `json:"workflow_path"`
+	Event        string    `json:"event"`
+	Outcome      string    `json:"outcome" enum:"recorded,refused"`
+	ReasonCode   string    `json:"reason_code"`
+	Reason       string    `json:"reason"`
+	Results      int       `json:"results"`
+	ReadAt       time.Time `json:"read_at"`
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification
