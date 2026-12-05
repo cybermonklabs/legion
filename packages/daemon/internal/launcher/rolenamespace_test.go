@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -41,28 +42,49 @@ var coverRoleInitTemporaries func(RoleCover) error
 // AppArmor sysctl restricts them (Ubuntu 24.04's default), and the job that must run these
 // tests turns the restriction off and proves it (the daemon-go job of
 // .github/workflows/ci.yaml), so a refusal under GITHUB_ACTIONS is a failure and never a skip,
-// as namespace_test's rig has it.
+// as namespace_test's rig has it. The probe runs once per test binary (roleNamespaces), and each
+// caller then skips or fails by what it answered, in its own test.
 func requireRoleNamespaces(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("a role's namespaces need Linux")
 	}
+	dir := t.TempDir()
+	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, dir) })
+	if roleNamespaces.refusal != "" {
+		skipOutsideCI(t, "%s", roleNamespaces.refusal)
+	}
+}
+
+// roleNamespaces is what the one probe of a test binary answered (probeRoleNamespaces): "" where
+// the machine gives a process a role's namespaces, and otherwise why not. The machine does not
+// change while the binary runs, so the dozens of tests that ask share one answer, and only the
+// answer is shared: each test skips or fails by it itself (requireRoleNamespaces).
+var roleNamespaces struct {
+	once    sync.Once
+	refusal string
+}
+
+// probeRoleNamespaces starts the probe helper (TestRoleNamespaceProbeHelper) in a role's
+// namespaces over dir and answers why it could not run there, "" where it ran. It neither fails
+// nor skips t, whose test only lends the probe its deadline (reentry).
+func probeRoleNamespaces(t *testing.T, dir string) string {
 	self, err := os.Executable()
 	if err != nil {
-		t.Fatal(err)
+		return fmt.Sprintf("a role's namespaces: the test binary: %v", err)
 	}
 	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)
-		probe.Env = append(os.Environ(), roleProbeEnv+"="+t.TempDir())
+		probe.Env = reentryEnv(os.Environ(), roleProbeEnv+"="+dir)
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()
 	}
 	if err == nil {
-		return
+		return ""
 	}
-	skipOutsideCI(t, "a role's namespaces: %v: %s", err, output)
+	return fmt.Sprintf("a role's namespaces: %v: %s", err, output)
 }
 
 // skipOutsideCI skips a test this machine cannot run — a role-namespace test, a TestPGDisk test
@@ -119,19 +141,25 @@ func namespaceScratch(t *testing.T, socket string) string {
 // The launcher under test runs in the test process, so its role-init's mount namespace is a copy
 // of the machine's: role-init covers the temporary directories it carries mounts under with its
 // own first (roleInitOwnTemporariesEnv), so a mount another process makes under the machine's
-// /tmp never reaches a role of the test.
+// /tmp never reaches a role of the test. Every launcher t builds from here on runs that layout
+// (withLauncher), and no other test's does.
 func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
+	t.Helper()
+	launch := roleInitByTestBinary(t)
+	withLauncher(t, func(cfg *Config) {
+		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleInitLaunch = home, homeMounts, fixed, launch
+	})
+}
+
+// roleInitByTestBinary is useRoleLayout's role-init: this test binary re-entered as
+// TestRoleInitHelper, covering its own temporary directories first (roleInitOwnTemporariesEnv).
+func roleInitByTestBinary(t *testing.T) roleInitLauncher {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousHome, previousMounts, previousFixed, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleInitLaunch
-	roleHome, roleHomeMounts, roleFixedRoot = home, homeMounts, fixed
-	roleInitLaunch = roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")
-	t.Cleanup(func() {
-		roleHome, roleHomeMounts, roleFixedRoot, roleInitLaunch = previousHome, previousMounts, previousFixed, previousLaunch
-	})
+	return roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")
 }
 
 // layOutRoles lays out under rolesDir what an issue pod's one container holds of each role tokens
@@ -169,15 +197,14 @@ func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
 // A binary built with -race sleeps atexit_sleep_ms (1 s by default) before it exits, so a role-init
 // re-entered from a race build would end its namespace a second after its shim, which `legion
 // launcher role-init` never does, and every stop a test times would carry that second. The helper
-// turns the sleep off, keeping whatever else GORACE asks for.
+// turns the sleep off, keeping whatever else GORACE asks for (reentryEnv).
 func roleInitHelperLaunch(t *testing.T, self string, extra ...string) func(RoleInitConfig) ([]string, []string, error) {
 	return func(cfg RoleInitConfig) ([]string, []string, error) {
 		body, err := json.Marshal(cfg)
 		if err != nil {
 			return nil, nil, err
 		}
-		gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
-		env := append([]string{roleInitEnv + "=" + string(body), "GORACE=" + gorace}, extra...)
+		env := reentryEnv(nil, append([]string{roleInitEnv + "=" + string(body)}, extra...)...)
 		return append([]string{self}, reentry(t, "TestRoleInitHelper")...), env, nil
 	}
 }

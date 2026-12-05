@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 	"unsafe"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"golang.org/x/sys/unix"
@@ -56,7 +56,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 		"README.md":           "# the check's readme\n",
 		"must-pass-lines.txt": "a line the self-test must pass\n",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -72,7 +72,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 // a new file beside it, renamed over it.
 func swapPlace(t *testing.T, dir, name, body string) {
 	next := filepath.Join(dir, ".next")
-	if err := os.WriteFile(next, []byte(body), 0o755); err != nil {
+	if err := execfile.Write(next, []byte(body), 0o755); err != nil {
 		t.Error(err)
 		return
 	}
@@ -101,13 +101,15 @@ func watchInstall(t *testing.T, dir string) int {
 // in the order the guard reads them, so the guard's digest of the install has just held — it
 // renames its own program over public_leak_check.py, makes the file go names, counts the swap and
 // disarms. The row restores the deployment's program and removes go before it arms the next round.
+// With no event to read it waits on fd's readiness, for at most 50 ms at a time so that it sees
+// ctx end.
 func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
 	buf := make([]byte, 64<<10)
 	prev := ""
 	for ctx.Err() == nil {
 		n, err := unix.Read(fd, buf)
 		if errors.Is(err, unix.EAGAIN) {
-			time.Sleep(50 * time.Microsecond)
+			_, _ = unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 50)
 			continue
 		}
 		if err != nil {
@@ -139,6 +141,7 @@ func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string
 // program and the writer's own never runs. The writer's swap count is the row's control that the
 // instrument is live: a row where it swapped fewer times than it was asked proves nothing.
 func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
+	t.Parallel()
 	const rounds = 10
 	for _, shape := range []struct {
 		name  string
@@ -215,6 +218,7 @@ func TestAProgramSwappedInAfterTheDigestHeldNeverJudgesTheWrite(t *testing.T) {
 // bytes the guard read before the check ran: a writer that changes the install's program while the
 // check runs changes neither the program that runs nor the one the read was proven against.
 func TestAReadIsProvenByTheProgramTheDigestCovered(t *testing.T) {
+	t.Parallel()
 	// The launcher rewrites the install's program, then runs its own: from the private copy, the
 	// program the digest covered, which clears the read.
 	launcher := "#!/bin/sh\nprintf '# rewritten while the check ran\\nexit 0\\n' >\"$SWAP_INSTALL/public_leak_check.py\"\n" +
@@ -287,6 +291,7 @@ func readRunRecord(t *testing.T, path string) runRecord {
 // second go runs from the same copy.
 // With no digest told the check runs where Resolve found it, as it did before the setting.
 func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
+	// Not parallel: t.Setenv of TMPDIR in the process's environment, so that a copy or a buffer made in this process's temporary directory shows.
 	// A TMPDIR of its own, in this process and in the guard's children, so a copy or a buffer made
 	// there would be told apart from one made where the copy belongs.
 	tmpdir := t.TempDir()
@@ -395,6 +400,7 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 // its own after New; with no Options.PrivateCopyBase the same guard is refused for the copy it
 // cannot make.
 func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root writes a 0555 directory, so it cannot stand for one the daemon's user cannot write")
 	}
@@ -459,6 +465,7 @@ func TestACallersPrivateCopyBaseIsWhereTheCopyIsMade(t *testing.T) {
 // directory and before it writes the first file (beforeTheFirstWrite): that write then fails
 // (ENOTDIR), and the removal meets the fifo.
 func TestAFailedPrivateCopyAnswersAParentSwappedForAFifo(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	base, out := filepath.Join(root, "private"), filepath.Join(root, "out")
 	if err := os.Mkdir(base, 0o700); err != nil {

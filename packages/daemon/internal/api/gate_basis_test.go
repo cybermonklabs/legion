@@ -236,6 +236,7 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 // names with that one case put in, so each refusal comes from its case and not from the world;
 // TestBasisGateOpenings opens the step on that same world.
 func TestBasisGateRefusals(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	for index, tc := range []struct {
 		name   string
@@ -475,6 +476,7 @@ func setStatus(world *statusRecorder, key, status string) {
 // records one registration fact naming the basis it rests on, the requirement references R's
 // checks serve, the reason and the registering session, and the view fact naming the ancestor.
 func TestBasisGateOpenings(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	served := func(refs ...string) []string { return refs }
 	for index, tc := range []struct {
@@ -611,6 +613,7 @@ func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 // held to the requirement blocks of P's primary document at its latest version, which a basis of
 // another document never names. A registration of the criteria step reads no view fact.
 func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec})
 	*statuses = basisWorld(300)
 	body := basisBody(architect.grant(t))
@@ -643,6 +646,7 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 // step reads no view fact. P's primary document named for the decisions step is another step's
 // document, refused as one, and records nothing.
 func TestTheDecisionsStepsBasisGateIsTheAncestorsDecisionsDocument(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepDecisions, record.DesignStepSpec})
 	*statuses = basisWorld(301)
 	withDecisions(statuses, "# Decisions\n\nNone yet.\n")
@@ -683,6 +687,7 @@ func TestTheDecisionsStepsBasisGateIsTheAncestorsDecisionsDocument(t *testing.T)
 // documents Dispatch fails refuses the registration with DISPATCH_FAILED and records nothing, so
 // no registration records a view fact it could not read.
 func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	noBasis := func() map[string]any {
 		return map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
@@ -764,6 +769,7 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 // fact's id names the basis document, its version and whether it is pending, so the second is not
 // taken as a duplicate that answers 200 and changes nothing. A retry of the same basis stays one.
 func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	*statuses = basisWorld(500)
 	for range 2 {
@@ -843,6 +849,7 @@ func specGateOf(t *testing.T, h *harness) *record.DesignGate {
 // step back on it. A call made again over a step whose basis its first attempt left as it was
 // stays one fact.
 func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
+	t.Parallel()
 	noBasis := func(architect liveClaim) map[string]any {
 		return map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
 	}
@@ -892,6 +899,7 @@ func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
 // and refuses the registration as the route refuses an accepted ancestor, with 409 BASIS_ACCEPTED,
 // and nothing is recorded: no gate row for R, and no register_gate fact marked as applied.
 func TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused(t *testing.T) {
+	t.Parallel()
 	world := basisWorld(530)
 	var h *harness
 	h, _, architect := basisEngineHarness(t, &world, func(context.Context, string) { putBasisRecord(t, h, phase.Retro) })

@@ -46,6 +46,7 @@ func gateStepDocuments() map[string]dispatch.Approval {
 // that refuses every registration fails on the accepted arms and one that takes any document for
 // any step fails on the refused ones.
 func TestRegisterGateStepRefusals(t *testing.T) {
+	t.Parallel()
 	all := []record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria, record.DesignStepSpec}
 	for _, tc := range []struct {
 		name     string

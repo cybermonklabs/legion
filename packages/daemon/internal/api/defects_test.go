@@ -733,6 +733,7 @@ func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 // report in retro, the first defect of a fresh record, and the owning architect's withdrawal of
 // it (`defect-report.json` and `defect-withdraw.json`, which the contracts package parses).
 func TestTheDefectCallsAnswerTheirGoldens(t *testing.T) {
+	t.Parallel()
 	h, _, _ := statusHarness(t)
 	acceptPhase(t, h, statusRoot, phase.Retro)
 	implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)

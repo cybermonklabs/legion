@@ -19,6 +19,7 @@ import (
 // document with no basis, and its `approvedVersion` is the person's approval it kept, never the
 // version the basis opened.
 func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
+	t.Parallel()
 	approvedAt := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
 	approved := record.GateBasis{Issue: "LEGION-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 3,
 		Approval: record.EventMark{Seq: 40, At: approvedAt}, Approver: "user:alice", RegisteredAt: approvedAt.Add(time.Hour)}
@@ -81,6 +82,7 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 // basis, whether it states the contract or asks from a pod whose claims record it, which no pod
 // reading counts.
 func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	onBasis := map[string]GatedStepStatus{"LEGION-207": GatedStepOpenOnBasis, "LEGION-214": GatedStepPendingOnBasis}
 	const operator = "192.0.2.1:41000"

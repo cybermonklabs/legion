@@ -596,8 +596,7 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigWithDSN(t, workflowNATS(t), pool.Config().ConnString())
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
