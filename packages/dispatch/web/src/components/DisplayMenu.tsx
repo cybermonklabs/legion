@@ -8,7 +8,7 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
@@ -44,8 +44,14 @@ export interface DisplayMenuSection {
 }
 
 export interface DisplayMenuProps {
-  /** Which side of the trigger the panel lines up with (`PanelTrigger`). */
+  /** Which side of the trigger the panel lines up with (`PanelTrigger`): where none is given, the
+   *  left, or the right where a menu holds the display menu as one of its items (`role`). */
   readonly align?: "left" | "right";
+  /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
+   *  draws the menu - quiet, and its glyph alone below 640 px of the bar's width, its label still
+   *  its name - and in **More**'s item's look where **More** holds it (`role`). A menu outside
+   *  any bar is given none and keeps `PanelTrigger`'s own look. */
+  readonly appearance?: PanelTriggerAppearance;
   /** The trigger's accessible name where what it draws says no words, as an icon does; drawn as
    *  no tooltip. */
   readonly ariaLabel?: string;
@@ -63,8 +69,8 @@ export interface DisplayMenuProps {
   readonly detailAtEnd?: boolean;
   /** What the panel draws above its sections, as a page's filter draws its words box. */
   readonly head?: ReactNode;
-  /** The panel's name, and the trigger's text where it draws nothing else (`trigger`): the
-   *  Inbox's menu is **View**. */
+  /** The panel's name and the trigger's text where the trigger draws its label: **View** in the
+   *  Inbox and **Group by** on the Issues tab. */
   readonly label: string;
   /** Whether the panel takes the height its choices need, cut only to the room down to the
    *  window's foot, rather than stop at 20rem (`PanelTrigger`): the new issue page's Filter menu. */
@@ -77,11 +83,15 @@ export interface DisplayMenuProps {
   /** The height of a choice's row in place of the menu's own 44 px, for a page that draws its
    *  list lines at heights of its own (the new issue page's `pageListLine`). */
   readonly optionClassName?: string;
+  /** `menuitem` where a menu holds the display menu as one of its items: the control bar's
+   *  **More** below 640 px of the bar's width on the Inbox (`MoreMenu`), which draws it in its
+   *  own item's look (`appearance`). */
+  readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
   /** What the trigger draws in place of `label`, as an icon beside its words. */
   readonly trigger?: ReactNode;
-  /** For a trigger with a look of its own (`PanelTrigger`). */
+  /** The host's trigger class when the menu is not given a bar or menu-item appearance. */
   readonly triggerClassName?: string;
   /** Whether the panel widens to its widest choice, each choice one line, from the frame's own
    *  16rem up to the window's width (`PanelTrigger`): for a page whose list lines are one line
@@ -223,6 +233,7 @@ function Choice({
  */
 export function DisplayMenu({
   align,
+  appearance,
   ariaLabel,
   closeOnChoice = false,
   detailAtEnd = false,
@@ -233,6 +244,7 @@ export function DisplayMenu({
   open,
   openOnArrow,
   optionClassName = "min-h-11",
+  role,
   sections,
   size,
   trigger,
@@ -240,9 +252,13 @@ export function DisplayMenu({
   widens = false,
 }: DisplayMenuProps): ReactNode {
   const id = useId();
+  const triggerAppearance: PanelTriggerAppearance | undefined =
+    appearance ??
+    (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
   return (
     <PanelTrigger
-      align={align}
+      align={align ?? (role === undefined ? "left" : "right")}
+      appearance={triggerAppearance}
       ariaLabel={ariaLabel}
       control={CONTROL.displayMenu}
       label={trigger ?? label}
@@ -252,8 +268,8 @@ export function DisplayMenu({
       openOnArrow={openOnArrow}
       panelLabel={label}
       pressClosesToTrigger={closeOnChoice}
+      role={role}
       size={size}
-      triggerClassName={triggerClassName}
       widens={widens}
     >
       {(close) => (

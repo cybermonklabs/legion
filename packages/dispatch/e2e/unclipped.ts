@@ -43,6 +43,35 @@ export async function assertWhole(locator: Locator): Promise<void> {
   expect(clips, clips.join(", ")).toEqual([]);
 }
 
+/** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
+ *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
+ *  box or for a box under its first leaf. A box that does not scroll (`overflow-x: visible`, the
+ *  new issue page's view row, or a control bar) is read by the boxes of the elements inside it:
+ *  by touch a control's 44 px hit area is a pseudo-element reaching 4 px past its 36 px box
+ *  (dispatch://INFRA-6968's design part 4), which `scrollWidth` counts though nothing scrolls to
+ *  it, so the issue page's Filter control's icon form at the view row's right end would read as
+ *  4 px of content past the row. Those boxes are read from the box's padding edge, inside its left
+ *  border, where `scrollWidth` and `clientWidth` start: on the phone the issue page's Details is
+ *  the window's width with a 1 px border at its left, so its content, 319 px from that edge, read
+ *  320 px from its outer edge. */
+export async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
+  const { client, scroll } = await locator.evaluate((element) => {
+    if (getComputedStyle(element).overflowX !== "visible") {
+      return { client: element.clientWidth, scroll: element.scrollWidth };
+    }
+    const left = element.getBoundingClientRect().left + element.clientLeft;
+    const right = [...element.querySelectorAll("*")].reduce(
+      (furthest, inside) => Math.max(furthest, inside.getBoundingClientRect().right),
+      left
+    );
+    return { client: element.clientWidth, scroll: Math.round(right - left) };
+  });
+  expect(
+    scroll,
+    `${what} scrolls sideways: ${scroll} px of content in ${client} px`
+  ).toBeLessThanOrEqual(client);
+}
+
 /**
  * Nothing on the page is wider than the viewport the browser was given. A phone zooms out to fit
  * a page wider than the device, and which measure that zoom moves depends on the page: the

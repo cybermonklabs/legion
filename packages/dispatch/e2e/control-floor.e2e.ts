@@ -12,8 +12,7 @@
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `pageControlHeight`,
  *   28 px with a mouse and 36 px by touch, at every width;
- * - each choice of the view row's menu, which stands for the row of seven below 1280 px: the
- *   shared display menu's row, a label around its radio (`DisplayMenu.tsx`), whose
+ * - each view menu row below 1280 px: the shared `DisplayMenu` label around its radio, whose
  *   `optionClassName` in `IssuePresets.tsx` is `pageListLine`, a line of a list, 32 px with a
  *   mouse and 44 px by touch;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
@@ -21,8 +20,8 @@
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
  *   height at 1280 px is the one its classes give it, read there.
  *
- * The touch row reads the view row's menu items, not its one dialog, Keys. The dialog's controls
- * are already 44 px tall by their own `min-h-11`, so measuring them does not test the floor.
+ * The touch row measures the labels a reader can tap to pick a view, not the Keys dialog.
+ * The dialog's controls are already 44 px tall by their own `min-h-11`.
  *
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
@@ -34,6 +33,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { PRESET_ORDER } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
 import { askCard, inboxRow } from "./inbox-pane";
 import {
@@ -108,6 +108,7 @@ async function menuItems(page: Page): Promise<Locator> {
   await presetChooser(page).click();
   const items = presetMenu(page).locator("label:has(input[type='radio'])");
   await expect(items.first()).toBeVisible();
+  await expect(items).toHaveCount(PRESET_ORDER.length);
   return items;
 }
 
@@ -138,7 +139,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
         28,
         0
       );
-      // The menu's first item is drawn (`menuItems` waits for it), and its items draw together.
+      // Wait for every view before measuring its clickable row.
       for (const item of await (await menuItems(page)).all()) {
         expect(
           (await box(item, `a view menu item at ${width}`)).height,
@@ -194,7 +195,7 @@ test("with touch the floor holds for a control outside the page's own height @ph
       .soft(focus.width, `Focus branch is under 44 px wide at ${width} px`)
       .toBeGreaterThanOrEqual(44);
     if (width < 1024) await page.keyboard.press("Escape");
-    // The menu's first item is drawn (`menuItems` waits for it), and its items draw together.
+    // Wait for every view before measuring its clickable row.
     for (const item of await (await menuItems(page)).all()) {
       expect
         .soft(

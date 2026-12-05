@@ -42,7 +42,7 @@ import {
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, type Route, test } from "./test";
-import { assertPageFits, assertWhole } from "./unclipped";
+import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 /**
@@ -128,34 +128,6 @@ async function boxOf(
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} draws no box`);
   return box;
-}
-
-/** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
- *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
- *  box or for a box under its first leaf. A box that does not scroll (`overflow-x: visible`, the
- *  view row) is read by the boxes of the elements inside it: by touch a control's 44 px hit area
- *  is a pseudo-element reaching 4 px past its 36 px box (dispatch://INFRA-6968's design part 4),
- *  which `scrollWidth` counts though nothing scrolls to it, so the Filter control's icon form at
- *  the row's right end would read as 4 px of content past the row. Those boxes are read from the
- *  box's padding edge, inside its left border, where `scrollWidth` and `clientWidth` start: on
- *  the phone Details is the window's width with a 1 px border at its left, so its content, 319 px
- *  from that edge, read 320 px from its outer edge. */
-async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
-  const { client, scroll } = await locator.evaluate((element) => {
-    if (getComputedStyle(element).overflowX !== "visible") {
-      return { client: element.clientWidth, scroll: element.scrollWidth };
-    }
-    const left = element.getBoundingClientRect().left + element.clientLeft;
-    const right = [...element.querySelectorAll("*")].reduce(
-      (furthest, inside) => Math.max(furthest, inside.getBoundingClientRect().right),
-      left
-    );
-    return { client: element.clientWidth, scroll: Math.round(right - left) };
-  });
-  expect(
-    scroll,
-    `${what} scrolls sideways: ${scroll} px of content in ${client} px`
-  ).toBeLessThanOrEqual(client);
 }
 
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no

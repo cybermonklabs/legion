@@ -1,7 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import {
   askBlockPill,
-  controlHoverBorder,
   forcedColorsPressedOutline,
   pageComposer,
   pageComposerControl,
@@ -22,6 +21,7 @@ import {
   focusVisibleRing,
   pageInkFill,
   pageMutedText,
+  secondaryButtonHoverBorder,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
@@ -185,6 +185,7 @@ export function ChipSegments({
  * `data-plan-view`, `data-composer-kind`); the chip's `data-control` stays its own.
  */
 export function Chip({
+  "aria-disabled": ariaDisabled,
   "aria-expanded": ariaExpanded,
   "aria-haspopup": ariaHasPopup,
   "aria-label": ariaLabel,
@@ -201,6 +202,7 @@ export function Chip({
   warns = false,
   wraps = false,
 }: {
+  "aria-disabled"?: boolean;
   "aria-expanded"?: boolean;
   "aria-haspopup"?: "dialog";
   "aria-label"?: string;
@@ -223,7 +225,9 @@ export function Chip({
   // its own.
   const shape = tooltips ? undefined : pageShape;
   const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
-  const colours = tooltips ? `${controlHoverBorder} ${chipColours[look]}` : pageChipColours[look];
+  const colours = tooltips
+    ? `${secondaryButtonHoverBorder} ${chipColours[look]}`
+    : pageChipColours[look];
   const className =
     shape === undefined
       ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
@@ -231,6 +235,7 @@ export function Chip({
   return (
     <button
       {...hooks}
+      aria-disabled={ariaDisabled}
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHasPopup}
       aria-label={ariaLabel}
