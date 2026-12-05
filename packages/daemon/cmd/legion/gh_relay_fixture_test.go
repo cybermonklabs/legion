@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +27,82 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func ghRelayRedirectUpstream(relay *ghRelay, upstream *httptest.Server) {
+	relay.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+	}
+}
+
+func ghRelayWrapHandler(relay *ghRelay, before func(*http.Request) *http.Request, after func(*http.Request)) {
+	relay.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if after != nil {
+			defer after(request)
+		}
+		if before != nil {
+			request = before(request)
+		}
+		relay.ServeHTTP(w, request)
+	})
+}
+
+type ghRelayFinalization struct {
+	ctx     context.Context
+	pass    func(error)
+	waiting <-chan struct{}
+}
+
+func ghRelayFinalizeDeadline(t *testing.T, cache *ghRelayCache) <-chan ghRelayFinalization {
+	t.Helper()
+	started := make(chan ghRelayFinalization, 1)
+	cache.finalizeContext = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if bound != ghCacheFinalizeBound {
+			t.Errorf("finalization bound = %s, want %s", bound, ghCacheFinalizeBound)
+		}
+		if _, hasDeadline := parent.Deadline(); hasDeadline || parent.Done() != nil || parent.Err() != nil {
+			t.Error("completed store inherited the HTTP request's cancellation or deadline")
+		}
+		deadline, pass, cancel := testwait.StandInDeadline(parent)
+		t.Cleanup(cancel)
+		waiting := make(chan struct{})
+		started <- ghRelayFinalization{deadline, pass, waiting}
+		return &ghLockWaitContext{Context: deadline, waiting: waiting}, cancel
+	}
+	return started
+}
+
+type ghRelayAnswer struct {
+	response *http.Response
+	body     []byte
+	err      error
+}
+
+// Keep the connection open after reading, so only an explicit disconnect or relay close
+// cancels a handler that is still finalizing. Cleanup closes any connection left open.
+func ghRelayStartRequest(t *testing.T, config string, request *http.Request) (net.Conn, <-chan ghRelayAnswer) {
+	t.Helper()
+	conn, err := net.Dial("unix", ghRelaySocket(t, config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	request.Close = true
+	if err := request.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan ghRelayAnswer, 1)
+	go func() {
+		response, err := http.ReadResponse(bufio.NewReader(conn), request)
+		if err != nil {
+			received <- ghRelayAnswer{err: err}
+			return
+		}
+		defer response.Body.Close()
+		data, err := io.ReadAll(response.Body)
+		received <- ghRelayAnswer{response, data, err}
+	}()
+	return conn, received
+}
 
 const ghRelayHarnessError = "gh-relay harness:"
 

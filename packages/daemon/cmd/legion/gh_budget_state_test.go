@@ -256,11 +256,17 @@ func TestAMalformedBudgetNamesItsFileAndRecoversWithoutFreeAllowance(t *testing.
 	} else {
 		response := httptest.NewRecorder()
 		ghBudgetResponse(response, err)
-		for _, text := range []string{path, "Stop this session's requests", "After the next UTC hour begins", "owned private regular file"} {
-			if !strings.Contains(err.Error(), text) || !strings.Contains(stderr.String(), text) ||
-				!strings.Contains(response.Body.String(), text) {
-				t.Errorf("state refusal has no usable recovery instruction %q: error=%v stderr=%q body=%q", text, err, stderr.String(), response.Body.String())
-			}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("state refusal did not identify its file: %v", err)
+		}
+		if want := "legion gh: " + err.Error() + "\n"; stderr.String() != want {
+			t.Errorf("state refusal diagnostic changed the error: got %q, want %q", stderr.String(), want)
+		}
+		var answer struct {
+			Message string `json:"message"`
+		}
+		if decodeErr := json.Unmarshal(response.Body.Bytes(), &answer); decodeErr != nil || answer.Message != err.Error() {
+			t.Errorf("state refusal body changed the error: body=%q error=%v decode=%v", response.Body.String(), err, decodeErr)
 		}
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("X-RateLimit-Resource") != "" {
 			t.Errorf("malformed state did not remain a state-error refusal: status=%d headers=%v", response.Code, response.Header())
@@ -284,8 +290,13 @@ func TestAMalformedBudgetNamesItsFileAndRecoversWithoutFreeAllowance(t *testing.
 	if state := ghBudgetStored(t, budget); state.Count != 1 || !state.Hour.Equal(*now) {
 		t.Errorf("recovery did not charge the new hour: %+v", state)
 	}
-	if _, err := budget.reserve(request); !ghBudgetRefused(err) {
-		t.Errorf("recovery restored extra allowance: %v", err)
+	if _, err := budget.reserve(request); err == nil || errors.Is(err, errGhBudgetState) {
+		t.Errorf("recovery did not exhaust the new hour's allowance: %v", err)
+	} else {
+		var spent *ghBudgetSpent
+		if !errors.As(err, &spent) {
+			t.Errorf("recovered budget returned no spent-allowance error: %v", err)
+		}
 	}
 }
 
@@ -304,16 +315,16 @@ func TestTheBudgetDefaultComesFromGhconfigAndInvalidValuesRefuseWithoutASession(
 
 func TestABudgetWithoutAStateLocationRefusesWithOneDiagnosticLine(t *testing.T) {
 	t.Parallel()
-	var stderr bytes.Buffer
-	budget, err := newGhBudget(map[string]string{
+	call := ghCallForTest(t, map[string]string{
 		"DISPATCH_HOST": "omp", "DISPATCH_SESSION_ID": "no-state-location",
-	}, &stderr)
-	if err != nil {
-		t.Fatal(err)
+	})
+	var stderr bytes.Buffer
+	call.budget.stderr = &stderr
+	finish, stateErr := call.curlRead(ghKindGuardRead)(testwait.Context(t), "repos/acme/widgets")
+	if finish != nil || !errors.Is(stateErr, errGhBudgetState) || strings.ContainsAny(stateErr.Error(), "\r\n") {
+		t.Fatalf("missing state location returned no single-line state error: completion=%v error=%v", finish != nil, stateErr)
 	}
-	call := ghCallForTest(t, nil)
-	call.budget = budget
-	relay := &ghRelay{owner: &ghRelays{call: call}}
+	relay := &ghRelay{owner: call.relays}
 	for range 2 {
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
@@ -325,14 +336,14 @@ func TestABudgetWithoutAStateLocationRefusesWithOneDiagnosticLine(t *testing.T) 
 		var answer struct {
 			Message string `json:"message"`
 		}
-		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Message == "" ||
-			strings.ContainsAny(answer.Message, "\r\n") {
-			t.Errorf("storage refusal has no single-line message: body=%q error=%v", response.Body.String(), err)
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Message != stateErr.Error() {
+			t.Errorf("storage refusal changed the state error: body=%q error=%v", response.Body.String(), err)
 		}
 	}
-	if stderr.Len() == 0 || strings.Count(stderr.String(), "\n") != 1 || strings.Contains(stderr.String(), "\r") {
-		t.Errorf("storage failure did not print exactly one diagnostic line: %q", stderr.String())
+	if want := "legion gh: " + stateErr.Error() + "\n"; stderr.String() != want {
+		t.Errorf("storage failure did not print its error exactly once: got %q, want %q", stderr.String(), want)
 	}
+	ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 3)
 }
 
 func TestTheBudgetRefusalIsReportedOnceAndExemptRequestsNeverCreateState(t *testing.T) {
@@ -368,9 +379,9 @@ func TestTheBudgetRefusalIsReportedOnceAndExemptRequestsNeverCreateState(t *test
 			response.Header().Get("X-RateLimit-Resource") != "legion-session" || response.Header().Get("Retry-After") != "" {
 			t.Errorf("budget refusal = %d, %v", response.Code, response.Header())
 		}
-	}
-	if strings.Count(stderr.String(), "legion gh: this session's budget") != 1 || strings.Count(stderr.String(), ghconfig.SessionRESTBudgetVariable) != 1 {
-		t.Errorf("wrapper repeated its refusal: %q", stderr.String())
+		if want := "legion gh: " + err.Error() + "\n"; stderr.String() != want {
+			t.Errorf("wrapper changed or repeated its refusal: got %q, want %q", stderr.String(), want)
+		}
 	}
 }
 
@@ -529,15 +540,19 @@ func TestABudgetRefundPreservesUnreadableState(t *testing.T) {
 				t.Fatal(err)
 			}
 			reservation.finish(status)
+			refundDiagnostic := stderr.String()
 			if data, err := os.ReadFile(path); err != nil || string(data) != interrupted {
 				t.Errorf("refund replaced unreadable state with free allowance: %q, %v", data, err)
 			}
-			if _, err := budget.reserve(request); err == nil {
-				t.Error("unreadable state admitted a request after a failed refund")
+			_, stateErr := budget.reserve(request)
+			if !errors.Is(stateErr, errGhBudgetState) {
+				t.Fatalf("unreadable state returned no state-error refusal after a failed refund: %v", stateErr)
 			}
-			if strings.Count(stderr.String(), "legion gh: could not refund ") != 1 ||
-				strings.Count(stderr.String(), "legion gh: the session REST budget state ") != 1 {
-				t.Errorf("refund failure consumed or repeated the refusal diagnostic: %q", stderr.String())
+			if strings.Count(refundDiagnostic, "\n") != 1 || !strings.HasSuffix(refundDiagnostic, stateErr.Error()+"\n") {
+				t.Errorf("refund diagnostic changed its state error: %q", refundDiagnostic)
+			}
+			if want := refundDiagnostic + "legion gh: " + stateErr.Error() + "\n"; stderr.String() != want {
+				t.Errorf("refund failure consumed or changed the refusal diagnostic: got %q, want %q", stderr.String(), want)
 			}
 		})
 	}

@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -90,9 +88,7 @@ func TestTheRelayHandlesResponseCopyFailures(t *testing.T) {
 			})
 			relays, _ := ghRelayPeer(t, roots)
 			child := relays.children[0]
-			child.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
-			}
+			ghRelayRedirectUpstream(child, upstream)
 			cache := ghCacheBoundary(t)
 			relays.cache = cache
 			request := ghCacheBoundaryRequest(t, "/copy-body").WithContext(testwait.Context(t))
