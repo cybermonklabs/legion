@@ -618,6 +618,7 @@ type pullRequest struct {
 // state closed, again with no change), and keeps, for the test, the bearer each was opened with. A
 // list or read names the head branch's commit as it stands when it is asked, and a closed pull
 // request leaves the list of the open ones, so a branch that has a closed one may be opened again.
+// A path beneath a pull request (`/pulls/1/files`) is the caller's: the fake writes nothing for it.
 func TestTheFakeOpensListsAndClosesPullRequestsAsGitHubDoes(t *testing.T) {
 	g := GitRepository(t, "acme", "widgets", "main")
 	api := serveRepo(t, g)
@@ -666,6 +667,13 @@ func TestTheFakeOpensListsAndClosesPullRequestsAsGitHubDoes(t *testing.T) {
 	}
 	if status, _ := send(t, http.MethodGet, pulls+"/2", nil); status != http.StatusNotFound {
 		t.Errorf("read pull request 2, which nobody opened = %d, want 404", status)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		recorder := httptest.NewRecorder()
+		if g.Handler(recorder, httptest.NewRequest(method, "/repos/acme/widgets/pulls/1/files", nil)) || recorder.Body.Len() != 0 {
+			t.Errorf("the fake answered %s /repos/acme/widgets/pulls/1/files with %d %q, want it left to the caller: the fake serves no path beneath a pull request",
+				method, recorder.Code, recorder.Body.String())
+		}
 	}
 
 	for range 2 {

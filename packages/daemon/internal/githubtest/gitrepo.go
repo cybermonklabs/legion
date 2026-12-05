@@ -168,9 +168,11 @@ func (g *GitRepo) PullRequests() []PullRequest {
 //   - GET /repos/{owner}/{name}/pulls, filtered by head (owner:branch) and state (open where it
 //     names none, or closed, or all), and GET /repos/{owner}/{name}/pulls/{number}: the pull
 //     requests the fake opened, each naming its head branch's commit as it stands when it is read.
-//   - PATCH /repos/{owner}/{name}/pulls/{number} with the state closed or open: the pull request
-//     in that state, 200; 404 for a number the fake did not give. It writes no comment: a comment
-//     on a pull request is a path the fake leaves to the test's own handler.
+//   - PATCH /repos/{owner}/{name}/pulls/{number} with the state closed: the pull request closed,
+//     200, whether it was open or closed already; 422 "Validation Failed" for any other state; 404
+//     for a number the fake did not give. It writes no comment: a comment on a pull request is a
+//     path the fake leaves to the test's own handler, as it leaves every path beneath a pull
+//     request ({number}/files, {number}/reviews and the like).
 //
 // Each branch and commit a request names is checked as the handler reads it, before any git runs:
 // a branch must be a name the fake takes (branchPattern, lockOrHead), and the commit of a create a
@@ -184,6 +186,8 @@ func (g *GitRepo) PullRequests() []PullRequest {
 func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 	prefix := "/repos/" + g.owner + "/" + g.name
 	path := r.URL.Path
+	number, onPull := strings.CutPrefix(path, prefix+"/pulls/")
+	onPull = onPull && !strings.Contains(number, "/")
 	switch {
 	case r.Method == http.MethodGet && path == prefix:
 		g.answer(w, http.StatusOK, map[string]string{"full_name": g.owner + "/" + g.name, "default_branch": g.defaultBranch})
@@ -199,10 +203,10 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 		g.openPull(w, r)
 	case r.Method == http.MethodGet && path == prefix+"/pulls":
 		g.listPulls(w, r)
-	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/pulls/"):
-		g.readPull(w, strings.TrimPrefix(path, prefix+"/pulls/"))
-	case r.Method == http.MethodPatch && strings.HasPrefix(path, prefix+"/pulls/"):
-		g.updatePull(w, r, strings.TrimPrefix(path, prefix+"/pulls/"))
+	case r.Method == http.MethodGet && onPull:
+		g.readPull(w, number)
+	case r.Method == http.MethodPatch && onPull:
+		g.updatePull(w, r, number)
 	default:
 		return false
 	}
