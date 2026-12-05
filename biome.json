@@ -32,7 +32,6 @@
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/infra/scripts/testdata",
-      "!!packages/envoy/infra/host/testdata/healthz",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!.github/scripts/testdata/go-cpu",
