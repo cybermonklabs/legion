@@ -630,7 +630,7 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
       </div>
       {control.kind !== "unavailable" ? (
         <HistoryPageButton
-          disabled={control.kind === "waiting" || control.disabled}
+          disabled={control.kind !== "gap" || control.disabled}
           label={error ? "Retry missing turns" : "Load missing turns"}
           load={control.kind === "gap" ? control.load : undefined}
         />
