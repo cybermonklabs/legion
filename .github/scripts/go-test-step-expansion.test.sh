@@ -289,6 +289,33 @@ for step in steps:
         print(refusal)' "$1"; }
 refusals=$(reader_refusals "$repo")
 check "every go test step is read${refusals:+; refused: $refusals}" "$(is "$refusals" "")"
+
+echo "case: the formal-models step lists the Go commands selected by the manifest"
+model_runs=$(py '
+for step in ex.steps_of(ex.documents()):
+    if step.key == (ex.MODELS_WORKFLOW, ex.MODELS_STEP):
+        for test in ex.commands_of(step):
+            print(step.row, step.workdir, *test.packages, test.run)')
+check "the fixture leg reads the fixture replay" \
+  "$(contains "$model_runs" '^fixture packages/envoy \./modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
+check "the airlock leg reads all three comparisons" \
+  "$(contains "$model_runs" '^airlock packages/envoy \./internal/cipher/proxyrules \^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)\$$')"
+model_refusals=$(py '
+found = ex.documents()
+steps = found[ex.MODELS_WORKFLOW]["jobs"]["formal-models-legs"]["steps"]
+step = next(s for s in steps if s.get("name") == ex.MODELS_STEP)
+script = step["run"]
+for name, arg in (("leg", " ${MODEL_LEG:+--leg \"$MODEL_LEG\"}"), ("limit", " --enforce-limit")):
+    step["run"] = script.replace(arg, "", 1)
+    try:
+        ex.steps_of(found)
+    except ex.Refused as refusal:
+        print(f"{name}: {refusal}")')
+check "the model command without the optional --leg expansion is refused" \
+  "$(contains "$model_refusals" '^leg: .*expected the command to run the selected model with optional --leg and required --enforce-limit$')"
+check "the model command without --enforce-limit is refused" \
+  "$(contains "$model_refusals" '^limit: .*expected the command to run the selected model with optional --leg and required --enforce-limit$')"
+
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/.github/workflows" "$fixture/packages/envoy/scripts"
