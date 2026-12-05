@@ -76,6 +76,7 @@ go_test(
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
         "external_ref_test.go",
+        "github_repository_names_test.go",
         "grammar_reindex_xid_window_test.go",
         "graph_test.go",
         "heads_test.go",
@@ -136,4 +137,13 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# The file the Bun tests of //packages/contracts read by relative path
+# (src/github-repository-names.test.ts holds the TypeScript table to it), named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["testdata/github-repository-names.json"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

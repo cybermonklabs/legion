@@ -115,6 +115,7 @@ go_test(
         "deploys_test.go",
         "explain_test.go",
         "failures_test.go",
+        "github_addresses_test.go",
         "github_prs_test.go",
         "github_runs_test.go",
         "groups_test.go",
@@ -265,4 +266,13 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
+)
+
+# The file the Bun tests of //packages/contracts read by relative path
+# (src/github-addresses.test.ts holds the TypeScript table to it), named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["testdata/github-addresses.json"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

@@ -126,8 +126,7 @@ jobs:
 
   shard:
     needs: [binaries, dashboard]
-    # ci.yaml's call runs the legs of its job's shard unit where the first job listed it; a caller
-    # that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
+    # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-shard-job-its-stacks-and-its-container
@@ -138,13 +137,8 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
     # 1,080 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 2,409 s, 40 min 9 s, 9 s more than the
     # 40 minutes below, which no change raises unless a person approves it; legs take up to 1,048 s.
-    # The pull-request lane's sum, with 14 minutes and its reference rows' 3 for browser steps, is
-    # 2,366 s (.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step).
     timeout-minutes: 40
-    # One unit for each job of ci.yaml that calls this file, and a second for the pull-request job's
-    # reference rows: its lane's six leg targets, all six reading the same data (:e2e_data), so
-    # ci.yaml's first job lists all six legs of a unit or none. Leg <n> runs
-    # //packages/dispatch:e2e_<lane>_shard_<n>, whose --shard=<n>/6 splits the lane's rows.
+    # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     env:
       BAZEL_UNIT: dispatch-browser/shard[6]
       BAZEL_TARGETS: >-
@@ -234,8 +228,7 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
-      # No budget of its own, here and in the step below: the job counts each at its measured
-      # maximum (why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step).
+      # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -264,7 +257,6 @@ jobs:
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
-        # 18 minutes: legs take up to 1,048 s under it, so less cuts them.
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
         timeout-minutes: 18
         uses: ./.github/actions/bazel-test
@@ -278,10 +270,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: shard
           leg: ${{ matrix.shard }}
-          # The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports
-          # under RUNNER_TEMP and runs the image's browsers (PLAYWRIGHT_BROWSERS_PATH);
-          # .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
-          # says why LC_ALL and LANG are passed.
+          # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
@@ -411,8 +400,7 @@ jobs:
     # below, which no change raises until a person approves a raise to 19 (the Bazel steps' 5 and
     # 62 s are what the sum gains); the slowest leg took 3.88 min.
     timeout-minutes: 18
-    # The four projects' targets, which hold the same data, so ci.yaml's first job lists all four
-    # legs or none; each project runs the leg its target is at in the unit's sorted labels.
+    # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     env:
       BAZEL_UNIT: dispatch-browser/alone[4]
       BAZEL_TARGETS: >-
@@ -501,8 +489,6 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
-        # 141 x 1.15 = 162 s -> 3 min: a lower bound would cut a leg as slow as webkit-alone's
-        # 141 s. The legs took 55 s at most.
         # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
@@ -570,24 +556,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
-        run: |
-          for attempt in 1 2 3; do
-            args=(--no-tags --filter=blob:none)
-            [[ -f .git/shallow ]] && args+=(--unshallow)
-            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
-              '+refs/heads/main:refs/remotes/origin/main' \
-              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
-              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
-              exit 0
-            fi
-            echo "attempt $attempt did not complete within 30 s"
-            pkill -KILL -x git || true
-            pkill -KILL -f git-remote-http || true
-            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
-            find .git -name '*.lock' -delete
-          done
-          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
-          exit 1
+        run: .github/scripts/fetch-main-history.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -698,16 +667,6 @@ jobs:
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
-      # The target runs the two-builds rows against the previous release's dashboard
-      # (`bun run e2e:multiprocess:run -- two-builds.multiprocess`, with DISPATCH_E2E_WEB_DIST_B
-      # the previous build's web/ and the retention step's build on DISPATCH_E2E_RETENTION_BUILD;
-      # (156 s + 60 s) x 1.15 = 248 s -> 5 min, from pod measurements: the rows' measured maximum,
-      # above run 47309483970's 88 s), then the dashboard suite against two server processes
-      # (`bun run e2e:multiprocess:run`, 202 s x 1.15 = 232 s -> 4 min) and then the sign-in
-      # across them (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`, 13 s x 1.15 = 15 s -> the
-      # two-minute floor). Their budgets add up to 11 minutes; the job's 33 leave this step 10 once
-      # the two Bazel steps above are counted, above the three's longest runs, 431 s, plus 15 per
-      # cent. The Chromium the step above installed is under the runner's HOME.
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-builds-step-runs-against
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
       # why: .github/ci-notes/dispatch-browser.md#what-the-sign-in-row-across-two-processes-reads
@@ -759,11 +718,7 @@ jobs:
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 19
-    # The one target, a unit of each of the two jobs whose lanes run it, and each job's own step
-    # files (//.github/ci/jobs:<job>_steps, which a change to one of its actions or scripts
-    # reaches, running the job whole). They stand in this unit and not in the first, the shard
-    # legs: those run in the CI container, and this sub-job on the runner whose python3 the
-    # target's check (bazel/sh/job-steps.sh) runs with.
+    # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     env:
       BAZEL_UNIT: dispatch-browser/embedder
       BAZEL_TARGETS: >-
@@ -828,8 +783,7 @@ jobs:
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
-        # Browsers only, no apt: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
-        # says why that list is not needed and what the 4 minutes are.
+        # why: .github/ci-notes/dispatch-browser.md#why-the-chromium-install-takes-no-apt-and-no-cache-and-what-its-budget-is
         timeout-minutes: 4
         run: bunx playwright install chromium
         working-directory: packages/dispatch
@@ -853,9 +807,7 @@ jobs:
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
-      # What the job's 19 minutes leave once the two Bazel steps above are counted: 3 minutes. The
-      # step took 89 s: 89 x 1.15 = 102 s -> 2 min. The Chromium the step above
-      # installed is under the runner's HOME.
+      # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
       - name: Browser-test the bar's two tiers against a counting embedder
         if: inputs.ci-ok-changes != ''
         timeout-minutes: 3

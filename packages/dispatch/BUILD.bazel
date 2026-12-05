@@ -12,14 +12,16 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 
 # What every target of the package reads: its own files, the workspace packages it imports, the
 # block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
-# table beside it, and the notices script web/vite.config.ts imports.
+# table beside it, and the notices script web/vite.config.ts imports (which the scripts program,
+# web/tsconfig.scripts.json, lists). Not what a local run writes: the builds' dist and the
+# typecheck's .tsbuild.
 _LANE_DATA = glob(
     ["**"],
     exclude = [
         "**/*.test.ts",
         "**/*.test.tsx",
+        ".tsbuild/**",
         "blob-report/**",
-        "dist-b/**",
         "e2e/playwright-report/**",
         "e2e/test-results/**",
         "web/dist/**",
@@ -100,6 +102,10 @@ bun_test(
 # psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
 # LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
 # reads the web lane's test files as text (each reading surface's proof is a test one declares).
+# e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
+# it ignores, so the copy is a repository whose index holds what the checkout's does, with the
+# root's .gitignore; editor-import-rule.test.ts copies biome.json into each tree it lints;
+# manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
@@ -121,15 +127,24 @@ bun_test(
         "//packages/envoy/internal/pgmigrate:reads_dispatch",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
+        # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
+        # tsconfig.json (the comment above says which tests read them).
+        "//:biome_config",
+        "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
+    git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run
-# typecheck`: contracts' gen-api.ts, then tsc over web/ and e2e/). tsconfig.json's include takes
-# the test files of web/src and e2e too, so the copy holds them and the contracts fixtures they
-# import (reads_dispatch_web: the live frames, the decision blocks, the stop stream).
+# typecheck`: contracts' gen-api.ts, then `tsc -b` over tsconfig.json, the solution whose
+# references are the package's four programs: web/tsconfig.app.json, web/tsconfig.test.json,
+# web/tsconfig.scripts.json and e2e/tsconfig.json). The test and e2e programs take the test files
+# of web/src and e2e too, so the copy holds them and the contracts fixtures they import
+# (reads_dispatch_web: the live frames, the decision blocks, the stop stream); the scripts program
+# lists the root's scripts/third-party-notices.ts (in _LANE_DATA). The census below holds these
+# programs and the proof editor's to the ones the typecheck targets compile.
 bun_script_test(
     name = "typecheck",
     data = _LANE_DATA + glob([
@@ -142,9 +157,25 @@ bun_script_test(
     ],
 )
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, the
-# removal of the chunk check's manifest and source maps, its CSS class check and its asset-size
-# check, in that order (scripts/build-checks.sh).
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the census of the programs CI
+# typechecks (`bun run check:programs`, scripts/check-programs.ts): every tracked TypeScript file
+# of this package and of packages/proof-editor is a root file of exactly one of the four programs
+# or the proof editor's, no two tracked files differ only in their extension, and the programs
+# the typecheck targets of the two BUILD files compile (this file's :typecheck and
+# //packages/proof-editor:typecheck) are exactly those programs. It asks git which files the two
+# packages track, so the copy is a repository whose index holds what the checkout's does.
+bun_script_test(
+    name = "check_programs",
+    data = _LANE_DATA + glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]) + ["//packages/proof-editor:all_files"],
+    git_index = True,
+    script = "check:programs",
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, its
+# CSS class check and its asset-size check, in that order (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
     command = [
@@ -273,14 +304,21 @@ _SHARDS = 6
     ]
 ]
 
-# The multiprocess job (the full lane): the dashboard against two server processes, then a
-# sign-in across them, against the harness's Postgres in Docker.
+# The multiprocess job (the full lane), against the harness's Postgres in Docker: the two-builds
+# rows with B serving the previous release's dashboard, which the job's steps before it build
+# under $RUNNER_TEMP/dispatch-previous, and the retention build its retention step found on
+# DISPATCH_E2E_RETENTION_BUILD (no DISPATCH_E2E_PG_STALL_DIR: only the stall row reads it); then
+# the dashboard against two server processes, both serving this tree's dashboard; then a sign-in
+# across them. e2e/playwright.config.ts runs the two-builds spec only in a run that names a B.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
     command = [
         "bash",
         "-c",
+        "env -u DISPATCH_E2E_PG_STALL_DIR " +
+        "DISPATCH_E2E_WEB_DIST_B=\"$${RUNNER_TEMP}/dispatch-previous/web\" " +
+        "bun run e2e:multiprocess:run -- two-builds.multiprocess && " +
         "bun run e2e:multiprocess:run && " +
         "DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc bunx playwright test --config e2e/playwright.config.ts",
     ],
@@ -404,9 +442,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package: this one's and that of
+# @legion/dispatch-e2e, the workspace e2e/ is.
 exports_files(
-    ["package.json"],
+    [
+        "e2e/package.json",
+        "package.json",
+    ],
     visibility = ["//:__pkg__"],
 )
 
@@ -438,12 +480,14 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads, and
-# the visual run .github/scripts/check-ci-images.sh reads an image reference out of.
+# Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,
+# the retention tool the multiprocess job's step "Find the retention pair the roll rows need" runs,
+# and the visual run .github/scripts/check-ci-images.sh reads an image reference out of.
 # keep
 exports_files(
     [
         "e2e/tools/leg-rows.ts",
+        "e2e/tools/retention-pair.ts",
         "e2e/visual-run.sh",
     ],
     visibility = [
@@ -453,7 +497,8 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test: pmdoc's web
 # fixture check compares this fixture with what the Go reader renders
-# (//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test).
+# (//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test), and the proof editor's
+# tests/entries.test.ts draws one of its trees (//packages/proof-editor:bun_test).
 # keep
 exports_files(
     [
@@ -461,5 +506,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/proof-editor:__pkg__",
     ],
 )

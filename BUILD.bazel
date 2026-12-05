@@ -63,6 +63,7 @@ filegroup(
         "//packages/cipher-client:package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
+        "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:package.json",
         "//packages/envoy-client:package.json",
         "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
@@ -429,6 +430,28 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
+)
+
+# What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
+# "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
+# package where a place or a citation now stands: the workflows whose steps run a script of
+# packages/dispatch (the scripts group's first kind), docs/testing.md, the guide of both packages'
+# tests, whose commands are places of the fourth kind, and the files that cite a section of
+# packages/dispatch/README.md (the guidance group). The daily run of every job finds a new one.
+# keep
+filegroup(
+    name = "reads_dispatch_census",
+    srcs = [
+        ".github/workflows/ci-job-dispatch-two-builds.yaml",
+        ".github/workflows/ci-job-lint.yaml",
+        ".github/workflows/dispatch-browser.yaml",
+        ".github/workflows/dispatch-browser-nightly.yaml",
+        ".github/workflows/dispatch-unit-repeat.yaml",
+        "docs/solutions/infra/the-postgres-18-image-mounts-its-data-one-level-up-so-move-the-mount-with-the-image-pr2364.md",
+        "docs/superpowers/plans/2026-09-10-dispatch-proof-editor.md",
+        "docs/testing.md",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Job browser-image: the build of its step "Build and push" (.github/workflows/browser-image.yaml),
@@ -1060,6 +1083,7 @@ filegroup(
         "//tools/models/internal/selection:all_files",
         "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/cmd/specifier-corpus:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
         "//tools/moves/internal/gitx:all_files",
