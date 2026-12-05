@@ -36,7 +36,7 @@ SCRIPTS = ".github/scripts"
 BROWSER = ".github/workflows/dispatch-browser.yaml"
 CI = ".github/workflows/ci.yaml"
 FALLBACKS = ("tool-fallback", "tool-fallback-arm")
-BASE_BUDGET = {"shard": 59, "alone": 37, "multiprocess": 22, "embedder": 19,
+BASE_BUDGET = {"shard": 59, "alone": 37, "multiprocess": 33, "embedder": 19,
                "visual": 15, "tool-fallback": 22, "tool-fallback-arm": 45}
 JOBS = tuple(BASE_BUDGET)
 PRODUCERS = {job: (("ci-images",) if job in FALLBACKS else

@@ -101,8 +101,6 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      # In the artifact and not a job output: a leg reads the limit of the attempt whose binaries its
-      # wait step selected, where a job output is the last attempt's.
       - name: Write the connection limit into the binaries artifact
         run: |
           echo "${{ steps.connections.outputs.connections }}" > "$RUNNER_TEMP/dispatch-e2e-bin/connections.txt"
@@ -127,13 +125,14 @@ jobs:
   dashboard:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-dashboard-jobs-budget
-    timeout-minutes: 6
+    timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) + 1 s for the ci-ok report step = 331 s < 360 s.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 105
       # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
       # cannot be determined; the listing shows the build shipped it.
       - name: Build dispatch dashboard
@@ -204,8 +203,6 @@ jobs:
         # 3 minutes hold the port wait's 120 s and the 24 s the step takes once the store answers.
         timeout-minutes: 3
         run: .github/scripts/dispatch-browser-wait-for-store.sh
-      # The steps above need no producer and run while the producers build; the steps below read
-      # what they made.
       - name: Wait in place for binaries and dashboard
         id: wait
         # The later producer's limit, max(10, 6) minutes, + 25.
@@ -422,8 +419,6 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
-      # The steps above need no producer and run while the producers build; the steps below read
-      # what they made.
       - name: Wait in place for binaries and dashboard
         id: wait
         # The later producer's limit, max(10, 6) minutes, + 25.
@@ -581,13 +576,34 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s, 120 s and the ci-ok report step's 1 s = 21 min 2 s -> 22 min, + the wait
-    # step's 31 minutes = 53 min.
-    timeout-minutes: 53
+    # 2 + 2 + 2 + 3 + 4 + 2 + 5 + 4 + 2 min plus 280 s, 120 s and the ci-ok report step's 1 s = 32 min 41 s -> 33 min,
+    # + the wait step's 31 minutes = 64 min.
+    timeout-minutes: 64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags
+      - name: Fetch main's history and the release tags, without their files
+        timeout-minutes: 2
+        run: |
+          for attempt in 1 2 3; do
+            args=(--no-tags --filter=blob:none)
+            [[ -f .git/shallow ]] && args+=(--unshallow)
+            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
+              '+refs/heads/main:refs/remotes/origin/main' \
+              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
+              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
+              exit 0
+            fi
+            echo "attempt $attempt did not complete within 30 s"
+            pkill -KILL -x git || true
+            pkill -KILL -f git-remote-http || true
+            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
+            find .git -name '*.lock' -delete
+          done
+          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
+          exit 1
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -607,15 +623,30 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      # why: .github/ci-notes/dispatch-browser.md#which-release-the-two-process-job-takes-as-the-previous-build
+      - name: Resolve the previous build's commit
+        id: previous
+        run: |
+          commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-the-previous-build-and-builds-it-on-a-miss
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the previous build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
+      # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-the-previous-build-and-builds-it-on-a-miss
+      - name: Build the previous build
+        env:
+          PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-builds-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
-      # B's build id: `packages/dispatch/web/vite.config.ts#__DISPATCH_BUILD__`.
-      - name: Build the second dashboard the two-process rows read
-        run: bun run build:web-b
-        working-directory: packages/dispatch
       - name: Build the Dispatch server
         # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-builds-the-dispatch-server-itself
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -637,8 +668,6 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      # The steps above need no producer and run while the dashboard job builds; the steps below
-      # read what it made.
       - name: Wait in place for dashboard
         id: wait
         # The dashboard job's limit, 6 minutes, + 25.
@@ -691,6 +720,35 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
+      # why: .github/ci-notes/dispatch-browser.md#how-the-two-process-job-finds-the-retention-pair
+      - name: Find the retention pair the roll rows need
+        id: retention
+        # 140 s x 1.15 = 161 s -> 3 min: one candidate built, a pod measurement and the step's
+        # measured maximum.
+        timeout-minutes: 3
+        run: |
+          report="$RUNNER_TEMP/retention-pair.txt"
+          set +e
+          bun e2e/tools/retention-pair.ts --a web/dist --b "$RUNNER_TEMP/dispatch-previous/web" \
+            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
+          status=${PIPESTATUS[0]}
+          set -e
+          [[ "$status" -eq 0 ]] || exit "$status"
+          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
+        working-directory: packages/dispatch
+      - name: Browser-test the two-builds rows against the previous release's dashboard
+        # why: .github/ci-notes/dispatch-browser.md#what-the-two-builds-step-runs-against
+        # (156 s + 60 s) x 1.15 = 248 s -> 5 min, from pod measurements: the step's measured
+        # maximum, above run 47309483970's 88 s.
+        timeout-minutes: 5
+        env:
+          DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
+        run: |
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+          export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
+          export DISPATCH_E2E_WEB_DIST_B="$RUNNER_TEMP/dispatch-previous/web"
+          bun run e2e:multiprocess:run -- two-builds.multiprocess
+        working-directory: packages/dispatch
       - name: Browser-test dispatch dashboard against two server processes
         # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
         # 202 s x 1.15 = 232 s -> 4 min.
@@ -782,8 +840,6 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      # The steps above need no producer and run while the dashboard job builds; the steps below
-      # read what it made.
       - name: Wait in place for dashboard
         id: wait
         # The dashboard job's limit, 6 minutes, + 25.
@@ -908,8 +964,6 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
-      # The steps above need no producer and run while the dashboard job builds; the steps below
-      # read what it made.
       - name: Wait in place for dashboard
         id: wait
         # The dashboard job's limit, 6 minutes, + 25.
