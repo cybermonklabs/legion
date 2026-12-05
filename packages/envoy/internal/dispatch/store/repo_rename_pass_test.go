@@ -17,9 +17,9 @@ import (
 // pass, in mixed case where a field takes it, and beside each a row of sjawhar/legion-smoke or
 // sjawhar/dotfiles, which only begin like the old name or share its owner. updated_at is a fixed
 // time on every table that has one, and so are the times of an owed read, an attribution move, a
-// commit's read and a read owed the merge window, so a test can tell the pass left them alone. The
-// rename pair is a repo_projects row, as production holds it, and one stored event names the old
-// name.
+// commit's read, a read owed the merge window, an owed comparison read, a default branch's read and
+// a compare read's refusal, so a test can tell the pass left them alone. The rename pair is a
+// repo_projects row, as production holds it, and one stored event names the old name.
 const renamedRepositoriesSeed = `
 	insert into projects (key, name, default_assignee, default_repo) values
 		('INFRA', 'Infra', 'alice', 'sjawhar/legion'),
@@ -72,6 +72,15 @@ const renamedRepositoriesSeed = `
 	insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values
 		('sjawhar/legion', 'c2', 'm1', true, '2026-01-01T00:00:00Z'),
 		('sjawhar/dotfiles', 'c2', 'm1', true, '2026-01-01T00:00:00Z');
+	insert into comparison_reads_owed (kind, repo, ref, sha, number, issue_keys, owed_at) values
+		('default_branch', 'sjawhar/legion', '', '', 0, '{INFRA-1}', '2026-01-01T00:00:00Z'),
+		('default_branch', 'sjawhar/legion-smoke', '', '', 0, '{INFRA-3}', '2026-01-01T00:00:00Z');
+	insert into repository_default_branches (repo, branch, readable, read_at) values
+		('sjawhar/legion', 'main', true, '2026-01-01T00:00:00Z'),
+		('sjawhar/dotfiles', 'main', true, '2026-01-01T00:00:00Z');
+	insert into branch_compare_refusals (repo, branch, refused_at) values
+		('sjawhar/legion', 'release', '2026-01-01T00:00:00Z'),
+		('sjawhar/legion-smoke', 'release', '2026-01-01T00:00:00Z');
 	insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values
 		('sjawhar/legion', 'dispatch', repeat('d', 40), '2026-01-01T00:00:00Z', 'route', '{"kind":"user","id":"alice"}'),
 		('sjawhar/legion-smoke', 'dispatch', repeat('e', 40), '2026-01-01T00:00:00Z', 'route', '{"kind":"user","id":"alice"}');
@@ -137,6 +146,9 @@ var renamedRepositoriesAfter = map[string]string{
 	`select string_agg(repo || '#' || number, ' ' order by repo) from pull_request_attribution_moves`: "cybermonklabs/legion#11 sjawhar/dotfiles#3",
 	`select string_agg(repo || ' ' || sha, ' ' order by repo) from commit_pull_reads`:                 "cybermonklabs/legion c1 sjawhar/legion-smoke c1",
 	`select string_agg(repo, ' ' order by repo) from commit_holds`:                                    "cybermonklabs/legion sjawhar/dotfiles",
+	`select string_agg(kind || ' ' || repo, ' ' order by repo) from comparison_reads_owed`:            "default_branch cybermonklabs/legion default_branch sjawhar/legion-smoke",
+	`select string_agg(repo, ' ' order by repo) from repository_default_branches`:                     "cybermonklabs/legion sjawhar/dotfiles",
+	`select string_agg(repo || ' ' || branch, ' ' order by repo) from branch_compare_refusals`:        "cybermonklabs/legion release sjawhar/legion-smoke release",
 	`select string_agg(repo || ' ' || commit_sha, ' ' order by repo) from deploys`: "cybermonklabs/legion " + strings.Repeat("d", 40) +
 		" sjawhar/legion-smoke " + strings.Repeat("e", 40),
 	`select string_agg(repo || '#' || number || ' ' || url || ' ' || coalesce(attribution_cited_issues::text, 'null'), ' ' order by number) from delivery_pull_requests`: "cybermonklabs/legion#11 https://github.com/cybermonklabs/legion/pull/11 " +
@@ -158,8 +170,9 @@ var renamedRepositoriesAfter = map[string]string{
 
 // untouchedByThePass reads what the pass must leave as it found it: the mapping, the event log,
 // updated_at on every table the seed wrote it on, the times of the owed reads, the attribution
-// moves, the commits' reads, the CI-results runs' reads, and the generations and due times of the
-// reads owed the merge window.
+// moves, the commits' reads, the CI-results runs' reads, the owed comparison reads (with their
+// revisions), the default branches' reads and the compare reads' refusals, and the generations and
+// due times of the reads owed the merge window.
 const untouchedByThePass = `
 	select jsonb_build_object(
 		'repo_projects', (select jsonb_agg(to_jsonb(r) order by r.repo) from repo_projects r),
@@ -174,7 +187,10 @@ const untouchedByThePass = `
 			(select array_agg(queued_at order by number) from pull_request_attribution_moves),
 			(select array_agg(not_before order by repo collate "C") from commit_pull_reads),
 			(select array_agg(generation || ' ' || due_at order by number) from pull_request_link_reads),
-			(select array_agg(read_at order by run_id) from spec_check_run_reads)))::text`
+			(select array_agg(read_at order by run_id) from spec_check_run_reads),
+			(select array_agg(owed_at || ' ' || revision order by repo collate "C") from comparison_reads_owed),
+			(select array_agg(read_at order by repo collate "C") from repository_default_branches),
+			(select array_agg(refused_at order by repo collate "C") from branch_compare_refusals)))::text`
 
 // passLog is one record the pass or its test logged, decoded from slog's JSON handler.
 type passLog map[string]any
@@ -292,7 +308,8 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 		"issues.repo": 2, "projects.default_repo": 1, "issue_facts.repo": 1, "check_results.commit_repo": 1, "issue_external_links.url": 2,
 		"pull_request_heads.repo": 1, "pull_request_heads.url": 1, "pull_request_reads_owed.repo": 1, "pull_request_link_reads.repo": 1,
 		"pull_request_attribution_moves.repo": 1, "commit_pull_reads.repo": 1, "branch_commits.repo": 1,
-		"commit_holds.repo": 1, "deploys.repo": 1,
+		"commit_holds.repo": 1, "comparison_reads_owed.repo": 1, "repository_default_branches.repo": 1,
+		"branch_compare_refusals.repo": 1, "deploys.repo": 1,
 		"delivery_pull_requests.repo": 1, "delivery_pull_requests.url": 1, "delivery_pull_requests.attribution_cited_issues": 1,
 		"delivery_runs.repo": 1, "delivery_run_jobs.repo": 2, "delivery_runs.url": 1, "delivery_run_warnings.repo": 1,
 		"delivery_settings.deploy_repo": 1, "delivery_settings.excluded_repos": 1, "delivery_reconcile_progress.scope": 2,
@@ -407,6 +424,15 @@ const renameCollisionsSeed = `
 	insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values
 		('sjawhar/legion', 'c1', 'm1', false, now()),
 		('cybermonklabs/legion', 'c1', 'm1', true, now());
+	insert into comparison_reads_owed (kind, repo, ref, sha, number, issue_keys, reads) values
+		('commit_pulls', 'sjawhar/legion', '', 'c1', 0, '{INFRA-1}', 1),
+		('commit_pulls', 'cybermonklabs/legion', '', 'c1', 0, '{INFRA-2}', 2);
+	insert into repository_default_branches (repo, branch, readable, read_at) values
+		('sjawhar/legion', 'old', true, now()),
+		('cybermonklabs/legion', 'new', true, now());
+	insert into branch_compare_refusals (repo, branch, refused_at) values
+		('sjawhar/legion', 'release', '2026-01-01T12:00:00Z'),
+		('cybermonklabs/legion', 'release', '2026-01-02T12:00:00Z');
 	insert into delivery_pull_requests (repo, number, title, url, author) values
 		('sjawhar/legion', 11, 'Old', 'https://github.com/sjawhar/legion/pull/11', 'octocat'),
 		('CybermonkLabs/Legion', 11, 'New', 'https://github.com/CybermonkLabs/Legion/pull/11', 'octocat');
@@ -451,8 +477,8 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 
 	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
 
-	if pass.Deleted != 14 || pass.Failures != 0 || pass.Left != noneLeft {
-		t.Fatalf("the pass = %+v, want 14 rows deleted, no failure and nothing left", pass)
+	if pass.Deleted != 17 || pass.Failures != 0 || pass.Left != noneLeft {
+		t.Fatalf("the pass = %+v, want 17 rows deleted, no failure and nothing left", pass)
 	}
 	for query, want := range map[string]string{
 		`select string_agg(issue_key || ' ' || url, ' | ' order by url) from issue_external_links where url like '%/issues/5'`: "INFRA-2 https://github.com/cybermonklabs/legion/issues/5",
@@ -464,6 +490,9 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 		`select string_agg(repo || ' ' || source, ' | ') from pull_request_attribution_moves`:                                  "cybermonklabs/legion new",
 		`select string_agg(repo || ' ' || to_char(not_before at time zone 'UTC', 'YYYY-MM-DD'), ' | ') from commit_pull_reads`: "cybermonklabs/legion 2026-01-02",
 		`select string_agg(repo || ' ' || holds, ' | ') from commit_holds`:                                                     "cybermonklabs/legion true",
+		`select string_agg(repo || ' ' || reads, ' | ') from comparison_reads_owed`:                                            "cybermonklabs/legion 2",
+		`select string_agg(repo || ' ' || branch, ' | ') from repository_default_branches`:                                     "cybermonklabs/legion new",
+		`select string_agg(repo || ' ' || refused_at::date, ' | ') from branch_compare_refusals`:                               "cybermonklabs/legion 2026-01-02",
 		`select string_agg(repo || ' ' || title, ' | ') from delivery_pull_requests`:                                           "CybermonkLabs/Legion New",
 		`select string_agg(repo || '#' || run_id || ' ' || head_sha, ' | ' order by run_id) from delivery_runs`:                "cybermonklabs/legion#100 new | cybermonklabs/legion#101 moved",
 		`select string_agg(repo || '#' || run_id || ' ' || name, ' | ' order by run_id, name) from delivery_run_jobs`:          "cybermonklabs/legion#100 twin-build | cybermonklabs/legion#101 moved-build",
@@ -489,8 +518,9 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	}
 	want := map[string]int{
 		"issue_external_links": 2, "pull_request_heads": 2, "pull_request_reads_owed": 1, "pull_request_attribution_moves": 1,
-		"commit_pull_reads": 1, "branch_commits": 1, "commit_holds": 1, "delivery_pull_requests": 1, "delivery_runs": 1,
-		"delivery_run_warnings": 1, "architecture_sources": 1, "spec_check_run_reads": 1,
+		"commit_pull_reads": 1, "branch_commits": 1, "commit_holds": 1, "comparison_reads_owed": 1, "repository_default_branches": 1,
+		"branch_compare_refusals": 1, "delivery_pull_requests": 1, "delivery_runs": 1, "delivery_run_warnings": 1,
+		"architecture_sources": 1, "spec_check_run_reads": 1,
 	}
 	if len(deleted) != len(want) {
 		t.Errorf("logged deletions %v, want %v", deleted, want)

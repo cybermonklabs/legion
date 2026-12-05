@@ -42,6 +42,7 @@ import type {
   IssueClaimEventPayload,
   IssueDeployedEventPayload,
   IssueEventPayload,
+  IssueGitHubReadLandedEventPayload,
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
@@ -291,6 +292,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";
       readonly payload: IssuePullRequestAttributionEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.github_read_landed";
+      readonly payload: IssueGitHubReadLandedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";

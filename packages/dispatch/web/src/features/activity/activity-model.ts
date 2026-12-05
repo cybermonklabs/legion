@@ -4,6 +4,7 @@ import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
+  githubReadLine,
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
@@ -324,6 +325,8 @@ function describe(
       return `retracted the result of check ${event.payload.check_block_id} at ${event.payload.commit_sha}: ${event.payload.reason}`;
     case "issue.pull_request_attribution_changed":
       return `moved pull request ${event.payload.repo}#${event.payload.number} from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.github_read_landed":
+      return githubReadLine(event.payload, "read");
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
     // Same rule as the issue timeline's line: the outbox, as a system actor, reports an event's

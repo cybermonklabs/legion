@@ -440,6 +440,23 @@ export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
 >;
 
+/** `issue.github_read_landed`: a read of GitHub the issue's results read owed, because no
+ *  stored answer stood, has landed, and the answer it stored changed what the issue's results
+ *  read answers, so a reader of the issue's results reads them again. Dispatch's delivery
+ *  reconcile appends it to each issue that owed the read. `kind` is what was read
+ *  (`commit_pulls`, `default_branch`, `commit_on_branch`, `commit_holds` or
+ *  `merged_pull_request`) and `repo` the repository, in lower case. */
+export const IssueGitHubReadLandedEventPayloadSchema = z
+  .strictObject({
+    kind: z.string(),
+    repo: z.string(),
+  })
+  .readonly();
+
+export type IssueGitHubReadLandedEventPayload = z.output<
+  typeof IssueGitHubReadLandedEventPayloadSchema
+>;
+
 /** `issue.pull_request_closed`: Dispatch closed a pull request and posted the GitHub comment
  *  named here. The event goes on the attributed issue. `status` is the issue's status at the
  *  close; `since` is when the issue entered that status, or the pull request's GitHub update

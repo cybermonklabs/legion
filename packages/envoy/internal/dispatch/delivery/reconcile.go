@@ -158,7 +158,8 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
-// runOnce refreshes pull request heads, then runs the close step if enabled. Where delivery is
+// runOnce refreshes pull request heads, then runs the close step if enabled, then reads the
+// GitHub reads the results read owes (readOwedComparisonReads). Where delivery is
 // configured, it also checks permissions (so a missing Actions or Pull-requests read grant is
 // named, never confused with a transient failure), searches for merged pull requests, reads
 // the deploy and PR-checks workflows' runs and jobs, and completes any partial rows.
@@ -185,6 +186,11 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // The close logs a missing pull_requests: write grant each pass without failing the pass.
 // A person must grant that permission. Waiting for the grant is not a failed read and does not
 // leave last_reconcile_at or the Delivery page's freshness row stale.
+//
+// The owed reads run after the close and before the settings are read, whatever the settings
+// say, for the head pass's reason: the results read that owes them is served in every
+// deployment. Their failure is handled as the head pass's is: logged and noted on the attempt
+// where the settings end the pass, and recorded in last_error beside the other steps' otherwise.
 //
 // Every other step stays gated on the settings and on that check, in that order: the merged
 // pull-request search, the partial rows, both workflows' runs, the runs backfills, the
@@ -219,10 +225,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	// Before record exists, the head refresh and close cannot add their failures to last_error.
-	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
-	// or permission check fails, r.fail records the failure that ended the pass. In either case,
-	// log both steps' failures and note them on the GitHub-read attempt, as recordRead does.
+	owedErr := r.readOwedComparisonReads(ctx, now)
+	// Before record exists, the head refresh, the close and the owed reads cannot add their
+	// failures to last_error. If GetSettings fails, there is no readable delivery_settings row. If
+	// the deploy_repo split or permission check fails, r.fail records the failure that ended the
+	// pass. In either case, log the three steps' failures and note them on the GitHub-read attempt,
+	// as recordRead does.
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -230,6 +238,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		}{
 			{"reconcile pull request heads", headErr},
 			{"close pull requests", closeErr},
+			{"read owed comparison reads", owedErr},
 		} {
 			if step.err != nil {
 				slog.Error("dispatch delivery: "+step.name, "error", step.err)
@@ -241,7 +250,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err != nil {
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
-			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
+			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass and the owed comparison reads have run")
 			return
 		}
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
@@ -295,10 +304,11 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 
 	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now))
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The refresh and any close step ran before the settings were read. Record their failures
-	// here so last_error names the steps in this list's order.
+	// The refresh, any close step and the owed reads ran before the settings were read. Record
+	// their failures here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("close pull requests", closeErr)
+	recordRead("read owed comparison reads", owedErr)
 	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
 		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now))

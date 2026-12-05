@@ -1993,6 +1993,21 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   ]);
 });
 
+// Dispatch appends a landed GitHub read to each issue whose results read owed it, once the answer
+// it stored changed those results: the issue reads its results again, as on an attribution move.
+test("a landed GitHub read refreshes the receiving issue's verification results", () => {
+  expect(
+    eventRefreshTargets(eventsByType["issue.github_read_landed"], "alice").map(
+      (target) => target.queryKey
+    )
+  ).toEqual([
+    ["issue", "CORE-1"],
+    ["events", "CORE-1"],
+    ["issues", "project", "CORE"],
+    ["issue", "CORE-1", "results"],
+  ]);
+});
+
 test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
@@ -2224,6 +2239,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "issue.closed": event("issue.closed", issue({ status: "done" })),
   "issue.created": event("issue.created", issue()),
   "issue.deployed": event("issue.deployed", { number: 1, repo: "acme/widgets" }),
+  "issue.github_read_landed": event("issue.github_read_landed", {
+    kind: "default_branch",
+    repo: "acme/widgets",
+  }),
   "deploy.recorded": event("deploy.recorded", {
     repo: "acme/widgets",
     program: "worker",

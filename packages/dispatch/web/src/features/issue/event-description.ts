@@ -2,6 +2,7 @@ import type {
   BlockInvalidEventPayload,
   CommentDeliveryEventPayload,
   IssueEventPayload,
+  IssueGitHubReadLandedEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
 } from "@legion/contracts";
@@ -90,6 +91,26 @@ export function pullRequestCloseLine(
     { prose: `[${label}](${url})`, source: undefined, tree: undefined },
     `: ${reason}`,
   ];
+}
+
+/** What each kind of GitHub read an issue's results owe reads (`issue.github_read_landed`). */
+const GITHUB_READ_WORDS: Readonly<Record<string, string>> = {
+  commit_pulls: "a commit's pull requests",
+  default_branch: "the default branch",
+  commit_on_branch: "a commit's place on a branch",
+  commit_holds: "whether a commit holds a merge",
+  merged_pull_request: "a merged pull request",
+};
+
+/** The read of GitHub that the issue's results owed and that landed, in the pinned event and the
+ *  Activity tab. A kind this build does not know is named as it is. */
+export function githubReadLine(
+  { kind, repo }: IssueGitHubReadLandedEventPayload,
+  verb: "Read" | "read"
+): string {
+  // `Object.hasOwn`, not a bare index: the record inherits `Object.prototype`.
+  const words = Object.hasOwn(GITHUB_READ_WORDS, kind) ? (GITHUB_READ_WORDS[kind] ?? kind) : kind;
+  return `${verb} ${words} in ${repo} from GitHub`;
 }
 
 /** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
@@ -327,6 +348,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "issue.pull_request_attribution_changed":
       return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "issue.github_read_landed":
+      return githubReadLine(event.payload, "Read");
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
     // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no

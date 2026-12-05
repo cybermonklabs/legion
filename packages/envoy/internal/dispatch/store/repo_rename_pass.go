@@ -771,6 +771,35 @@ var repoRenameLines = []repoRenameLine{
 			}
 		},
 	},
+	{
+		// A read owed under an old name is owed under the new one, which is the name the results
+		// read owes it under and the drain stores its answer under (delivery.OweComparisonReads).
+		fields: "comparison_reads_owed.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "comparison_reads_owed", "kind", "ref", "sha", "number"),
+				nameWrite(r, "comparison_reads_owed", "repo"),
+			}
+		},
+	},
+	{
+		fields: "repository_default_branches.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "repository_default_branches"),
+				nameWrite(r, "repository_default_branches", "repo"),
+			}
+		},
+	},
+	{
+		fields: "branch_compare_refusals.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisions(r, "branch_compare_refusals", "branch"),
+				nameWrite(r, "branch_compare_refusals", "repo"),
+			}
+		},
+	},
 	// A program's current deploy is its newest row under the repository's name
 	// (delivery.CurrentDeploys), so the rows recorded under the old name join the new name's
 	// history rather than leave the program with no deploy until its next one. No key of the

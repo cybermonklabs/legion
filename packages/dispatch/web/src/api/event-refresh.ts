@@ -1144,6 +1144,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "issue.closed": "none",
   "issue.created": "none",
   "issue.deployed": "none",
+  "issue.github_read_landed": "none",
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
@@ -1692,9 +1693,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
-  // Attribution changes arrive at both issues. Deploy events name each affected result owner.
-  // Each receiver refetches only its own verification results.
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  // Attribution changes arrive at both issues. Deploy events name each affected result owner. A
+  // landed GitHub read arrives at each issue that owed it, whose results it changed. Each receiver
+  // refetches only its own verification results.
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "issue.github_read_landed" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
     return targets;
   }

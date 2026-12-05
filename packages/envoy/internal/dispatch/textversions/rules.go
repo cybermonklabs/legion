@@ -100,6 +100,7 @@ var unchangingTypes = map[string]string{
 	"issue.claimed":                             "an issue's claim is its state, not its text",
 	"issue.released":                            "an issue's claim is its state, not its text",
 	"issue.deployed":                            "an issue's deploy is its state, not its text",
+	"issue.github_read_landed":                  "a GitHub read an issue's results owed is its state, not its text",
 	"issue.pull_request_attribution_changed":    "an issue's pull request is its state, not its text",
 	"issue.pull_request_closed":                 "an issue's pull request is its state, not its text",
 	"issue.role_holders_changed":                "an issue's role holders are its state, not its text",
