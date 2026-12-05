@@ -295,12 +295,12 @@ export function MentionField({
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
     setCaret(selectionStart ?? value.length);
   };
-  /** The keys an open picker owns, on a listener of the field's own. React's handlers run when
-   *  the event reaches the root, by which time it has passed every host between - the Inbox's
-   *  window-bound hotkeys, an ask option's Enter, a card's or a dialog's Escape - so stopping it
-   *  there would stop nothing: only a listener on the field itself is in front of them. It is
-   *  written on every render and read through a ref, so it sees the picker as it stands without
-   *  being bound again. */
+  /** The keys an open picker owns, and the list keys (`textareaListKey`) while the picker is
+   *  closed, on a listener of the field's own. React's handlers run when the event reaches the
+   *  root, by which time it has passed every host between - the Inbox's window-bound hotkeys, an
+   *  ask option's Enter, a card's or a dialog's Escape - so stopping it there would stop nothing:
+   *  only a listener on the field itself is in front of them. It is written on every render and
+   *  read through a ref, so it sees the picker as it stands without being bound again. */
   const pickerKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   pickerKey.current = (event) => {
     // A composition's keys are the input method's: it confirms, cancels or moves in its word.

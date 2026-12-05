@@ -24,7 +24,7 @@ import {
   type HostBlockRenderer,
 } from './block-schema.js';
 import { configureDispatchLinks } from './dispatch-links.js';
-import { emptyListParagraphSchema } from './empty-list-paragraph.js';
+import { emptyListParagraphSchema, emptySublistJoin } from './empty-list-paragraph.js';
 import { schema as gfmSchema } from '@milkdown/preset-gfm';
 import { Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
 import { ParserState, SerializerState } from '@milkdown/transformer';
@@ -328,6 +328,8 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
       },
+      // A sublist that opens with an empty item is written after a blank line (./empty-list-paragraph.ts).
+      join: [emptySublistJoin],
     } as RemarkStringifyOptions)
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
     // back as the same words (./without-empty-texts.ts).

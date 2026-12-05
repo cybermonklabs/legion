@@ -155,7 +155,7 @@ function applyListKey(text: string, caret: number, outdent: boolean): string | u
   return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
-// R2: Tab nests the item one level, in the Markdown CommonMark reads. An ordered list interrupts a
+// Tab nests the item one level, in the Markdown CommonMark reads. An ordered list interrupts a
 // paragraph only when it starts at 1, so a numbered item indented under a sibling with no sublist
 // yet must open a list that can, or its line becomes more of the sibling's paragraph and the item
 // is gone. A list in a quote is a list too, and a tab after a marker reaches the next tab stop.
@@ -176,7 +176,7 @@ for (const before of [
   });
 }
 
-// R2: Tab indents a new empty item, Shift+Tab then outdents it rather than moving the focus, and
+// Tab indents a new empty item, Shift+Tab then outdents it rather than moving the focus, and
 // the text typed next lands in the item at the level the keys left it.
 for (const [parent, marker] of [
   ["- Parent", "- "],
@@ -194,7 +194,26 @@ for (const [parent, marker] of [
   });
 }
 
-// R2: Shift+Tab outdents its own item and changes no other item's level. The item's later
+// A bare marker, with no space after it, nested on the line after its parent's words is no list
+// item to CommonMark: `-` underlines the parent's words as a heading, and `*` or `1.` is more of
+// them. Shift+Tab still finds the item, so the focus stays in the box, and outdents it. An outdent
+// keeps the item's number, as it does for a marker with a space, and `1.` after `1.` is the next
+// item of the same list.
+for (const [before, nested, outdented] of [
+  ["- Parent\n-", "- Parent\n  -", "- Parent\n-"],
+  ["* Parent\n*", "* Parent\n  *", "* Parent\n*"],
+  ["1. Parent\n2.", "1. Parent\n   1.", "1. Parent\n1."],
+] as const) {
+  test(`Tab nests a bare marker and Shift+Tab outdents it: ${JSON.stringify(before)}`, () => {
+    expect(applyListKey(before, before.length, false)).toBe(nested);
+    const after = applyListKey(nested, nested.length, true);
+    expect(after).toBe(outdented);
+    expect(itemDepth(after ?? "", "Parent")).toBe(1);
+    expect(itemDepth(after ?? "", "")).toBe(1);
+  });
+}
+
+// Shift+Tab outdents its own item and changes no other item's level. The item's later
 // siblings stay at their level as its children, as the Proof editor's lift leaves them: a
 // document stores `2. Charlie\n   1. Delta` for the first row. Left as they were, `   3. Delta`
 // becomes more of Charlie's paragraph, and `  2. Charlie` follows Bravo out to the first level.

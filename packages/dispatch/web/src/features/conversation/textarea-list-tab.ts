@@ -1,5 +1,5 @@
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
-import { armListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { armListTabExit, armsListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -122,10 +122,11 @@ function markerLine(
   };
 }
 
-function marker(text: string, item: Item, quotes: number, probeAt?: number) {
+/** `original` reads an offset of the source `locate` parsed as an offset of `text`. */
+function marker(text: string, item: Item, quotes: number, original = (offset: number) => offset) {
   const point = item.position?.start;
   if (point?.offset === undefined) return undefined;
-  const offset = point.offset - (probeAt !== undefined && point.offset > probeAt ? 1 : 0);
+  const offset = original(point.offset);
   const start = text.lastIndexOf("\n", offset - 1) + 1;
   const result = markerLine(text, start, quotes);
   return result?.at === offset ? result : undefined;
@@ -144,13 +145,17 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   if (candidate === undefined) return undefined;
   const line = text.slice(0, start).split("\n").length;
   let found = locate(fromMarkdown(text).children, line);
-  let probeAt: number | undefined;
-  if (found === undefined && candidate.empty && candidate.padding !== "") {
-    // A bare nested marker can be a lazy paragraph continuation. Probe its list context
-    // with content, but build the edit only from the original, still-empty source.
-    probeAt = candidate.end;
-    found = locate(fromMarkdown(`${text.slice(0, probeAt)}x${text.slice(probeAt)}`).children, line);
+  let original = (offset: number) => offset;
+  if (found === undefined && candidate.empty) {
+    // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
+    // a setext underline. Probe its list context with content, but build the edit only from the
+    // original, still-empty source.
+    const probeAt = candidate.end;
+    const probe = candidate.padding === "" ? " x" : "x";
+    const probed = `${text.slice(0, probeAt)}${probe}${text.slice(probeAt)}`;
+    found = locate(fromMarkdown(probed).children, line);
     if (found?.parent === undefined) return undefined;
+    original = (offset) => (offset > probeAt ? offset - probe.length : offset);
   }
   if (found === undefined) return undefined;
   const quotes = found.quotes;
@@ -181,7 +186,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   function moveItem(item: Item, head: ListMarker, by: number, token = head.token) {
     const itemEnd = item.position?.end.offset;
     if (itemEnd === undefined) return undefined;
-    end = itemEnd - (probeAt !== undefined && itemEnd > probeAt ? 1 : 0);
+    end = original(itemEnd);
     const itemStart = head.at - head.indentEnd;
     const nextIndent = head.indent + by;
     const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
@@ -222,7 +227,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
     const first = found.list.children.indexOf(found.item) + 1;
     for (let index = first; index < found.list.children.length; index++) {
       const item = found.list.children[index];
-      const head = marker(text, item, quotes, probeAt);
+      const head = marker(text, item, quotes, original);
       if (head === undefined) return undefined;
       const indent = childColumn - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
       const token = found.list.ordered ? `${index - first + 1}${head.token.at(-1)}` : head.token;
@@ -261,12 +266,7 @@ export function textareaListKey(
   field: HTMLTextAreaElement
 ): boolean {
   const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey;
-  const exit =
-    event.ctrlKey &&
-    !event.altKey &&
-    !event.metaKey &&
-    !event.shiftKey &&
-    event.key.toLowerCase() === "m";
+  const exit = armsListTabExit(event);
   if (
     (!tab && !exit) ||
     event.defaultPrevented ||

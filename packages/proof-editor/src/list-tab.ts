@@ -17,7 +17,7 @@ import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import { yUndoPluginKey } from "y-prosemirror";
 import { maxBlockNesting } from "./block-nesting";
-import { armListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
+import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
 import { readThePage } from "./progressive-build";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
@@ -266,11 +266,7 @@ export const listTabPlugin = $prose((ctx) => {
       },
       handleKeyDown(view, event) {
         if (
-          event.ctrlKey &&
-          !event.altKey &&
-          !event.metaKey &&
-          !event.shiftKey &&
-          event.key.toLowerCase() === "m" &&
+          armsListTabExit(event) &&
           !event.isComposing &&
           event.keyCode !== 229 &&
           view.editable &&
@@ -280,7 +276,7 @@ export const listTabPlugin = $prose((ctx) => {
           armListTabExit(view.dom);
           return true;
         }
-        if (!canHandleTab(view, event) || isListTabExit(event)) return false;
+        if (!canHandleTab(view, event)) return false;
         const { state } = view;
         const { selection } = state;
         if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {

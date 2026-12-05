@@ -13,7 +13,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   createContext,
   type ReactNode,
@@ -936,8 +936,7 @@ export function AgentThread({
               onFocus={() => setTyping(true)}
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
-                if (event.key !== "Tab" && !(event.ctrlKey && event.key.toLowerCase() === "m"))
-                  return;
+                if (event.key !== "Tab" && !armsListTabExit(event)) return;
                 // assistant-ui takes Tab in an open reference or command list on its bubble handler.
                 if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
                   textareaListKey(event, event.currentTarget);

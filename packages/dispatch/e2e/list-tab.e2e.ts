@@ -8,7 +8,6 @@ import {
   createProject,
   getArtifact,
   getArtifactText,
-  listPriorities,
 } from "./api";
 import {
   composer,
@@ -16,7 +15,6 @@ import {
   openSpec,
   placeCaret,
   placeCaretAtEnd,
-  placeCaretIn,
   selectEditorQuote,
 } from "./editor";
 import { askCard } from "./inbox-pane";
@@ -24,55 +22,13 @@ import { asSession } from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
 const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
 const numbers = "4. First item\n5. **Second item**\n6. Third item\n7. Fourth item\n";
-
-type Item = [text: string, parent: string | null, number?: number];
-
-function listItems(editor: Locator): Promise<Item[]> {
-  return editor.locator("li").evaluateAll((items) => {
-    const words = (item: Element) => item.querySelector(":scope > p")?.textContent ?? "";
-    return items.map((item): Item => {
-      const list = item.parentElement;
-      const parent = list?.closest("li");
-      const row: Item = [words(item), parent ? words(parent) : null];
-      if (list instanceof HTMLOListElement) {
-        row.push(list.start + Array.from(list.children).indexOf(item));
-      }
-      return row;
-    });
-  });
-}
-
-function selectionInEditor(editor: Locator) {
-  return editor.evaluate(() => {
-    const selection = window.getSelection();
-    if (!selection) throw new Error("No browser selection");
-    const point = (node: Node | null, offset: number) => {
-      const paragraph = (node instanceof Element ? node : node?.parentElement)?.closest("p");
-      if (!paragraph || !node) return null;
-      const prefix = document.createRange();
-      prefix.selectNodeContents(paragraph);
-      prefix.setEnd(node, offset);
-      return [paragraph.textContent, prefix.toString().length];
-    };
-    return {
-      anchor: point(selection.anchorNode, selection.anchorOffset),
-      focus: point(selection.focusNode, selection.focusOffset),
-    };
-  });
-}
-
-async function openListSpec(page: Page, spec: string, text: string): Promise<Locator> {
-  await createProject({ key: "CORE", name: "Core" });
-  const { key } = await createIssue({ project: "CORE", spec, title: "Editor indentation" });
-  await openSpec(page, key, text);
-  return documentEditor(page);
-}
 
 const flatBullets: Item[] = [
   ["First item", null],
@@ -894,167 +850,3 @@ for (const surface of ["comment", "ask answer", "live view"] as const) {
     }
   });
 }
-
-for (const surface of ["document", "priority description", "issue-page row"] as const) {
-  for (const kind of ["bullet", "numbered", "task"] as const) {
-    // SLOW(>=2s): Drives the real editor, its undo managers and keyboard exit, then reads its saved Markdown.
-    test(`${surface}: ${kind} subtree, boundary no-ops, empty item and native undo`, async ({
-      page,
-    }, info) => {
-      const ordered = kind === "numbered";
-      const task = kind === "task";
-      const marker = ordered ? "10." : task ? "- [ ]" : "-";
-      const child = ordered ? "1." : task ? "- [x]" : "-";
-      const width = ordered ? 4 : 2;
-      const indent = " ".repeat(width);
-      const markdown = `${marker} Parent\n${indent}${child} Child\n${ordered ? "11." : marker} Target\n${indent}${child} Descendant\n${ordered ? "12." : marker} Tail\n\nPlain paragraph\n`;
-      let editor: Locator;
-      let row: Locator | undefined;
-      let stored: () => Promise<string>;
-      if (surface === "priority description") {
-        const priority = await createPriority({
-          description: markdown,
-          owner: "alice",
-          title: "List undo and exit",
-        });
-        await page.goto(`/priorities/${priority.id}`);
-        editor = page.getByRole("textbox", { exact: true, name: "Description" });
-        stored = async () =>
-          (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ??
-          "";
-      } else {
-        await createProject({ key: "CORE", name: "Core" });
-        const spec =
-          surface === "document"
-            ? markdown
-            : `:::callout{#summary kind="note"}\nSummary.\n:::\n\n:::callout{#row-list kind="note"}\n${markdown}:::\n`;
-        const issue = await createIssue({ project: "CORE", spec, title: "List undo and exit" });
-        stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
-        if (surface === "document") {
-          await openSpec(page, issue.key, "Target");
-          editor = documentEditor(page);
-        } else {
-          const { slug } = await getArtifact(issue.primary_artifact_id);
-          await withIssuePage(page.context(), "alice");
-          await gotoIssue(page, `/issues/${issue.key}/conversation`);
-          await expectOpeningLanded(page);
-          row = await focusRow(page, blockNode(slug, "row-list"));
-          await page.keyboard.press("Enter");
-          editor = row.getByRole("textbox", { name: "Document editor" });
-        }
-      }
-      await expect(editor).toContainText("Target");
-      const place = (text: string, offset = 3) =>
-        placeCaretIn(editor, "after", text.slice(0, offset));
-      const flat = await listItems(editor);
-      await place("Target");
-      const selection = await selectionInEditor(editor);
-      await page.keyboard.press("Tab");
-      const nested = await listItems(editor);
-      expect(nested.find(([text]) => text === "Target")?.[1]).toBe("Parent");
-      expect(nested.find(([text]) => text === "Descendant")?.[1]).toBe("Target");
-      expect(await selectionInEditor(editor)).toEqual(selection);
-      await page.keyboard.press("ControlOrMeta+z");
-      expect(await listItems(editor)).toEqual(flat);
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Shift+Tab");
-      expect(await listItems(editor)).toEqual(flat);
-      await page.keyboard.press("ControlOrMeta+z");
-      expect(await listItems(editor)).toEqual(nested);
-      await page.keyboard.press("Shift+Tab");
-      expect(await listItems(editor)).toEqual(flat);
-      for (const [text, key] of [
-        ["Parent", "Tab"],
-        ["Target", "Shift+Tab"],
-      ] as const) {
-        await place(text);
-        const before = await selectionInEditor(editor);
-        await page.keyboard.press(key);
-        await expect(editor).toBeFocused();
-        expect(await listItems(editor)).toEqual(flat);
-        expect(await selectionInEditor(editor)).toEqual(before);
-      }
-      await place("Tail", 4);
-      await page.keyboard.press("Enter");
-      await page.keyboard.press("Shift+Tab");
-      // This synchronous list snapshot asserts the outdent result without choosing another test path.
-      expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", null]);
-      await expect(editor).not.toContainText("<br />");
-      await expect(editor).toBeFocused();
-      await page.keyboard.press("Tab");
-      // This synchronous list snapshot asserts the indent result without choosing another test path.
-      expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", "Tail"]);
-      await expect(editor).toBeFocused();
-      await page.keyboard.press("ControlOrMeta+z");
-      // This synchronous list snapshot asserts the undo result without choosing another test path.
-      expect((await listItems(editor)).at(-1)?.slice(0, 2)).toEqual(["", null]);
-      await page.keyboard.press("ControlOrMeta+z");
-      expect(await listItems(editor)).toEqual(flat);
-      for (const key of ["Tab", "Shift+Tab"]) {
-        await place("Plain paragraph");
-        await page.keyboard.press(key);
-        await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
-        if (row !== undefined) {
-          await row.focus();
-          await page.keyboard.press("Enter");
-        }
-        await expect(editor).toContainText("Target");
-      }
-
-      // Shift+Tab exits toward the row on the outline, and natively toward the previous control elsewhere.
-      await place("Target");
-      await page.keyboard.press("Control+m");
-      await page.keyboard.press("Shift+Tab");
-      await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
-      if (row !== undefined) {
-        await expect(row).toBeFocused();
-        await page.keyboard.press("Enter");
-      }
-      await expect(editor).toContainText("Target");
-      await place("Target");
-      await page.keyboard.press("Tab");
-      const screenshot = info.outputPath(`${surface.replaceAll(" ", "-")}-${kind}.png`);
-      await page.screenshot({ path: screenshot });
-      await info.attach("List edit", { contentType: "image/png", path: screenshot });
-      await editor.blur();
-      await expect.poll(stored).toMatch(/^\s+(?:[-*+] (?:\[[ x]\] )?|\d+[.)] )Target/m);
-    });
-  }
-}
-
-// SLOW(>=2s): Drives a real document through Ctrl+M, another key, then Tab in a list item.
-test("the keyboard exit arms only the next key in a document", async ({ page }) => {
-  const editor = await openListSpec(page, "- Parent\n- Target\n", "Target");
-  await placeCaretIn(editor, "after", "Target");
-  await page.keyboard.press("Control+m");
-  await page.keyboard.press("ArrowLeft");
-  await page.keyboard.press("Tab");
-  expect(await listItems(editor)).toEqual([
-    ["Parent", null],
-    ["Target", "Parent"],
-  ]);
-  await expect(editor).toBeFocused();
-});
-
-// SLOW(>=2s): Leaves a real priority description by the keyboard exit, then reads its saved Markdown.
-// The new empty item stays an empty item: its saved line is the marker alone, never `<br />`.
-test("the keyboard exit leaves a new empty item's text as it was", async ({ page }) => {
-  const priority = await createPriority({
-    description: "- Before\n- Target\n",
-    owner: "alice",
-    title: "Exit with an empty item",
-  });
-  await page.goto(`/priorities/${priority.id}`);
-  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
-  await expect(editor).toContainText("Target");
-  await placeCaretIn(editor, "after", "Target");
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Control+m");
-  await page.keyboard.press("Shift+Tab");
-  await expect(editor.and(page.locator(":focus"))).toHaveCount(0);
-  const stored = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
-  await expect.poll(stored).toMatch(/Target\n\S/);
-  expect(await stored()).toMatch(/Target\n[-*+][ \t]*\n?$/);
-  await expect(editor).not.toContainText("<br");
-});

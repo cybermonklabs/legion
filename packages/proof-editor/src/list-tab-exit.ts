@@ -6,6 +6,19 @@ export function cancelListTabExit(target: HTMLElement | null): void {
   if (target !== null) armed.get(target)?.();
 }
 
+/** Whether this key arms the keyboard exit: Control+M, with no Alt, Meta or Shift. */
+export function armsListTabExit(
+  event: Pick<KeyboardEvent, "altKey" | "ctrlKey" | "key" | "metaKey" | "shiftKey">
+): boolean {
+  return (
+    event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "m"
+  );
+}
+
 /** Allows only the next non-modifier key, if it is Tab, to use native focus movement. */
 export function armListTabExit(target: HTMLElement): void {
   cancelListTabExit(target);

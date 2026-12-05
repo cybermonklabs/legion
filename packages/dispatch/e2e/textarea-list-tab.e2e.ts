@@ -1,9 +1,11 @@
 /** A real browser preserves native insertText undo and focus while Dispatch stores or sends
  * the actual Markdown written in each box. */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { getSentMessages } from "./agents";
-import { getAsk, listComments } from "./api";
+import { createIssue, createProject, getAsk, listComments } from "./api";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
+import { filterRow, gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
@@ -338,6 +340,24 @@ test("the keyboard exit arms only the next key", async ({ page }) => {
   }
 });
 
+// SLOW(>=2s): Opens a real comment and moves a bare marker, with no space after it, in and out.
+// Nested on the line after its parent's words, `-` is no list item to CommonMark but a heading's
+// underline. Shift+Tab still outdents it, rather than letting the browser move the focus out.
+test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page }) => {
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const source = "- Parent\n-";
+  const nested = "- Parent\n  -";
+  await field.fill(source);
+  await caret(field, source.length);
+  await field.press("Tab");
+  await expect(field).toHaveValue(nested);
+  await expectCaret(field, nested.length);
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(source);
+  await expectCaret(field, source.length);
+});
+
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
 // Outside a list, Tab moves from the note to Cancel.
 test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
@@ -349,12 +369,9 @@ test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
   await expect(scope.getByRole("button", { exact: true, name: "Cancel" })).toBeFocused();
 });
 
-// With no box focused, `?` names the list keys the writing boxes take, after the page's scopes.
-test("? lists the list keys under Writing", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
-  await page.keyboard.press("?");
+/** Reads the list keys in the open list of keys: Writing, after the page's scopes, names the
+ *  keys that move a list item and the two ways out of a list. */
+async function expectWritingRows(page: Page) {
   const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(dialog.getByRole("heading", { level: 3 }).last()).toHaveText("Writing");
   const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
@@ -369,4 +386,23 @@ test("? lists the list keys under Writing", async ({ page }) => {
     await expect(row.locator("kbd"), label).toHaveText([...keys]);
     await expect(row, label).toHaveAttribute("data-enabled", "true");
   }
+}
+
+// With no box focused, `?` names the list keys the writing boxes take, after the page's scopes.
+test("? lists the list keys under Writing", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press("?");
+  await expectWritingRows(page);
+});
+
+// SLOW(>=2s): Seeds an issue and opens the new issue page, whose Keys control opens the same list.
+test("the issue page's Keys lists the list keys under Writing", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keys for lists" });
+  await withIssuePage(page.context(), "alice");
+  await gotoIssue(page, `/issues/${issue.key}/conversation`);
+  await filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }).click();
+  await expectWritingRows(page);
 });

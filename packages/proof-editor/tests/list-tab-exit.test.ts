@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { armListTabExit, cancelListTabExit, isListTabExit } from "../src/list-tab-exit";
+import {
+  armListTabExit,
+  armsListTabExit,
+  cancelListTabExit,
+  isListTabExit,
+} from "../src/list-tab-exit";
 import { withDomWindow } from "./dom-window";
 
 test("the next Tab exits only once, through modifier keys", async () => {
@@ -108,5 +113,19 @@ for (const input of [{ isComposing: true }, { keyCode: 229 }]) {
       field.dispatchEvent(next);
       expect(isListTabExit(next)).toBe(false);
     });
+  });
+}
+
+// Caps Lock reports Control+M as "M". Each other modifier makes the press another key's.
+for (const [press, arms] of [
+  [{ altKey: false, ctrlKey: true, key: "m", metaKey: false, shiftKey: false }, true],
+  [{ altKey: false, ctrlKey: true, key: "M", metaKey: false, shiftKey: false }, true],
+  [{ altKey: false, ctrlKey: false, key: "m", metaKey: false, shiftKey: false }, false],
+  [{ altKey: true, ctrlKey: true, key: "m", metaKey: false, shiftKey: false }, false],
+  [{ altKey: false, ctrlKey: true, key: "m", metaKey: true, shiftKey: false }, false],
+  [{ altKey: false, ctrlKey: true, key: "M", metaKey: false, shiftKey: true }, false],
+] as const) {
+  test(`only Control+M arms the exit: ${JSON.stringify(press)}`, () => {
+    expect(armsListTabExit(press)).toBe(arms);
   });
 }
