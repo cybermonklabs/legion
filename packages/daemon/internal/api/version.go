@@ -2715,11 +2715,13 @@ const DaemonAPIFirstFloor = 293
 // (`shimwire.LauncherStart`, `launcher_start`) gains the optional member `resumeSession`, the id
 // of the session the child resumes where the daemon holds no file of it, and the launcher's hello
 // (`shimwire.LauncherHello`, `launcher_hello`) gains `resumesBySession`, the launcher's word that
-// it looks such an id up in the session table: it takes the newest row whose path ends in
-// `_<id>.jsonl` (`ompsessions.FindByID`), puts that path in the argv's one `--resume=<id>`, and
-// answers `session: gone` where the table holds no such row. `LauncherStart.Validate` refuses a
-// frame naming both `resumeFile` and `resumeSession`, an id that is not a single path element, and
-// an argv that does not hold `--resume=<resumeSession>` exactly once.
+// it looks such an id up in the session table: it takes the newest row whose session header names
+// the id (`ompsessions.FindByID`, whose candidates are the rows the id table names under the id,
+// or, in a database with no id table, the rows whose path ends in `_<id>.jsonl`), puts that path
+// in the argv's one `--resume=<id>`, and answers `session: gone` where the table holds no such
+// row. `LauncherStart.Validate` refuses a frame naming both `resumeFile` and `resumeSession`, an id
+// that is not a single path element, and an argv that does not hold `--resume=<resumeSession>`
+// exactly once.
 //
 // The skew is safe in both directions. A launcher older than this entry ignores `resumeSession`
 // and sends no `resumesBySession`, so the daemon never names a session to it

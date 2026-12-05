@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type {
   AutoCompactionEndEvent,
@@ -525,7 +526,7 @@ export class CardWake {
     if (
       message.role !== "custom" ||
       !("customType" in message) ||
-      message.customType !== "envoy-message" ||
+      message.customType !== ENVOY_MESSAGE ||
       !("details" in message)
     ) {
       return;
@@ -690,7 +691,7 @@ export class CardWake {
     // Worded for a session that has had no turn yet too: a startup card's wake may be its first.
     this.#deps.sendMessage(
       {
-        customType: "envoy-message",
+        customType: ENVOY_MESSAGE,
         content:
           unread === 1
             ? "1 Envoy message above arrived with no turn to read it: read it and act on it."

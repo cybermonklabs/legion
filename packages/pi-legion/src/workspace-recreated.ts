@@ -1,3 +1,4 @@
+import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
 import type { WorkspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated";
 
 /**
@@ -14,6 +15,15 @@ export {
 
 /** The custom message type the notice is saved in the session under. */
 export const WORKSPACE_RECREATED_MESSAGE = "legion-workspace-recreated";
+
+/** `none`: the one reader asks whether the branch holds a copy of this process's own notice
+ * (`branchHoldsWorkspaceRecreatedNotice`), whose id is new in each process and which this process
+ * saves after the resume; a notice of an earlier process is history the model reads in its
+ * context, from the newest compaction's kept entries on. */
+export const WORKSPACE_RECREATED_CARRY: CarryRuleDeclaration = {
+  name: WORKSPACE_RECREATED_MESSAGE,
+  spec: { rule: "none" },
+};
 
 /** The custom message that carries `notice`, as the session saves it. */
 export function workspaceRecreatedMessage(notice: WorkspaceRecreatedNotice): {

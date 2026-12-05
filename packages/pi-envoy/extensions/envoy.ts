@@ -188,6 +188,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { type CarryRuleDeclaration, declareCarryRules } from "@legion/pi-shared/carry-rules";
 import {
   liveContext,
   transcriptPictures,
@@ -196,6 +197,7 @@ import {
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import {
   type AcceptedUserTurn,
+  HANDLED_ATTEMPT_CARRY,
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
   handledAttempts,
@@ -206,6 +208,7 @@ import {
   slashCommandFrom,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
@@ -249,9 +252,10 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
+import { CARD_DELIVERED_CARRY, CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
 import {
+  COMMAND_RECEIPT_CARRY,
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
   type CommandReceipt,
@@ -264,12 +268,17 @@ import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
+  CONSUMER_STATE_CARRY,
   CONSUMER_STATE_ENTRY,
   consumerSnapshot,
+  ENVOY_MESSAGE_CARRY,
   heldReplayNotices,
   newestReplayState,
+  REPLAY_DELIVERED_CARRY,
   REPLAY_DELIVERED_ENTRY,
+  REPLAY_NOTICE_CARRY,
   REPLAY_NOTICE_ENTRY,
+  REPLAY_STATE_CARRY,
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
@@ -284,6 +293,7 @@ import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import {
+  ANSWERS_SENT_CARRY,
   ANSWERS_SENT_ENTRY,
   type CarriedAnswers,
   carriedAnswers,
@@ -315,7 +325,9 @@ import {
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
+  ADVISOR_GATE_CARRY,
   ADVISOR_GATE_ENTRY_TYPE,
+  ADVISOR_GATE_RECORD_CARRY,
   ADVISOR_GATE_RECORD_ENTRY_TYPE,
   type GateEntry,
   type GateRecordEntry,
@@ -539,7 +551,14 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
  * before the two fields existed, names no process and is read as this process's own, exactly as
  * it was read then.
  */
-const ROLE_CLAIM_ENTRY = "envoy-role-claim";
+export const ROLE_CLAIM_ENTRY = "envoy-role-claim";
+
+/** `newest-on-path` of the records that read as one: the role this session should hold is the
+ * branch's newest valid record, a claim or a release (`transcriptRoleRecord`). */
+const ROLE_CLAIM_CARRY: CarryRuleDeclaration = {
+  name: ROLE_CLAIM_ENTRY,
+  spec: { rule: "newest-on-path", accepts: isRoleClaimEntry },
+};
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
 
@@ -554,10 +573,25 @@ const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
  * Transcript entry marking a session Legion drives. The process-wide bridge knows the same
  * thing until the process ends; this is what a resumed session reads.
  */
-const LEGION_MANAGED_ENTRY = "legion-managed-session";
+export const LEGION_MANAGED_ENTRY = "legion-managed-session";
+
+/** `newest-on-path` of the valid marks: the restore asks only whether the branch holds one
+ * (`isLegionManagedEntry`). */
+const LEGION_MANAGED_CARRY: CarryRuleDeclaration = {
+  name: LEGION_MANAGED_ENTRY,
+  spec: { rule: "newest-on-path", accepts: isLegionManagedEntry },
+};
 
 /** Custom-message type of the run-end nudge itself; never displayed. */
-const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
+export const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
+
+/** `none`: no reader takes a nudge from the session's entries; the model reads one only while it
+ * lies in its context, from the newest compaction's kept entries on. */
+const ASK_REMINDER_CARRY: CarryRuleDeclaration = {
+  name: ASK_REMINDER_MESSAGE,
+  spec: { rule: "none" },
+};
+
 /** Unicode line separators that terminate a displayed ask question. */
 const ASK_PROMPT_LINE_SEPARATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
 
@@ -897,10 +931,37 @@ type AgentStreamTurn = {
   };
 };
 
+/**
+ * The carry rule of every custom type this extension writes (`pi.appendEntry`, and
+ * `pi.sendMessage`'s `customType`), each declared beside its type's name, which the factory
+ * declares at load. A writer of a new type declares its rule beside the name and adds it here;
+ * `carry-rules.test.ts` holds this list to the types the extension writes.
+ */
+const ENVOY_CARRY_RULES: readonly CarryRuleDeclaration[] = [
+  ROLE_CLAIM_CARRY,
+  LEGION_MANAGED_CARRY,
+  ASK_REMINDER_CARRY,
+  ENVOY_MESSAGE_CARRY,
+  HANDLED_ATTEMPT_CARRY,
+  COMMAND_RECEIPT_CARRY,
+  CARD_DELIVERED_CARRY,
+  REPLAY_DELIVERED_CARRY,
+  REPLAY_STATE_CARRY,
+  REPLAY_NOTICE_CARRY,
+  CONSUMER_STATE_CARRY,
+  ANSWERS_SENT_CARRY,
+  ADVISOR_GATE_CARRY,
+  ADVISOR_GATE_RECORD_CARRY,
+];
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
   // the secrets this process holds, the backstop under the rules that name no peer's text.
   const pi = scrubbedHost(hostApi);
+  // What a compaction's resume record carries of each type this extension writes, so a resumed
+  // session reads from its newest compaction on with its record under the cap. A host without
+  // the method is left as it is.
+  declareCarryRules(pi, ENVOY_CARRY_RULES);
   // Whether this session's stop has begun (`shutDownSession`), the one stop reading every gate
   // and every control-flow read below takes.
   let shuttingDown = false;
@@ -1741,7 +1802,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (deliverAs === "inert") {
       void pi.sendMessage(
         {
-          customType: "envoy-message",
+          customType: ENVOY_MESSAGE,
           content,
           display: true,
           details: { ...known, handOver: "inert" } satisfies Pick<EnvoyCardMarker, "handOver">,
@@ -1755,7 +1816,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       activeSessionContext
     );
     void pi.sendMessage(
-      { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
+      { customType: ENVOY_MESSAGE, content, display: true, details: { ...known, ...details } },
       options
     );
   };
@@ -1801,7 +1862,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cardNotShown,
     handNotice: (content) => {
       void pi.sendMessage(
-        { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
+        { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
       );
     },
@@ -2191,7 +2252,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             void pi.sendMessage(
               {
                 content: shellCommandMessage(report),
-                customType: "envoy-message",
+                customType: ENVOY_MESSAGE,
                 details: {
                   ...LOCAL_ENVOY_NOTICE,
                   ...({ dispatchMessageId: messageId } satisfies DispatchMessageCardDetails),
@@ -5383,7 +5444,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (shuttingDown) return;
     void pi.sendMessage(
       {
-        customType: "envoy-message",
+        customType: ENVOY_MESSAGE,
         content,
         display: true,
         details: LOCAL_ENVOY_NOTICE,

@@ -17,6 +17,7 @@ import {
 } from "@legion/contracts";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
+import { ENVOY_MESSAGE } from "./envoy-notice";
 
 /**
  * Turns this Oh My Pi session's own messages into the frames a Dispatch viewer renders
@@ -123,9 +124,6 @@ export interface AgentStreamPublisherDeps {
   readonly publish: (subject: string, payload: string) => void;
   readonly now: () => number;
 }
-
-/** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
-const ENVOY_CARD = "envoy-message";
 
 /**
  * What an `envoy-message` card's `details` carry when the card delivers a Dispatch message to the
@@ -252,7 +250,7 @@ function stringField(value: unknown, field: string): string | undefined {
  *  displays but one that delivers a Dispatch message, which the live view draws from Dispatch's
  *  store (`DispatchMessageCardDetails`). */
 function streamedCard(host: HostMessage): boolean {
-  if (host.customType !== ENVOY_CARD || host.display !== true) return false;
+  if (host.customType !== ENVOY_MESSAGE || host.display !== true) return false;
   const delivered: keyof DispatchMessageCardDetails = "dispatchMessageId";
   return stringField(host.details, delivered) === undefined;
 }

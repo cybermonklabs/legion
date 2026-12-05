@@ -14,6 +14,7 @@ import {
   type KeyTakenResult,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
 import type { OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import {
@@ -86,6 +87,13 @@ export const STALL_DIGEST_LIMIT = 512;
  * the phase reminder's `legion-phase-stall`. One name, three record kinds, so a reader of the
  * session — a person, or the live proof's harness — subscribes to one thing. */
 export const STALL_WATCH_ENTRY = "legion-stall-watch";
+
+/** `none`: the watch reads none of its records back; a person or the live proof's harness reads
+ * them in the session file, not in a resume's entries. */
+export const STALL_WATCH_CARRY: CarryRuleDeclaration = {
+  name: STALL_WATCH_ENTRY,
+  spec: { rule: "none" },
+};
 
 /** One process of the agent's tree as the reader found it: what the evidence carries, plus the
  * three things it never carries — the parent, which is how the tree is built, the command line

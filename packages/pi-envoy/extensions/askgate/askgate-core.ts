@@ -269,6 +269,8 @@ import {
   uploadIsDocument,
 } from "@legion/envoy-client/askgate-marker";
 import { spawnWatched } from "@legion/envoy-client/process-group";
+import type { CarryRuleDeclaration } from "@legion/pi-shared/carry-rules";
+import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
 import type { DispatchSession } from "../../src/dispatch-session";
 import requestTemplate from "./askgate-request.md" with { type: "text" };
 import systemTemplate from "./askgate-system.md" with { type: "text" };
@@ -410,6 +412,12 @@ const GATE_HALT_AFTER_FAILURES = 3;
 /** Rules calls in a row without a rules verdict that bring the session's one notice and log line. */
 const RULE_NOTICE_AFTER_FAILURES = 3;
 export const ADVISOR_GATE_ENTRY_TYPE = "advisor-gate";
+/** `none`: nothing in the session reads these back; `scripts/askgate-report.ts` reads the session
+ * file itself, not a resume's entries. */
+export const ADVISOR_GATE_CARRY: CarryRuleDeclaration = {
+  name: ADVISOR_GATE_ENTRY_TYPE,
+  spec: { rule: "none" },
+};
 /**
  * The follow-up entry of a decision whose Dispatch record was never written: the `advisor-gate`
  * entry of the call is in the session already, and the record runs after the handler returned, so
@@ -417,6 +425,11 @@ export const ADVISOR_GATE_ENTRY_TYPE = "advisor-gate";
  * entries alone and passes over these.
  */
 export const ADVISOR_GATE_RECORD_ENTRY_TYPE = "advisor-gate-record";
+/** `none`, as `ADVISOR_GATE_CARRY`. */
+export const ADVISOR_GATE_RECORD_CARRY: CarryRuleDeclaration = {
+  name: ADVISOR_GATE_RECORD_ENTRY_TYPE,
+  spec: { rule: "none" },
+};
 /**
  * The model roles the gate asks, in order: `askgate` when it is configured, else `default`, so a
  * session with no askgate role runs the gate on its own default model. The role used keys its
@@ -2054,7 +2067,7 @@ function renderMessage(message: Message): string {
     case "hookMessage": {
       const text = textOf(message.content);
       // A Dispatch answer from a human arrives this way: in full, even when hidden.
-      if (message.customType === "envoy-message")
+      if (message.customType === ENVOY_MESSAGE)
         return `<primary-message kind="envoy-message">\n${escaped(text)}\n</primary-message>`;
       if (message.display === false && message.customType !== "advisor") return "";
       return `[${escaped(String(message.customType))}] ${escaped(text.replace(/\s+/g, " ").trim().slice(0, 120))}`;

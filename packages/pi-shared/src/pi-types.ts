@@ -766,6 +766,68 @@ export interface HostSlashCommand {
   readonly description?: string;
   readonly source: "extension" | "prompt" | "skill";
 }
+
+/**
+ * What a compaction's resume record carries of the entries of one name that lie before its cut, so
+ * a resume that reads only the entries from the newest compaction on gives that name's readers what
+ * a full read gives them: the newest on the branch the compaction is on, the newest on any branch,
+ * every one on that branch, every one, or none (`CarryRule`,
+ * `packages/coding-agent/src/session/cold-entry-policy.ts` of Oh My Pi's resume-record member of
+ * INFRA-7923, at 66b7ad50). A `custom` type with no rule is carried wherever it lies.
+ */
+export type CarryRule = "newest-on-path" | "newest" | "all-on-path" | "all" | "none";
+
+/** The short options of a carry rule (`CarryRuleOptions` there): `key` names a `data`/`details`
+ *  field a newest rule keeps one entry for each value of; `untilField` names such a field holding
+ *  the Unix ms the entry stays in force until; `maxAgeMs` keeps it in force that long from its
+ *  `timestamp`. */
+export interface CarryRuleOptions {
+  readonly key?: string;
+  readonly untilField?: string;
+  readonly maxAgeMs?: number;
+}
+
+/** A session entry as a carry rule's functions are handed it and return it (`SessionEntry` in Oh
+ *  My Pi), read field by field as every reader of the session's entries here reads one. */
+export type CarryEntry = { readonly [field: string]: unknown };
+
+/** What a carry rule's functions know of the record being built (`CarryContext` there): the
+ *  session it is for, the compaction's time (Unix ms), whether the entry lies on the branch the
+ *  compaction is on, and for such an entry the newest time of a `message` or `custom_message` on
+ *  that branch up to and including it. */
+export interface CarryContext {
+  readonly sessionId: string;
+  readonly now: number;
+  readonly onPath?: boolean;
+  readonly pathTime?: number;
+}
+
+/**
+ * The full form of a carry rule (`CarryRuleSpec` there): `accepts`, the entries the readers take
+ * (one they pass over is neither carried nor hides an older one); `key`, a field name or a function
+ * giving the key or keys a newest rule keeps one entry for each of; `untilField` and `maxAgeMs` as
+ * in `CarryRuleOptions`; `limit`, the most entries kept, the newest; `project`, the copy the record
+ * keeps, which must give its own output back unchanged; `fold`, for a newest rule, the derived
+ * entry kept for each key, folded over the key's entries in file order, which must take its own
+ * output as `kept`. The record holds the source text of each function in its digest.
+ */
+export interface CarryRuleSpec {
+  readonly rule: CarryRule;
+  readonly accepts?: (entry: CarryEntry, context: CarryContext) => boolean;
+  readonly key?:
+    | string
+    | ((entry: CarryEntry, context: CarryContext) => string | readonly string[] | undefined);
+  readonly untilField?: string;
+  readonly maxAgeMs?: number;
+  readonly limit?: number;
+  readonly project?: (entry: CarryEntry) => CarryEntry;
+  readonly fold?: (
+    kept: CarryEntry | undefined,
+    entry: CarryEntry,
+    context: CarryContext
+  ) => CarryEntry | undefined;
+}
+
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
@@ -848,6 +910,19 @@ export interface PiApi {
   readonly getCommands?: () => readonly HostSlashCommand[];
   /** Persist extension state in the session transcript; never sent to the model. */
   readonly appendEntry: <T = unknown>(customType: string, data?: T) => void;
+  /**
+   * Declares what a compaction's resume record carries of the entries named `name`: the `custom`
+   * entries and `custom_message`s of that `customType`, and the results of the extension's tool of
+   * that name. One rule per name, at load; a later declaration replaces an earlier one. It throws
+   * for any other rule or option and for a type Oh My Pi itself writes. Only a build with the
+   * resume record has it (`extensibility/extensions/types.ts` of that member); an older build has
+   * no such member.
+   */
+  readonly registerCarryRule?: (
+    name: string,
+    rule: CarryRule | CarryRuleSpec,
+    options?: CarryRuleOptions
+  ) => void;
   /**
    * Sets the session's display title and persists it in the transcript, so a `--resume` keeps it.
    * The host stores it with `titleSource: "user"`, which OMP's own title model never overwrites.
