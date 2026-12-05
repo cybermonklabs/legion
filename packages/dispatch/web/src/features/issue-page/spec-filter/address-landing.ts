@@ -278,7 +278,13 @@ export function useGroupLanding({
     held.current = landing;
     const frame = requestAnimationFrame(() => {
       landing.abort();
-      if (group.isConnected) landOnGroup(group);
+      if (!group.isConnected || !landOnGroup(group)) return;
+      // The group's first row is held where it stands while the page changes around it, as the
+      // row the reader had is (`landOnReadersRow`): the row the focus leaves for it draws its
+      // line of acts no more, and above the group that took 109 px out of the page under it at
+      // Forward after Back from Decisions' index (row B4 of `c-contents-back`).
+      const row = group.matches(GROUP_ROW) ? group : group.querySelector<HTMLElement>(GROUP_ROW);
+      if (row !== null) holdWhereItStands(row, held);
     });
     landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
   }, [acts, drawn, following, id, tree]);
