@@ -48,10 +48,19 @@ func textPlan(tasks ...textTask) *record.StoredPlan {
 	return stored
 }
 
-// stepText is the daemon's lines of the task of the worker of step place of task id of stored, as
-// the engine composes them (standingText, over what the plan tells the task, planToldOf), with the
-// task's working copy under /work.
+// stepText is the daemon's lines of the task of the worker of step place of task id of stored
+// (placeText).
 func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) string {
+	t.Helper()
+	return placeText(t, stored, id, record.TaskPlace{Kind: record.PlaceStep, Position: place})
+}
+
+// placeText is the daemon's lines of the task of the worker of place of task id of stored, as the
+// engine composes them (standingText, over what the plan tells the task, planToldOf), with the
+// task's working copy under /work: the walk of the task as the engine reads it from the plan
+// (walkOfTask, with the task that merges, record.StoredPlan.MergingTask), at place, in the phase
+// place derives (record.PhaseAt).
+func placeText(t *testing.T, stored *record.StoredPlan, id string, place record.TaskPlace) string {
 	t.Helper()
 	issue := record.Issue{Key: joinTextKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing}
 	row, ok := stored.TaskOf(id)
@@ -63,7 +72,7 @@ func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) str
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Place = record.TaskPlace{Kind: record.PlaceStep, Position: place}
+	w.Place = place
 	issue.Phase = record.PhaseAt(w.Line, w.Place, record.TaskRunning)
 	told, err := planToldOf(issue, stored, id)
 	if err != nil {

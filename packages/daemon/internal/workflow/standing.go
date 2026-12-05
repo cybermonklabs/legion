@@ -455,9 +455,10 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // start names its working copy: the issue's (WorkingCopy), and for a step, the retro or the merge
 // of a task on a branch of its own that task's (taskWorkingCopy, from Walk.Branch). An issue with
 // no plan rows names nothing else, so it is told today's task with that one line, and the prompts
-// read a task with no `Task:` line as such an issue's. An issue with plan rows names its one task:
-// a step's worker is told
-// ` Task: <id>. Step <i> of <n>: <role>.`, the task's steps (stepsLine) and the report of each step
+// read a task with no `Task:` line as such an issue's. An issue with plan rows names the task of
+// the worker's step, one of the tasks of its plan: a step's worker is told
+// ` Task: <id>. Step <i> of <n>: <role>.`, the task's steps (stepsLine), at the first step of a task
+// that needs other tasks the tasks whose work it starts from (startsFrom), the report of each step
 // before its own (reportsBefore), and, last of its task, the text of the task's block inside a
 // fence (ownersText). The retro and the merge run no step of the task, so their worker is told
 // ` Task: <id>.` and the task's steps: the merger reads from them whether the task has a review
@@ -594,15 +595,15 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), pull: at.pull, pullNotes: at.pullNotes}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Merges), pull: at.pull, pullNotes: at.pullNotes}, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words), pull: at.pull, pullNotes: at.pullNotes,
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Merges), pull: at.pull, pullNotes: at.pullNotes,
 			owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words)
+	lines += stepsLine(words, w.Merges)
 	if place.Position == 1 {
-		lines += joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
+		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
 	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
 		lines += pullRequestBase(told.base)
@@ -692,15 +693,37 @@ func pullRequestBase(base string) string {
 	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
 }
 
-// stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
-// task by its place, words, the steps as its plan writes them (plan.Words), in the order they run,
-// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them.
-func stepsLine(words []string) string {
+// stepsLine is ` Steps: 1 <role>, 2 <role>, ….`: each step of a task by its place, words, the steps
+// as its plan writes them (plan.Words), in the order they run, each at its place from 1
+// (Walk.Steps). Where merges, the task is the one that merges (Walk.Merges), whose line ends with
+// Legion's retro and merge after its last step, and so does this line:
+// ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.` Any other task is done when its
+// last step passes, and its line ends there.
+func stepsLine(words []string, merges bool) string {
 	named := make([]string, len(words))
 	for i, word := range words {
 		named[i] = fmt.Sprintf("%d %s", i+1, word)
 	}
+	if !merges {
+		return fmt.Sprintf(" %s: %s.", stepsLabel, strings.Join(named, ", "))
+	}
 	return fmt.Sprintf(" %s: %s then Legion's retro and merge.", stepsLabel, strings.Join(named, ", "))
+}
+
+// startsFrom is what the first step of a task is told of the tasks the task needs (Walk.Needs),
+// each of which is done before the task starts and whose work its working copy starts from:
+// ` This task starts from the joined work of tasks <ids>, which are done.` for several, in the order
+// the task's block names them, ` This task starts from the work of task <id>, which is done.` for
+// one, and nothing for a task that needs none. It stands before what the step is told of a join
+// GitHub could not make (joinToRepair).
+func startsFrom(needs []string) string {
+	switch len(needs) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf(" This task starts from the work of task %s, which is done.", needs[0])
+	}
+	return fmt.Sprintf(" This task starts from the joined work of tasks %s, which are done.", strings.Join(needs, ", "))
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's
