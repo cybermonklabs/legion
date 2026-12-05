@@ -61,9 +61,8 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 
 - Where the project has architecture components, give each child a `check` for the update of `.dispatch/architecture/<id>.md` of each component its pull request changes.
 
-- Your `Production check` line says whether this project checks production after a merge.
-  When it names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open, because a closed issue refuses every new document.
-  Give that check `subject="production"` and its `program` where `skill://legion-worker/references/results.md#what-a-result-is` says, and neither elsewhere.
+- When your `Production check` line names a role, write one `after_merge` check for the production check in each child's Verification document, with its spec and while the child is open: a closed issue refuses every new document.
+  Mark it as `skill://legion-worker/references/results.md#what-a-result-is` says.
   Under `Production check: off`, write none.
 
 - A role token is `legion-<project>-<key>-<role>` with the daemon's project and the key lower-cased: `legion-acme-legion-41-architect`.
