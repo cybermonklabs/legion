@@ -16,7 +16,11 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
-import { pullRequestQuery, pullRequestReferences } from "./pull-request-reference";
+import {
+  type PullRequestReference,
+  pullRequestQuery,
+  pullRequestReferences,
+} from "./pull-request-reference";
 import { ReferenceHostIs } from "./reference-host";
 import { ReferenceStyleContext } from "./reference-style";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
@@ -131,8 +135,9 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   );
 }
 
-/** GitHub's own card. In full-reference mode a PR shares its inline unit's query; default hosts
- * keep their existing issue endpoint and cache entry (`github-reference-card`). */
+/** The one reader this change does not fold: a GitHub issue or pull-request URL, matched here
+ *  and read from GitHub's own API. Why it is drawn this way is the reading list's
+ *  `github-reference-card` (`DISPATCH_READING_SURFACES`). */
 function githubReference(value: string): string | undefined {
   try {
     const url = new URL(value);
@@ -146,18 +151,46 @@ function githubReference(value: string): string | undefined {
   }
 }
 
+/** GitHub's own card. Where references are drawn in full, a pull request's card reads the query
+ *  its inline unit reads (`pullRequestQuery`); every other host keeps the issue endpoint and its
+ *  cache entry. Each read has a component of its own, so each hook reads one query of one type. */
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const full = useContext(ReferenceStyleContext) === "full";
   const reference = full ? pullRequestReferences(href)[0] : undefined;
-  const issue = useQuery<GitHubIssue>(
-    reference === undefined
-      ? {
-          ...GITHUB,
-          queryKey: ["github", path],
-          queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
-        }
-      : pullRequestQuery(reference)
+  return reference === undefined ? (
+    <GitHubIssueUnfurl href={href} path={path} />
+  ) : (
+    <PullRequestUnfurl href={href} reference={reference} />
   );
+}
+
+function GitHubIssueUnfurl({ href, path }: { href: string; path: string }): ReactNode {
+  const issue = useQuery({
+    ...GITHUB,
+    queryKey: ["github", path],
+    queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
+  });
+  return <GitHubCard details={issue.data} href={href} />;
+}
+
+function PullRequestUnfurl({
+  href,
+  reference,
+}: {
+  href: string;
+  reference: PullRequestReference;
+}): ReactNode {
+  return <GitHubCard details={useQuery(pullRequestQuery(reference)).data} href={href} />;
+}
+
+/** The card of a GitHub issue or pull request: its title, else the URL, and its body. */
+function GitHubCard({
+  details,
+  href,
+}: {
+  details: GitHubIssue | undefined;
+  href: string;
+}): ReactNode {
   return (
     <ReferenceHostIs host="control">
       <a
@@ -166,16 +199,16 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
         rel="noreferrer"
         target="_blank"
       >
-        <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
-        {issue.data?.body === undefined ||
-        issue.data.body === null ||
-        issue.data.body.trim() === "" ? null : (
+        <span className={`block font-medium ${linkText}`}>{details?.title ?? href}</span>
+        {details?.body === undefined ||
+        details.body === null ||
+        details.body.trim() === "" ? null : (
           // No `source`: a GitHub issue's body is no record of Dispatch's reference graph
           // (`DISPATCH_READING_SURFACES`, `github-reference-card`).
           <MarkdownPreview
             className={CARD_BODY_CLASS}
             lines={2}
-            markdown={issue.data.body}
+            markdown={details.body}
             surface="github-reference-card"
           />
         )}

@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { dismissedThreadsQuery, inboxThreadsQuery } from "../../../api/queries";
+import { inboxThreadsKey } from "../../../api/queries";
 import type { MyReplyRow } from "../../../api/types";
 import { dsGhostControl, MoreIcon } from "../../../components/design-controls";
 import { PanelTrigger } from "../../../components/PanelTrigger";
@@ -37,23 +37,24 @@ function RecordDismiss({
 }): ReactNode {
   const enabled =
     record.kind !== "ask" && record.threadWriters.some((actor) => isViewer(actor, viewer));
+  // The Inbox's own two keys, narrowed to this issue. No Inbox query is spread into these reads:
+  // its options would bring its own key's type, which this key is not.
   const inbox = useQuery({
-    ...inboxThreadsQuery(),
     ...EVENT_FRESH,
-    queryKey: [...inboxThreadsQuery().queryKey, { issue: issueKey }],
+    queryKey: [...inboxThreadsKey, "inbox", { issue: issueKey }],
     queryFn: () => api.listMyReplies({ issue: issueKey, state: "inbox" }),
     enabled,
   });
   const dismissed = useInfiniteQuery({
-    ...dismissedThreadsQuery(),
     ...EVENT_FRESH,
-    queryKey: [...dismissedThreadsQuery().queryKey, { issue: issueKey }],
+    queryKey: [...inboxThreadsKey, "dismissed", { issue: issueKey }],
     queryFn: ({ pageParam }) =>
       api.listMyReplies({
         issue: issueKey,
         state: "dismissed",
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
       }),
+    initialPageParam: undefined as string | undefined,
     getNextPageParam: (page, _pages, _last, cursors) => {
       const next = page.next_cursor;
       return next == null || cursors.includes(next) ? undefined : next;

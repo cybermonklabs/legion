@@ -45,10 +45,14 @@ import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
 import { useRowNames } from "./ThreadList";
 import { recordDocument, ThreadQuote } from "./ThreadQuote";
+import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { threadRow } from "./thread-row";
 
 type Post = CommentWithTrees | MessageWithTrees;
+
+/** No entry unread, while the list's marks are still read. */
+const NOTHING_UNREAD: ReadonlySet<string> = new Set();
 interface Placed {
   readonly post: Post;
   readonly depth: number;
@@ -163,11 +167,15 @@ function Participants({
 export function OpenedRecord({
   focus,
   issue,
+  marks,
   record,
   thread,
 }: {
   readonly focus?: string;
   readonly issue: IssueDetails;
+  /** What the list's row marks are read from (`useThreadLists`), undefined until each read has
+   *  answered: the record's unread entries are the ones its row counts (`recordUnread`). */
+  readonly marks: MarkReads | undefined;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
 }): ReactNode {
@@ -200,21 +208,19 @@ export function OpenedRecord({
         entry.getBoundingClientRect().bottom > window.innerHeight
     );
   }, [newest.id]);
-  const writes = useMemo(
-    () =>
-      record.writes
-        .filter((write) => !isViewer(write.author, viewer))
-        .map((write) => ({ created_at: write.at, id: write.id })),
-    [record.writes, viewer]
-  );
-  const { ref: markRef, unread } = useMarkThreadRead({
+  const { ref: markRef } = useMarkThreadRead({
     enabled: record.kind !== "ask",
     freshness: EVENT_FRESH,
     newestShownAt: newest.at,
     owner: { issue: issue.key },
     threadId: record.thread,
-    writes,
   });
+  // The unread entries by the rule the list's row counts its mark by, for a record the reader
+  // wrote in and for one they never wrote in alike, so the fold and the dots agree with the row.
+  const unread = useMemo(
+    () => (marks === undefined ? NOTHING_UNREAD : recordUnread(record, marks)),
+    [marks, record]
+  );
   const askRead = useQuery({ ...issueAskThreadsQuery(issue.key), enabled: record.kind === "ask" });
   const cardAsk =
     record.kind === "ask" ? askRead.data?.find((row) => row.id === record.root.id) : undefined;

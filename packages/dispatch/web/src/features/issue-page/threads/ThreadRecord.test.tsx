@@ -885,7 +885,8 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
     const record = capturedRecord({
       ...captured,
       message: { ...captured.message, body: "The root note." },
-      replies: captured.replies?.map((post, index) => ({ ...post, body: `Reply ${index + 1}.` })),
+      replies:
+        captured.replies?.map((post, index) => ({ ...post, body: `Reply ${index + 1}.` })) ?? null,
     });
     const user = userEvent.setup();
     let view = drawOpenedRecord(record);
@@ -953,6 +954,29 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
     }
   });
 
+  test("a record the reader never wrote in dots the writes its row counts: past the reader's last read among the newest events", async () => {
+    // The colleague's message (seq 66) and the reviewer's reply (seq 82); the reader last read
+    // the issue at seq 81, and holds no row of this thread in me/replies.
+    const message = "882e100d-e465-4fa9-9ca7-cfb30d704e00";
+    const reply = "9ce9c29b-90d0-4aac-8b58-40a7f9d13c99";
+    answerThreads();
+    const view = drawThreads(threadsAt(message));
+    try {
+      await waitFor(() =>
+        expect(
+          entry(reply)?.querySelector('[role="img"][aria-label="Unread"]'),
+          "the reply the row counts carries no dot"
+        ).not.toBeNull()
+      );
+      expect(
+        document.querySelector(`[data-thread-row="${message}"] [data-thread-mark]`)?.textContent
+      ).toBe("1");
+      expect(entry(message)?.querySelector('[aria-label="Unread"]')).toBeNull();
+    } finally {
+      view.done();
+    }
+  });
+
   for (const [name, capture, deleted] of [
     ["changed", changedBody.thread, false],
     ["deleted", deletedBody.thread, true],
@@ -969,7 +993,7 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
           body: "The comment.",
           anchor: { ...thread.comment.anchor, artifact_id: artifact.id, block_deleted: deleted },
         },
-        replies: thread.replies?.map((post) => ({ ...post, body: "A reply." })),
+        replies: thread.replies?.map((post) => ({ ...post, body: "A reply." })) ?? null,
       });
       const view = drawOpenedRecord(record);
       const user = userEvent.setup();
@@ -1033,7 +1057,7 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
     const record = capturedRecord({
       ...captured,
       comment: { ...captured.comment, body: "Resolved comment." },
-      replies: captured.replies?.map((post) => ({ ...post, body: "The reply." })),
+      replies: captured.replies?.map((post) => ({ ...post, body: "The reply." })) ?? null,
     });
     const view = drawOpenedRecord(record);
     try {
@@ -1326,22 +1350,23 @@ test("a reply that lands below the screen offers a jump, without moving the read
               ...data,
               pages: data.pages.map((page) => ({
                 ...page,
-                threads: page.threads?.map((row) =>
-                  row.comment.id !== REMARK.comment.id
-                    ? row
-                    : {
-                        ...row,
-                        replies: [
-                          ...(row.replies ?? []),
-                          {
-                            ...post,
-                            id: "reply-offscreen",
-                            body: "A new reply.",
-                            created_at: "2026-12-01T00:00:00Z",
-                          },
-                        ],
-                      }
-                ),
+                threads:
+                  page.threads?.map((row) =>
+                    row.comment.id !== REMARK.comment.id
+                      ? row
+                      : {
+                          ...row,
+                          replies: [
+                            ...(row.replies ?? []),
+                            {
+                              ...post,
+                              id: "reply-offscreen",
+                              body: "A new reply.",
+                              created_at: "2026-12-01T00:00:00Z",
+                            },
+                          ],
+                        }
+                  ) ?? null,
               })),
             }
       )

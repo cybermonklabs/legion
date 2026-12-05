@@ -58,7 +58,7 @@ export function drawOpenedRecord(
       <AppProviders client={client}>
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
-          <OpenedRecord issue={issue} record={record} thread={[record]} />
+          <OpenedRecord issue={issue} marks={undefined} record={record} thread={[record]} />
         </NoTooltips>
       </AppProviders>
     </MemoryRouter>

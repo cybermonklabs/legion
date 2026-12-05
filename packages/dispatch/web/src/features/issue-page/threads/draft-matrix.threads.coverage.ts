@@ -162,6 +162,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ThreadsView | OpenedRecord | conditional | (open) ? …", backToList),
   ...answers("ThreadsView | OpenedRecord | address prop | issue={issue}", oneIssue),
   ...answers("ThreadsView | OpenedRecord | address prop | record={opened}", ...everyBox),
+  ...answers("ThreadsView | OpenedRecord | address prop | marks={lists.marks}", folded),
   ...answers("ViewThreadsSlot | ThreadsView | address prop | issue={issue}", oneIssue),
   ...answers("ViewThreadsSlot | ThreadsView | address prop | route={route}", ...everyBox),
 

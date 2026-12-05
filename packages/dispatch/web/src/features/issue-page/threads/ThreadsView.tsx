@@ -360,6 +360,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
           focus={focusedEntry(state)}
           issue={issue}
           key={opened.id}
+          marks={lists.marks}
           record={opened}
           thread={thread}
         />
