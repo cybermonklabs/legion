@@ -41,6 +41,9 @@ type Census struct {
 	Sample func(context.Context, *pgx.Conn) (bool, []Lock, error)
 	// SampleSQL reads the same fields inside a pgx batch, between statements.
 	SampleSQL string
+	// Failed receives a statement whose sample failed, with the sample's error. A census with a
+	// Sample needs it: the store never drops a sample's failure, and the census run fails on it.
+	Failed func(Statement, error)
 }
 
 const OracleComment = "/* dispatch write oracle */"

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -55,10 +56,12 @@ func bareStatement(ctx context.Context, sql string, args []any) (*Attempt, strin
 }
 
 type statementObservation struct {
-	ctx       context.Context
+	census    *txrecord.Census
+	sampling  context.Context
 	conn      *pgx.Conn
 	statement RanStatement
 	before    []txrecord.Lock
+	failed    bool
 	end       func(error) error
 	batchEnd  func(pgconn.CommandTag, error) error
 }
@@ -69,14 +72,32 @@ func startObservation(ctx context.Context, conn connectionSource, statement RanS
 	if !observingCensus() || statement.SQL == "" {
 		return nil
 	}
+	return observeStatement(classCensus, ctx, conn, statement)
+}
+
+// observeStatement samples the statement's connection before it runs. Both samples, this one and
+// finish's, run on ctx without its cancellation: a deadline that ended inside a sample would make
+// pgx close the connection the statement runs on, so the census would change the outcome of the
+// statement it observes. The statement itself still runs on ctx and answers its own deadline. A
+// sample that fails is reported to the census (Census.Failed), which fails the census run naming
+// the statement, and the statement is left unobserved.
+func observeStatement(census *txrecord.Census, ctx context.Context, conn connectionSource, statement RanStatement) *statementObservation {
 	source := conn.Conn()
-	s := &statementObservation{ctx: ctx, statement: statement}
+	s := &statementObservation{census: census, sampling: context.WithoutCancel(ctx), statement: statement}
 	if source.PgConn().TxStatus() == 'T' {
-		if _, locks, err := classCensus.Sample(ctx, source); err == nil {
-			s.conn, s.before = source, locks
+		_, locks, err := census.Sample(s.sampling, source)
+		if err != nil {
+			s.sampleFailed("before", err)
+			return s
 		}
+		s.conn, s.before = source, locks
 	}
 	return s
+}
+
+func (s *statementObservation) sampleFailed(when string, err error) {
+	s.failed = true
+	s.census.Failed(s.statement, fmt.Errorf("the lock sample %s the statement failed: %w", when, err))
 }
 
 func (s *statementObservation) finish(tag pgconn.CommandTag, err error) error {
@@ -86,10 +107,12 @@ func (s *statementObservation) finish(tag pgconn.CommandTag, err error) error {
 	if s.batchEnd != nil {
 		return s.batchEnd(tag, err)
 	}
-	if err == nil {
+	if err == nil && !s.failed {
 		if s.conn != nil {
-			if xid, after, sampleErr := classCensus.Sample(s.ctx, s.conn); sampleErr == nil {
-				captureObservation(s.statement, tag, xid, s.before, after)
+			if xid, after, sampleErr := s.census.Sample(s.sampling, s.conn); sampleErr == nil {
+				captureObservation(s.census, s.statement, tag, xid, s.before, after)
+			} else {
+				s.sampleFailed("after", sampleErr)
 			}
 		} else {
 			recordBareTag(s.statement.SQL, tag, nil)
@@ -101,9 +124,9 @@ func (s *statementObservation) finish(tag pgconn.CommandTag, err error) error {
 	return err
 }
 
-func captureObservation(statement RanStatement, tag pgconn.CommandTag, xid bool, before, after []txrecord.Lock) {
+func captureObservation(census *txrecord.Census, statement RanStatement, tag pgconn.CommandTag, xid bool, before, after []txrecord.Lock) {
 	gained := slices.DeleteFunc(after, func(lock txrecord.Lock) bool { return slices.Contains(before, lock) })
-	classCensus.Record(statement, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected(), XID: xid, Locks: gained})
+	census.Record(statement, &txrecord.Observation{Command: tag.String(), Rows: tag.RowsAffected(), XID: xid, Locks: gained})
 }
 
 // A bare command frees its statement's locks and XID as it answers. In census mode, keep

@@ -142,6 +142,7 @@ func observeTransactions() func(int) int {
 		if os.Getenv("DISPATCH_TEST_CLASSED_OBSERVE") == "1" {
 			c.Sample = sampleLocks
 			c.SampleSQL = sampleSQL
+			c.Failed = capture.failed
 		}
 		store.SetClassCensusForTest(c)
 	}
@@ -149,6 +150,12 @@ func observeTransactions() func(int) int {
 		if capture != nil {
 			if err := capture.write(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "class census: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+			if failures := capture.sampleFailures(); failures != 0 {
+				fmt.Fprintf(os.Stderr, "class census: %d statements were not observed because their lock sample failed (each named above)\n", failures)
 				if code == 0 {
 					code = 1
 				}
@@ -167,8 +174,24 @@ func observeTransactions() func(int) int {
 }
 
 type classCensus struct {
-	mu    sync.Mutex
-	texts map[string][]txrecord.Observation
+	mu       sync.Mutex
+	texts    map[string][]txrecord.Observation
+	failures int
+}
+
+// failed reports a statement the census could not observe because its lock sample failed, and
+// counts it: the run then fails, so its census is never read as complete.
+func (c *classCensus) failed(statement txrecord.Statement, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failures++
+	fmt.Fprintf(os.Stderr, "class census: %q: %v\n", statement.SQL, err)
+}
+
+func (c *classCensus) sampleFailures() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failures
 }
 
 func (c *classCensus) record(statement txrecord.Statement, obs *txrecord.Observation) {

@@ -101,7 +101,7 @@ func (b *sampledBatch) startItem() (*statementObservation, error) {
 		}
 		xid, after, err := b.readSample()
 		if err == nil {
-			captureObservation(RanStatement{SQL: b.items[i].SQL}, tag, xid, before, after)
+			captureObservation(classCensus, RanStatement{SQL: b.items[i].SQL}, tag, xid, before, after)
 		} else {
 			b.err = err
 		}

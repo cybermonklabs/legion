@@ -69,6 +69,7 @@ The store records committed writes, commits whose answer it lost, bare writes, a
 `storetest.Run` checks committing transactions against a write oracle unless `DISPATCH_TEST_WRITE_ORACLE=off`.
 For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
 Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.
+Each sample runs on the statement's connection without the statement's cancellation, so a deadline cannot end it and close that connection; a sample that fails names its statement on stderr and fails the test binary.
 From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
 The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
 Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.
