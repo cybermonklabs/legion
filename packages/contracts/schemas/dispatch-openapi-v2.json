@@ -1325,6 +1325,10 @@
                   "summary": {
                     "description": "what this version changed, trimmed",
                     "type": "string"
+                  },
+                  "upload_source": {
+                    "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -10442,6 +10446,10 @@
                   },
                   "summary": {
                     "description": "what this version changed, trimmed",
+                    "type": "string"
+                  },
+                  "upload_source": {
+                    "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
                     "type": "string"
                   }
                 },
@@ -19945,6 +19953,10 @@
                   },
                   "summary": {
                     "description": "what this version changed, trimmed",
+                    "type": "string"
+                  },
+                  "upload_source": {
+                    "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
                     "type": "string"
                   }
                 },

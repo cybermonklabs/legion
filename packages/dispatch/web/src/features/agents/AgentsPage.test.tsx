@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
   focusManager,
   onlineManager,
@@ -21,7 +22,7 @@ import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/lis
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
-import { answerAgentStates } from "../../__tests__/send-answers";
+import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
@@ -587,7 +588,8 @@ test("an agent card sends a plain message in the mode the session takes", async 
       expect(page.createAgentMessage).toHaveBeenCalledWith(
         "reviewer-session",
         { body: "Is the review done?", delivery: "aside" },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
 
@@ -1427,7 +1429,8 @@ test("Agents sends without an issue through the agent message route", async () =
       expect(page.createAgentMessage).toHaveBeenCalledWith(
         "planner-session",
         { body: "Check the deployment", delivery: "btw" },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -2719,7 +2722,8 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
           delivery: "aside",
           in_reply_to: "message-1",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -2793,7 +2797,8 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
           delivery: "btw",
           in_reply_to: "message-2",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
     await waitFor(() =>
@@ -2957,7 +2962,8 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
           delivery: "btw",
           in_reply_to: "message-2",
         },
-        keyedAttempt
+        keyedAttempt,
+        undefined
       )
     );
   } finally {
@@ -4296,31 +4302,38 @@ test("a broadcast out or refused when the page reloads is there again after it",
 // was pressed with, and its live view shows it again as its own turn, Sending….
 test("a live-view send out when the page reloads is sent again under its key and shown again", async () => {
   const user = userEvent.setup();
+  const createAgentMessage = api.createAgentMessage.bind(api);
+  const answer = Promise.withResolvers<Message>();
+  answerAgentMessages()
+    .mockReturnValueOnce(Promise.withResolvers<Message>().promise)
+    .mockReturnValueOnce(answer.promise);
+  const send = spyOn(api, "send");
   const before = await renderPlannerLiveView();
-  before.createAgentMessage.mockReturnValueOnce(Promise.withResolvers<Message>().promise);
+  // Let the client report the wire request to the store before the reply hangs.
+  before.createAgentMessage.mockImplementationOnce(createAgentMessage);
   let pressed: (typeof before.createAgentMessage.mock.calls)[number] | undefined;
   try {
     await sendFromLiveView(user, "Status please");
     expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
     pressed = before.createAgentMessage.mock.calls[0];
+    expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
   } finally {
     before.view.unmount();
     before.restore();
   }
 
   reloadTab();
-  const answer = Promise.withResolvers<Message>();
+  send.mockClear();
   const after = renderAgents({ initialEntry: "/agents/planner-session/live" });
-  after.createAgentMessage.mockReturnValueOnce(answer.promise);
   try {
     const held = await screen.findByTestId("agent-send-held");
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    expect(after.createAgentMessage.mock.calls).toEqual([
+    const path = `/api/v1/agents/${pressed?.[0]}/messages`;
+    expect(send.mock.calls.filter(([request]) => request.path === path)).toEqual([
       [
-        pressed?.[0],
-        pressed?.[1],
+        { body: pressed?.[1], messageSource: pressed?.[3], method: "POST", path },
         expect.objectContaining({ deadlineMs: KEYED_SEND_ATTEMPT_MS, key: pressed?.[2].key }),
       ],
     ]);

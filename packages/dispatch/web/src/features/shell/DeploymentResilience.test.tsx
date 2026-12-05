@@ -10,6 +10,7 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -878,6 +879,9 @@ const KEPT_OWNER = { issueKey: "CORE-1", kind: "issue" } as const;
 const STANDING_KEY: MutationKey = ["inbox-thread", "thread-1"];
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
+/** The session whose live view keeps a draft (`live`), which names its entry. */
+const KEPT_SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+
 /** One draft for each of the app's draft stores, kept through that store's own API, and the key
  *  its entry is named by (`dispatch.draft:<store>:<key>`). */
 const KEPT_DRAFTS: Readonly<
@@ -892,6 +896,17 @@ const KEPT_DRAFTS: Readonly<
         owner: KEPT_OWNER,
         replyTo: null,
       }),
+  },
+  // The live views are signed in apart from `draftStoresSignedIn`, as the shell signs them in
+  // (`AuthGate`), and keep a draft only for an open view (`LiveViews.setDraft`).
+  live: {
+    key: KEPT_SESSION,
+    keep: (client) => {
+      liveViewsSignedIn(client, KEPT_LOGIN);
+      const views = liveViewsOf(client);
+      views.keepOpen(KEPT_SESSION);
+      views.setDraft(KEPT_SESSION, "A message to a session the reader typed");
+    },
   },
   reply: {
     key: "ask-1",

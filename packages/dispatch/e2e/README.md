@@ -406,10 +406,11 @@ phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
 `e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
-`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, and the phone
+`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, the phone
 layout and interaction rows of `e2e/inbox-phone.e2e.ts`, `e2e/inbox-reading-pane.e2e.ts` and
-`e2e/inbox.e2e.ts`, selected by title, in WebKit with the iPhone 13 profile, since iOS Safari is
-the engine a phone opens those pages in.
+`e2e/inbox.e2e.ts`, and the touch chooser row of `e2e/agent-attach-file.e2e.ts`, selected by
+title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone opens those
+pages in.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
@@ -848,6 +849,8 @@ the two Snooze refusals that must wrap without widening the page, the phone read
 row that answers, reviews and hands on a question, and the three rows in which a dialog meets
 More (the search bar opened over it, Request changes and Reviews opened in it), as on an
 iPhone.
+The saved-file chooser row also runs in WebKit at phone width, in addition to both
+Chromium projects.
 This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
 titles select only those rows. Playwright reads an array of regexes as OR
 (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles

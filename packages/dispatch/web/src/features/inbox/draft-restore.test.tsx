@@ -16,9 +16,15 @@
  * composers' stores go with the page's query client, so the tab's `sessionStorage` is all the next
  * load finds.
  */
-import { beforeAll, expect, test } from "bun:test";
-import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeAll, expect, test } from "bun:test";
+import {
+  type MutationKey,
+  type QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -27,6 +33,10 @@ import {
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
+import { answerRequests } from "../../__tests__/network";
+import { whoAmIQuery } from "../../api/queries";
+import { AgentConversationPage } from "../agent-view/AgentConversationPage";
+import { type LiveViews, liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import type { ComposerOwner, ReplyTarget } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -79,6 +89,31 @@ function awayDraft(body: string): AwayDraft {
 /** The open question an answer is kept for, and the answered one a reply is kept for. */
 const openAsk = answeredAsk({ answer: null, state: "open" });
 const settledAsk = answeredAsk();
+
+/** The session whose live view keeps a draft in `live` (`live-views.ts`). */
+const LIVE_SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+
+// A live draft belongs to an open view (`LiveViews.setDraft`), so the `live` row opens the
+// session's first (`LiveViews.keepOpen`). The list of open views is kept in the tab under the
+// reader's login, which the preload's reset of the draft stores leaves (`resetDraftStorage`).
+afterEach(() => {
+  window.sessionStorage.removeItem("dispatch.agents.open:alice");
+});
+
+/** `client`'s live views, signed in for the reader its sign-in check answered, as the shell signs
+ *  them in on each load (`AuthGate`): `signedInAsReader` tells the other stores who is signed in
+ *  (`draftStoresSignedIn`), and the live views take it apart (`liveViewsSignedIn`). */
+function readersLiveViews(client: QueryClient): LiveViews {
+  liveViewsSignedIn(client, client.getQueryData(whoAmIQuery().queryKey)?.login);
+  return liveViewsOf(client);
+}
+
+/** The session's live view, as the shell mounts it for the reader once their live views are
+ *  signed in, so its box takes up the draft the tab kept (`AgentRuntimeThread`). */
+function ReadersLiveView(): ReactNode {
+  readersLiveViews(useQueryClient());
+  return <AgentConversationPage front sessionId={LIVE_SESSION} />;
+}
 
 /** A draft store's box, to this file: how a draft is written through the store's own API for the
  *  reader signed in over `client`, the box that reads it for the same key or address, and that
@@ -164,6 +199,24 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
       ),
       field: () => screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }),
       keep: (_client, draft) => setReplyDraft(settledAsk.id, { text: draft, writtenSettled: true }),
+    },
+  ],
+  [
+    "live",
+    {
+      // The session list and the reader's agent states are the shell's reads, which the unit
+      // network answers empty (`network.ts`); the session's stored messages are the view's own.
+      draw: () => {
+        answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
+        return <ReadersLiveView />;
+      },
+      // The box's accessible name is its placeholder, which names the delivery mode.
+      field: () => screen.findByPlaceholderText<HTMLTextAreaElement>(/delivered as/),
+      keep: (client, draft) => {
+        const views = readersLiveViews(client);
+        views.keepOpen(LIVE_SESSION);
+        views.setDraft(LIVE_SESSION, draft);
+      },
     },
   ],
 ]);

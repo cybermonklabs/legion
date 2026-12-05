@@ -21,6 +21,7 @@ import {
   LIVE_SOCKET_MAX_AGE_CLOSE,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -95,6 +96,26 @@ const keyedAttempt = expect.objectContaining({
 /** The key each send carried (`Idempotency-Key`), in order. */
 function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
+}
+
+/** Each attempt's destination, input, write bounds and optional source marker. */
+function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
+  return createAgentMessage.mock.calls.map(([session, input, bounds, source]) => [
+    session,
+    input,
+    bounds,
+    source,
+  ]);
+}
+
+/** The agent message requests' sources before `answerAgentMessages` drops the field. */
+function agentMessageSources(send: Mock<typeof api.send>) {
+  return send.mock.calls
+    .filter(
+      ([{ method, path }]) =>
+        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/u.test(path)
+    )
+    .map(([request]) => request.messageSource);
 }
 
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -560,7 +581,8 @@ describe("Stop", () => {
       expect(send).toHaveBeenLastCalledWith(
         SESSION,
         { body: "A message during Stop", delivery: "steer" },
-        keyedAttempt
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE
       )
     );
     expect(interrupt).toHaveBeenCalledTimes(1);
@@ -720,11 +742,13 @@ describe("Stop", () => {
       again.click();
       again.click();
     });
+    // A Send again is a live-view send, so it names the live view as its source.
     await waitFor(() =>
       expect(send).toHaveBeenCalledWith(
         SESSION,
         { body: "Queued for the session", delivery: "aside" },
-        keyedAttempt
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE
       )
     );
     expect(send).toHaveBeenCalledTimes(1);
@@ -1680,11 +1704,12 @@ test("the live view sends as Send by default where the session takes it, and as 
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
   );
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "try the other branch", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 
   cleanup();
@@ -1759,6 +1784,9 @@ test("the live view's send retries under one key", async () => {
   expect(first).toMatch(/^[0-9a-f-]{36}$/);
   expect(later.slice(0, 2)).toEqual([first, first]);
   expect(later[2]).not.toBe(first);
+  expect(createAgentMessage.mock.calls.map(([, , , source]) => source)).toEqual(
+    Array.from({ length: 4 }, () => DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)
+  );
 });
 
 // A send belongs to its session, not to the view: the live view going away - here unmounted with
@@ -1792,8 +1820,8 @@ test("leaving the live view leaves its send being tried, under its key", async (
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
   });
-  expect(createAgentMessage.mock.calls.map(([, , bounds]) => bounds)).toEqual(
-    Array.from({ length: 5 }, () => keyedAttempt)
+  expect(createAgentMessage.mock.calls.map(([, , bounds, source]) => [bounds, source])).toEqual(
+    Array.from({ length: 5 }, () => [keyedAttempt, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE])
   );
   expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 });
@@ -2341,11 +2369,12 @@ test("picking a command puts /name in the message as plain text, and Enter sends
   // With the list closed Enter is the composer's own Send again.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/compact", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -2381,11 +2410,12 @@ test("arrow keys move through the commands, and after Escape Enter sends what wa
   );
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/rec", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -2418,8 +2448,14 @@ test("no command completion is offered without a command list or in BTW", async 
   await type(user, silent, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
 
+  // The second page opens the same session for the same login in the same tab, which restores
+  // the draft the first page kept for a reload, so the first page's person signs out first.
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
   const input = await renderWithCommands(COMMANDS);
 
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
@@ -2528,11 +2564,12 @@ test("a pick at the start writes the runnable command, and one inside a sentence
   // Send carries that command line to the session unchanged, which is what makes it runnable.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/skill:asd-ste100", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 
   await type(user, input, "please read /asd");
@@ -3070,6 +3107,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
 test("a pick sends /model or /effort as a Send for a running session, whatever Send as says, the id unchanged", async () => {
   const user = userEvent.setup();
   const createAgentMessage = spyOnSwitchSends();
+  const send = spyOn(api, "send");
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
 
@@ -3098,6 +3136,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
     )
   );
   expect(createAgentMessage).toHaveBeenCalledTimes(2);
+  expect(agentMessageSources(send)).toStrictEqual([undefined, undefined]);
 });
 
 // One switch at a time, and the person's next prompt from this page reaches the session only
@@ -3366,11 +3405,12 @@ test("Send stays pressable while the session is mid-turn, and a click sends at o
   expect(send).not.toHaveAttribute("aria-disabled");
   await user.click(send);
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "try the other branch", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -3391,11 +3431,12 @@ test("Enter sends while the session is mid-turn", async () => {
   // The paste left the caret in the box, so Enter is the composer's own Send.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "stop after this file", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -3510,11 +3551,12 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
   await user.click(composerInput());
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body, delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+    ])
   );
 });
 
@@ -3738,6 +3780,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
 test("a pending switch holds its own session's Send, and a send out on another holds nothing there", async () => {
   const user = userEvent.setup();
   const { createAgentMessage, held: answers } = holdSends();
+  const send = spyOn(api, "send");
   renderLiveView({
     agentState: {},
     messages: [],
@@ -3791,6 +3834,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
       keyedAttempt
     )
   );
+  expect(agentMessageSources(send)).toStrictEqual([undefined, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE]);
   await waitFor(() => expect(screen.getAllByTestId("agent-send-held")).toHaveLength(1));
   expect(sendButton()).toHaveAttribute("title", "Type a message first.");
 
@@ -3860,11 +3904,12 @@ for (const capabilities of [[], ["future-capability"]]) {
     expect(send).not.toHaveAttribute("aria-disabled");
     await user.click(send);
     await waitFor(() =>
-      expect(createAgentMessage).toHaveBeenCalledWith(
+      expect(sentAttempts(createAgentMessage)).toContainEqual([
         SESSION,
         { body: "are you there?", delivery: "aside" },
-        keyedAttempt
-      )
+        keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+      ])
     );
     // The send has landed, its failed attempt recorded, and the warning is still the page's.
     await waitFor(() => expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument());
