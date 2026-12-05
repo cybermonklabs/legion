@@ -661,7 +661,7 @@ jobs:
       - name: Read this run's jobs
         timeout-minutes: 4
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: x
           STEP_TIMEOUT_MINUTES: 4
         run: .github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" dispatch-browser-pr
       - if: ${{ !cancelled() }}
