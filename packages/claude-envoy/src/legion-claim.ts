@@ -40,12 +40,6 @@ export interface LegionPane {
   readonly launcherSaves: boolean
 }
 
-/**
- * The Legion pane this server runs in, or undefined when no boot token is on its environment (a
- * Claude Code session outside Legion). A set `LEGION_BOOT_TOKEN_FILE` is authoritative, as in
- * every pane, and read without holding the event loop: a missing or blank file rejects naming it.
- * A pane without `LEGION_DAEMON_URL` or `CLAUDE_CONFIG_DIR` rejects naming the variable.
- */
 export async function legionPane(env: NodeJS.ProcessEnv): Promise<LegionPane | undefined> {
   const pointer = env["LEGION_BOOT_TOKEN_FILE"]
   if (pointer === undefined && configuredValue(env["LEGION_BOOT_TOKEN"]) === undefined) {
@@ -78,7 +72,6 @@ export function paneDaemonClient(daemonUrl: string): LegionDaemonClient {
   return createLegionDaemonClient(daemonUrl, { pluginContract: PLUGIN_CONTRACT })
 }
 
-/** Writes one line to the pane's log, the server's stderr. */
 export function logLegion(line: string): void {
   process.stderr.write(`[legion] ${line}\n`)
 }
