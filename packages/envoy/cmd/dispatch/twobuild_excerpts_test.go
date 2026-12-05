@@ -4,7 +4,7 @@
 // excerpt freshness (reference_excerpt_freshness, migration 20261204150510) and write-on-change
 // record rule keep GET /api/v1/references and GET /api/v2/references answering identically to the
 // previous build both when each build serves its own database alone and across every commit of a
-// rolling deploy, a restart of the previous build, and a rollback (dispatch://INFRA-7790).
+// rolling deploy, a restart of the previous build, and a rollback.
 //
 // Both rows use the harness in twobuild_harness_test.go (openPreviousBuild, newTwoBuilds,
 // migrateInOrder, stop, jsonBody) and the process helpers in processes_test.go and
@@ -43,9 +43,6 @@ const (
 	// excerptLeaseNamespace is the first key every leased loop takes its session advisory lock
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
-	// referenceExcerptsLease is the lease name of docs.RunReferenceExcerptReconciliation
-	// (docs/reference_excerpts.go:574, unexported).
-	referenceExcerptsLease = "reference-excerpts"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -207,7 +204,7 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 	if err != nil {
 		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
 	}
-	leases := []string{referenceExcerptsLease, docs.BlockIndexLease, docs.RefsFormsLease}
+	leases := []string{docs.ReferenceExcerptLease, docs.BlockIndexLease, docs.RefsFormsLease}
 	// abandon gives back the leases taken before a failure, or the connection as it is where none
 	// was taken.
 	var taken []string
@@ -1361,8 +1358,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
 	prev.start(t)
 	curr.start(t)
-	prev.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
-	curr.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
+	prev.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	curr.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1727,13 +1724,13 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	stop(t, curr)
 	twin.stop(t)
 	twin.start(t)
-	twin.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
+	twin.process.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
 	prev = builds.startPrevious(t, referenceEnv())
-	prev.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
+	prev.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	curr = builds.startCurrent(t, referenceEnv())
-	curr.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+referenceExcerptsLease)
+	curr.waitForLog(t, 60*time.Second, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 
 	gotOwed := owedMentionKeysByRefKey(t, "shared database after restart", builds.database)
 	var wantOwed []string

@@ -20,11 +20,11 @@ import (
 )
 
 // The tests of this file hold the writers that owe a mention's excerpt (MarkStaleExcerpts,
-// ClearExcerpts) to what main's statements (excerpt_oracle_test.go) owe, as dispatch://INFRA-7790
-// asks: the marking owes a document's stale rows only where its freshness is behind too, and owes
-// them as main's single update does, without reading refs whole; a version too large to cut owes
-// its rows without writing a row owed already, and still wakes the reconciliation; and that owe
-// waits for a reconciliation of the previous build writing one of its rows, as main's does.
+// ClearExcerpts) to what main's statements (excerpt_oracle_test.go) owe: the marking owes a
+// document's stale rows only where its freshness is behind too, and owes them as main's single
+// update does, without reading refs whole; a version too large to cut owes its rows without writing
+// a row owed already, and still wakes the reconciliation; and that owe waits for a reconciliation
+// of the previous build writing one of its rows, as main's does.
 
 // markedDocument is a document of the marking's fixture, written straight into the tables under a
 // fixed id, so that two databases hold it under one id and in one id order: the issue it belongs
