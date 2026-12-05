@@ -77,7 +77,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		if err != nil {
 			return err
 		}
-		if issue != nil && issue.SlotBinding != nil && (pr.Task == "" || pr.Task == issue.SlotBinding.Task) && issue.SlotBinding.PullRequest != pr.Number {
+		if issue != nil && issue.SlotBinding != nil && issue.SlotBinding.PullRequest != pr.Number {
 			if err := e.endSlotBinding(ctx, tx, issue); err != nil {
 				return err
 			}
