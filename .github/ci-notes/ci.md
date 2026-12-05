@@ -55,21 +55,13 @@ the base is a commit a push to main left, the job restores the filters that push
 computed (`CI_FILTERS_BASE_COMPUTED`), and the script reads them in place of generating the base
 tree again (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores).
 
-When the computation fails for any reason - a step before it that failed (the Go install, Bun's setup
-and the install each run with `continue-on-error`), a go command that cannot run, a gate file or a `//ci:` line that cannot be
-read, a run past five minutes - the script writes instead a file in which every filter the changes
-job hands on is `'**'`, its first line `# FAIL-OPEN:` with the reason, and exits 0: every job
-runs, as on a dispatch of main, and the paths filter's verdicts and the outputs stay one shape. The file's
-names are the filters the changes job's outputs hand on, so it holds no filter a step reads out of
-the list of matched filters (#one-list-for-the-test-jobs-step-gates); the script also writes
-`every_filter=true` to its step's outputs, which makes that list `all`, so every such step runs
-too. The run is
-red all the same: the lint job's two readers of the filters refuse a fail-open file, whatever the
-cause. The ci-filters job, which every filter then selects, fails as well when the cause is the
-engine's own (a go command, a gate file, a `//ci:` line), but not when it is the Bun install or the
-TypeScript listing, which only the changes job runs. The lane term still holds the slow
-suites back on a pull request that carries no `lane:<output>` label, as it does when their
-filters match; the merge group runs them.
+The Go install, Bun's setup and the install before the generation do not continue on error.
+The install runs `.github/scripts/install-frozen-bun.sh`, which cuts a stalled attempt at its bound and tries it once more (#the-claude-envoy-frozen-bun-install-budget); when its last attempt fails, the job fails there, the generation does not run, and no filters file is written.
+When the computation fails for any other reason - a go command that cannot run, a gate file or a `//ci:` line that cannot be read, a run past five minutes - the script writes instead a file in which every filter the changes job hands on is `'**'`, its first line `# FAIL-OPEN:` with the reason, and exits 0: every job runs, as on a dispatch of main, and the paths filter's verdicts and the outputs stay one shape.
+The file's names are the filters the changes job's outputs hand on, so it holds no filter a step reads out of the list of matched filters (#one-list-for-the-test-jobs-step-gates); the script also writes `every_filter=true` to its step's outputs, which makes that list `all`, so every such step runs too.
+The run is red all the same: the lint job's two readers of the filters refuse a fail-open file, whatever the cause.
+The ci-filters job, which every filter then selects, fails as well when the cause is the engine's own (a go command, a gate file, a `//ci:` line), but not when it is the TypeScript listing, which only the changes job runs.
+The lane term still holds the slow suites back on a pull request that carries no `lane:<output>` label, as it does when their filters match; the merge group runs them.
 
 The job keeps no Go cache: its key was exact, so each pull request's first run and every merge
 group missed it, and each miss saved 895 MB. It installs Go from go.dev's archive with
@@ -406,6 +398,14 @@ In the [controls for pull request #6900](https://github.com/cybermonklabs/legion
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
 The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
 The remaining 25 s is not a limit on an individual Docker pull.
+
+Every other frozen `bun install` runs the same wrapper, `.github/scripts/install-frozen-bun.sh`, since dispatch://INFRA-7846, each attempt bounded at B = 90 s.
+The sites are each workflow step that ran a bare `bun install --frozen-lockfile`, which keeps the display name it had (`Run bun install --frozen-lockfile` where it had none of its own), and three scripts that run this checkout's wrapper in a tree that may predate it.
+`.github/scripts/ci-filters-generate.sh` runs it in the base tree, with a B cut below 90 s where two attempts would leave the base tree's generation less than 15 s of the 300 s the script gives both trees.
+`packages/envoy/scripts/build-dispatch-build.sh` runs it in the archive of the commit it builds, and `scripts/e2e/lib/live-rig.sh` in the pinned listener's tree, with that install's own arguments after the seconds.
+The dashboard job of `.github/workflows/dispatch-browser.yaml` keeps #6900's B = 105 s.
+A step that runs the wrapper alone is bounded by 2 × (B + 5) + 10 s, 200 s for B = 90.
+`bun install --lockfile-only`, which installs nothing, runs bare, and `python3 .github/scripts/step-limits.py bun-installs` fails on a frozen install that does not run the wrapper.
 
 ## contracts: The Go copies its tests hold the TypeScript to
 

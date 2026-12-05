@@ -1,7 +1,7 @@
 # Captured registry stderr fixtures for setup-fetch tests
 
-Each `.stderr` file in this directory but the `docker-pull-job-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
-The `docker-pull-job-*` ones come from the logs of CI jobs (the last section).
+Each `.stderr` file in this directory but the `docker-pull-job-*` and `bun-install-*` ones is the verbatim stderr of the named tool captured on a GitHub `ubuntu-24.04` runner (Ubuntu 24.04.5, Docker 28.0.4, skopeo 1.13.3, crane 0.22.1 from `.github/actions/install-crane`, buildx v0.39.1) on 2026-12-04 in scratch pull request cybermonklabs/legion#7139.
+The `docker-pull-job-*` ones come from the logs of CI jobs (the last section), and the `bun-install-*` ones from Bun in a Legion pod (the section before it).
 
 In the commands below, `<zero>` is `sha256:0000000000000000000000000000000000000000000000000000000000000000`, `<ci>` is `ghcr.io/cybermonklabs/legion/ci`, and `<nopkg>` is `ghcr.io/cybermonklabs/no-such-package-infra-7846`.
 The 502 stand-in is a Python `http.server` listening on `127.0.0.1:5502` that answers every request with `502 Bad Gateway`.
@@ -43,6 +43,23 @@ Each command below exited 1, on the same kind of runner (Docker 28.0.4), against
 | --- | --- | --- |
 | `docker-pull-manifest-mismatch.stderr` | 47369527190, 145168345014 (`mismatch`), 16:06Z | `docker pull 127.0.0.1:5000/y@<manifest digest>` of an image built `FROM scratch` with 2 MB of random bytes, pushed, removed from the daemon, and its manifest blob given a newline and a space at its end |
 | `docker-pull-layer-mismatch.stderr` | 47373701722, 145183091376 (`layer`), 16:35Z | `docker pull 127.0.0.1:5000/z@<manifest digest>` of an image `crane append --insecure` made of a 3 MB random layer the daemon never held, that layer's blob with one byte flipped |
+
+## Bun's answers
+
+Each file below is the verbatim stderr of Bun 1.4.4's `bun install --frozen-lockfile`, captured in a Legion pod; each run exited 1.
+
+The two registry answers were captured on 2026-12-04.
+The project's `package.json` depends on `is-number` 7.0.0, and its `bun.lock` was written by `bun install` against npm's registry.
+Then `NPM_CONFIG_REGISTRY=http://127.0.0.1:<port>/ BUN_INSTALL_CACHE_DIR=<an empty directory> bun install --frozen-lockfile` ran against a local stand-in that answers every GET with one status, and printed one line.
+
+| File | The stand-in's answer |
+| --- | --- |
+| `bun-install-404.stderr` | `404` |
+| `bun-install-503.stderr` | `503` |
+
+`bun-install-frozen.stderr` was captured on 2026-12-05, with no registry.
+The project's `package.json` depends on `a` as `file:./a`, and `BUN_INSTALL_CACHE_DIR=<a directory of its own> bun install` wrote its `bun.lock`.
+Then the manifest gained `b` as `file:./b`, and `BUN_INSTALL_CACHE_DIR=<the same directory> bun install --frozen-lockfile` ran.
 
 ## The daemon's faults of the network in the window's job logs
 

@@ -36,7 +36,7 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
                                             f"const Image, the image of the package's own broker"),
 ) + ceiling_reads(STEP_MODELS_CHAIN_JOB) + service_settings_reads(STEP_MODELS_CHAIN_JOB) + install_jj(STEP_MODELS_CHAIN_JOB)
   + install_omp(STEP_MODELS_CHAIN_JOB)
-  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB)
+  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB, install_step="Install dependencies")
   + pull_test_images(at(STEP_MODELS_CHAIN_JOB, "Pull the NATS test container images")))
 # The chain's step joins -tags e2e with -run, so it runs the two tagged tests of internal/daemon
 # alone. That package's untagged tests are the race step's, in the legs of daemon-go-race-legs,

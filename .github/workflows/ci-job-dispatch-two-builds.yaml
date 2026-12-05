@@ -185,7 +185,8 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
       # carries, for the reader of this log.
@@ -487,7 +488,8 @@ jobs:
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
       # No cache: the head is a new commit in every run.
       - name: Build this tree as the previous build
         env:

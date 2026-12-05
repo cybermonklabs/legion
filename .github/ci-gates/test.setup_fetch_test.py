@@ -4,10 +4,11 @@ GATE = harness("setup_fetch_test", "Test the setup fetches", f"{SCRIPTS}/setup-f
     (f"{SCRIPTS}/install-pgdg-key.sh", "tested by the PostgreSQL signing key cases"),
     (f"{SCRIPTS}/pull-test-images.sh", "tested by the image pull cases"),
     (f"{SCRIPTS}/install-noble-packages.sh", "tested by the zsh and tmux cases, which run a copy of it with the pool's digests as its pins"),
+    (f"{SCRIPTS}/install-frozen-bun.sh", "tested by the frozen install cases, under a stand-in bun"),
     (f"{SCRIPTS}/ci-tools.sh", "install-omp.sh, install-pgdg-key.sh and install-noble-packages.sh source it for ci_tools_curl and its URL seams"),
     (f"{SCRIPTS}/gh-read.sh", "shared retry ladder for setup fetch harnesses"),
     (f"{SCRIPTS}/setup-fetch-stand-in.py", "the local HTTP stand-in server setup-fetch.test.sh starts"),
-    (f"{SCRIPTS}/testdata/setup-fetch/**", "captured skopeo, buildx and Docker stderr fixtures replayed by the push, index and image pull cases"),
+    (f"{SCRIPTS}/testdata/setup-fetch/**", "captured skopeo, buildx, Docker and Bun stderr fixtures replayed by the push, index, image pull and frozen install cases"),
     (".github/workflows/image-candidate.yaml", "setup-fetch.test.sh extracts and runs listener's 'Push the candidate' step text"),
     (".github/workflows/release-envoy-listener.yaml", "setup-fetch.test.sh extracts and runs docker_push, merge_window_push, image_index and merge_window_index step text"),
 ])

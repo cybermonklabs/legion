@@ -16,9 +16,9 @@
 #
 # GOTOOLCHAIN=local is written first, before anything can fail, as setup-go writes it: a failed
 # install then leaves the job either no go at all or the image's own go, which refuses the version
-# go.mod names rather than fetching it, and in both the generation's go commands fail and the
-# filters fall open (ci-filters-generate.sh). The PATH entry is written only once the toolchain
-# runs.
+# go.mod names rather than fetching it. Neither step that runs this script continues on error, so a
+# failed install fails its job there: in ci.yaml's changes job, before the generation could write a
+# fail-open filters file. The PATH entry is written only once the toolchain runs.
 #
 # The archive is downloaded to a file and checked against the sha256 go.dev lists for that file
 # (https://go.dev/dl/?mode=json&include=all, the listing setup-go reads its versions from) before

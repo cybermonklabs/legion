@@ -212,7 +212,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 90
 
       # A citation under .github is one token, a path and a name, never a line: a line number
       # drifts with every edit of the cited file, and a rename anywhere in the repository can

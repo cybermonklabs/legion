@@ -157,9 +157,17 @@ else
     exit 0
   fi
   # The base tree's listing needs its own node_modules, which a frozen install fills from the cache
-  # this tree's install just warmed.
+  # this tree's install just warmed. This tree's install-frozen-bun.sh runs it there, in two
+  # attempts at most, each bounded at 90 s, or less where two attempts (2 x (bound + 5 s of kill
+  # grace) + 10 s) would leave the base tree's run less than 15 s of what is left of LIMIT.
   if [ -f "$scratch/base/package.json" ] && command -v bun >/dev/null; then
-    (cd "$scratch/base" && timeout -k 5 120 bun install --frozen-lockfile >/dev/null 2>&1)
+    bound=$((($(left) - 35) / 2))
+    if [ "$bound" -lt 1 ]; then
+      force_every_filter "no time is left of the ${LIMIT} s for the base tree's install, so which filters this change alters is unknown"
+      exit 0
+    fi
+    [ "$bound" -le 90 ] || bound=90
+    (cd "$scratch/base" && "$head_root/.github/scripts/install-frozen-bun.sh" "$bound" >/dev/null 2>&1)
   fi
   if [ "$(left)" -le 15 ]; then
     force_every_filter "no time is left of the ${LIMIT} s for the base tree's filters, so which filters this change alters is unknown"

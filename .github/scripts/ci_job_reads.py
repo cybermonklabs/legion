@@ -348,13 +348,16 @@ def setup_bun(job, workflow=""):
     )
 
 
-def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
-    """setup_bun and a frozen `bun install`. No .npmrc anywhere, and one Bun configuration file,
-    packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no install: an
-    install runs at the repository root, and Bun reads bunfig.toml from the working directory.
-    Pass the step's name if its run text is not the bare install command."""
+def bun_job(job, workflow="", *, install_step="Run bun install --frozen-lockfile"):
+    """setup_bun and a frozen `bun install`, which every Bun job runs through
+    .github/scripts/install-frozen-bun.sh, in bounded attempts. No .npmrc anywhere, and one Bun
+    configuration file, packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no
+    install: an install runs at the repository root, and Bun reads bunfig.toml from the working
+    directory. The install step is cited by its name: the one GitHub gives the unnamed step, which
+    each such step writes out, unless the job names it otherwise (pass that name)."""
     install = at(job, install_step, workflow)
     return setup_bun(job, workflow) + reads(
+        (".github/scripts/install-frozen-bun.sh", f"{install} runs it, which makes the frozen install in bounded attempts"),
         ("package.json", f"{install} reads the root manifest, `package.json#workspaces` and `package.json#patchedDependencies`"),
         ("bun.lock", f"{install} reads the lockfile to install the versions it records"),
         ("patches/**", f"{install} applies the patches `package.json#patchedDependencies` names"),
@@ -1024,6 +1027,10 @@ def two_builds_go_reads():
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
          "writes the one its own Go step runs against"),
+        (".github/scripts/install-frozen-bun.sh",
+         "`packages/envoy/scripts/build-dispatch-build.sh#install-frozen-bun.sh` runs it in the archive of each build "
+         f"{at(TWO_BUILDS_JOB, 'Build the previous build')} and "
+         f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} make"),
     ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 

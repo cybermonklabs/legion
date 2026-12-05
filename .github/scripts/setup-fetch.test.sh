@@ -14,6 +14,9 @@
 #   - install-noble-packages.sh (zsh and tmux on amd64 and arm64 from a local pool with no index
 #     read, a changed pin refused before dpkg, a tool that runs not fetched) through ci-tools.sh's
 #     CI_TOOLS_URL_BASE seam, under stand-in dpkg, sudo, apt-get, zsh and tmux
+#   - install-frozen-bun.sh (a stalled first attempt cut at its bound and tried again, an
+#     out-of-date frozen lockfile and a 404 one attempt, a 503 tried again, the extra arguments
+#     passed on) with captured Bun stderr, under a stand-in bun
 #
 # The two 60-s real-curl cases (install-omp and the PostgreSQL key) run at the same time so the
 # harness completes in about 65 s rather than 130 s.
@@ -656,6 +659,99 @@ for tool in zsh tmux; do
   check "$tool: uses the runner's $tool with no request and no dpkg call" \
     "$(is "$rc|$(contains "$out" "^Using the runner's $tool: ")|$(noble_requests "$d")|$(cat "$d/state/dpkg.log")" '0|true||')"
 done
+
+# install-frozen-bun.sh under a stand-in bun first on PATH, which logs each call (the second it
+# starts, its directory and its arguments) and answers the calls in turn from the lines of
+# state/bun.plan, the last line every later call: `ok`, `stall` (it sleeps until the attempt's
+# bound ends it), or `err <stderr fixture>` (Bun's own captured text, exit 1).
+bun_harness() {
+  local sdir=$1
+  mkdir -p "$sdir/bin" "$sdir/state" "$sdir/project"
+  : > "$sdir/state/bun.log"
+  {
+    printf '#!/usr/bin/env bash\nstate=%q\n' "$sdir/state"
+    cat <<'SH'
+printf '%s\t%s\t%s\n' "$(date +%s.%N)" "$PWD" "$*" >> "$state/bun.log"
+line=$(head -n 1 "$state/bun.plan")
+if [ "$(wc -l < "$state/bun.plan")" -gt 1 ]; then
+  tail -n +2 "$state/bun.plan" > "$state/bun.plan.next"
+  mv "$state/bun.plan.next" "$state/bun.plan"
+fi
+case $line in
+  ok) echo '1 package installed' ;;
+  stall) exec sleep 600 ;;
+  err\ *) cat "${line#err }" >&2; exit 1 ;;
+esac
+SH
+  } > "$sdir/bin/bun"
+  chmod +x "$sdir/bin/bun"
+}
+# run_install <dir> <seconds> [<bun install argument>...]: the wrapper, started in <dir>/project.
+run_install() {
+  local sdir=$1
+  shift
+  set +e
+  out=$(cd "$sdir/project" && PATH="$sdir/bin:$PATH" "$script_dir/install-frozen-bun.sh" "$@" 2>&1)
+  rc=$?
+  set -e
+}
+bun_calls() { wc -l < "$1/state/bun.log" | tr -d ' '; }
+
+echo "case: a stalled first attempt is cut at its bound and the second passes"
+d="$work/bun-stall"
+bun_harness "$d"
+printf 'stall\nok\n' > "$d/state/bun.plan"
+run_install "$d" 1
+check "passes on its second attempt" "$(is "$rc|$(bun_calls "$d")" '0|2')"
+# The second attempt starts once the first's 1-s bound has cut it, and before the bound and its
+# 5-s kill grace have passed: the stalled attempt held the step no longer than its bound allows.
+check "the second attempt starts at least 1 s and less than 6 s after the first" \
+  "$(awk -F '\t' 'NR == 1 { a = $1 } NR == 2 { gap = $1 - a } END { print (gap >= 1 && gap < 6) ? "true" : "false" }' "$d/state/bun.log")"
+check "says the attempt reached its bound and is tried again" \
+  "$(contains "$out" '^::warning::bun install --frozen-lockfile will retry: the attempt reached its 1 s time limit\.$')"
+
+echo "case: a frozen lockfile is not tried again"
+d="$work/bun-frozen"
+bun_harness "$d"
+printf 'err %s\nok\n' "$fixtures/bun-install-frozen.stderr" > "$d/state/bun.plan"
+run_install "$d" 30
+check "fails after one attempt" "$(is "$rc|$(bun_calls "$d")" '1|1')"
+check "names the out-of-date lockfile" \
+  "$(contains "$out" '^::error::bun install --frozen-lockfile failed on attempt 1 of 2 (exit 1): the frozen lockfile is out of date\.$')"
+
+echo "case: a 404 from the registry is not tried again"
+d="$work/bun-404"
+bun_harness "$d"
+printf 'err %s\nok\n' "$fixtures/bun-install-404.stderr" > "$d/state/bun.plan"
+run_install "$d" 30
+check "fails after one attempt" "$(is "$rc|$(bun_calls "$d")" '1|1')"
+check "prints Bun's 404 line and no retry" \
+  "$(is "$(contains "$out" ' - 404$')|$(contains "$out" 'will retry')" 'true|false')"
+
+echo "case: a 503 is tried again"
+d="$work/bun-503-once"
+bun_harness "$d"
+printf 'err %s\nok\n' "$fixtures/bun-install-503.stderr" > "$d/state/bun.plan"
+run_install "$d" 30
+check "a 503 once passes on the second attempt" "$(is "$rc|$(bun_calls "$d")" '0|2')"
+check "says Bun's answer is a transient registry error" \
+  "$(contains "$out" '^::warning::bun install --frozen-lockfile will retry: Bun reported a transient registry error\.$')"
+d="$work/bun-503-twice"
+bun_harness "$d"
+printf 'err %s\n' "$fixtures/bun-install-503.stderr" > "$d/state/bun.plan"
+run_install "$d" 30
+check "a 503 on both attempts fails after the second" "$(is "$rc|$(bun_calls "$d")" '1|2')"
+
+echo "case: the extra arguments reach bun"
+d="$work/bun-arguments"
+bun_harness "$d"
+printf 'ok\n' > "$d/state/bun.plan"
+run_install "$d" 30 --ignore-scripts --filter './' --filter './packages/contracts'
+check "passes in one attempt" "$(is "$rc|$(bun_calls "$d")" '0|1')"
+check "bun gets the frozen install and each argument after the seconds, in order" \
+  "$(is "$(cut -f 3 "$d/state/bun.log")" 'install --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/contracts')"
+check "bun runs in the directory the wrapper was started in" \
+  "$(is "$(cut -f 2 "$d/state/bun.log")" "$(cd "$d/project" && pwd)")"
 
 # Collect the two parallel 60-s real-curl cases.
 wait "$omp60_pid" "$pgdg60_pid" || true

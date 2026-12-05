@@ -307,12 +307,25 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "case": "other work",
         "note": "pull-test-images.sh: waits of 5, 10, 20, 40 s within 120 s of an image's first pull + the pulls",
     },
+    # build-dispatch-build.sh runs install-frozen-bun.sh 90 in the archive of the commit it builds
+    # (INFRA-7846), beside the build itself; its --resolve builds and installs nothing.
+    "build-dispatch-build.sh": {
+        "kind": "command",
+        "bound_seconds": 2 * (90 + 5) + 10,
+        "case": "other work",
+        "note": ("build-dispatch-build.sh: install-frozen-bun.sh 90 in the commit's archive, 2 attempts * (90 + 5 s "
+                 "kill grace) + 10 s, + the build"),
+    },
 }
 
 _INSTALL_FROZEN_BUN_CMD_RE = re.compile(
     r"^\s*(?:\./)?(?:\$\{\{[^}]*\}\}/|\$GITHUB_WORKSPACE/)?\.github/scripts/install-frozen-bun\.sh\s+(\d+)(?:\s.*)?$"
 )
 _INSTALL_FROZEN_BUN_ANY_RE = re.compile(r"\binstall-frozen-bun\.sh\s+(\d+)\b")
+# A call of the wrapper by any path, quoted or not, its seconds a number or a variable
+# (ci-filters-generate.sh's base-tree install, build-dispatch-build.sh, scripts/e2e/lib/live-rig.sh).
+_INSTALL_FROZEN_BUN_CALL_RE = re.compile(r"\binstall-frozen-bun\.sh[\"']?\s+\S")
+_BUILD_DISPATCH_BUILD_CMD_RE = re.compile(r"\bbuild-dispatch-build\.sh\b[^\n]*\s--out\b")
 _INSTALL_OMP_CMD_RE = re.compile(r"\binstall-omp\.sh\b")
 _INSTALL_PGDG_KEY_CMD_RE = re.compile(r"\binstall-pgdg-key\.sh\b")
 _GO_INSTALL_ARCHIVE_CMD_RE = re.compile(r"\bgo-install-archive\.sh\b")
@@ -372,6 +385,7 @@ def match_bound(uses: str, run: str) -> BoundSpec | None:
             ("install-pgdg-key.sh", _INSTALL_PGDG_KEY_CMD_RE),
             ("go-install-archive.sh", _GO_INSTALL_ARCHIVE_CMD_RE),
             ("registry-read", _REGISTRY_READ_CMD_RE),
+            ("build-dispatch-build.sh", _BUILD_DISPATCH_BUILD_CMD_RE),
         ):
             if pat.search(joined):
                 entry = BOUNDS[name]
@@ -1505,7 +1519,7 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
             stripped = line.lstrip()
             if stripped.startswith("#"):
                 continue
-            if _INSTALL_FROZEN_BUN_ANY_RE.search(line):
+            if _INSTALL_FROZEN_BUN_CALL_RE.search(line):
                 rows.append(("wrapped-frozen", rel, line_no, stripped))
                 continue
             if not _BUN_INSTALL_CMD_RE.search(line):
@@ -1530,7 +1544,7 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
             stripped = line.lstrip()
             if stripped.startswith("#") or _BUN_MESSAGE_RE.match(stripped):
                 continue
-            if _INSTALL_FROZEN_BUN_ANY_RE.search(line):
+            if _INSTALL_FROZEN_BUN_CALL_RE.search(line):
                 rows.append(("wrapped-frozen", rel, line_no, stripped))
             elif _BUN_INSTALL_CMD_RE.search(line):
                 if "--lockfile-only" in line:
@@ -1561,7 +1575,7 @@ def cmd_bun_installs(args: argparse.Namespace) -> int:
             if rel == ".github/scripts/install-frozen-bun.sh" and _BUN_INSTALL_CMD_RE.search(line):
                 rows.append(("wrapped-frozen", rel, line_no, stripped))
                 continue
-            if _INSTALL_FROZEN_BUN_ANY_RE.search(line):
+            if _INSTALL_FROZEN_BUN_CALL_RE.search(line):
                 rows.append(("wrapped-frozen", rel, line_no, stripped))
                 continue
             if not _BUN_INSTALL_CMD_RE.search(line):
@@ -1688,7 +1702,7 @@ def cmd_retries(args: argparse.Namespace) -> int:
                 found.append(("pull-test-images", rel, line_no, cmd, bool(TEST_COMMAND_RE.search(cmd))))
                 continue
 
-            if _INSTALL_FROZEN_BUN_ANY_RE.search(line) and not re.match(r"^\s*(?:echo|printf)\b", stripped):
+            if _INSTALL_FROZEN_BUN_CALL_RE.search(line) and not re.match(r"^\s*(?:echo|printf)\b", stripped):
                 cmd = stripped
                 found.append(("install-frozen-bun", rel, line_no, cmd, bool(TEST_COMMAND_RE.search(cmd))))
                 continue
@@ -2862,6 +2876,29 @@ _E2E_APT_NEW = ('run:packages=() # Each word is one package name of .github/e2e-
                 '$PACKAGES; do [ "$package" = tmux ] || packages+=("$package") done sudo apt-get update '
                 'sudo apt-get install -y --no-install-recommends "${packages[@]}"')
 
+# The jobs of each frozen install INFRA-7846 put behind install-frozen-bun.sh 90 (by its leaf file), which kept its
+# display name; the two of ci-job-proof-sdk-offline.yaml are known by their `id`, which did not change.
+_FROZEN_INSTALL_JOBS: tuple[tuple[str, str], ...] = (
+    ("ci-caches-changes.yaml", "fill"), ("ci-job-broker-client.yaml", "broker-client"),
+    ("ci-job-conflicts-script.yaml", "conflicts-script"), ("ci-job-contracts.yaml", "contracts"),
+    ("ci-job-dispatch-two-builds.yaml", "dispatch-two-builds"),
+    ("ci-job-dispatch-two-builds.yaml", "dispatch-two-builds-same"),
+    ("ci-job-dispatch-ui.yaml", "dispatch-ui"), ("ci-job-dispatch-ui.yaml", "dispatch-ui-harness"),
+    ("ci-job-envoy-client.yaml", "envoy-client"), ("ci-job-envoy-e2e-local.yaml", "envoy-e2e-local"),
+    ("ci-job-envoy-go-build.yaml", "envoy-go-build"), ("ci-job-envoy-go-checks.yaml", "envoy-go-checks"),
+    ("ci-job-envoy-session-stall.yaml", "envoy-session-stall"), ("ci-job-lint.yaml", "lint"),
+    ("ci-job-pi-envoy.yaml", "pi-envoy"), ("ci-job-pi-legion.yaml", "pi-legion"),
+    ("ci-job-pi-legion.yaml", "pi-legion-build"), ("ci-job-pi-shared.yaml", "pi-shared"),
+    ("ci-job-plugin-pack.yaml", "plugin-pack"), ("ci-job-plugin-pack.yaml", "step-models-chain"),
+    ("ci-job-test-fixtures.yaml", "test-fixtures"), ("ci-job-test.yaml", "test"), ("ci-job-test.yaml", "tooling-checks"),
+    ("ci.yaml", "changes"), ("dispatch-browser-nightly.yaml", "re-record"),
+    ("dispatch-browser.yaml", "shard"), ("dispatch-browser.yaml", "alone"), ("dispatch-browser.yaml", "multiprocess"),
+    ("dispatch-browser.yaml", "embedder"), ("dispatch-browser.yaml", "visual"), ("dispatch-browser.yaml", "merge"),
+    ("dispatch-unit-repeat.yaml", "repeat"), ("docs-site.yaml", "build"), ("e2e.yaml", "proof"),
+    ("release-envoy-listener.yaml", "build"), ("release-envoy-listener.yaml", "docker"),
+    ("release.yaml", "pi_envoy_build"), ("release.yaml", "pi_legion_build"), ("release.yaml", "claude_envoy_build"),
+)
+
 # ALIASES: an identity a step had in the window, mapped to the head's identity of the same step, with the reason it
 # changed: (leaf file, job id, the identity in the window, the identity at the head, the reason). The ordinal stays.
 # A step's samples under its old identity count as the head step's. For each head step with no successful run,
@@ -2897,6 +2934,8 @@ ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
      "INFRA-7846 moved the apt install of zsh into install-zsh"),
     ("e2e.yaml", "proof", _E2E_APT_OLD, _E2E_APT_NEW,
      "INFRA-7846 moved tmux out of the apt step into install-tmux"),
+    *((file, job, "run:bun install --frozen-lockfile", "run:.github/scripts/install-frozen-bun.sh 90",
+       "INFRA-7846 put the frozen install behind install-frozen-bun.sh 90") for file, job in _FROZEN_INSTALL_JOBS),
 )
 _ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
 

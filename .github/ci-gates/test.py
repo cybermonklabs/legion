@@ -67,4 +67,5 @@ GATE = gate("test", "test", runs=[
                                     "reads that row's two sources"),
 ) + envoy_client_dep("`scripts/e2e/lib/operator-dispatch.ts#sessionDispatchSettings`, "
                      "`scripts/dispatch/ask-census.ts#DispatchClient`")
-  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test") + bun_test_run("test", "Test the Dispatch census script"))
+  + setup_go("test", f"{DAEMON}/go.mod") + bun_job("test", install_step="Install dependencies")
+  + bun_test_run("test", "Test the Dispatch census script"))

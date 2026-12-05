@@ -137,8 +137,11 @@ readonly src=$out/src
 
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
 # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
-# codegen and the web app are in the order the commit's image build makes them.
-(cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
+# codegen and the web app are in the order the commit's image build makes them. The install is
+# this checkout's .github/scripts/install-frozen-bun.sh, which the commit may predate: two
+# attempts at most, each bounded at 90 s, so a stalled attempt is cut and tried again.
+(cd -- "$src" && "$root/.github/scripts/install-frozen-bun.sh" 90) ||
+  fail "bun install --frozen-lockfile failed in the archive of $sha."
 (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
   fail "the contracts build (gen:go, build) of $sha failed."
 (cd -- "$src/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
