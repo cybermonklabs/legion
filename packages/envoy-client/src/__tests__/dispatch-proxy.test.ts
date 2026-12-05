@@ -2046,16 +2046,17 @@ function framingRows(): readonly FramingRow[] {
     // then the close, and nothing of the queued one.
     {
       name: "a tool that hangs up mid-body of the first of two requests pipelined on one connection",
-      // The first answer's body waits until Dispatch was asked for the second, and its last 100
-      // bytes, past which the tool hangs up, come 100 ms after its first: the exit line counts
-      // the second request, which the proxy counts only once its fetch resolves.
+      // The first answer's body waits until Dispatch was asked for the second. Its last 100 bytes,
+      // past which the tool hangs up, come 100 ms after its first, so the tool hangs up once the
+      // queued second response holds Dispatch's answer: the row's subject, and the moment the
+      // proxy counts that request in its exit line.
       dispatch: {
         [FRAMED]: [
           LONG_HEAD,
           askedFirst(NEXT),
           "x".repeat(100),
           {
-            span: "the 100 ms in which the proxy's fetch of the queued second request resolves before the tool hangs up: the proxy counts that request only then, and nothing outside the proxy shows that moment",
+            span: "the 100 ms that puts the tool's hang-up after the queued second response holds Dispatch's answer, the row's subject: nothing outside the proxy shows when it takes that answer, which is also when the proxy counts the request",
             sleep: () => Bun.sleep(100),
           },
           "x".repeat(100),
