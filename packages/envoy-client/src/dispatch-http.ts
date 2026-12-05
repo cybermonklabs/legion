@@ -131,7 +131,7 @@ import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { LoggableError, reachedNothing } from "./errors";
+import { brandedInstance, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
@@ -444,6 +444,17 @@ export class DispatchWriteUnsettledError extends Error {
 }
 
 /**
+ * `DispatchWriteLandedError`'s mark, under a key every copy of this module from this release on
+ * shares: Oh My Pi loads this file once for pi-envoy's own Dispatch client and once more for
+ * pi-shared's accept step, which reads that client's landing (`acceptUserTurn`), as
+ * `ENVOY_API_ERROR_BRAND` in `transport.ts` says of that file. `instanceof` reads the mark
+ * (`brandedInstance`).
+ */
+const DISPATCH_WRITE_LANDED_ERROR_BRAND = Symbol.for(
+  "legion.envoy-client.DispatchWriteLandedError"
+);
+
+/**
  * A write Dispatch made whose answer is gone, so the caller cannot be shown what it made: a repeat
  * under its key answered `409 IDEMPOTENCY_KEY_COMMITTED` (the write landed before its answer was
  * lost, and Dispatch will not run it again), a replayed 2xx reading
@@ -459,6 +470,16 @@ export class DispatchWriteUnsettledError extends Error {
  * its `409 KEY_COMMITTED` naming its key back among them, a `DispatchAnswerMissingError`.
  */
 export class DispatchWriteLandedError extends Error {
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return brandedInstance(
+      // biome-ignore lint/complexity/noThisInStatic: `this` is the class `instanceof` names, a subclass when one inherits this.
+      this,
+      DispatchWriteLandedError,
+      DISPATCH_WRITE_LANDED_ERROR_BRAND,
+      value
+    );
+  }
+
   override readonly name = "DispatchWriteLandedError";
 
   constructor(
@@ -481,6 +502,7 @@ export class DispatchWriteLandedError extends Error {
         "made: read it back with `dispatch read`, or with the matching list for something it created.",
       options
     );
+    Object.defineProperty(this, DISPATCH_WRITE_LANDED_ERROR_BRAND, { value: true });
   }
 }
 

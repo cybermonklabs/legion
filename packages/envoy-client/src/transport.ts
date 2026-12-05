@@ -17,7 +17,7 @@ import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
-import { messageFor, reachedNothing } from "./errors";
+import { brandedInstance, messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
@@ -873,7 +873,25 @@ function refusalStateText(parsed: z.infer<typeof ErrorWireSchema>): string {
   return ` ${sentences.join(" ")}`;
 }
 
+/**
+ * The mark each `EnvoyApiError` carries, under a key every copy of this module from this release
+ * on shares. One process can load this file as several modules, each with a class of its own: Oh
+ * My Pi loads an extension's entry, and each file the entry reaches by a relative path, with a
+ * `?mtime=` query on each package it imports, and a file it reaches through a package name with
+ * none. So pi-legion's entry builds its Envoy client from one `transport.ts`, and pi-shared's
+ * phase reminder, which reads that client's refusals (`roleUnheld`), imports another.
+ * `instanceof` reads the mark (`brandedInstance`), so a refusal is one whichever copy from this
+ * release on built it. A copy of an earlier release marks nothing, and pi-envoy and pi-legion
+ * release apart.
+ */
+const ENVOY_API_ERROR_BRAND = Symbol.for("legion.envoy-client.EnvoyApiError");
+
 export class EnvoyApiError extends Error {
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    // biome-ignore lint/complexity/noThisInStatic: `this` is the class `instanceof` names, a subclass when one inherits this.
+    return brandedInstance(this, EnvoyApiError, ENVOY_API_ERROR_BRAND, value);
+  }
+
   readonly name = "EnvoyApiError";
   readonly expected: readonly string[] | undefined;
   /** The listener's machine-readable `code`, when its error body carries one. */
@@ -975,6 +993,7 @@ export class EnvoyApiError extends Error {
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
+    Object.defineProperty(this, ENVOY_API_ERROR_BRAND, { value: true });
   }
 }
 
@@ -1002,6 +1021,11 @@ export function isBusUnanswered(error: unknown): boolean {
 /** The listener's own test of whether a send's dedupe key lets the stream and hosts drop a repeat. */
 const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
 
+/** `EnvoySendUnconfirmedError`'s mark, as `ENVOY_API_ERROR_BRAND` is `EnvoyApiError`'s. */
+const ENVOY_SEND_UNCONFIRMED_ERROR_BRAND = Symbol.for(
+  "legion.envoy-client.EnvoySendUnconfirmedError"
+);
+
 /**
  * A send that ended without the listener's word that it was stored: an attempt got no answer at
  * all (the request timed out, its connection failed, or a 2xx answer's body did not arrive or did
@@ -1017,6 +1041,16 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  * made stays an `EnvoyApiError`. `last` (also the `cause`) is what the last attempt got.
  */
 export class EnvoySendUnconfirmedError extends Error {
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return brandedInstance(
+      // biome-ignore lint/complexity/noThisInStatic: `this` is the class `instanceof` names, a subclass when one inherits this.
+      this,
+      EnvoySendUnconfirmedError,
+      ENVOY_SEND_UNCONFIRMED_ERROR_BRAND,
+      value
+    );
+  }
+
   override readonly name = "EnvoySendUnconfirmedError";
   /** Whether Envoy recognises a resend under `idempotencyKey` inside the window as a repeat. */
   readonly resendSafe: boolean;
@@ -1047,6 +1081,7 @@ export class EnvoySendUnconfirmedError extends Error {
       { cause: last }
     );
     this.resendSafe = resendSafe;
+    Object.defineProperty(this, ENVOY_SEND_UNCONFIRMED_ERROR_BRAND, { value: true });
   }
 }
 

@@ -68,6 +68,25 @@ export function reachedNothing(error: unknown): boolean {
 }
 
 /**
+ * The `Symbol.hasInstance` of an error class `branded` whose constructor marks each instance with
+ * `brand`, a `Symbol.for` key every copy of its module shares: one process can load one source
+ * file as several modules, each with a class of its own (`ENVOY_API_ERROR_BRAND` in
+ * `transport.ts`). Asked for `branded` itself (`self`, the class `instanceof` names), it answers
+ * whether `value` carries the mark, so an instance any copy from this release on built is one; a
+ * copy from an earlier release marks nothing. Asked for a subclass that inherits the static, it is
+ * the ordinary prototype test.
+ */
+export function brandedInstance(
+  self: object,
+  branded: object,
+  brand: symbol,
+  value: unknown
+): boolean {
+  if (self !== branded) return Function.prototype[Symbol.hasInstance].call(self, value);
+  return typeof value === "object" && value !== null && Reflect.get(value, brand) === true;
+}
+
+/**
  * An error whose message its writer composed from nothing a NATS server setting holds, so a log
  * prints it whole (`natsFailureReason`, below), where it prints only the code of nats.js's and
  * the runtime's own errors: this package's own reasons (a hub with no auth service, a trade

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An `EnvoyApiError`, `EnvoySendUnconfirmedError` or `DispatchWriteLandedError` that one copy of
+  this package built now passes `instanceof` for the class of every copy from this release on; a
+  copy of an earlier release marks nothing. Oh My Pi loads one source file as several modules in a
+  process, so pi-legion's Envoy client and pi-shared's phase reminder held two `EnvoyApiError`
+  classes: the reminder took the listener's 404 `unclaimed` answer to the architect notice for a
+  failure and warned that the architect was not told, rather than logging that no session holds
+  the role. pi-shared's accept step read pi-envoy's `DispatchWriteLandedError` the same way.
+time: 2026-12-05T22:28:00Z
+custom:
+    Issue: INFRA-7860
