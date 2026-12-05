@@ -100,11 +100,14 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
-34. `src/lib.ts` and `src/lib-headless.ts` install `emptyListParagraphSchema` from `./empty-list-paragraph` after the block-id schemas.
-    It keeps block ids and writes an empty paragraph directly inside a list item as an empty paragraph, without the preset's preserved-line `<br />`.
+34. `src/lib.ts` and `src/lib-headless.ts` install `emptyListParagraphSchema` from `./empty-list-paragraph` after the block-id schemas, and that module's `sublistOnMarkerLineSchema` right after it.
+    `emptyListParagraphSchema` keeps block ids and writes an empty paragraph directly inside a list item as an empty paragraph, without the preset's preserved-line `<br />`.
     Authored HTML and empty paragraphs outside list items keep the preset's serializer.
+    `sublistOnMarkerLineSchema` keeps block ids and writes a list item that opens with an empty paragraph and holds a sublist next without that paragraph, so the sublist's first line goes on the item's marker line, as the Go renderer writes it.
+    It does so only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
+    It writes an empty task that holds more than its paragraph as a plain item, which that rule then takes as any other item: a task's box cannot stand before a line break, no Markdown reads an empty task back as a task, and the Go renderer writes an empty task as a plain empty item and refuses one that holds more.
     Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    It writes one blank line between a list item's paragraph holding text and a sublist that cannot interrupt a paragraph (an ordered one starting at a number other than 1, or one whose first item is empty), so the sublist reads back as a list and not as more of the paragraph.
+    It writes one blank line between a list item's paragraph holding text and a sublist that cannot interrupt a paragraph (an ordered one starting at a number other than 1, or one whose first item opens with an empty paragraph and holds nothing else or a list next), so the sublist reads back as a list and not as more of the paragraph.
 
 ## The two micromark copies
 

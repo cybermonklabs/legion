@@ -15,7 +15,6 @@ type Tree = readonly (readonly [string, Tree])[];
 /** A Proof document's JSON, as far as this test reads and changes it. */
 interface Json {
   type: string;
-  attrs?: Readonly<Record<string, unknown>>;
   text?: string;
   content?: Json[];
 }
@@ -55,17 +54,6 @@ function typedTree(tree: Tree, typed: string): Tree {
   return tree.map(([words, items]) => [words.replace("|", typed), typedTree(items, typed)]);
 }
 
-/** `node` with every `spread` attribute false: the editor's Enter and Tab make tight lists. */
-function tight({ attrs, content, ...rest }: Json): Json {
-  return {
-    ...rest,
-    ...(attrs === undefined
-      ? {}
-      : { attrs: "spread" in attrs ? { ...attrs, spread: false } : attrs }),
-    ...(content === undefined ? {} : { content: content.map(tight) }),
-  };
-}
-
 /** The last list item in document order: the deepest item at the document's end. */
 function lastItem(node: Json): Json | undefined {
   for (const child of [...(node.content ?? [])].reverse()) {
@@ -76,11 +64,11 @@ function lastItem(node: Json): Json | undefined {
 }
 
 // Tab nests the item the caret ends, and each writing box keeps Markdown that CommonMark reads
-// with that nesting: the textarea's text, and the Markdown the Proof editor saves. The Proof
-// editor must also reopen what it saved with the same nesting. A bare marker under words is no
-// list item to CommonMark until something is typed in it, so the textarea's text is read after
-// the person types `T` in the nested item. The Proof editor saves an empty item without that
-// typing, so its half removes the `T` before it saves.
+// with that nesting: the textarea's text, and the Markdown the Proof engine writes for that
+// document. The Proof editor must also reopen what it saved with the same nesting. A bare marker
+// under words is no list item to CommonMark until something is typed in it, so the textarea's
+// text is read after the person types `T` in the nested item. The Proof editor saves an empty
+// item without that typing, so its half removes the `T` before it saves.
 for (const [before, tree] of [
   ["- A\n- B|", [["A", [["B|", []]]]]],
   ["- A\n- |", [["A", [["|", []]]]]],
@@ -148,7 +136,7 @@ for (const [before, tree] of [
   ],
   ["-\n  -\n  - |", [["", [["", [["|", []]]]]]]],
 ] satisfies readonly (readonly [string, Tree])[]) {
-  test(`Tab nests the last item in the textarea and the Proof editor: ${JSON.stringify(before)}`, async () => {
+  test(`the textarea's Tab nests the last item, and the Proof engine saves and reopens that nesting: ${JSON.stringify(before)}`, async () => {
     const caret = before.indexOf("|");
     const text = before.replace("|", "");
     const edit = listTabEdit(text, caret, false);
@@ -158,7 +146,7 @@ for (const [before, tree] of [
     expect(markdownTree(typed)).toEqual(typedTree(tree, "T"));
 
     const proof = await engine;
-    const json = tight(proof.parseMarkdown(typed).toJSON() as Json);
+    const json = proof.parseMarkdown(typed).toJSON() as Json;
     const words = lastItem(json)?.content?.[0]?.content ?? [];
     const last = words.at(-1);
     expect(last?.text?.endsWith("T")).toBe(true);

@@ -264,3 +264,48 @@ test("a priority description keeps a sub-item under its emptied parent", async (
   await expect(editor).toContainText("A");
   expect(await listItems(editor)).toEqual(emptied);
 });
+
+for (const [kind, description] of [
+  ["bullet", "- P\n"],
+  ["numbered", "1. P\n"],
+] as const) {
+  // SLOW(>=2s): Tabs an item into a real priority description's emptied sub-item, saves and reopens it.
+  // Tab nests the item in the sub-item before it, as `sinkListItem` does, though Backspace cleared
+  // that sub-item's words; the saved Markdown must keep the item there, a sub-item of the empty one.
+  test(`${kind} list: a priority description keeps a sub-item that Tab moves into an emptied sub-item`, async ({
+    page,
+  }) => {
+    const priority = await createPriority({
+      description,
+      owner: "alice",
+      title: "Tab into an emptied sub-item",
+    });
+    await page.goto(`/priorities/${priority.id}`);
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    await expect(editor).toContainText("P");
+    await placeCaretIn(editor, "after", "P");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("X");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("B");
+    await placeCaretIn(editor, "after", "X");
+    await page.keyboard.press("Backspace");
+    await placeCaretIn(editor, "after", "B");
+    await page.keyboard.press("Tab");
+    const moved: Item[] = [
+      ["P", null],
+      ["", "P"],
+      ["B", ""],
+    ];
+    // Each item's words and its parent's, as `markdownItems` reads them: no item numbers.
+    expect((await listItems(editor)).map((item) => item.slice(0, 2))).toEqual(moved);
+    await editor.blur();
+    const stored = () => storedDescription(priority.id);
+    await expect.poll(stored).not.toBe(description);
+    expect(markdownItems(await stored())).toEqual(moved);
+    await page.reload();
+    await expect(editor).toContainText("B");
+    expect((await listItems(editor)).map((item) => item.slice(0, 2))).toEqual(moved);
+  });
+}

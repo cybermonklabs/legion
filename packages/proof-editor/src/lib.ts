@@ -140,7 +140,7 @@ import {
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
 import { configureListTab, listTabPlugin } from './list-tab';
-import { emptyListParagraphSchema, nonInterruptingSublistJoin } from './empty-list-paragraph';
+import { emptyListParagraphSchema, nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from './empty-list-paragraph';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -648,6 +648,7 @@ async function theConstruction(
     .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
     .use(emptyListParagraphSchema)
+    .use(sublistOnMarkerLineSchema)
     .use(history)
     .use(listener)
     .use(collab)
