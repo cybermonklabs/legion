@@ -866,3 +866,52 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfIts
 		t.Fatalf("the boot's start of %s = %+v, want a member start with no phase, no task, no entry, ruleResume and no slot", keyed, start)
 	}
 }
+
+// A claim the project release stopped on the step of a task the task's stop holds is left to the
+// task's restart (LeftToTaskRestart): that step's role starts again only when its task does, so
+// the boot writes no start of it, whatever stopped the task: its architect's stop_task, before the
+// boot or while the release ran, or the boot itself, whose deployment no longer defines the step's
+// role (stopLostRoles). LEGION-208 stands at step 2 of `implementer checker`, and the release
+// stopped its checker and its implementer. After the boot the issue is held from step for the
+// stopped task, whose stop stopped the checker (step_stop); the checker has no start, and the
+// implementer, the role of no stopped step, gets the member start every other claim gets.
+func TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		engine func() *Engine
+		// stop is whether the architect stops the task before the boot; the boot stops it otherwise.
+		stop bool
+	}{
+		{name: "a task its architect stopped", engine: deploymentEngine, stop: true},
+		{name: "a task the boot stops for a role the deployment lost", engine: lostChecker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := tc.engine()
+			root := checkerAtStep2(t, pool)
+			seedReleaseStopped(t, pool, root.Key, deploymentChecker, seededEntry)
+			seedReleaseStopped(t, pool, root.Key, claim.RoleImplementer, seededEntry)
+			if tc.stop {
+				mustTake(t, "the architect's stop of task a", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
+			}
+
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			if issue := issueOf(t, pool, engine, root.Key); !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Step {
+				t.Fatalf("the premise: %s after the boot stands in %s with hold %+v, want it held from step for its stopped task", root.Key, issue.Phase, issue.Hold)
+			}
+			if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/"+string(deploymentChecker)] != 1 {
+				t.Fatalf("the premise: step_stop rows %v, want one of the checker, the stopped step's role", stops)
+			}
+			if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
+				t.Fatalf("the boot started the checker %+v, want no start: the restart of its stopped task starts it", starts)
+			}
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+			if len(starts) != 1 || starts[0].Phase != "" || starts[0].Task != "" || !starts[0].RuleResume {
+				t.Fatalf("the boot's starts of the implementer = %+v, want one member start with no phase and no task, marked ruleResume", starts)
+			}
+		})
+	}
+}

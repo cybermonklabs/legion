@@ -293,9 +293,9 @@ func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Toke
 // liveIssue is the record of issue key, its tree root's (nil where the daemon keeps none), and
 // whether the issue is in the workflow and its tree does not linger (pods.InWorkflowNotLingering);
 // an issue whose root the daemon keeps no record of is not. A delivery for a claim the project
-// release stopped waits for the boot's start on such an issue, and on one out of the workflow
-// whose claim the boot starts (bootStartComing). An issue the daemon keeps no record of is an
-// error, as outbox.issue says.
+// release stopped waits for the boot's start on such an issue, unless the boot leaves the claim to
+// its stopped task's restart, and on one out of the workflow whose claim the boot starts
+// (bootStartComing). An issue the daemon keeps no record of is an error, as outbox.issue says.
 func (r *outbox) liveIssue(ctx context.Context, key string) (record.Issue, *record.Issue, bool, error) {
 	issue, err := r.issue(ctx, key)
 	if err != nil {

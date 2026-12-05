@@ -396,9 +396,10 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 // moment a claim that stands ready holds its role by, zero for none. Two claims wait:
 //
 //   - one that still reads stopped by the release (supervise.Claim.ProjectReleased), while its
-//     issue stands in the workflow under a tree that does not linger (liveIssue), or has left it
-//     and the boot starts that claim (bootStartsOutOfWorkflow): any other such claim may never be
-//     started again, and no delivery waits on that;
+//     issue stands in the workflow under a tree that does not linger (liveIssue) and the boot does
+//     not leave the claim to its stopped task's restart (leftToTaskRestart), or has left it and
+//     the boot starts that claim (bootStartsOutOfWorkflow): any other such claim may never be
+//     started again, or not before its task starts again, and no delivery waits on that;
 //   - one a boot found stopped by the release, from its start until its session holds its role
 //     (releaseStoppedClaims.comingBack): while the wake pacing holds that start, when the row
 //     runs again at the start's turn or parkedWakeBound on, whichever comes first, as every
@@ -412,11 +413,38 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	if !held.ProjectReleased() {
 		return time.Time{}, false, nil
 	}
-	issue, _, waits, err := r.liveIssue(ctx, held.Issue)
-	if err == nil && !waits && !record.InWorkflow(issue) {
-		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
+	issue, _, live, err := r.liveIssue(ctx, held.Issue)
+	switch {
+	case err != nil:
+		return time.Time{}, false, err
+	case live:
+		left, err := r.leftToTaskRestart(ctx, issue, held.Role)
+		return time.Time{}, err == nil && !left, err
+	case record.InWorkflow(issue):
+		return time.Time{}, false, nil
 	}
+	waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
 	return time.Time{}, waits, err
+}
+
+// leftToTaskRestart is whether the daemon's next boot leaves the claim of role on issue, an issue
+// in the workflow, to the restart of its stopped task: the workflow's one rule of that
+// (workflow.LeftToTaskRestart, which the boot's start and bootLeaves read too), read in a
+// transaction of its own, for the wait of a delivery for such a claim (bootStartComing). The rule
+// reads nothing of an issue no stop of its task holds, so no transaction is opened for one.
+func (r *outbox) leftToTaskRestart(ctx context.Context, issue record.Issue, role claim.Role) (bool, error) {
+	if !record.HeldFor(issue, record.HoldTaskStopped) {
+		return false, nil
+	}
+	var left bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		left, err = workflow.LeftToTaskRestart(ctx, r.records, tx, issue, role)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the next boot leaves the %s of %s to its stopped task's restart: %w", role, issue.Key, err)
+	}
+	return left, nil
 }
 
 // bootStartsOutOfWorkflow is whether the daemon's next boot starts token's claim of role on issue,

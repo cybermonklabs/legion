@@ -75,9 +75,10 @@ import (
 // workflow has taken out it starts only the claims that issue still runs, by the one rule of them
 // (OutOfWorkflowStartOf): the role of an open production-check look, the agent of the issue's open
 // retro after its close, and a closed tree root's own architect while its tree takes a retro's
-// wake. A phase owner level with its entry starts with its phase's resume task, so its ready
-// writes no second start (readyWorkerTask); a claim behind its entry gets that entry's work, the
-// role of an open look that look, and any other claim no task.
+// wake. Of an issue the stop of its task holds it leaves the claim of the stopped step's role to
+// the task's restart (LeftToTaskRestart). A phase owner level with its entry starts with its
+// phase's resume task, so its ready writes no second start (readyWorkerTask); a claim behind its
+// entry gets that entry's work, the role of an open look that look, and any other claim no task.
 //
 // The sweep runs first so the resume reads the trees it closed as lingering. The stop of each task
 // a step of a role the deployment no longer defines still has to run (stopLostRoles) comes next,
@@ -156,7 +157,8 @@ type releaseStopped struct {
 // workflow is its close's to stop, and one of a tree that lingers or waits in the line is its
 // first run's after its re-admission or its promotion, which starts every role of a mid-phase
 // member (admit's returnOwedMembers, through startMidPhaseMembers) — as the resume by rule leaves
-// those.
+// those. A claim of the role of a stopped task's step, while the task's stop holds its issue, is
+// left too, to the task's restart (LeftToTaskRestart, which startStoppedClaim reads).
 //
 // Each claim gets one start, two for a claim that is both a look's role and a retro's agent
 // (below), and none when a queued start already covers it: for a claim of an issue in the
@@ -357,6 +359,22 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, nil
 }
 
+// LeftToTaskRestart is whether the daemon's boot leaves a claim of role on issue, an issue in the
+// workflow, as the project release stopped it, for the restart of issue's stopped task: role is
+// the role of the step whose process the task's stop stopped (StoppedStepRole), while that stop
+// holds the issue, whether its architect stopped the task (stop_task) or a boot did for a role the
+// deployment no longer defines (stopLostRoles). That role starts again only when its task does,
+// by a start that sends it its work; every other start of it while the hold stands finishes at
+// the outbox without acting, so a start of the boot's would leave the claim stopped by the
+// release and every delivery for it waiting for a start that never runs. It is the one rule the
+// boot's start (startStoppedClaim), the wait of a delivery for such a claim (internal/daemon's
+// bootStartComing) and the release's line of each claim it stops (internal/daemon's bootLeaves)
+// read, so they apply the same test, each at its own moment.
+func LeftToTaskRestart(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
+	stopped, err := StoppedStepRole(ctx, records, tx, issue)
+	return err == nil && stopped == role, err
+}
+
 // startStoppedLook gives the production check's role the release stopped mid-look the open
 // look's start again, with the look's id, unless a start of that look that holds is already queued
 // for the claim (run, the claim's own rows, startReleaseStopped): one the outbox's fence lets run
@@ -448,17 +466,26 @@ func ofClaim(run record.RoleRun, project, issue string, token claim.Token) recor
 }
 
 // startStoppedClaim gives a claim the project release stopped, of an issue in the workflow whose
-// tree runs, its one start of the boot, unless a queued start covers it (startReleaseStopped): a
-// claim that works an open step of the issue, which the boot's read of the phase owners names
-// with the scope of that step's task and the step's role (owner, from suspendedPhaseOwners; nil
-// for a claim that works none), carries the entry it is behind, or else that step's phase's resume
-// task, each read in that scope as startSuspendedOwner reads them; every other claim starts as a
-// member with no phase and no task. Only a queued row that stands for the claim covers it: run
-// holds only those (startReleaseStopped), and a run of the step's role read here is narrowed so
-// too (ofClaim).
+// tree runs, its one start of the boot, unless a queued start covers it (startReleaseStopped) or
+// the boot leaves it to its stopped task's restart (LeftToTaskRestart): a claim that works an open
+// step of the issue, which the boot's read of the phase owners names with the scope of that
+// step's task and the step's role (owner, from suspendedPhaseOwners; nil for a claim that works
+// none), carries the entry it is behind, or else that step's phase's resume task, each read in
+// that scope as startSuspendedOwner reads them; every other claim starts as a member with no phase
+// and no task. Only a queued row that stands for the claim covers it: run holds only those
+// (startReleaseStopped), and a run of the step's role read here is narrowed so too (ofClaim).
 func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun,
 	owner *suspendedOwner) error {
 	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
+	left, err := LeftToTaskRestart(ctx, e.store, tx, issue, role)
+	if err != nil {
+		return err
+	}
+	if left {
+		e.logOnCommit(ctx, "workflow: the boot leaves a claim the project release stopped to its stopped task's restart", "issue", issue.Key,
+			"role", role, "from", issue.Hold.From)
+		return nil
+	}
 	if owner != nil {
 		scope, stepRole := owner.scope, owner.role
 		stepIssue := scope.issue

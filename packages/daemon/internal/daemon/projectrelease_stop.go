@@ -285,9 +285,10 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 // stopped it (the releaser's bootLeaves, which writeClaims and dryRun read for each claim's line),
 // by the boot's own tests (workflow's startReleaseStopped): a claim of an issue in the workflow
 // whose tree does not run, one that lingers or waits in the line (record.RunningRoots), or whose
-// root the daemon keeps no record of; a claim of an issue the workflow has taken out that the
-// boot's rule does not start (workflow.OutOfWorkflowStartOf); and one of an issue the daemon keeps
-// no record of, whose claims the boot reads nothing of. A claim of no issue (the controller's) is
+// root the daemon keeps no record of, and one the boot leaves to its stopped task's restart
+// (workflow.LeftToTaskRestart); a claim of an issue the workflow has taken out that the boot's
+// rule does not start (workflow.OutOfWorkflowStartOf); and one of an issue the daemon keeps no
+// record of, whose claims the boot reads nothing of. A claim of no issue (the controller's) is
 // not in it: the release reads whether the boot starts that one from the claim alone. It reads,
 // once for all of them, the records of their issues and of those issues' tree roots and the trees
 // that run among those roots, in one read-only transaction at the outbox's clock, and reads
@@ -323,8 +324,15 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 				leaves[c.Token] = true
 			case record.InWorkflow(issue):
 				// running holds only recorded roots, so a root the records do not hold is left too.
-				_, runs := running[issue.Tree]
-				leaves[c.Token] = !runs
+				if _, runs := running[issue.Tree]; !runs {
+					leaves[c.Token] = true
+					continue
+				}
+				left, err := workflow.LeftToTaskRestart(ctx, r.records, tx, issue, c.Role)
+				if err != nil {
+					return err
+				}
+				leaves[c.Token] = left
 			default:
 				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
 				if err != nil {
