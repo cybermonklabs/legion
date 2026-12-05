@@ -1,4 +1,4 @@
-import type { MessageDelivery } from "../../api/types";
+import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,
@@ -55,4 +55,27 @@ export function deliveryAttempts(
       withdrawnAt: attempt.withdrawn_at,
     };
   });
+}
+
+/** The Retry row a delivered reply's turn offers (`ReplyTurn`): the modes its target takes, read
+ *  off the capabilities it advertises (`capabilitiesForTarget`; undefined, every capability
+ *  unknown, offers each), and the write that retries it. Shared by an agent card's thread and by
+ *  the Conversation's, so a reply offers the same modes wherever it is shown. */
+export function replyRetry(
+  capabilities: readonly string[] | undefined,
+  retry: { readonly mutate: (delivery: MessageDeliveryMode) => void; readonly isPending: boolean }
+): {
+  readonly canAside: boolean;
+  readonly canBtw: boolean;
+  readonly canSteer: boolean;
+  readonly onRetry: (delivery: MessageDeliveryMode) => void;
+  readonly retrying: boolean;
+} {
+  return {
+    canAside: capabilities?.includes("aside") !== false,
+    canBtw: capabilities?.includes("btw") !== false,
+    canSteer: capabilities?.includes("steer") !== false,
+    onRetry: retry.mutate,
+    retrying: retry.isPending,
+  };
 }
