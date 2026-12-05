@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -449,6 +450,31 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
 	}
+
+	t.Run("settling the document search fill leaves the queue empty", func(t *testing.T) {
+		drainSearchItems(t, store)
+		if err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil {
+			t.Fatalf("settle the document search fill: %v", err)
+		}
+		var done bool
+		if err := store.Pool.QueryRow(t.Context(), `select done from document_search_backfill`).Scan(&done); err != nil {
+			t.Fatalf("read the document search fill's progress: %v", err)
+		}
+		if !done {
+			t.Error("the document search fill is not done")
+		}
+		var queued int
+		if err := store.Pool.QueryRow(t.Context(), `select count(*) from search_items_queue`).Scan(&queued); err != nil {
+			t.Fatalf("read the search items queue: %v", err)
+		}
+		if queued != 0 {
+			t.Errorf("settling the document search fill queued %d items, want 0", queued)
+		}
+		seedSearchItemsExec(t, store, "remove the progress record table", `drop table document_search_backfill`)
+		if err := store.SettleSeedDocumentSearchFill(t.Context()); err != nil {
+			t.Errorf("settle without a progress record table: %v", err)
+		}
+	})
 }
 
 // searchItemsWalkBatch is the limit the tests that walk seedSearchItemsToWalk's items in several
@@ -530,6 +556,47 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
 	}
+}
+
+// loggedLines is every record of the fill's log with this message, in the order they were
+// written. The test reads the records themselves rather than a rendering of them, so an
+// attribute it asserts on is the value the code logged and not a formatting of it.
+func loggedLines(records *logtest.Recorder, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
+// oneLine reads the single log record for message, not a rendering of its attributes.
+func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
+	t.Helper()
+	matched := loggedLines(records, message)
+	if len(matched) != 1 {
+		t.Fatalf("the fill logged %d lines reading %q, want exactly one", len(matched), message)
+	}
+	return matched[0]
+}
+
+// loggedAttr reads an attribute as logged and fails if it is missing.
+func loggedAttr(t *testing.T, record slog.Record, key string) slog.Value {
+	t.Helper()
+	var found slog.Value
+	var ok bool
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key == key {
+			found, ok = attr.Value, true
+			return false
+		}
+		return true
+	})
+	if !ok {
+		t.Fatalf("the line %q carries no %s attribute", record.Message, key)
+	}
+	return found
 }
 
 // A write made while the fill runs is in the table once, holding its newest text, wherever it

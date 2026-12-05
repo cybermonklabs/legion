@@ -20,10 +20,9 @@ import (
 // 10 s), which ends it while the caller still waits - the coverage probe waits 30 s - and holds
 // where the cancel pgx sends when a caller leaves cannot arrive: that CancelRequest needs a
 // connection of its own, which a saturated server may refuse. A statement ended at that bound
-// counted nothing, and the route answers it 503 SEARCH_COVERAGE_TIMEOUT. Until the counts loop's
-// first fill ends (embedqueue.RunCounts) there are no counts to read, and the route answers 503
-// SEARCH_COVERAGE_NOT_FILLED; with more delta rows waiting for the fold than the read reads
-// (embedqueue's coverageDeltaBound) it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each tells a caller
+// counted nothing, and the route answers it 503 SEARCH_COVERAGE_TIMEOUT. With more delta rows
+// waiting for the fold than the read reads (coverageDeltaBound), it answers 503
+// SEARCH_COVERAGE_FOLD_BEHIND. Each tells a caller
 // to ask again later rather than read a failure; every other error answers as the handler's errors
 // do.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
@@ -39,9 +38,6 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageTimeout,
 			"the search coverage statement ran past its %s bound, so nothing was counted; try again later", embedqueue.CoverageStatementTimeout()))
-	case errors.Is(err, embedqueue.ErrCoverageNotFilled):
-		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageNotFilled,
-			"%s; try again later", embedqueue.ErrCoverageNotFilled))
 	case errors.Is(err, embedqueue.ErrCoverageFoldBehind):
 		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageFoldBehind,
 			"%s; try again later", embedqueue.ErrCoverageFoldBehind))

@@ -22,4 +22,8 @@ TAG_RUNS = [
     TagRun("dispatch_two_builds_go", TWO_BUILDS_SAME_JOB, TWO_BUILDS_SAME_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",
            job_file(TWO_BUILDS_JOB)),
+    TagRun("dispatch_two_builds_go", TWO_BUILDS_JOB, "Two-build tests against each migration contract release",
+           "envoy_go", "envoy-go", f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests; "
+           "each contract leg runs the same tagged suite against a different previous build",
+           job_file(TWO_BUILDS_JOB)),
 ]

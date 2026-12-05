@@ -1,0 +1,8 @@
+owner: legion
+functions:
+  - events_issue_sessions_deleted
+  - events_issue_sessions_inserted
+  - events_issue_sessions_truncated
+  - events_issue_sessions_updated
+  - legion_observations_current
+  - recompute_issue_session

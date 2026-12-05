@@ -12,13 +12,13 @@ sessions they were owed to (sjawhar/legion#2366):
   sent it to, and its `refused_destinations`, the subjects NATS refused for good, each with its
   error.
 
-Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
-write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
-here, and `-q` keeps psql's `SET` line out of the CSV. Both write the same bytes: the subcommand
-binds each psql variable as a parameter and writes each result as `psql --csv` does
-(`deliveryaudit.go`, `Run`). The package's test (`deliveryaudit_test.go`) runs the subcommand's
-runner over records the real API handlers and outbox wrote, and holds its CSV to the bytes psql
-wrote (`testdata/psql-csv.csv`).
+Neither script writes.
+Each run below uses one read-only transaction, so the database refuses any write.
+`envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files here, and `-q` keeps psql's `SET` line out of the CSV.
+Both write the same bytes: the subcommand binds each psql variable as a parameter and writes each result as `psql --csv` does (`deliveryaudit.go`, `Run`).
+The test (`deliveryaudit_test.go`) runs the subcommand's runner over rows captured from the API and restored into a freshly migrated database.
+It runs the real outbox before adding the rows captured after publication.
+It checks that the runner's CSV matches the bytes psql wrote (`testdata/psql-csv.csv`).
 
 ## Running
 

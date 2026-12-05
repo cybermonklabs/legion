@@ -1,0 +1,16 @@
+table: priority_tuples
+owner: graph
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: priority_tuples_priority_members
+    function: priority_tuples_priority_members_recompute
+    owner: graph
+    writes:
+      - priority_members
+functions:
+  - priority_members_lock
+  - priority_members_recompute
+  - priority_tuples_priority_members_recompute
+written_by: []

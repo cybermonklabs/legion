@@ -1,0 +1,57 @@
+table: events
+owner: platform
+class: log
+lifecycle: lasting
+as_of: shadowed
+triggers:
+  - name: events_issue_sessions_deleted
+    function: events_issue_sessions_deleted
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_inserted
+    function: events_issue_sessions_inserted
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_truncated
+    function: events_issue_sessions_truncated
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_issue_sessions_updated
+    function: events_issue_sessions_updated
+    owner: legion
+    writes:
+      - issue_sessions
+  - name: events_notify
+    function: events_notify
+    owner: platform
+    notifies:
+      - dispatch_events
+  - name: events_session_title
+    function: events_session_title
+    owner: agents
+    writes:
+      - session_titles
+functions:
+  - events_issue_sessions_deleted
+  - events_issue_sessions_inserted
+  - events_issue_sessions_truncated
+  - events_issue_sessions_updated
+  - events_notify
+  - events_session_title
+  - recompute_issue_session
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Read publication outcomes and reconstruct routing, claim, and follower changes at delivery time.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find the events behind graph rows, the sessions and roles the log names, and the event rates
+      used for sizing.
+over_census_limit: true
+measured:
+  date: "2026-12-02T20:11:30Z"
+  source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8
+written_by: []

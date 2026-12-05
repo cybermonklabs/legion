@@ -81,6 +81,10 @@ func routeScanSkipped(path string, entry fs.DirEntry) bool {
 	if strings.HasSuffix(path, "_test.go") || strings.Contains(entry.Name(), ".test.") {
 		return true
 	}
+	// The audit loads this captured fixture into a fresh database alongside its captured events.
+	if path == "internal/dispatch/deliveryaudit/testdata/rows.sql" {
+		return true
+	}
 	switch filepath.Ext(path) {
 	case ".sql", ".sh", ".py", ".ts", ".js", ".go":
 		return false
@@ -131,11 +135,12 @@ func TestOnlyTheIssuePatchWritesTheRoute(t *testing.T) {
 		}
 	}
 	scanned := 0
+	modulePrefix := moduleRoot + string(os.PathSeparator)
 	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if routeScanSkipped(path, entry) {
+		if routeScanSkipped(filepath.ToSlash(strings.TrimPrefix(path, modulePrefix)), entry) {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}

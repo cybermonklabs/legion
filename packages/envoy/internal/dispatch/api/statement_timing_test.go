@@ -416,9 +416,8 @@ const keyedWalkOverMainsNewestEventQuery = `with recursive ` + keyedMemberTerms 
 // The pair is main's text against the priorities read's walking statement
 // (priorityReadWalkQuery), which reads the newest event among the parts of the whole body, timed
 // (benchtime.Runner.Pair) and gated on the shared buffers of its top plan node under the plan
-// made for its values and under the generic plan (benchtime.Runner.PairBuffers): the statement's
-// gain is the events it no longer reads, and the top node's buffers are what a plan read on
-// production shows on its top line.
+// made for its values and under the generic plan (benchtime.Runner.PairBuffers). The walk
+// limits which events it reads; the top node's buffers are the count displayed by EXPLAIN.
 // Two texts with the walk keyed are reported against main's text, each timed and read the same
 // way with no bound: priorityNewestEventKeyedWalkQuery, which must answer the read's newest
 // events, and keyedWalkOverMainsNewestEventQuery, which must answer main's. For each of the

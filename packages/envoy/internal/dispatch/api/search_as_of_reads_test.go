@@ -95,15 +95,15 @@ const cutReadsWindowStream = 3 << 32
 // for each window it keeps.
 //
 // It sends the same search, of a word no text holds and narrowed to the project with the more
-// issues, through the server twice, at the present with the embeddings project_key fill recorded
-// done and at the cut, and records the meaning statement each run sent, bound to the cut as the
-// store sends it at the cut (cutReadsMeaningStatement): the statement the read path picks for
-// each, meaningScoped at the present and searchAsOfMeaningScopedQuery at the cut. It then runs each
-// as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with the arguments it was sent with, under the
-// meaning scan's settings, once to warm the buffers and once to count them, and reads each meaning
-// arm of the kinds union (meaningArms) for the shared buffers its subtree hit and read. A block a
-// node reads twice counts twice, and a hit counts as a read does, so the count is the plan's work
-// and not the cache's state.
+// issues, through the server twice, at the present and at the cut, and records the meaning
+// statement each run sent, bound to the cut as the store sends it at the cut
+// (cutReadsMeaningStatement): the statement the read path picks for each, meaningScoped at the
+// present and searchAsOfMeaningScopedQuery at the cut. It then runs each as EXPLAIN (ANALYZE,
+// BUFFERS, FORMAT JSON) with the arguments it was sent with, under the meaning scan's settings,
+// once to warm the buffers and once to count them, and reads each meaning arm of the kinds union
+// (meaningArms) for the shared buffers its subtree hit and read. A block a node reads twice counts
+// twice, and a hit counts as a read does, so the count is the plan's work and not the cache's
+// state.
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -127,7 +127,6 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 			t.Fatalf("vacuum public.%s: %v", table, err)
 		}
 	}
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
@@ -140,7 +139,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
 	present := cutReadsMeaningStatement(t, statements, handler, target, "")
 	if want := searchKinds(0).statements().meaningScoped; present.SQL != want {
-		t.Fatalf("the search of %s at the present ran a meaning statement other than meaningScoped, the statement the read path picks for one project once the fill is done", project)
+		t.Fatalf("the search of %s at the present ran a meaning statement other than meaningScoped, the statement the read path picks for one project", project)
 	}
 	atCut := cutReadsMeaningStatement(t, statements, handler, withAsOf(t, target, cut), cut.String())
 	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
@@ -148,7 +147,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
 	}
 	if atCut.SQL != scoped {
-		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
+		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project", project)
 	}
 
 	presentArms := cutReadsArmBlocks(t, database, present)
@@ -257,7 +256,6 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 			t.Fatalf("vacuum public.%s: %v", table, err)
 		}
 	}
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	var project string
 	var issues int

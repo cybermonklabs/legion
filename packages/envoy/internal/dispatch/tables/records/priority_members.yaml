@@ -1,0 +1,11 @@
+table: priority_members
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - issues_priority_members_recompute
+  - priority_members_recompute
+  - priority_tuples_priority_members_recompute

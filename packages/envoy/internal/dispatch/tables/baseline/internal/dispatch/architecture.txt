@@ -1,0 +1,15 @@
+place func DeleteOrphanComponentFacts sites=1 writes=component_facts
+place func Importer.ListEnabled sites=1 writes=
+place func Importer.Pushed sites=1 writes=
+place func Importer.SyncProject sites=1 writes=
+place func Importer.loadSourceByRepo sites=1 writes=
+place func Importer.project sites=6 writes=architecture_snapshots,architecture_sources,component_depends,components
+place func Importer.recordFailure sites=1 writes=architecture_sources
+place func Importer.reloadSource sites=1 writes=
+place func Importer.resolve sites=1 writes=architecture_sources
+place func Importer.touch sites=1 writes=architecture_sources
+place func execBatch sites=1 writes=
+place func heldElsewhere sites=1 writes=
+place func lockProjectSources sites=1 writes=
+place func lockSourceRow sites=1 writes=
+place func recordComponentFacts sites=1 writes=component_facts

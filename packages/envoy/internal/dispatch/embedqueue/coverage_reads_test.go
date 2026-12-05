@@ -45,10 +45,8 @@ type coverageReadSide struct {
 // TestTheCoverageReadsOfMainAndTheHead measures the shared buffers the coverage route's read reads
 // against those main's route statement read, on the seeded measurement database
 // (cmd/dispatch-seed) that DISPATCH_BENCH_DATABASE_URL names, gated as TestStatementTimings is
-// (benchtime.Open): CI leaves it unset, so CI runs no measurement. It fills the counts first
-// (FillCoverage), since the route's read answers nothing until a fill has ended; a database a
-// fill has filled already is recounted, which the fill is. Then, on benchtime's one connection,
-// it explains each side three times in turn, main's first, each run in a read-only transaction it
+// (benchtime.Open): CI leaves it unset, so CI runs no measurement. It recounts before explaining
+// each side three times in turn, main's first, each run in a read-only transaction it
 // rolls back: main's route statement (mainRouteCoverageStatement) under the settings main's
 // planCoverage ran it under (mainRouteCoverageSettings), and the head's read
 // (coverageReadStatement) under planCoverage's, both for the seeded embedder's identity. Neither
@@ -70,8 +68,8 @@ func TestTheCoverageReadsOfMainAndTheHead(t *testing.T) {
 	}
 	t.Cleanup(database.Pool.Close)
 	started := time.Now()
-	fillCounts(t, database)
-	fmt.Printf("coverage-reads: the fill took %s; both sides read for the identity %q\n", inMilliseconds(time.Since(started)), identity)
+	recountCounts(t, database)
+	fmt.Printf("coverage-reads: the recount took %s; both sides read for the identity %q\n", inMilliseconds(time.Since(started)), identity)
 
 	sides := []coverageReadSide{
 		{"mainRouteCoverageStatement", mainRouteCoverageStatement, func(ctx context.Context, tx pgx.Tx) error {

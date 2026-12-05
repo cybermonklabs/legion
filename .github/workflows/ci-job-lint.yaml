@@ -22,16 +22,23 @@ on:
         required: true
       changes-result:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.result`: the two notices steps and the
-          release-path check below run when `changes` did not succeed, as they do in ci.yaml.
+          `.github/workflows/ci.yaml#needs.changes.result`: the Go notices, release paths,
+          Dispatch lint and baseline steps below run when `changes` did not succeed.
         type: string
         required: true
       go_notices:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps and
-          the release-path check below run when that filter matched.
+          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the Go notices,
+          release paths, Dispatch lint and baseline steps below run when that filter matched.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On workflow_dispatch, the commit to compare the SQL baseline with, from ci.yaml's
+          input of the same name. A dispatch on main must name it.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -326,6 +333,39 @@ jobs:
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Prepare the custom Dispatch linter
+        id: custom-gcl
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        uses: ./.github/actions/custom-gcl
+        with:
+          go-version: ${{ steps.setup-go.outputs.go-version }}
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Dispatch reaches Envoy through public packages
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        run: |
+          cd packages/envoy
+          # shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
+          "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Check the Dispatch SQL and pgx baselines only shrink
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          files="$RUNNER_TEMP/dispatch-lint-changed-files"
+          pr=$(.github/scripts/dispatch-lint-admission.sh changed "$files")
+          admission=()
+          if [[ -n "$pr" ]]; then
+            admission=(-admit-pr "$pr" -admit-files "$files")
+          fi
+          cd packages/envoy
+          go run ./sqlcheck/cmd/sqlbaseline -check -base "$base" "${admission[@]}"
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class

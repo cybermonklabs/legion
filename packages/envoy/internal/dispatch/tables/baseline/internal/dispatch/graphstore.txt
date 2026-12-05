@@ -1,0 +1,7 @@
+dynamic func CurrentIn sites=1 writes=
+dynamic func CurrentOut sites=1 writes=
+dynamic func QueueAuthored sites=1 writes=
+dynamic func QueueSessionRecorded sites=1 writes=
+dynamic func TuplesIntoNode sites=1 writes=
+dynamic func queueAppendStatement sites=2 writes=
+dynamic func queueNodes sites=2 writes=

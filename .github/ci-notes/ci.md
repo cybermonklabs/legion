@@ -555,6 +555,7 @@ restore: it asks `go list -deps` of each legion target as the notices step does,
 release.yaml, release-push.sh and release-build-legion.sh besides, which the filter names for it
 (.github/ci-notes/release.md, "The Go legion's version arguments and the command that prints its
 envoy packages").
+It also gates the Dispatch lint and baseline steps, so it names their configuration, source and architecture notes.
 
 ## go_notices: The step loads each release target's packages and writes
 
@@ -2669,9 +2670,8 @@ with `checks: write` and names the run's jobs in it with `actions: read`. The qu
 the one: its post step uses `checks: write` for the `quality-report` check run, and its report
 step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
 (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
-The daemon API contract check reads no pull request: it fetches its base from origin with git,
-with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
-routes read.
+The daemon API contract check fetches its base from origin with git, with no token.
+`pull-requests: read` lets the SQL baseline step read the pull request's GitHub creation time and diff.
 
 ## The census of file classes and the ShellCheck error gate
 
@@ -2736,6 +2736,48 @@ finding prints it in gcc form, and its status 1 needs no other line. A container
 non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
 the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
+
+## Dispatch reaches Envoy through public packages
+
+The blocking step runs `custom-gcl`, separate from the root `.golangci.yml` used by the quality report.
+The blocking step also checks generated Go files (`linters.exclusions.generated: disable`).
+The `dispatch-reaches-envoy-through-public-packages` rule and forbidigo reject internal Envoy imports and raw bus handles in Dispatch's server.
+The `dispatch-pgx-in-stores` rule checks pgx imports across `lint-packages.txt`; `sqlowner` checks SQL placement and ownership in the files claimed by Dispatch module notes.
+The local `custom-gcl` action checks `.custom-gcl.yml` against `GolangciVersion` even on a cache hit and builds the module plugin on a miss.
+The cache stores the compiler output for the exact inputs, not a lint result; the blocking step runs the binary on every selected tree.
+
+The next step, "Check the Dispatch SQL and pgx baselines only shrink", fetches the comparison commit with `.github/scripts/edited-migrations-base.sh`.
+It normally refuses new SQL baseline entries for existing rules, increased counts and additions to the pgx `platform` and `baseline` lists.
+It also refuses exact pgx globs for files that do not exist or import no pgx.
+Remove the glob in the same change that removes the file or its last pgx import.
+It refuses a SQL baseline line if its count exceeds the holder's sites at the head, if it names a table the holder no longer writes, or if the holder has no sites.
+From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
+If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
+Merge `main` forward, then run the same command again.
+In claimed non-test Go files, it refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
+When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
+The step compares the base and head commits with Git's rename detection and logs each moved glob.
+Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.
+For a pull request opened before `main` first held `packages/envoy/sqlcheck/rules.go`, it admits new `place`, `dynamic` and `owner` lines for holders in files its own diff adds or changes.
+It also admits exact globs in the pgx `baseline` list for those files when they import pgx.
+The step logs each allowance with the pull request number.
+It allows an entry in `shared` only for an individual Go file that no Dispatch module note claims.
+Both steps use the Go notices gate, including when a module note is the only file that changes.
+On a dispatch of CI on main, the router must pass `migration-base`, the commit main pointed to before the push.
+
+## Dispatch ownership and Squawk for added migrations
+
+The baseline and migration steps find the cutoff at the first registry addition on `main`'s first-parent history.
+They use `pull-requests: read` to get `created_at` and the paginated file list for the pull request from the event or merge queue branch.
+Each logs the cutoff and the creation time it reads, and grants no allowance when it cannot read the necessary history or pull request data.
+`edited-migrations` logs and omits the qualifying pull request's own added up migrations from owner checks and from its Squawk file list.
+The owner check is default-deny: it refuses a statement kind, an `ALTER TABLE` subtype or a call of a volatile built-in that no rule reads, and a `cascade`, `drop owned` and `reassign owned`.
+An added migration may not change, or grant or revoke privileges on, another owner's object.
+Table records, the census and contract tests for named releases still apply.
+`envoy-go-build` installs and runs Squawk only if that file list is nonempty.
+`dispatch-two-builds` reads admission with the job token in a separate step; the two-build test step takes the resulting base commit and tags without receiving the token.
+`dispatch-two-builds` verifies the remote and local tag objects match and uses the peeled commit for the ancestry check and build.
+The build script checks the release floor, and the job reuses the previous release's build when its commit matches.
 
 ## The quality report in the lint job
 

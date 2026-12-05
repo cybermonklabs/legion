@@ -203,12 +203,9 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 		`select count(*)::int `+where)
 }
 
-// censusExempt are the uuid columns named artifact_id whose value is no record of the document it
-// names, so the census reads past them. document_search_backfill.artifact_id is the search fill's
-// keyset cursor (migration 20261101182501): a position in the fill, the highest document id the
-// pass has covered, and not a record of that document. A removal leaves it where it is, because
-// the boot's fill reads that one row every time and the keyset goes on from an id whether or not
-// a document still has it (dispatch://INFRA-4018).
+// censusExempt lists the UUID columns named artifact_id whose value is not a document record.
+// document_search_backfill.artifact_id is a position in key order. Keep it for rollback
+// to a release that reads the cursor at boot.
 var censusExempt = []artifactColumn{{table: "document_search_backfill", column: "artifact_id"}}
 
 // assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.
@@ -976,22 +973,8 @@ func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
 	return said.String()
 }
 
-// Removing the document the search fill's cursor names leaves the fill's progress row as it was,
-// and the boot's fill still runs after it (dispatch://INFRA-4018). document_search_backfill holds
-// one row (migration 20261101182501), whose artifact_id is the keyset cursor: the highest document
-// id the pass has covered, and no row of that document's. A removal that deleted it where the
-// cursor equals the removed id left the table empty, and store.FillDocumentSearch, which the boot
-// runs before the server serves (cmd/dispatch/main.go), then failed its read of the row, so no
-// process could start again.
-//
-// The cursor is set rather than reached by a pass, since which document a pass ends on is the
-// order of random ids: a finished pass names its last document, and a running one the last
-// document of the batch it committed. Both states are cases here, each on a database of its own.
-// Each reads the row, runs the census while the cursor still holds the removed id, and then runs
-// the fill; the row and the fill report with Errorf, so a failure of the first still reports the
-// last. The census is the removal's own (assertNoRowNamesTheDocument), and it holds every other
-// row to naming the document no more: only the cursor, which censusExempt says is a position in
-// the fill, may keep the removed id.
+// A release that runs the document search fill after rollback needs its cursor row even if
+// the document it names is missing. The cursor is a position in key order, so deletion leaves it intact.
 func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1024,9 +1007,6 @@ func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *
 					rows, cursor, done, document.ID, pass.done)
 			}
 			assertNoRowNamesTheDocument(t, database, document.ID)
-			if _, err := database.FillDocumentSearch(ctx); err != nil {
-				t.Errorf("the boot's fill after the removal of the document its cursor names: %v", err)
-			}
 		})
 	}
 }

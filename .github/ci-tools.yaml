@@ -8,7 +8,7 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+# the crane, changie, gotestsum, squawk, elan, pulumi-cli and temurin-jre rows are their own pins.
 # Their installers read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
@@ -242,6 +242,35 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # Squawk's standalone Linux binaries, installed by .github/actions/install-squawk.
+  - name: squawk
+    version: 2.74.0
+    digest: 62e2df12169cfdc77bb5f151261cdce419db9b72c49816d6fbcc421314bf1083
+    digest_of: the release binary squawk-linux-x64, whole
+    primary_source: github-release
+    primary: https://github.com/sbdchd/squawk/releases/download/v2.74.0/squawk-linux-x64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sbdchd/squawk/releases/download/v2.74.0/squawk-linux-x64
+    mirror_member: ""
+
+  - name: squawk-aarch64
+    version: 2.74.0
+    digest: 89aacf30e03ab578b4c750a111fbfc9eb9077ea5a485b22cc5d8f8be03aa815d
+    digest_of: the release binary squawk-linux-arm64, whole
+    primary_source: github-release
+    primary: https://github.com/sbdchd/squawk/releases/download/v2.74.0/squawk-linux-arm64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/sbdchd/squawk/releases/download/v2.74.0/squawk-linux-arm64
     mirror_member: ""
 
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools

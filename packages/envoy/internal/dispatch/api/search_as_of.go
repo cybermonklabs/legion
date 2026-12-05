@@ -39,15 +39,14 @@ import (
 //   - The issue arms read the issues shadow, and every row filter reads the state at the cut.
 //   - A meaning arm walks its windows nearest first and keeps a window only when its item did not
 //     change after the cut, and only a window embedded at or before the cut (searchAsOfMeaningBody).
-//     A search of one project walks that project's windows alone once the embeddings project_key
-//     fill is done (searchAsOfMeaningScopedQuery). An issue, a comment, an ask or a message that
-//     did not change after the cut is read from its present row, and so is the issue a post or a
-//     document belongs to (searchAsOfRowThen); a document itself is read from the artifacts shadow
-//     whether it changed or not. Each item is read once, by the test of its window, which carries
-//     what the arm projects of it. The comment and document arms read the issue of the windows
-//     they keep as it stood at the cut after their walk, once for each distinct issue
-//     (searchAsOfKeptIssues), and the projects at the cut once for the statement
-//     (searchAsOfProjects).
+//     A search of one project walks that project's windows alone (searchAsOfMeaningScopedQuery).
+//     An issue, a comment, an ask or a message that did not change after the cut is read from its
+//     present row, and so is the issue a post or a document belongs to (searchAsOfRowThen); a
+//     document itself is read from the artifacts shadow whether it changed or not. Each item is
+//     read once, by the test of its window, which carries what the arm projects of it. The comment
+//     and document arms read the issue of the windows they keep as it stood at the cut after their
+//     walk, once for each distinct issue (searchAsOfKeptIssues), and the projects at the cut once
+//     for the statement (searchAsOfProjects).
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
 //
 // A search at a cut does not broaden (D2): search_term_stats counts the present text only.
@@ -423,11 +422,9 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
 // insert began at or before the cut (the shadow). document_search holds each document's present
-// newest version with markdown, and its created_at is that version's: trigger 20261101182454 and
-// store.FillDocumentSearch both copy it from the version, and the boot's fill gives every document
-// with markdown its row before the server serves. So a document's newest version at the cut is its
-// present newest one exactly when that row's created_at is at or before the cut, and the two arms
-// split the documents on it:
+// newest version with markdown, and trigger 20261101182454 copies created_at from that version.
+// A document's newest version at the cut is its present newest one exactly when that row's
+// created_at is at or before the cut. The two arms split the documents on it:
 //
 //   - At or before the cut: the row's own version, matched through document_search's GIN index.
 //   - After the cut: the newest version at the cut, read through
@@ -550,11 +547,9 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 // searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
 // parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the
 // project and the three filters inside its candidate limit, as the joined shape does
-// (meaningOneProjectJoined), which answers for every row whether or not the fill of
-// embeddings.project_key labelled it, and each walks the windows of every project. ranksFirst
-// chooses its keyword legs' reading of the posts, as it does searchAsOfQuery's. It is the
-// statement of a search at a cut that names no project, or that names one before the fill is done
-// (meaningStatementAtACut).
+// (meaningOneProjectJoined), and each walks the windows of every project. ranksFirst chooses its
+// keyword legs' reading of the posts, as it does searchAsOfQuery's. It is the statement of a
+// search at a cut that names no project (meaningStatementAtACut).
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
 	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds)
 }
@@ -562,10 +557,9 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // searchAsOfMeaningScopedQuery is searchAsOfMeaningQuery with each arm's walk narrowed to the one
 // project $2 names, by the window's own column (searchAsOfWindows under meaningOneProject), as
 // meaningOneProject narrows each candidate CTE at the present: the statement of a search at a cut
-// that names one project once the fill has labelled every window (meaningStatementAtACut). Each
-// arm's test keeps its project predicate on the owner it joins, as searchAsOfMeaningQuery's does,
-// so the walk only leaves out windows that test refuses, and both statements keep the same windows
-// in the same order.
+// that names one project (meaningStatementAtACut). Each arm's test keeps its project predicate on
+// the owner it joins, as searchAsOfMeaningQuery's does, so the walk only leaves out windows that
+// test refuses, and both statements keep the same windows in the same order.
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
 	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
 }
@@ -765,9 +759,9 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, kept, 
 	walk := ""
 	if scope == meaningOneProject {
 		// The window's own column, as meaningOneProject reads it at the present (migration
-		// 20261109120000). Once the fill is done every window carries the project of its item, and
-		// no route moves an item between projects (project_scope.go), so a window's present project
-		// is its item's project at the cut.
+		// 20261109120000). Every window carries the project of its item, and no route moves an
+		// item between projects (project_scope.go), so a window's present project is its item's
+		// project at the cut.
 		walk = " and x.project_key = $2"
 	}
 	return `(

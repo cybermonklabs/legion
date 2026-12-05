@@ -475,11 +475,9 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in
 // not being there to read: the row absent from search_items_fill, or the table absent from the
-// database. Every read of that row below answers it wrapped around Postgres's own error, as
-// ErrEmbeddingProjectKeyProgressGone is answered for its fill, so the loop that keeps taking the
-// fill's lease until it is done reads one sentinel rather than a SQLSTATE of its own. Nothing in
-// this release deletes either, so a database missing one was repaired by hand or restored from a
-// dump taken before 20261201082431, and waiting brings neither back.
+// database. Every read of that row below answers it wrapped around Postgres's error, so
+// the loop taking the fill's lease reads one sentinel instead of checking SQLSTATE itself.
+// Nothing in this release deletes either; waiting brings neither back.
 var ErrSearchItemsFillGone = errors.New("the search items fill has no progress row to read")
 
 // SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
@@ -488,11 +486,9 @@ var ErrSearchItemsFillGone = errors.New("the search items fill has no progress r
 //
 // What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
 // and the rows it writes are search_items' alone, which no person's write touches. What it costs
-// is the worker's latency, which SearchItemsFillBatchTarget bounds. 200 is the batch
-// EmbeddingProjectKeyBatch settled on for a pass of the same shape, small enough that the worker
-// waits for one batch rather than for a stretch of the pass, while each batch's fixed costs - its
-// commit, the `for update` of the cursor, one descent of the kind's primary key - are paid once
-// for 200 items. It is a bound and not a measured optimum for this table.
+// is the worker's latency, which SearchItemsFillBatchTarget bounds. A cap of 200 keeps the
+// worker waiting at most one batch, while each batch pays the fixed costs of committing, locking
+// the cursor row and descending the kind's primary key once. It is a bound, not a measured optimum.
 const SearchItemsFillBatch = 200
 
 // SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
@@ -592,8 +588,8 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
 // cursor at its last committed batch, and the next pass resumes from it, at one item again.
 //
-// What it logs, in the shape FillEmbeddingProjectKeys logs: one line that it began and the cursor
-// it begins from, one every searchItemsFillProgressEvery while it runs with the rows and batches
+// It logs one line when it begins, with its cursor, and one every searchItemsFillProgressEvery
+// while it runs, with the rows and batches
 // so far and the size of the next batch, and one that it finished with the rows, the batches and
 // how long it took; a pass with nothing to do says so in the one line it costs.
 func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
@@ -721,4 +717,29 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: time.Since(locked)}, nil
+}
+
+// SettleSeedDocumentSearchFill records completion without rewriting the search index. Use it
+// only on a database seeded from empty, where the version trigger indexes every document.
+// If the schema has no progress table, there is nothing to mark.
+func (s *Store) SettleSeedDocumentSearchFill(ctx context.Context) error {
+	var present bool
+	if err := s.Pool.QueryRow(ctx, `select to_regclass('document_search_backfill') is not null`).Scan(&present); err != nil {
+		return fmt.Errorf("look for the document_search fill record: %w", err)
+	}
+	if !present {
+		return nil
+	}
+	if _, err := s.Pool.Exec(ctx, `
+		update document_search_backfill p
+		set artifact_id = coalesce(
+		        (select v.artifact_id from artifact_versions v
+		         where v.markdown is not null and v.artifact_id > p.artifact_id
+		         order by v.artifact_id desc limit 1),
+		        p.artifact_id),
+		    done = true
+		where not p.done`); err != nil {
+		return fmt.Errorf("mark the document_search fill done: %w", err)
+	}
+	return nil
 }

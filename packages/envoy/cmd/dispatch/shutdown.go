@@ -93,9 +93,7 @@ const drainPollInterval = 250 * time.Millisecond
 
 // processStarted is when this process started, as near as its Go code can say: the moment the
 // package's variables were set, before main ran. The listening line gives the milliseconds since
-// then (since_start_ms), which the fill-length check reads
-// (TestTheServerFillsTheCoverageCountsAtScale): how long a start took to serve, the migrations
-// included.
+// then (since_start_ms), including the time to run migrations before serving.
 var processStarted = time.Now()
 
 // serveUntilStopped serves on listener until ctx ends, then stops Dispatch (shutdown, with

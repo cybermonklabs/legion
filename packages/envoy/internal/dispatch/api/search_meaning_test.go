@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -18,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -28,9 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -840,7 +835,6 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	// The comment's windows are the tick's to write, and it writes them while Azure is down:
 	// a window is a row, not a vector (INFRA-988).
 	windowOwedOwners(t, deps)
-	fillCoverageCounts(t, database)
 	processAllPending(t, database, client)
 	var embeddedDuringOutage, dead bool
 	commentWindow := "select %s from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1"
@@ -1191,7 +1185,6 @@ func TestProjectScopedSearchFindsItsCommentsPastMoreNearerWindowsThanTheArmTakes
 	}
 	crowdCommentWindows(t, database, embedder, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE")
 	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE")
@@ -1213,58 +1206,6 @@ func TestProjectScopedSearchFindsItsCommentsPastMoreNearerWindowsThanTheArmTakes
 	}
 }
 
-// TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabelling is the test
-// above in the one state it does not cover: the fill window, where meaningStatementFor serves
-// the joined statement because the progress row does not read done yet.
-//
-// The switch's own claim is that the joined shape is what the release before this change did, so
-// a caller is never worse off while the fill runs. For four of the five arms that holds: each
-// carries its joined predicate inside its own candidate CTE. The comment arm does not.
-// searchMeaningCommentArm hoists both the project predicate and the comments join above the
-// candidate limit under meaningOneProjectJoined, where main keeps them inside the ordered,
-// limited select, so another project's crowd fills the arm's candidates again and this project's
-// comments are lost - the defect this whole change exists to end, for the length of the window.
-//
-// Measured on a Dispatch of this head against a real Postgres, with a crowd of
-// searchWindowCandidates+1 real comment windows of another project at cosine 1.000: the joined
-// shape answered 4 hits - ask, document, issue, message - with the comment gone, where the
-// scoped shape and a build of main both answered 5. The crowd is exactly the threshold: 1,001
-// windows lose it, 999 do not (INFRA-988).
-//
-// The fixture is the one above with the progress row left as a migrated database leaves it. Its
-// sibling records the fill done, which is what keeps that test green and is the honest state for
-// what that test measures; this is the half of the pair nothing covered.
-func TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabelling(t *testing.T) {
-	t.Parallel()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "LOUD", "Another project's issue", "Body text.")
-	mine := createInteractionIssue(t, handler, "MINE", "This project's issue", "Body text.")
-
-	own := make([]string, 0, 3)
-	for index := range cap(own) {
-		comment := createThreadComment(t, handler, mine.Key,
-			map[string]any{"body": fmt.Sprintf("Remark %d this project wants back.", index)}, "alice")
-		own = append(own, comment.ID)
-		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 2+index))
-	}
-	crowdCommentWindows(t, database, embedder, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
-	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, false)
-	if embeddingProjectKeyFillIsDone(t, database) {
-		t.Fatal("the progress row reads done, so this fixture is not the fill window it is written for")
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project=MINE")
-	response := searchResponse(t, handler, "q=wibbleflorp&project=MINE")
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty", response.Degraded)
-	}
-	for _, id := range own {
-		searchHit(t, response, "comment", id)
-	}
-}
-
 // TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep is the defect at the other boundary:
 // not the project's, but q's own three filters (searchRowFilters). The route says ?status=,
 // ?author= and ?updated_since= narrow every leg of the search (the route files of GET
@@ -1272,9 +1213,8 @@ func TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabe
 // candidate select. The arm this change buys takes the nearest searchWindowCandidates comment
 // windows first and applies them above that limit, so one crowd of windows the filter would
 // have cut fills the candidate set and the comment the filter keeps is answered by nothing at
-// all - unscoped, and scoped once the fill's row reads done, which are the two statements that
-// arm belongs to. A filtered search therefore runs the joined statement, whose comment arm is
-// main's, whatever project it names (meaningStatementFor).
+// all in the unscoped and project-scoped statements. A filtered search therefore takes the
+// joined statement, whose comment arm is main's, whatever project it names (meaningStatementFor).
 //
 // Which filters move, and so which this test covers. Of everything the comment arm applies, the
 // floor (searchMeaningFloor) and the per-item window dedup (`distinct on`) run above the
@@ -1294,10 +1234,6 @@ func TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabe
 // (crowdCommentWindows) never reaches: such a window is dropped by the arm's own join instead,
 // which is a different thing and would not hold this defect. The crowd is of the same project
 // as the comment, so a project predicate cannot be what cuts it in the scoped case either.
-//
-// The fill's row reads done, which is the state the column's own predicate is read in: with it
-// not done the scoped search already takes the joined statement, and the scoped case here would
-// prove nothing about the filters.
 func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"
@@ -1327,7 +1263,6 @@ func TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+kept.ID, angledVector(0.5, 2))
 	crowdOneCommentsWindows(t, database, embedder, crowd.ID, project, searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	// One baseline for the three queries: the word is in no row of the corpus, so every hit
 	// below came from the meaning leg, and each filter only narrows that further.
@@ -1371,318 +1306,5 @@ func crowdOneCommentsWindows(
 		from generate_series(1, $4) n
 	`, embedder.Identity(), embed.Literal(vector), project, rows, commentID); err != nil {
 		t.Fatalf("write %d windows of comment %s: %v", rows, commentID, err)
-	}
-}
-
-// recordEmbeddingProjectKeyFill writes the one row of embeddings_project_key_backfill the read
-// path switches on, and embeddingProjectKeyFillIsDone reads it back. A test stands either side
-// of the fill by writing that row rather than by running the pass, which would label the very
-// rows a test of an unlabelled corpus needs left null.
-func recordEmbeddingProjectKeyFill(t *testing.T, database *store.Store, done bool) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		"update embeddings_project_key_backfill set done = $1", done); err != nil {
-		t.Fatalf("record the embeddings project_key fill as done=%v: %v", done, err)
-	}
-}
-
-func embeddingProjectKeyFillIsDone(t *testing.T, database *store.Store) bool {
-	t.Helper()
-	var done bool
-	if err := database.Pool.QueryRow(context.Background(),
-		"select done from embeddings_project_key_backfill").Scan(&done); err != nil {
-		t.Fatalf("read the embeddings project_key fill's progress: %v", err)
-	}
-	return done
-}
-
-// resultProject is the project a search result belongs to, read off the page as a person
-// reading it would: an issue-owned hit from its issue's key, a document-owned one from the
-// owner's own project. It is how the test below filters an unscoped page by hand.
-func resultProject(result model.SearchResult) string {
-	if result.Owner.Kind == "issue" {
-		project, _, _ := strings.Cut(result.Owner.Key, "-")
-		return project
-	}
-	return result.Owner.Project
-}
-
-// searchResultKeys is a page as a set of "<kind>/<id>" in one order, for comparing two pages by
-// what they hold rather than by the order fusion ranked them in.
-func searchResultKeys(results []model.SearchResult) []string {
-	keys := make([]string, 0, len(results))
-	for _, result := range results {
-		keys = append(keys, result.Kind+"/"+result.ID)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling is the second half of INFRA-988's
-// defect. project_key is nullable, every row stored before migration 20261109120000 carries
-// null until store.FillEmbeddingProjectKeys labels it - 31 m 41 s for 1,109,536 rows on a clone
-// of the load-test database, longer in production - and `null = $2` is unknown in SQL, so while
-// that pass runs a predicate on the column alone hides every row it has not reached. A
-// deployment that had taken the migration and not the pass answered a project-scoped meaning
-// search from the labelled part of its corpus and nothing else, which is strictly worse than
-// the release before it: the read path serves the predicate on the owner each arm joins until
-// the fill's own row reads done (meaningStatementFor, meaningProjectScope).
-//
-// The fixture is one row of each kind a meaning arm reads - an issue, a comment, a message, an
-// ask and a document - in one project, each embedded to a word the corpus does not hold, so
-// only the meaning leg can answer at all (requireNoKeywordHit). The distance is cosine 0.9,
-// well clear of searchMeaningFloor rather than near it: a row at the floor itself is one
-// rounding away from being cut by the floor, and a test that lost a row that way would read
-// as this defect. The rows are then unlabelled the only way a test can unlabel them, as the
-// fill's own test does (embedding_project_key_test.go), and the fill's row is left not done:
-// that pair is a database the migrations have reached and the pass has not.
-//
-// What it asserts is the scoped page against the unscoped page filtered by hand to this project
-// - the answer that does not depend on the column at all - and each of the five items by name,
-// so a fixture that quietly stopped embedding one of them fails here rather than passing on two
-// short pages. The issue's own auto-created spec document is a sixth embeddings row and is in
-// neither page: nothing maps its text, so it embeds at cosine 0 and stands below
-// searchMeaningFloor, which is why five rather than six is the whole answer.
-func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
-	t.Parallel()
-	const project, title, spec = "UNFL", "An unlabelled subject", "Body text."
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		"wibbleflorp":                   queryVector(),
-		issueEmbeddingText(title, spec): angledVector(0.9, 2),
-	}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
-	issue := createInteractionIssue(t, handler, project, title, spec)
-	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
-	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to find."}, "alice")
-	ask := createIssueAsk(t, handler, issue.Key, "A question to find?")
-	document := uploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to find.\n")
-	windowOwedOwners(t, deps)
-	// A distinct axis each, as angledVector requires of vectors answering one query.
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
-	embedWindowsAs(t, database, embedder, "message_block", "message/"+message.ID, angledVector(0.9, 4))
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+ask, angledVector(0.9, 5))
-	embedWindowsAs(t, database, embedder, "document_block", document.ID, angledVector(0.9, 6))
-	processAllPending(t, database, embedder)
-
-	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
-	}
-	// Both halves of "the pass has not run". Without either, the scoped search below would be
-	// answered by the column's own predicate and this test would prove nothing.
-	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
-		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
-	}
-	if embeddingProjectKeyFillIsDone(t, database) {
-		t.Fatal("the fill's row reads done, so this test stands after the pass rather than during it")
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	scoped := searchResponse(t, handler, "q=wibbleflorp&project="+project)
-	if scoped.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", scoped.Degraded)
-	}
-	for _, want := range []struct{ kind, id string }{
-		{"issue", issue.Key},
-		{"comment", comment.ID},
-		{"message", message.ID},
-		{"ask", ask},
-		{"document", document.ID},
-	} {
-		searchHit(t, scoped, want.kind, want.id)
-	}
-
-	unscoped := searchResponse(t, handler, "q=wibbleflorp")
-	owned := make([]model.SearchResult, 0, len(unscoped.Results))
-	for _, result := range unscoped.Results {
-		if resultProject(result) == project {
-			owned = append(owned, result)
-		}
-	}
-	if len(owned) != 5 {
-		t.Fatalf("the unscoped search found %d rows of %s, want the fixture's five; this test compares the two pages, so an unscoped page missing one proves nothing: %+v",
-			len(owned), project, unscoped.Results)
-	}
-	if got, want := searchResultKeys(scoped.Results), searchResultKeys(owned); !slices.Equal(got, want) {
-		t.Errorf("the scoped search returned %v, want %v: what the unscoped search found of %s, which no project_key predicate filtered",
-			got, want, project)
-	}
-}
-
-// unlabelledFillWindow is the fixture the two tests below stand on: one project holding an
-// issue and a comment, each embedded to a word the corpus does not hold, with every embeddings
-// row set back to unlabelled. That is a database the migrations have reached and the fill has
-// not, which is the one state in which what a scoped search finds turns on the read of the
-// fill's progress row: the joined statement answers from the owner each arm joins, and the
-// column's own predicate would answer nothing at all. It answers the handler, the store, the
-// server's dependencies, and the two items a scoped search has to come back with.
-func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.Store, Deps, string, string) {
-	t.Helper()
-	const title, spec = "A subject no fill has labelled", "Body text."
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		"wibbleflorp":                   queryVector(),
-		issueEmbeddingText(title, spec): angledVector(0.9, 2),
-	}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
-	issue := createInteractionIssue(t, handler, project, title, spec)
-	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
-	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(context.Background(), "update embeddings set project_key = null"); err != nil {
-		t.Fatalf("unlabel the stored rows: %v", err)
-	}
-	if labelled := countRows(t, database, "select count(*) from embeddings where project_key is not null"); labelled != 0 {
-		t.Fatalf("%d embeddings rows are still labelled, so this is not the database a fill has yet to reach", labelled)
-	}
-	return handler, database, deps, issue.Key, comment.ID
-}
-
-// A progress row this process cannot read serves the joined statement and a complete page, and
-// that promise is the whole of why the read may fail at all (embeddingProjectKeysFilled). It is
-// kept only if the failure leaves the search's own transaction usable, since the meaning
-// statement runs on that transaction next.
-//
-// Here the table is not there: a binary newer than its database, which is reachable, since the
-// server migrates before it serves and a database somebody repaired by hand has whatever it
-// has. Measured at this change's head, every project-scoped meaning search answered 500 for as
-// long as that lasted, where the release before it answered from the owner each arm joins
-// (INFRA-988).
-func TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing(t *testing.T) {
-	t.Parallel()
-	const project = "NOTB"
-	handler, database, _, issueKey, commentID := unlabelledFillWindow(t, project)
-	if _, err := database.Pool.Exec(context.Background(), "drop table embeddings_project_key_backfill"); err != nil {
-		t.Fatalf("drop the fill's progress table: %v", err)
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "comment", commentID)
-}
-
-// The same promise, broken the other way the round measured: the row is there and holds a value
-// this process cannot scan. The first scoped search on each pooled connection answered 500 with
-// SQLSTATE 0A000, `cached plan must not change result type`, which Postgres raises when the
-// cached plan of a prepared statement no longer describes the row it reads and which pgx does
-// not retry inside a transaction; every later search on that connection degraded as promised.
-// So the search this test drives is the first one on a connection that holds such a plan, which
-// is the one that failed.
-func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *testing.T) {
-	t.Parallel()
-	const project = "BADV"
-	handler, database, deps, issueKey, commentID := unlabelledFillWindow(t, project)
-	// The search runs on a store of one connection, so the connection that holds the cached
-	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
-	// own prepared-statement test uses it). Preparing the read on every connection of the
-	// shared pool instead means holding all sixty-four of them at once (store.sharedPoolSize),
-	// which a busy server refuses with SQLSTATE 53300.
-	deps.Store = storetest.SingleConnection(t, database)
-	served := directServer(deps)
-	cacheTheProgressRead(t, deps.Store)
-	for _, statement := range []string{
-		"alter table embeddings_project_key_backfill alter column done drop default",
-		"alter table embeddings_project_key_backfill alter column done type text using 'labelling'",
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-
-	// The keyword check goes through the fixture's handler, whose store is the shared pool and
-	// not the one connection above, so the search below is still the first on that connection.
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	response, err := served.runSearch(context.Background(), directSearchOrigin(),
-		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit})
-	// The search's record is stored on the direct server's own background work, which no cleanup
-	// waits for.
-	served.detached.wait()
-	if err != nil {
-		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)
-	}
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "comment", commentID)
-}
-
-// The third way the progress read can go wrong, and the one that costs a search time rather
-// than rows: the row is there, readable, and locked. The read then waits for the lock, and
-// behind an ACCESS EXCLUSIVE one it waited out the whole bound the server holds on a meaning
-// statement (searchStatementBound, 15 s) before degrading to the joined statement -
-// 15,002 ms measured at this change's head against 202 ms with a lock_timeout of 200 ms
-// (INFRA-988). A search whose answer is the same either way must not spend a quarter of a
-// minute learning that, so the savepoint bounds its own wait
-// (embeddingProjectKeysFilledLockWait).
-//
-// The page is asserted too, because a short answer that lost the project's rows would be no
-// better than a slow one. Which bound ended the read is the one the read's own failure names: a
-// read that gave up at its lock bound fails with lock_not_available (SQLSTATE 55P03), and one that
-// waited the statement bound out with query_canceled (57014), however loaded the server is.
-func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	const project = "LCKD"
-	handler, database, _, issueKey, commentID := unlabelledFillWindow(t, project)
-	ctx := context.Background()
-	// The lock is held for the search and released with this transaction, which is rolled back
-	// whatever the test does next: a lock left on that table would stall every later test of
-	// this database.
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the lock: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, "lock table embeddings_project_key_backfill in access exclusive mode"); err != nil {
-		t.Fatalf("lock the fill's progress row: %v", err)
-	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
-	var ended []string
-	for _, record := range records.Records() {
-		if !strings.HasPrefix(record.Message, "dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress") {
-			continue
-		}
-		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key != "error" {
-				return true
-			}
-			var failure *pgconn.PgError
-			if err, ok := attr.Value.Any().(error); ok && errors.As(err, &failure) {
-				ended = append(ended, failure.Code)
-			} else {
-				ended = append(ended, attr.Value.String())
-			}
-			return true
-		})
-	}
-	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return code != "55P03" }) {
-		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (55P03): a read the statement bound ends (57014) waited out the 15 s the server allows a meaning statement",
-			ended)
-	}
-	if response.Degraded != "" {
-		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
-	}
-	searchHit(t, response, "issue", issueKey)
-	searchHit(t, response, "comment", commentID)
-}
-
-// cacheTheProgressRead reads the fill's progress row once on database's connection, which leaves
-// it holding a prepared plan for that read (pgx's QueryExecModeCacheStatement, the pool's own
-// default). A deployment's connections hold such a plan after one search apiece; a database a
-// test has just opened holds none, and the failure
-// TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned covers is only raised
-// on a connection that does. The read's one bound is the test's own context, which ends only with
-// the test.
-func cacheTheProgressRead(t *testing.T, database *store.Store) {
-	t.Helper()
-	var done bool
-	if err := database.Pool.QueryRow(t.Context(), embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
-		t.Fatalf("read the fill's progress to prepare its plan: %v", err)
 	}
 }

@@ -1,0 +1,9 @@
+table: legion_current
+owner: legion
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - legion_observations_current

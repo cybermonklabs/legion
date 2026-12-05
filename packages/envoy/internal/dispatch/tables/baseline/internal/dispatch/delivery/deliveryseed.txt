@@ -1,0 +1,7 @@
+dynamic func seeding.write sites=1 writes=
+owner func seeding.write sites=1 writes=projects
+owner func seeding.writeIssues sites=1 writes=issues
+place func seeding.write sites=2 writes=projects
+place func seeding.writeIssues sites=1 writes=issues
+place func seeding.writePullRequests sites=1 writes=delivery_pull_requests
+place func seeding.writeRuns sites=2 writes=delivery_run_jobs,delivery_runs

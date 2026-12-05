@@ -621,9 +621,9 @@ type meaningDocumentArmStatement struct {
 
 // statements is search's three meaning statements, each for every project form its caller
 // binds it with and each with no updated_since and with the fixture's, and the related-item
-// check's six, whose q narrows by no updated_since (relatedQOpener): the unscoped ones for a
-// check naming no project, the scoped and joined ones for the fixture's project, and the
-// excluding ones leaving the fixture's first issue out, as an issue create leaves its own.
+// check's four, whose q narrows by no updated_since (relatedQOpener): the unscoped ones for a
+// check naming no project, the scoped ones for the fixture's project, and the excluding ones
+// leaving the fixture's first issue out, as an issue create leaves its own.
 func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) []any {
@@ -670,14 +670,10 @@ func (f meaningDocumentDateFixture) statements() []meaningDocumentArmStatement {
 			arguments: related("", false)},
 		meaningDocumentArmStatement{name: "relatedMeaningScopedQuery", live: relatedMeaningScopedQuery, main: mainAt4975RelatedMeaningScopedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		meaningDocumentArmStatement{name: "relatedMeaningJoinedQuery", live: relatedMeaningJoinedQuery, main: mainAt4975RelatedMeaningJoinedQuery,
-			project: f.project, arguments: related(f.project, false)},
 		meaningDocumentArmStatement{name: "relatedMeaningExcludingQuery", live: relatedMeaningExcludingQuery,
 			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
 		meaningDocumentArmStatement{name: "relatedMeaningScopedExcludingQuery", live: relatedMeaningScopedExcludingQuery,
 			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-		meaningDocumentArmStatement{name: "relatedMeaningJoinedExcludingQuery", live: relatedMeaningJoinedExcludingQuery,
-			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
 	)
 }
 

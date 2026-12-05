@@ -1,0 +1,3 @@
+owner: github
+functions:
+  - github_read_attempts_notify

@@ -1,0 +1,17 @@
+table: embeddings_project_key_backfill
+owner: search
+class: backfill
+lifecycle: one-time
+retire: >-
+  embeddings_project_key_backfill's loop left the server in dispatch://INFRA-7373. The first
+  legion-envoy release whose tag holds INFRA-7373's merge commit reads embeddings_project_key_backfill
+  nowhere; dispatch://INFRA-7378's move that empties store then drops embeddings_project_key_backfill
+  under a contract line naming that release.
+lifecycle_reason: >-
+  `store.FillEmbeddingProjectKeys` ran at boot until dispatch://INFRA-7373 removed it:
+  the production cursor was done, and no remaining row with a null project key had an owner
+  that could supply one (dispatch://INFRA-7373/comment/1af9b43f-3d6f-43ee-a4b8-07af63eadee2).
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

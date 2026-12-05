@@ -1,0 +1,8 @@
+dynamic func nextVersion sites=1 writes=
+owner func RestoreRows sites=1 writes=artifact_versions
+owner func moveRow sites=1 writes=artifact_versions
+place func RestoreRows sites=1 writes=artifact_versions
+place func VerifyRows sites=1 writes=
+place func acquire sites=2 writes=
+place func moveRow sites=1 writes=artifact_versions
+place func nextVersion sites=1 writes=

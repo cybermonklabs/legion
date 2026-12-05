@@ -1,0 +1,11 @@
+owner: documents
+functions:
+  - artifact_review_content_sha256_insert
+  - artifact_review_content_sha256_update
+  - artifact_reviews_event_seq
+  - artifact_reviews_own_row
+  - artifact_version_text_sha256
+  - artifact_versions_search
+  - artifacts_ref_key
+  - document_edit_notices_notify
+  - issue_embedding_spec

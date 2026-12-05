@@ -1,0 +1,14 @@
+packages/envoy/cmd/spec-check	Other repositories check their specs through the published composite action.
+packages/envoy/cmd/architecture-check	Other repositories check their architecture notes through the published composite action.
+packages/envoy/internal/runnerlog	The spec and architecture checks share its output for the composite actions.
+packages/envoy/internal/weborigin	Dispatch and Cipher use the same web-origin rules.
+packages/envoy/internal/principal	Dispatch shares the principal type with the other Envoy services.
+packages/envoy/internal/pglisten	Dispatch and Cipher both listen for Postgres notifications through it.
+packages/envoy/internal/routing	The listener owns topic routing, which Dispatch also uses.
+packages/envoy/internal/cistore	The listener stores CI observations and publishes settlements; Dispatch reads them, with the deploys module claiming `reader.go`.
+packages/envoy/internal/envconf	The listener uses it to read environment settings.
+packages/envoy/internal/roles	The listener uses the role names and rules to route messages.
+packages/envoy/internal/legionagents	The listener uses the shared Legion agent vocabulary.
+packages/envoy/internal/explaintest	The Envoy packages share this test support.
+packages/envoy/internal/pgmigrate	Dispatch and Cipher share the Postgres migration runner and its packages.
+packages/envoy/subjectforms	The daemon uses this facade for `internal/contracts`; no Dispatch package imports it.

@@ -1,0 +1,18 @@
+table: refs_forms_owed
+owner: graph
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  owed form indexing, fed by the triggers of migrations `20261117025901`-`04`, drained in
+  `D/refs/refs.go:233`
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - refs_forms_owe
+  - refs_forms_owe_deleted
+  - refs_forms_owe_deleted_ask_block_refs
+  - refs_forms_owe_deleted_block_refs
+  - refs_forms_owe_deleted_comment_block_refs
+  - refs_forms_owe_deleted_message_block_refs
+  - refs_forms_owe_version

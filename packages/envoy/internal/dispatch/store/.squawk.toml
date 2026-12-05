@@ -1,0 +1,10 @@
+pg_version = "18"
+assume_in_transaction = true
+
+excluded_rules = [
+    # pgmigrate sets lock_timeout before running the migration, including concurrent index builds.
+    "require-lock-timeout",
+    # A marked concurrent index migration cannot contain a second statement to set this timeout.
+    # The pre-deploy census separately refuses writes and rewrites over its table-size limit.
+    "require-statement-timeout",
+]

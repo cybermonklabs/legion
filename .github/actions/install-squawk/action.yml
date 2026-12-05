@@ -1,0 +1,29 @@
+name: Install Squawk
+description: >-
+  Installs the PostgreSQL migration linter on PATH.
+  The squawk and squawk-aarch64 rows of .github/ci-tools.yaml pin the release binary shared by
+  GitHub's release assets and the GHCR mirror.
+runs:
+  using: composite
+  steps:
+    - name: Install Squawk
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        machine=$(uname -m)
+        case "$machine" in
+          x86_64) row=squawk ;;
+          aarch64 | arm64) row=squawk-aarch64 ;;
+          *)
+            echo "::error::install-squawk: .github/ci-tools.yaml holds no Squawk row for a $machine runner" >&2
+            exit 1
+            ;;
+        esac
+        dir="$RUNNER_TEMP/squawk"
+        mkdir -p "$dir"
+        ci_tools_fetch "$row" "$dir/squawk"
+        chmod 0755 "$dir/squawk"
+        "$dir/squawk" --version
+        echo "$dir" >> "$GITHUB_PATH"

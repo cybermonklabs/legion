@@ -222,12 +222,10 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
 // turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
 // rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
-// the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
-// search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
-// without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
-// compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored
-// and refuses (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer
-// that ran longer.
+// the migration runner gives every migration (pgmigrate.LockTimeout). The removal waits on purpose
+// for a room's own writer - a batch of browser updates, a compaction, a snapshot - to let the
+// room's lock go, so that it reads what that writer stored and refuses (artifactIsUntouched), and
+// a bound of a fraction of a second would refuse a removal behind any such writer that ran longer.
 const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
@@ -405,10 +403,7 @@ type artifactClear struct {
 // 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
 // against a census limit of one GiB. The keys that do cascade are left to the artifact row's own
 // delete, and the reference rows, which carry no key either, to package refs
-// (refs.ForgetDocument). document_search_backfill's one row is not cleared, though it carries an
-// artifact_id: that id is the search fill's keyset cursor, a position in the fill and not a row of
-// the document, and the boot's fill reads that row every time, so deleting it when the cursor
-// named the removed document left no Dispatch process able to start (dispatch://INFRA-4018).
+// (refs.ForgetDocument).
 //
 // Five more keys to artifacts(id) carry no cascade - asks.artifact_id, asks.block_artifact_id,
 // comments.artifact_id, events.artifact_id and artifact_reviews.artifact_id - and no statement

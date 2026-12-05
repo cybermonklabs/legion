@@ -115,6 +115,9 @@ How it reads a step:
   * the CI gotestsum form, `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl"
     --format standard-quiet|standard-verbose --raw-command -- go test -json …`, is read as
     `go test …` by `ci_filter_coverage.as_go_test`, also after assignments or in an xargs tail;
+  * the migration-contract step repeats one Go test command for each release named by the change.
+    Read that command once because the release changes the previous build, not which tests run;
+    check-ci-filters.sh pins the full script separately.
   * a step of a matrix job that writes `${{ matrix.<key> }}` in its run: is one step per row of
     the job's matrix, each with the row's value written in, since each row is a job of its own:
     a legs job's go test step (`go_legs.py … ${{ matrix.leg }} ${{ strategy.job-total }} |
@@ -170,7 +173,7 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
 from ci_filter_coverage import as_go_test, called_workflows, script_lines, step_workdir
-from go_test_step_exceptions import EXCEPTIONS, Exception_
+from go_test_step_exceptions import CONTRACT_STEP, EXCEPTIONS, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
 # Repository-relative, as the documents below are keyed and as every message names them.
@@ -426,10 +429,27 @@ def audited_step(workflow: str, job: str, name: str, workdir: str, script: str, 
 def commands_of(step: Step) -> list[GoTest]:
     """Every `go test` a step's script starts, each with its packages, tags, -race and -run."""
     found: list[GoTest] = []
-    read_block(step, step.script.splitlines(), {}, found)
+    lines = contract_test_lines(step) if step.key == CONTRACT_STEP else step.script.splitlines()
+    read_block(step, lines, {}, found)
     if not found:
         raise Refused(f"{step.label}: its run: holds `go test` and no command this script can read")
     return found
+
+
+def contract_test_lines(step: Step) -> list[str]:
+    """Reduce the release loop to its one test command without building or resolving a release."""
+    lines = script_lines(step.script)
+    pattern = f"pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)"
+    go_commands = [line for line in lines if re.search(r"\bgo\s+test\b", line)]
+    prefix = ('if gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-contract-$tag.jsonl" '
+              '--format standard-quiet --raw-command -- go test -json ')
+    if (
+        step.job != "dispatch-two-builds" or step.workdir != "packages/envoy"
+        or lines.count(pattern) != 1 or len(go_commands) != 1
+        or not go_commands[0].startswith(prefix) or not go_commands[0].endswith("; then")
+    ):
+        raise Refused(f"{step.label}: expected one tagged test command and one JSON report per contract release")
+    return [pattern, "go test " + go_commands[0].removeprefix(prefix).removesuffix("; then")]
 
 
 def read_block(step: Step, lines: list[str], variables: dict[str, str],

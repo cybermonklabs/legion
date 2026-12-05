@@ -792,33 +792,63 @@ func checksumsOf(database *store.Store) ([]string, error) {
 	return sums, nil
 }
 
-// assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
-// leaves at zero, the document_search fill record included, to the two counts of staleCounts
-// (staleExcerptCounts, or staleExcerptCountsBeforeFreshness on a schema with no
-// reference_excerpt_freshness), and to its count of the items owed a search table row
-// (searchItemsOwed), since each test's database that calls it carries the search table's queue. A
-// Dispatch server started on a database that answered anything else would rewrite every
-// document's document_search row (queuing each document for the search table again), reindex the
-// documents, rebuild the item blocks, count the tasks again, rewrite the excerpts or their
-// documents' freshness and write the search table's rows, and a measurement taken across that
-// churn would read two different data sets.
+// assertNoOwedWork holds the seeded database to the four counts settle.go's owedWorkCounts
+// leaves at zero, to the two counts of staleCounts (staleExcerptCounts, or
+// staleExcerptCountsBeforeFreshness on a schema with no reference_excerpt_freshness), and to its
+// count of the items owed a search table row (searchItemsOwed), since each test's database that
+// calls it carries the search table's queue. A Dispatch server started on a database that
+// answered anything else would reindex the documents, rebuild the item blocks, count the tasks
+// again, rewrite the excerpts or their documents' freshness and write the search table's rows,
+// and a measurement taken across that churn would read two different data sets.
+//
+// It also holds the document_search row of every document with markdown, which the version
+// trigger writes, to the number, time and search vector of the document's latest markdown
+// version, and the document_search fill's record to done with its cursor on the last seeded
+// document (store.SettleSeedDocumentSearchFill): a release whose boot still runs that fill reads
+// the record done and rewrites no document_search row.
 //
 // Negative control: with writeDocument recording with recordExcerptsBeforeFreshness on a schema
-// that carries reference_excerpt_freshness, the seed's own check of these counts (checkNoOwedWork)
-// refuses the data set: every mention is stamped at its document's latest version, so none is
-// owed again, and every document holding one is counted as holding no freshness row.
+// that carries reference_excerpt_freshness, the seed's own check of the owed-work counts
+// (checkNoOwedWork) refuses the data set: every mention is stamped at its document's latest
+// version, so none is owed again, and every document holding one is counted as holding no
+// freshness row.
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		t.Fatalf("count the stale excerpts: %v", err)
 	}
+	var atLastDocument int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where done and artifact_id = (
+		    select artifact_id from artifact_versions where markdown is not null
+		    order by artifact_id desc limit 1
+		))
+		from document_search_backfill
+	`).Scan(&atLastDocument); err != nil {
+		t.Fatalf("read the document_search fill's progress: %v", err)
+	}
+	if atLastDocument != 1 {
+		t.Error("the document_search fill must be done with its cursor on the last seeded document")
+	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	var staleSearchDocuments int
+	if err := database.Pool.QueryRow(t.Context(), `
+		with latest as (
+			select distinct on (artifact_id) artifact_id, number, created_at, search
+			from artifact_versions where markdown is not null
+			order by artifact_id, number desc
+		)
+		select count(*) from latest v left join document_search d using (artifact_id)
+		where (d.number, d.created_at, d.search) is distinct from (v.number, v.created_at, v.search)
+	`).Scan(&staleSearchDocuments); err != nil {
+		t.Fatalf("compare document search rows with the latest markdown versions: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -828,9 +858,9 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
-		{"document_search fills not finished", docSearchFill},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
+		{"latest markdown versions missing their document search row or its current vector", staleSearchDocuments},
 		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {

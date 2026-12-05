@@ -95,11 +95,9 @@ func splitSearchStatementsAtACut(t *testing.T, meaning, keyword time.Duration) {
 // statement the server ended without betting that the bound is shorter than the statement
 // (endSearchStatementsAt says why that bet loses).
 //
-// Nothing else on these tests' paths reads embeddings: search's own key and numnode reads, the
-// related-item check's keyword stage and the fill's progress read (embeddingProjectKeysFilled)
-// read other tables, so only the meaning statement waits. The lock is taken after the test has
-// written its embeddings (processAllPending) and released before the server's cleanups, so
-// neither those writes nor the server's own shutdown queue behind it.
+// Search's key and numnode reads and the related-item check's keyword stage read other tables,
+// so only the meaning statement waits. The test takes the lock after writing its embeddings
+// (processAllPending) and releases it before the server's cleanups.
 func holdMeaningStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table embeddings in access exclusive mode")
@@ -699,9 +697,9 @@ func searchKindsAsked(set searchKinds) []string {
 // statement is read against what its backend ran before it (unboundedBecause).
 //
 // It holds that in one search of each shape a search takes: keywords only; keywords because no
-// embedder answered; meaning over every project; meaning over one project once the embeddings
-// project_key fill is done; meaning joined, for a filtered search; and a broadened run of a
-// keyword and of a meaning search, whose second statement is held to the same as its first.
+// embedder answered; meaning over every project; meaning over one project; meaning joined, for a
+// filtered search; and a broadened run of a keyword and of a meaning search, whose second
+// statement is held to the same as its first.
 //
 // And it holds that for every set of kinds. The scan tests above
 // (TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
@@ -739,7 +737,6 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	// texts names every text of every set. A text two statements shared would be named for one
 	// of them alone, so the count of distinct texts is held.
@@ -1235,9 +1232,8 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // other 6 s (searchBoundsAtACut). At a cut beginSearchScan sends each setting in an
 // Exec of its own, so the two are read across the setting statements after the begin
 // (unboundedBecause, apart). The store binds each statement at a cut to the cut (asof.Bind), so the
-// text the tracer records is the bound one, which this test makes the same way. The embeddings
-// project_key fill is recorded done, so a meaning search at the cut naming the project runs the
-// scoped statement (meaningStatementAtACut).
+// text the tracer records is the bound one, which this test makes the same way. A meaning search
+// at the cut naming the project runs the scoped statement (meaningStatementAtACut).
 //
 // For every set it runs six searches at the cut naming the kinds that set ranks: keywords only,
 // meaning, and meaning naming the project, each with no filter, which ranks first, and narrowed by
@@ -1252,7 +1248,6 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
 	const project = "CUTR1"
 	issue := createInteractionIssue(t, handler, project, "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	recordEmbeddingProjectKeyFill(t, database, true)
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, served)

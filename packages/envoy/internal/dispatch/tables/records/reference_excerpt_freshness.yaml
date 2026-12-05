@@ -1,0 +1,8 @@
+table: reference_excerpt_freshness
+owner: graph
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

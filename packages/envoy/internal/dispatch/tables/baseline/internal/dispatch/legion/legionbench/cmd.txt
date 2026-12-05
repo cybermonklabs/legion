@@ -1,0 +1,5 @@
+dynamic func setStatementLog sites=1 writes=
+place func readConsumers sites=4 writes=
+place func readWatched sites=1 writes=
+place func setStatementLog sites=4 writes=
+place func watchFacts sites=1 writes=

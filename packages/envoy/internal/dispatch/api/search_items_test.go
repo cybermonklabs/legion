@@ -592,6 +592,16 @@ func followWritesWithinTheLatency(t *testing.T, database *store.Store) {
 	}
 }
 
+// The fill only uses this clock to wait between tries; it does not read the start time.
+var fillClockStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// anotherFillTry advances the fake clock to the retry armed by the preceding try.
+func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
+	t.Helper()
+	armed := fake.AwaitArmed(t, "the fill's wait before its next try", 1)
+	fake.Set(armed[0])
+}
+
 // The fill is one pass over every searchable item, and the two processes of a roll must not both
 // make it: it holds a connection of the lease pool for the whole of it, and the second would walk
 // the same keyset behind the first. So this is two server processes on one database, each with a

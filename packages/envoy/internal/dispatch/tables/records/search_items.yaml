@@ -1,0 +1,8 @@
+table: search_items
+owner: search
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

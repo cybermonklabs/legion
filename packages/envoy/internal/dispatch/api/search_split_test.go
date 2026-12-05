@@ -35,7 +35,7 @@ import (
 //
 //  1. TestSearchReadSplitScript, gated on DISPATCH_SEARCH_SPLIT_OUT, writes subjects.sql there:
 //     benchtime.Subjects' rules for the project, its issue's vector and model and the three
-//     words, as one psql script, and whether the embeddings project_key fill is done. Beside it,
+//     words, as one psql script. Beside it,
 //     it writes subjects-read.sql, the production form of the same read (below, and
 //     search_split_production_test.go).
 //  2. psql runs subjects.sql, or the production form subjects-read.sql, against the database
@@ -96,18 +96,14 @@ type searchSplitSubjects struct {
 	Rare   string `json:"rare"`
 	Medium string `json:"medium"`
 	Common string `json:"common"`
-	// Filled is embeddings_project_key_backfill's done, which decides the one-project form's
-	// meaning statement (meaningStatementFor).
-	Filled bool `json:"filled"`
 }
 
 // searchSplitSubjectsQuery is the one statement subjects.sql and subjects-read.sql read,
 // benchtime.Subjects' rules (benchtime/subjects.go) for the subjects the split reads, printing one
 // JSON object: the project holding the most issues; its issue with the most children and blockers
 // together; that issue's stored vector and model; the rarest word of the project in at least 100
-// of its items, the rarest in at least 1,000 and the commonest; and whether the embeddings
-// project_key fill is done. Every tie is broken as benchtime breaks it. Each name of the database
-// is written with its schema, as the production read login's rules ask.
+// of its items, the rarest in at least 1,000 and the commonest. It uses benchtime's tie-breaking
+// rules and schema-qualifies every database name for the production read login.
 //
 // A word the rules choose that a public repository may not name (the plan's D8, "Production
 // words in a public repository") is passed over for the next word by the same rule: passOver is
@@ -136,8 +132,7 @@ select json_build_object(
   'query_vector', (select query_vector from vector),
   'rare', (select lexeme from words where ndoc >= 100 order by ndoc, lexeme limit 1),
   'medium', (select lexeme from words where ndoc >= 1000 order by ndoc, lexeme limit 1),
-  'common', (select lexeme from words order by ndoc desc, lexeme limit 1),
-  'filled', (select done from public.embeddings_project_key_backfill));
+  'common', (select lexeme from words order by ndoc desc, lexeme limit 1));
 `
 }
 
@@ -364,7 +359,7 @@ func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSpl
 
 // searchSplitRuns lists the split's runs in the order split.sql explains them: for each word, form
 // and statement (the keyword statement searchQuery, and the meaning statement meaningStatementFor
-// picks for that form with subjects.json's filled), runs runs a side, alternating main's side and
+// picks for that form), runs runs a side, alternating main's side and
 // the head's, each side's run followed by its rank-free run.
 func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
 	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
@@ -372,7 +367,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 	var list []searchSplitExplain
 	for _, word := range subjects.words() {
 		for _, form := range subjects.forms() {
-			_, meaningShape := meaningStatementFor(searchKinds(0).statements(), form.project, subjects.Filled, false)
+			_, meaningShape := meaningStatementFor(searchKinds(0).statements(), form.project, false)
 			for _, statement := range []struct{ name, shape string }{
 				{searchSplitKeyword, searchShapeKeyword}, {searchSplitMeaning, meaningShape},
 			} {
@@ -454,7 +449,7 @@ func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list 
 // from that list. split.sql prepares each statement once with the parameter types this test
 // learned by preparing it on a migrated database of its own (storetest.Open), and then explains
 // every run: for each word, form and statement (the keyword statement searchQuery, and the meaning
-// statement meaningStatementFor picks for that form with subjects.json's filled),
+// statement meaningStatementFor picks for that form),
 // DISPATCH_SEARCH_SPLIT_RUNS runs a side (5 when unset), alternating main's side and the head's,
 // each side's run followed by its rank-free run. Each run is `explain (analyze, buffers, verbose,
 // format json) execute` of the prepared statement with its literals, in a read-only transaction
@@ -566,8 +561,8 @@ func TestSearchReadSplitScript(t *testing.T) {
 	}
 	writeSearchSplitFile(t, filepath.Join(out, "split.json"), string(encoded)+"\n")
 	writeSearchSplitRead(t, connection, out, list, types)
-	t.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t", subjects.Project, subjects.Issue,
-		subjects.Model, subjects.Rare, subjects.Medium, subjects.Common, subjects.Filled)
+	t.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s", subjects.Project, subjects.Issue,
+		subjects.Model, subjects.Rare, subjects.Medium, subjects.Common)
 	t.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as TestStatementTimings binds it",
 		searchSeenParam, searchMeaningSeenParam,
 		searchSplitLiteral(t, searchQueryArguments(searchParameters{})[searchSeenParam-1], subjects.QueryVector))
@@ -584,10 +579,6 @@ func TestSearchReadSplitScript(t *testing.T) {
 func requireBenchtimeSubjects(t *testing.T, runner *benchtime.Runner, subjects searchSplitSubjects) {
 	t.Helper()
 	bound := runner.Subjects()
-	var filled bool
-	if err := runner.Conn().QueryRow(context.Background(), embeddingProjectKeysFilledQuery).Scan(&filled); err != nil {
-		t.Fatalf("read whether the embeddings project_key fill is done: %v", err)
-	}
 	for _, pair := range []struct{ what, script, rules string }{
 		{"project", subjects.Project, bound.Project},
 		{"issue", subjects.Issue, bound.Issue},
@@ -596,7 +587,6 @@ func requireBenchtimeSubjects(t *testing.T, runner *benchtime.Runner, subjects s
 		{"rare word", subjects.Rare, bound.RareWord},
 		{"medium word", subjects.Medium, bound.MediumWord},
 		{"common word", subjects.Common, bound.CommonWord},
-		{"filled", strconv.FormatBool(subjects.Filled), strconv.FormatBool(filled)},
 	} {
 		if pair.script != pair.rules {
 			t.Errorf("subjects.json names the %s %.80q; benchtime's rules read %.80q", pair.what, pair.script, pair.rules)
@@ -1111,9 +1101,9 @@ func TestSearchReadSplitReport(t *testing.T) {
 		files[searchSplitKey{file.Word, file.Form, file.Statement, file.Side, file.RankFree, file.Run}] = file
 	}
 	subjects := manifest.Subjects
-	t.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t; %d runs a side; each run under: %s",
+	t.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s; %d runs a side; each run under: %s",
 		subjects.Project, subjects.Issue, subjects.Model, subjects.Rare, subjects.Medium, subjects.Common,
-		subjects.Filled, manifest.Runs, strings.Join(manifest.Settings, "; "))
+		manifest.Runs, strings.Join(manifest.Settings, "; "))
 
 	commonest, commonestKind := 0.0, ""
 	for _, word := range subjects.words() {

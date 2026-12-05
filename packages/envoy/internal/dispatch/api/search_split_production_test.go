@@ -56,18 +56,15 @@ func searchSplitSubjectsRead(t *testing.T, passOver string) string {
 
 // searchSplitJoinedFile is one plan of the joined meaning statement in the one-project form, on
 // one side (searchQueryMeaningJoined, and main's mainAt4975SearchQueryMeaningJoined). A search
-// runs it for a project while the embeddings project_key fill is not done, and for every request
-// that names a filter (meaningStatementFor), and under Postgres's default auto plan cache its plan
+// runs it when the request names a filter (meaningStatementFor). Under Postgres's default auto plan cache its plan
 // can change from the plan made for the values bound (a custom plan) to the generic plan after a
 // connection's fifth run of it. So the report prints, beside
 // the split and judged by no rule, each run's custom plan of it for each word, and the generic
 // plan of each side's text.
 //
 // Plan is the name of one of searchSplitPlanCustom, searchSplitPlanPlain and
-// searchSplitPlanGeneric. A custom plan is the split's own run of the statement where the split
-// runs it (Extra false: the fill is not done), and otherwise a run of the production form beside
-// the split, which split.sql does not run (Extra true). Word, Lexeme and Run are empty for the
-// generic plan, which no value shapes, and Run for the plain one.
+// searchSplitPlanGeneric. Word, Lexeme and Run are empty for the generic plan, which no value
+// shapes, and Run for the plain one. Extra identifies a run beside the split.
 type searchSplitJoinedFile struct {
 	File   string `json:"file"`
 	Plan   string `json:"plan"`
@@ -97,13 +94,11 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 			settings: settings, values: values[word.class]}
 	}
 	var list []searchSplitExplain
-	if _, shape := meaningStatementFor(searchKinds(0).statements(), subjects.Project, subjects.Filled, false); shape != searchShapeMeaningJoined {
-		for _, word := range words {
-			for run := 1; run <= runs; run++ {
-				for _, side := range searchSplitSides {
-					list = append(list, joined(searchSplitPlanCustom,
-						fmt.Sprintf("%s-project-meaning-joined-%s-%d.json", word.class, side, run), word, side, run))
-				}
+	for _, word := range words {
+		for run := 1; run <= runs; run++ {
+			for _, side := range searchSplitSides {
+				list = append(list, joined(searchSplitPlanCustom,
+					fmt.Sprintf("%s-project-meaning-joined-%s-%d.json", word.class, side, run), word, side, run))
 			}
 		}
 	}

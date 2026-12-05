@@ -136,6 +136,20 @@ print(sum(1 for tail in tails for words, _ in [ex.go_command(tail)]
           if len(words) > 1 and words[0] == "go" and words[1] == "test"))' "$file")
 check "$file pipes into a go test line this reader reads, under its variables and its wrapper" "$(is "$found" "1")"
 
+echo "case: the contract step repeats one suite with a different previous build for each release"
+commands=$(py 'from dataclasses import replace
+step, = [step for step in ex.steps_of(ex.documents()) if step.key == ex.CONTRACT_STEP]
+command, = ex.commands_of(step)
+print(command.tags, " ".join(command.packages), command.run.startswith("^("))
+try:
+    ex.commands_of(replace(step, script=step.script + "\ngo test ./another"))
+except ex.Refused:
+    print("refused")
+else:
+    print("accepted")')
+check "the release loop reads as one tagged Dispatch suite and refuses a second test command" \
+  "$(is "$commands" $'twobuild ./cmd/dispatch True\nrefused')"
+
 # The one `-skip` line of this repository is daemon-go's race step, and the rule expands
 # packages/daemon now, so the space form below is reachable from a real step and the equals form
 # from none, which is why this case holds both. The parse is what these cases hold: measured at

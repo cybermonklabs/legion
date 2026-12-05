@@ -12,6 +12,77 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+**Each table has one owner, and only that owner's code writes it.**
+`internal/dispatch/tables/records/` holds one YAML record for each Dispatch table: its owner, its class, its lifecycle, its past-time treatment, and the triggers, functions and notifies the catalog reports on it.
+`internal/dispatch/tables/owners/` holds one file for each owner, a module of `.dispatch/architecture/`, with lists for `functions`, `views`, `sequences` and `types`.
+The lint job runs golangci-lint built with the `sqlowner` analyzer (`packages/envoy/sqlcheck`), with `.golangci-boundaries.yml`, over the packages that `internal/dispatch/tables/lint-packages.txt` lists, which `go run ./internal/dispatch/tables/cmd/tables -lint-packages` writes from the module notes' `paths`.
+In Go code, `sqlowner` refuses SQL outside the owner's store package (`place`), an SQL call whose statement it cannot read (`dynamic`), and a write to a table whose record names another owner (`owner`).
+A read-only statement outside a store passes when each record of its tables lists the reading package.
+In the database, `TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn` refuses a trigger or function that writes a table of an owner other than the one whose owner file names it.
+The depguard rule `dispatch-pgx-in-stores` refuses a pgx import outside a store package and test support, except for the files its `platform`, `baseline` and `shared` lists name.
+`internal/dispatch/tables/baseline/` lists each site that the rules refuse and that was there before the lint, by rule and by holder, with its count of sites and the tables it writes; `baseline/functions.txt` lists each database function that writes two owners' tables.
+The lint's next step, `go run ./sqlcheck/cmd/sqlbaseline -check -base <base>`, refuses a baseline line, a higher count or a pgx exception that the base does not hold, and a line that no longer matches the code (see below).
+`sqlowner` reads the baseline files and the module notes (`.dispatch/architecture/`) from the checkout, and the table records and owner files from the copy that `tables.Load` embeds in `custom-gcl` when it is built.
+After a local edit of a baseline file, a table record, an owner file or a module note, run `custom-gcl cache clean` before the next local lint run, and after an edit of a record or an owner file build `custom-gcl` again first (`golangci-lint custom` from the repository root): golangci-lint's cache does not key on those files, and CI starts with no cache.
+
+In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
+Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
+One migration may write or alter only tables of its owner, or new tables it creates.
+A view, a sequence no table owns, a type and a domain belong to the owner file that names them.
+List a new object in its owner's file in the same change; `TestEveryViewSequenceAndTypeHasOneOwner` compares these lists with the migrated database.
+If a table change requires a view over several owners' tables to be rewritten, put the rewrite in a separate migration whose `-- owner:` line names the view's owner; both migrations may be in the same pull request.
+The check judges each added migration alone: nothing that one added migration does reaches the judgment of another, except that a call to a function that any added migration defines is refused (below).
+It reads the owner of each name that a statement changes from the head's records and owner files, by the kind of object that the statement names, and from the base's for a name that the head no longer holds; what the migration itself creates is its owner's until it drops it.
+A statement that does not say whether it names a table or a view, such as a write, `ALTER TABLE` or `GRANT`, reads the records first.
+A table, view, materialized view or sequence that a migration creates or renames may not take the name of a relation of another kind, and only the owner of a relation of the same kind may create it again; a `create … if not exists` of a name that a relation holds changes nothing, and is judged as a change of that relation.
+The check is default-deny: each statement kind and `ALTER TABLE` subtype it admits has a rule that names the owners of what it changes, and it refuses any other kind, a `cascade`, `drop owned` and `reassign owned`.
+An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, view, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
+A called built-in passes when the catalog marks it immutable or stable, when a rule names the object it changes (`nextval`, `setval`, BRIN and GIN maintenance), or when `internal/dispatch/tables/sqltree/builtins.txt` gives the reason it changes no object; a called schema function passes when everything its body changes belongs to the migration's owner.
+The check reads that body from the shipped migrations, or from the migration itself where it defines the function before the call, or anywhere in it for a call from a stored body.
+It refuses a call to a function of which an added migration of the pull request, earlier or later, creates, replaces, renames to or moves into `public` an overload that the calling migration has not itself defined before the call, since that migration may run first and change the body: define or replace each such overload in the migration that calls the function, before the call.
+Add the rule of a new statement kind or subtype, or the reason of a write-free volatile built-in, in the change that first needs it; the first line of `builtins.txt` is the command that writes it again from a migrated database.
+For each new table, run `go run ./internal/dispatch/tables/cmd/tables -migrate -new -dsn <test database URL>` from `packages/envoy` against an empty test database.
+Commit the generated file in `internal/dispatch/tables/records/`; it takes its table name, triggers and functions from the migrated schema.
+Replace `owner: TODO` with the owner that writes the table, and set its `class`, `lifecycle` and `as_of` treatment.
+Use the lists in `internal/dispatch/asof/shadows.go` to choose the past-time treatment.
+For a `backfill` or `cursor` class, set `lifecycle_reason` to explain why the table is one-time or lasting.
+For a `one-time` lifecycle, set `retire` to the condition that must hold before a later migration can drop the table.
+`TestEveryTableHasOneRecord` compares the records with a freshly migrated schema.
+
+CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.squawk.toml`, treating the migration as transactional unless it has the first-line marker.
+Put each `-- squawk-ignore` at the affected statement, not at file scope; CI rejects `-- squawk-ignore-file`.
+For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
+Choose a release that works without the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
+The tag must also be an ancestor of CI's comparison base, which is the branch's merge base with `main` by default on a manually started branch run.
+The `dispatch-two-builds` job runs a separate Go two-build test leg pairing this change with each distinct contract release and requires every leg to pass.
+
+**Pull requests opened before the SQL lint.**
+CI reads the cutoff from the first commit on `main`'s first-parent history that adds `packages/envoy/sqlcheck/rules.go`, and reads the pull request's creation time and changed files from GitHub.
+For a pull request opened before that cutoff, CI allows new `place`, `dynamic` and `owner` baseline lines for holders in files its own diff adds or changes.
+It also allows exact pgx baseline globs for those files when they import pgx.
+Each allowance is logged with the pull request number; missing history or pull request data grants no allowance.
+An up migration that such a pull request adds needs no owner line or Squawk run, and CI logs each one.
+Table records, the census, and the tests for any named contract release still apply.
+
+When you merge `main` forward into one of these pull requests, save the repository-relative paths that the pull request itself adds or changes to a file, one path per line.
+For example, from the repository root, run `git diff --name-only --diff-filter=AMRC origin/main...HEAD > /path/to/pr-files.txt`.
+From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline-add-files /path/to/pr-files.txt` and include the changed SQL baseline files and `.golangci-boundaries.yml` in the pull request.
+The command adds new lines and globs only for the named files; it does not increase an existing SQL count.
+
+The baseline step refuses exact pgx globs for files that do not exist or import no pgx.
+Remove the glob in the same change that removes the file or its last pgx import.
+The baseline step refuses a SQL baseline line if its count exceeds the holder's sites at the head, if it names a table absent from the holder's writes, or if the holder has no sites.
+From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
+If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
+Merge `main` forward, then run the same command again.
+
+The blocking lint also checks generated Go files (`linters.exclusions.generated: disable`).
+In non-test Go files that Dispatch module notes claim, the baseline step refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
+
+When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
+The baseline step uses Git's rename detection and logs each moved glob.
+Git requires at least 50% similarity by default, so a file rewritten below that threshold counts as a new exemption.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
@@ -28,12 +99,22 @@ Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
 
-**A table past the census limit still takes a new index.**
-`pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (`../../../cmd/dispatch/README.md`, "Pre-deploy census"), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
-The concurrent mode above is the way through: `pgmigrate/census.go`'s `ConcurrentIndex` flag exempts a marked migration from the size limit by name, so a log that has grown past the limit is indexed by a migration whose whole body is one statement, in the shape `20261102233630_embeddings_window_owner.up.sql` uses:
-a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named.
-`graph_tuples` and `graph_nodes` are unpartitioned for that reason, and a later index on either is one such migration.
-An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
+**The census admits three classes of change on a table above 1 GiB.**
+The limit (`pgmigrate.CensusTableLimit`) uses `pg_total_relation_size`, which includes the table, its indexes and its TOAST data.
+
+- A migration made only of statements that change the catalog or session settings or take locks, without reading any existing row, such as a column rename or a `CREATE TRIGGER`.
+
+- One non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with a named index and `-- pgmigrate:non-transactional` on the first line, as in `20261102233630_embeddings_window_owner.up.sql`.
+
+- Bounded writes: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key, when every enabled trigger on the table is on the census's list of reviewed triggers.
+
+An enabled DDL event trigger voids the catalog-only and concurrent index exemptions.
+`graph_tuples` and `graph_nodes` are unpartitioned so either can take a concurrent index.
+See `../../../cmd/dispatch/README.md` ("Pre-deploy census") for the full rules.
+
+For a change the census refuses on size, the migration creates a replacement table, and the release that ships it writes to both tables.
+A background loop fills the replacement table.
+After the fill finishes, move readers to the replacement in a later release, and retire the original only after no running build uses it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
@@ -139,6 +220,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.

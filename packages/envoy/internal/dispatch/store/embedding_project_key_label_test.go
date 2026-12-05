@@ -5,10 +5,7 @@ import (
 	"testing"
 )
 
-// openLabelTestStore is a migrated database of its own holding one project and one issue, with
-// the fill recorded finished: the state a deployment is in once the labelling is over and a
-// project-scoped meaning search reads embeddings.project_key alone (api/search.go,
-// meaningProjectScope).
+// openLabelTestStore is a freshly migrated database holding one project and one issue.
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -24,7 +21,6 @@ func openLabelTestStore(t *testing.T) *Store {
 		{"seed the issue", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('LABL-1', 'LABL', 1, 'An issue to label', '{"kind":"user","id":"alice"}', '00000001')`},
-		{"record the fill finished", `update embeddings_project_key_backfill set done = true`},
 		{"take away the row the issue's trigger wrote", `delete from embeddings where kind = 'issue' and id = 'LABL-1'`},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql); err != nil {
@@ -54,9 +50,7 @@ func projectKeyOf(t *testing.T, database *Store, kind, id string) (string, bool)
 // functions this database has replaced. At 0bf41f394392caa9451ab8d6973e14d4d98c8e1d
 // (embedqueue/coverage.go, insertMissingIssues) that statement names
 // (kind, id, text_snapshot, content_hash) and no project_key, so the row it adds for an issue
-// that has none is inserted null - and a null written once the fill has recorded itself done is
-// a row nothing will ever label, since the fill is over and no later write touches a row whose
-// text does not change.
+// that has none would otherwise be left unlabelled.
 //
 // So the rule sits in the database (migration 20261110064913): a row inserted with no project
 // takes its owner's. The statement below is that release's, word for word but for the issue it

@@ -50,6 +50,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/roleholder/**',
     'packages/envoy/scripts/**',
     'packages/envoy/sessiontiming/**',
+    'packages/envoy/sqlcheck/**',
     'packages/envoy/subjectforms/**',
     'packages/envoy/natsversion/**',
     'packages/envoy/steprecord/**',

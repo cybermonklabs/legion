@@ -1,0 +1,17 @@
+dynamic func headMoments sites=1 writes=
+dynamic func readCandidates sites=1 writes=
+dynamic func textColumn sites=1 writes=
+place decl headOfKind sites=8 writes=
+place decl restOfBatch sites=1 writes=
+place decl retainQuery sites=1 writes=text_tree_rebuild,text_trees
+place decl storedTexts sites=1 writes=
+place decl wholeBatch sites=1 writes=
+place func askTexts sites=1 writes=
+place func fillOneBatch sites=2 writes=text_tree_rebuild
+place func headMoments sites=1 writes=
+place func nextBatch sites=2 writes=
+place func openCursor sites=2 writes=text_tree_rebuild
+place func readCandidates sites=1 writes=
+place func retain sites=1 writes=text_tree_rebuild,text_trees
+place func textColumn sites=1 writes=
+place func textsOfKind sites=7 writes=

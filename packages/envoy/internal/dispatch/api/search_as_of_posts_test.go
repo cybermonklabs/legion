@@ -86,8 +86,7 @@ func (item cutItem) owner() string {
 // the name, for the document renamed after the cut and its comments. A document arm that took the
 // present newest version for a document versioned after the cut keeps that document, which the
 // test drops. Each search runs naming the project, so the walk reads its windows alone
-// (searchAsOfMeaningScopedQuery, with the fill recorded done), and naming none
-// (searchAsOfMeaningQuery).
+// (searchAsOfMeaningScopedQuery), and naming none (searchAsOfMeaningQuery).
 func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
@@ -231,7 +230,6 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut to the same wording"].id,
 		map[string]any{"question": question("reefward")}, "alice")
 	w.settle(t)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	w.fill(t, cut)
 
 	// The fixture's own claims: every item but a deleted post has a window embedded at or before
@@ -367,7 +365,6 @@ func TestAMeaningSearchAtACutCountsOnlyTheWindowsItsTestKeeps(t *testing.T) {
 	}
 	crowdCommentWindows(t, w.database, w.embedder, project, searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, w.database, w.embedder)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	for _, scope := range []url.Values{{"project": {project}}, {}} {

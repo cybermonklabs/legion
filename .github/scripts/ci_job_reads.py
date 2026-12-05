@@ -720,6 +720,43 @@ def legion_release_paths_runs():
     return out
 
 
+BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
+BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
+BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
+BOUNDARY_PIN = "tools/quality/internal/tools/golangci.go"
+CUSTOM_GCL_ACTION = ".github/actions/custom-gcl/action.yml"
+DISPATCH_LINT_ADMISSION = ".github/scripts/dispatch-lint-admission.sh"
+BOUNDARY_SCRIPT = r'''
+cd packages/envoy
+# shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
+"$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+'''.strip()
+
+BASELINE_STEP = "Check the Dispatch SQL and pgx baselines only shrink"
+BASELINE_SCRIPT = '''\
+base=$(.github/scripts/edited-migrations-base.sh)
+files="$RUNNER_TEMP/dispatch-lint-changed-files"
+pr=$(.github/scripts/dispatch-lint-admission.sh changed "$files")
+admission=()
+if [[ -n "$pr" ]]; then
+  admission=(-admit-pr "$pr" -admit-files "$files")
+fi
+cd packages/envoy
+go run ./sqlcheck/cmd/sqlbaseline -check -base "$base" "${admission[@]}"'''
+
+
+def boundary_steps():
+    return [
+        pinned_step("lint", BOUNDARY_STEP, ".", BOUNDARY_SCRIPT, [
+            (ENVOY, BOUNDARY_PACKAGES, "custom-gcl loads and checks the packages without tests", {"mode": "build"}),
+        ]),
+        pinned_step("lint", BASELINE_STEP, ".", BASELINE_SCRIPT, [
+            (ENVOY, ["./sqlcheck/cmd/sqlbaseline"], "go run compares the baselines", {"mode": "build"}),
+        ]),
+    ]
+
+
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
 # pack step, envoy-smoke's schema step, and the tag steps below.
 PACK_STEP = "Pack envoy binaries"
@@ -2775,17 +2812,43 @@ def go_cpu_reads(job, workflow=""):
     )
 
 
-# The check that no migration a database may have run is edited without its replaces line: a
-# script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
-# stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
-# base and starts no go command.
-EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
+# The migration check builds and runs the command, so its script is pinned whole and the Run
+# stands for the command it compiles. EDITED_MIGRATIONS_BASE picks the base without running Go.
+EDITED_MIGRATIONS_STEP = "Check the migrations a change edits and adds: replaces, owner and contract lines"
+SQUAWK_STEP = "Run Squawk on added Dispatch migrations"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
     'echo "base=$base" >> "$GITHUB_OUTPUT"',
+    'files="$RUNNER_TEMP/dispatch-lint-added-files"',
+    f'pr=$(../../{DISPATCH_LINT_ADMISSION} added "$files")',
+    'admission=()',
+    'if [[ -n "$pr" ]]; then',
+    '  admission=(--admit-pr "$pr" --admit-files "$files")',
+    'fi',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
-    '"$RUNNER_TEMP/edited-migrations" --base "$base"',
+    'added="$RUNNER_TEMP/added-dispatch-migrations"',
+    '"$RUNNER_TEMP/edited-migrations" --base "$base" --added "$added" "${admission[@]}"',
+    'if [[ -s "$added" ]]; then',
+    '  echo "squawk=true" >> "$GITHUB_OUTPUT"',
+    'else',
+    '  echo "No added Dispatch migration to lint."',
+    'fi',
+])
+SQUAWK_SCRIPT = "\n".join([
+    'config=internal/dispatch/store/.squawk.toml',
+    'status=0',
+    'while IFS= read -r migration; do',
+    '  file="$GITHUB_WORKSPACE/$migration"',
+    '  IFS= read -r first < "$file" || [[ -n "$first" ]]',
+    '  flags=()',
+    r"""  if [[ "${first%$'\r'}" == "-- pgmigrate:non-transactional" ]]; then""",
+    '    flags+=(--no-assume-in-transaction)',
+    '  fi',
+    '  echo "Squawk: $migration"',
+    '  squawk --config "$config" "${flags[@]}" "$file" || status=1',
+    'done < "$RUNNER_TEMP/added-dispatch-migrations"',
+    'exit "$status"',
 ])
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"
