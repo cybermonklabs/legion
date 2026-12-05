@@ -1298,23 +1298,29 @@ not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
-(#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
-at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
-and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
-verdict rides on that job's own check run — a job's check run is in its run's own check suite,
+(#the-private-names-job-on-a-merge-group).
+On a pull request, a dispatched run and a scheduled run, ci-ok is the `ci-ok` job,
+which needs every job of this file but itself and those CI_OK_EXEMPT names,
+and fails when .github/scripts/ci-ok.sh's verdict over their results is failure;
+on a merge group it is the `ci-ok-merge-group` job at the end of this file, which needs no job,
+starts with the run, waits in place for the jobs it judges and gives the same verdict over them
+(#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
+Either way the verdict rides on that job's own check run — a job's check run is in its run's own check suite,
 where a check run posted with POST /repos/.../check-runs joins the Actions App's first suite
 at that commit, which is another workflow's as often as not (.github/scripts/post-check-run.sh's
-header holds the measurement). Every job but `changes` and those CI_OK_EXEMPT names still
+header holds the measurement).
+Every job but `changes` and those CI_OK_EXEMPT names still
 ends with the ci-ok-report step (.github/actions/ci-ok-report), which posts a failing ci-ok
 at once when that job's own result decides a merge-group run of the queue's front group, so
 the queue drops a doomed group at the first failure rather than at the end of the run; a group
 behind the front posts nothing early, since the queue cannot drop it before the groups in front
-of it end (.github/scripts/ci-ok-report.sh's header says what that costs), and the ci-ok job
-holds a failing verdict of such a group until the group is the front
+of it end (.github/scripts/ci-ok-report.sh's header says what that costs), and the merge group's
+verdict job holds a failing verdict of such a group until the group is the front
 (.github/scripts/ci-ok-hold.sh), so the queue builds nothing on a failed entry; on every other
-run the ci-ok job's last step then
+run the verdict job's last step then
 sets every ci-ok check run on the head that is not its own to its own conclusion, so one
-verdict stands at the end of every attempt. pr-title, another check that ruleset requires, is
+verdict stands at the end of every attempt.
+pr-title, another check that ruleset requires, is
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
 check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
@@ -1362,8 +1368,9 @@ and so is one an event must hold back, as a slow suite's pull-request case is
 The ci-filters job's .github/scripts/check-ci-filters.sh holds the filter to that gate, refuses a
 job whose `if:` leaves it in none of ci-ok's classes, and holds the report step to every job, the
 ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but
-`ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a
-skip is a passing required check, so each refuses such an attempt in a step of its own instead.
+`ci-ok`, `ci-ok-merge-group` and `pr-title`: each of those three can carry a check main's ruleset requires,
+where a skip is a passing required check, so `ci-ok` runs on no merge group,
+and each of the other two refuses such an attempt in a step of its own instead.
 A job split off another keeps its steps in that job's file instead: its caller passes
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and its gate finds them there through the
@@ -1792,14 +1799,17 @@ cancelled; it cancels nothing either, since no run of another event can have tha
 
 Read-only but for the two scopes the ci-ok steps use: `actions: read` reads the run's jobs,
 which the ci-ok-report step names in the check it posts, and `checks: write` posts ci-ok (the
-ci-ok job's reconcile step reads and PATCHes check runs with it too). The token also clones,
+verdict jobs' reconcile steps read and PATCH check runs with it too). The token also clones,
 downloads pinned tools, and, in `changes`, reads the pull
 request's file list, which this public repository serves without `pull-requests: read`. The
 jobs whose scopes differ declare them in blocks of their own: pr-title (what check-pr-text.sh
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
-ci-images (the ghcr.io push its copy makes) and worker-image (the image
-push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
+ci-images (the ghcr.io push its copy makes), worker-image (the image
+push and its attestation's scopes) and ci-ok-merge-group (`actions: write`, for the replacement
+script's dispatch of the run that does a cancelled job's work again,
+#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
+docs-pages.yaml publishes the site to GitHub Pages.
 
 ## ci-ok's classes are read off each job's if
 
@@ -1846,9 +1856,14 @@ names is in exactly one of the three classes.
 The jobs outside ci-ok's accounting, each for a reason of its own. `cancel-started` exists
 only to stop a merge-group run the queue has already thrown away, so it runs only on
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
-and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
+and is no job any verdict waits for.
+`ci-ok` is the verdict of every run but a merge group's: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but the exempt jobs. `pr-title` is another check main's ruleset requires, carried by that
+file but the exempt jobs.
+`ci-ok-merge-group` is the merge group's verdict: it reports nothing to itself either, needs no job,
+and judges the same jobs off the run's own listing, with each job of a file a judged job calls
+(#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
+`pr-title` is another check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -1889,11 +1904,17 @@ nothing else.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
-changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
+changes, pr-title, cancel-started and both verdict jobs, ci-ok and ci-ok-merge-group, run on arm64: each runs JavaScript actions and
 shell scripts over the image's own gh, jq, yq, git and coreutils, and builds or fetches no binary,
 so the architecture reaches nothing they compute; at busy hours the x64 pool queues a job for
 about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priority-conflicts
 runs there for the same reason: git, jq and gh are all it runs.
+The wait of 15 minutes against seconds is an older reading than the CI review of 2026-12-04,
+which found the two pools waiting alike on merge groups at main's layout:
+over every merge-group job, an arm64 job waited 6.4 minutes at the median and 16.5 at the 90th percentile, and an x86_64 one 6.9 and 17.4.
+ci-ok's own wait for its arm64 runner, once its needs had ended, was 2.0 to 8.1 minutes at the median on a green merge-group run,
+which is why the merge group's verdict now starts with the run (#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
+The jobs stay on arm64 because nothing they run needs an x86_64 machine.
 
 ## Why a change that conflicts with a priority pull request fails
 
@@ -1943,8 +1964,8 @@ the script's header counts the git merge-tree runs it makes for each.
 `pull-requests: read` is the script's one read: the open pull requests labelled priority,
 through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: write` are the
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
-token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
-step reads the queue's refs.
+token: this repository is public, and the script fetches it anonymously, as the hold step of
+ci-ok-merge-group reads the queue's refs.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -1952,8 +1973,8 @@ Selects the jobs that read what this change touched. Skipped on a draft pull req
 test job runs; marking it ready for review starts a run that selects by the same diff.
 
 Also skipped on a re-run attempt of a merge-group run, by a term every job of this file but
-the two named for a required check — `ci-ok` and `pr-title`, each of which refuses such an
-attempt in a step instead — carries:
+the three that can carry a required check — `ci-ok`, which runs on no merge group, and
+`ci-ok-merge-group` and `pr-title`, each of which refuses such an attempt in a step instead — carries:
 `(github.event_name != 'merge_group' || github.run_attempt == '1')` in
 a job that runs on more than one event, and `github.run_attempt == '1'` in
 `cancel-started`, which runs on merge_group alone, and in `private-names`, beside its
@@ -1966,7 +1987,7 @@ job to its term. A group is tested once: the queue tests a pull request it remov
 when it is added again, and a merge-group run `cancel-started` or
 .github/workflows/merge-group-removed.yaml force-cancelled tests a group the queue has thrown away, so
 a passing re-run of it would put a ci-ok on a head no queue entry waits for. A re-run must
-therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` and
+therefore test nothing and post nothing; the jobs of it that do run are `ci-ok-merge-group` and
 `pr-title`, neither of which can be skipped without leaving a passing required check behind,
 and each concludes the failure such an attempt must get in a step instead
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step and
@@ -2505,9 +2526,10 @@ dispatch-browser-pr and the dispatch-references preview on a pull request, so an
 skips all three, and each ran at the same head on that head's push run; worker-image runs on a
 pull request alone, so an approval's run skips it as a merge group does; ci-ok's step "Refuse a
 draft pull request" runs on a draft's run alone, and an approval's run is of a pull request that
-is no draft, so it skips that step as a merge group does; cancel-started, ci-ok's steps "Refuse a
-re-run attempt of a merge-group run" and "Hold a failing verdict until this group is the front of
-the queue", and every ci-ok-report post are merge-group mechanics; ci-ok's step "Set every other
+is no draft, so it skips that step as a merge group does; cancel-started, ci-ok-merge-group (the
+merge group's verdict, with its steps "Refuse a re-run attempt of a merge-group run" and "Hold a
+failing verdict until this group is the front of the queue"), and every ci-ok-report post are
+merge-group mechanics; ci-ok's step "Set every other
 ci-ok on this head to this job's conclusion" runs on an approval's run, as on a pull request's;
 and two payload reads take the pull request's values on an approval's run, where a merge group's
 take the group's: browser-image.yaml's BUILT_SHA
@@ -4395,8 +4417,9 @@ why).
 A merge group is tested once: the queue builds a new group rather than re-running one, so
 an attempt above the first checks a tree the queue is no longer waiting on. This job
 therefore carries no `github.run_attempt == '1'` term, unlike every job of this file but
-the verdict, and refuses such an attempt in a step instead. `ci-ok` carries that same step
-for the same reason, and the two share the rule because they are the two jobs named for a
+the two verdict jobs, and refuses such an attempt in a step instead.
+`ci-ok-merge-group`, the merge group's verdict, carries that same step for the same reason,
+and the two share the rule because each runs on every attempt of a merge group under the name of a
 check main's ruleset requires: an `if:` can only take the job away, a skipped job's check
 run is a passing required check, and a dead group must get a real failure rather than the
 check concluded by nothing. It comes before the checkout because no step after it runs
@@ -4500,36 +4523,50 @@ GitHub puts in this run's own check suite, where a check run created with POST
 /repos/.../check-runs under GITHUB_TOKEN joins the Actions App's first suite at that commit
 instead, which is another workflow's as often as not (.github/scripts/post-check-run.sh's header
 holds that measurement).
+This job gives that verdict on every run but a merge group's:
+on a merge group ci-ok is the job `ci-ok-merge-group`, which needs no job, starts with the run and waits in place for the jobs it judges
+(.github/ci-notes/ci.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
 
 A job of its own waits for a runner, and that wait is the cost of this shape: it is created
 with the run but starts only once the last of its needs has ended, when the pool is busiest
-with the next wave. docs/solutions/github/join-a-job-to-the-ci-router.md holds every reading
-of it. This job runs on ubuntu-24.04-arm because it needs nothing of an x86_64 machine, and
-that pool queues apart from the x86_64 one and is idle by the time the last need ends: on the
-run the "Runners" paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs measures, it started 14 s after it was created. The shape
-is kept because a late verdict is right while one in another workflow's
-suite blocks the head until a person re-runs it. What this job cannot do, and the
+with the next wave.
+This job runs on ubuntu-24.04-arm because it needs nothing of an x86_64 machine.
+On the run the "Runners" paragraph of .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs measures, it started 14 s after it was created,
+the reading docs/solutions/github/join-a-job-to-the-ci-router.md keeps;
+the CI review of 2026-12-04 measured that wait at 2.8 minutes at the median on a green pull-request run,
+and at 2.0 to 8.1 minutes on a green merge-group run, a wait the merge group's verdict no longer takes.
+The shape is kept because a late verdict is right while one in another workflow's
+suite blocks the head until a person re-runs it,
+and a verdict that waited in place through every pull-request run would hold far more runners than one that waits after it
+(#the-merge-group-verdict-starts-with-the-run-and-waits-in-place gives both figures).
+What a verdict job cannot do, and the
 ci-ok-report step every other job ends with still does, is post the failing ci-ok of a
-merge-group run one job's result has already decided: this job waits for every job of the
+merge-group run one job's result has already decided: the verdict waits for every job of the
 run, and a group that can no longer merge should leave the queue at the first failure rather
-than at the last job's end. What this job does do, when its verdict fails on a merge-group run,
+than at the last job's end.
+What the merge group's verdict does do, when it fails,
 is hold that failure until the group is the front of the queue: a failing ci-ok on a group
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
-outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
-job runs independently of the verdict.
-Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
+This job's `if:` is `${{ always() && github.event_name != 'merge_group' }}`:
+it reaches a verdict after a failed, skipped or cancelled job on every event but a merge group, whose ci-ok `ci-ok-merge-group` carries.
+GitHub skips this job on a merge group and evaluates no name for a job it skips, so its check run there carries its name expression's text and no ci-ok.
+On a draft, `changes` and the jobs that use its
+outputs skip, as do the jobs with their own draft condition.
+The advisory `changelog-fragments` job runs independently of the verdict.
+Every job but `pr-title` and the two verdict jobs is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
 what both terms do for them); this
-job carries neither. A job an `if:` holds back is skipped, and a skipped job's check run is a
-passing required check, so either term would leave the head a ci-ok nothing judged: a merge
-group would merge on it, and a draft would carry it as a pass. An `if:` can only take the job
-away, while what both cases must get is a verdict, so the job runs on both and a step of it
-concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
-attempt above the first. `pr-title`, another job named for a check that ruleset requires,
+job carries neither.
+A job an `if:` holds back is skipped, and a skipped job's check run is a
+passing required check, so the draft term would leave the head a ci-ok nothing judged, which a draft would carry as a pass.
+An `if:` can only take the job away, while what a draft must get is a verdict,
+so the job runs on a draft and its step "Refuse a draft pull request" concludes the failure.
+A re-run attempt of a merge-group run gets its failure the same way, from a step of `ci-ok-merge-group`
+(.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step).
+`pr-title`, another job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
 `private-names` runs on a merge group's first attempt and on the daily run alone, under a name
 that is `private-names` on that attempt alone, so a skipped run of it posts no check of that name
@@ -4544,27 +4581,23 @@ annotations, to tell a job a runner shutdown killed from one the change broke (c
 call of runner_shutdown_kills, runner-shutdown.sh), which `checks: read` covers and the
 `checks: write` here carries, and
 the reconcile step reads this head's ci-ok check runs and PATCHes them with that scope.
-`actions: read` is the hold step's one read of this run's creation time. The checkout needs no
+`actions: read` was the hold step's one read of this run's creation time:
+that step went to `ci-ok-merge-group` with the merge group, and no step of this job reads the Actions API now.
+The checkout needs no
 `contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
-a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
-queue's refs needs no token at all.
+a public repository's git data to any valid token.
 
-The job's `timeout-minutes`, 189, is the one it had while it held the hold step as well:
-the verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the hold does not),
-with four over for the checkout, the two refusals and the classes' read.
-That step and the refusal of a re-run attempt went to `ci-ok-merge-group` with the merge group,
-and the pull-request verdict keeps its limit as it was.
-Its `JOB_TIMEOUT_MINUTES` is that `timeout-minutes`, and the `STEP_TIMEOUT_MINUTES` of its verdict and reconcile steps is each step's own,
-the numbers .github/scripts/gh-read.sh waits for a spent API budget within;
-rule 6 of .github/scripts/check-workflow-files.sh holds each equal to the limit it stands for.
-Its runner is arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+The job's limits and its runner are derived in .github/ci-notes/ci-job-ci-ok.md#its-limits-and-its-runner.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
-ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
+ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), and
 the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
 it needs.
+`ci-ok-merge-group` checks out the same cone, through an alias of this job's checkout step,
+and reads beside those ci-ok-merge-group.sh, ci-ok-judged.jq, ci-ok-ended.jq, ci-ok-hold.sh, the replacement script
+and the workflow files ci.yaml calls, every one of them under .github too.
 
 ## Why a draft pull request is refused in a step
 
@@ -4576,8 +4609,9 @@ says: the `if:` would skip the job, and a skipped
 job's check run is a passing required check, so the draft would carry a green ci-ok
 nothing judged.
 
-It comes before the merge-group refusal, the order a change meets the two cases in, and
-the order decides nothing anyway: no run meets both. A merge_group event carries no
+The refusal of a re-run attempt of a merge-group run is `ci-ok-merge-group`'s, since this job runs on no merge group,
+and no run meets both cases anyway.
+A merge_group event carries no
 `github.event.pull_request`, so this term is false on the queue's runs, and a draft
 cannot be queued.
 
@@ -4585,16 +4619,20 @@ cannot be queued.
 
 A merge group is tested once: the queue builds a new group rather than re-running one, so
 an attempt above the first judges a tree the queue is no longer waiting on, and the
-verdict over it is failure whatever the jobs of the run did. Every other job of the file
-is held back on such an attempt by a term of its own `if:`, so what this job would read
-there is a run of skips; this step refuses it before the verdict step reads them.
+verdict over it is failure whatever the jobs of the run did.
+The step is `ci-ok-merge-group`'s, the merge group's verdict, since the `ci-ok` job runs on no merge group.
+Every other job of the file
+is held back on such an attempt by a term of its own `if:`, so what the verdict would read
+there is a run of skips: this step refuses the attempt first, which skips the wait,
+and the verdict step, which runs after that failure under `!cancelled()`, fails at once on such an attempt and reads nothing.
 
 The refusal is a step and not a term of this job's `if:` because a job an `if:` holds
 back is skipped, and a skipped job's check run is a passing required check: the group
 would read a ci-ok nothing judged and merge on it. An `if:` can only take the job away,
 and what a dead group must get is a verdict, so the job runs and a step of it fails.
-It comes after the checkout because the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", runs under `always()`
-and reads ci-ok-reconcile.sh out of the tree.
+It comes after the checkout because it runs ci-ok-merge-group.sh out of the tree,
+and so does the reconciliation step, "Set every other ci-ok on this head to this job's conclusion", which runs under `always()`
+and runs ci-ok-reconcile.sh through it.
 
 ## NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result
 
@@ -4606,10 +4644,13 @@ runner's shutdown annotation tells a job the platform killed from one the change
 (runner-shutdown.sh). That read is this job's `checks: write`, which carries the
 `checks: read` it needs; the reconcile step, "Set every other ci-ok on this head to this job's conclusion", reads the same route with the same
 token. GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actions' own.
+On a merge group, where the verdict needs no job, its wait builds NEEDS in that same shape
+from the run's jobs and from `changes-outputs.json`, the outputs `changes` uploads
+(#the-merge-group-verdict-starts-with-the-run-and-waits-in-place).
 
 ## Why a failing verdict of a group behind the front waits for the front
 
-On attempt 1 of a merge-group run whose verdict step failed, this step, right after the
+On attempt 1 of a merge-group run whose verdict step failed, this step of `ci-ok-merge-group`, right after the
 verdict, keeps the job open until the group is the front of the queue: until the queue's
 branch is at `github.event.merge_group.base_sha`, the group's parent commit. The job's own check
 run is the ci-ok the queue reads, and it stays in progress while the step waits, so the queue
@@ -4625,7 +4666,7 @@ It reads both refs with `git ls-remote` every 30 seconds, which spends none of t
 installation's REST API budget; its one REST read, the run's creation time, waits for no
 budget reset.
 
-The step's env carries that reasoning in two numbers, and this is where they are derived.
+The env that ci-ok-merge-group.sh exports for this step carries that reasoning in two numbers, and this is where they are derived.
 `CI_OK_HOLD_AGE_SECONDS` is 10,200 seconds, 170 minutes from the run's creation. The
 merge_queue rule of main assumes a check failed 180 minutes into the group. The last pause, the
 last read's ladder and the job's end fit in the 10 minutes left. `CI_OK_HOLD_RUN_SECONDS` is
@@ -4640,9 +4681,8 @@ exactly the case it runs, so it is the job's last step there and the job's check
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
 every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
 moments before it hold for nearly the whole age, 170 minutes, and for its last pause and read, whose
-ladder is 30 s, then three attempts and their pauses, two minutes; the verdict and reconcile steps
-carry 10 each, the whole job's limit before this step, so their wait for a spent API budget is
-as long as it was.
+ladder is 30 s, then three attempts and their pauses, two minutes; the reconcile step carries 10, as the `ci-ok` job's does,
+and the verdict step 180 (.github/ci-notes/ci-job-ci-ok-merge-group.md#its-limits-its-runner-and-its-steps).
 
 ## Why every other ci-ok on this head is set to this job's conclusion
 
@@ -4654,9 +4694,193 @@ at the end of every attempt (ci-ok-reconcile.sh says what it passes over and why
 only warns). `job.status` is this job's conclusion, and `always()` is what runs the step
 after the verdict, the "Judge every job of this run" step, failed. On a dispatch of any ref but
 exactly refs/heads/main the step is skipped: that run's verdict is not the head's ci-ok, so it
-sets no ci-ok of the head either (the next section says why). On a merge group's first attempt
-whose verdict failed it is skipped too: the hold step ends that job, and every ci-ok posted on
+sets no ci-ok of the head either (the next section says why).
+The merge group's verdict, `ci-ok-merge-group`, runs the same step, through ci-ok-merge-group.sh,
+with this step's env through an alias and its reads held to the run's 170-minute bound,
+and skips it on a merge group's first attempt whose verdict failed: the hold step ends that job, and every ci-ok posted on
 that head is failure already.
+
+## The merge-group verdict starts with the run and waits in place
+
+On a merge group, ci-ok is the job `ci-ok-merge-group` (`.github/workflows/ci.yaml#ci-ok-merge-group`).
+It needs no job, so GitHub creates it with the run, beside `changes`, `pr-title` and `cancel-started`,
+and it waits on its runner until each job it judges has ended, by one rule.
+It carries the refusal of a re-run attempt, the verdict, the hold and the reconcile step that the `ci-ok` job carried for a merge group before.
+The `ci-ok` job runs on every other event, and still needs every job it judges
+(#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router).
+The job's limits and the shape of its steps are derived in .github/ci-notes/ci-job-ci-ok-merge-group.md#its-limits-its-runner-and-its-steps.
+
+Its `name:` is `${{ github.event_name == 'merge_group' && 'ci-ok' || 'ci-ok (not run)' }}`,
+and its `if:` is the name's own condition, `github.event_name == 'merge_group'`.
+GitHub reports a job that its condition skipped as a passing check of that name
+(GitHub's "Troubleshooting required status checks", "Handling skipped but required checks"),
+and evaluates no name for a job it skips, so every other run posts the expression's text, never a passing ci-ok.
+The `ci-ok` job's `if:` keeps it off a merge group, and its name is an expression too, so its skipped run there posts no ci-ok either.
+`private-names` uses the same pattern (#the-private-names-job-on-a-merge-group).
+`.github/scripts/ci_filter_coverage.py#ci_ok_carriers` reads which jobs can carry ci-ok on each event the router runs on,
+and check-ci-filters.sh refuses an event on which two can, and a pull request or a merge group on which none can.
+
+Needing no job takes the verdict's wait for a runner off a merge group's path.
+A verdict that needs `changes` is created when `changes` ends, together with the work, and waits for a runner beside it:
+when that wait is longer than the shortest work's wait and run together, it starts after the work ends.
+A verdict created with the run waits beside `changes` instead.
+The CI review of 2026-12-04 measured two jobs created in the same second starting 0.25 to 0.5 minutes apart at the median,
+and the last judged job ends at least one `changes` run and one `lint` run after that, 0.8 and 6.7 minutes at the median,
+so the verdict starts first: an inference from those figures, not a reading of this job.
+The same review measured the `ci-ok` job's own wait for its arm64 runner, once its needs had ended, at 2.0 to 8.1 minutes at the median on a green merge-group run
+(2.0 over a sample of the week's runs, 8.1 over those of 2026-12-03 to 2026-12-04, at main's layout then),
+and at 2.8 on a green pull-request run, for a run of about 6 seconds:
+that wait is what this job takes off a merge group's path.
+docs/solutions/github/join-a-job-to-the-ci-router.md records that wait as 14 s, on the run that first moved the router's jobs to arm64;
+that guide is a record of its time, and stays as it is.
+
+It judges `changes`, every other job of ci.yaml and every job of a workflow that ci.yaml calls, but the jobs CI_OK_EXEMPT names;
+a caller that CI_OK_EXEMPT names takes its whole called file out.
+.github/scripts/ci-ok-judged.jq reads that set off ci.yaml and the files it calls, as ci-ok-classes.sh reads ci.yaml,
+with the name GitHub lists each called job under and the number of legs of each matrix job.
+So a new job joins this verdict with no line to add, where the `ci-ok` job still needs its id in its `needs:`
+(#the-router-every-check-a-pull-request-or-the-merge-queue-runs).
+CI_OK_EXEMPT names both verdict jobs, and a job it names is outside both verdicts' accounting
+(#the-jobs-outside-ci-oks-accounting).
+.github/scripts/ci-ok-ended.jq is the one rule that says whether each judged job has ended,
+over one full read of the run's jobs and the replacement script's answers on that read:
+
+- A caller that the run lists under its own id as `skipped` has ended, skipped, and the jobs of its called file are not expected.
+  GitHub lists such a caller as one job and never lists its called jobs:
+  run 47066326538 lists `browser-image`, `worker-image`, `ci-images`, `tool-fallback` and `tool-fallback-arm` so.
+
+- A job of ci.yaml that the run does not list has not ended, and neither has a job that a running caller's file declares and the run does not list.
+  GitHub creates a called job with a `needs:` of its own only when that need ends, and lists it then, `skipped` included:
+  run 47226227529 listed `worker-image / attest` as `skipped` one second after `worker-image / build` ended,
+  so a rule that ended once every listed job had ended would conclude in that second.
+  A matrix job is listed once the run lists every leg its declaration counts,
+  or lists it once under its bare id or its unevaluated `name:`, as GitHub does for a matrix job that ended before its legs were made
+  (run 47317346894's `dispatch-browser-pr / alone`, `skipped`).
+
+- A job cancelled from outside its run has not ended while the replacement script answers `upload` or `replacing` for it,
+  and has ended with the replacement run's conclusion once the script answers `replaced`.
+  When the script answers `no-replacement`, with its cause, the job has ended on that read, as a failure of the group:
+  the verdict fails naming that cause, holds the failure as any other, and does not wait for a run that will never be made.
+
+- Any other completed job has ended, with its conclusion, a cancel at its own limit included.
+
+Then the wait builds `NEEDS` from that read, a called workflow's jobs folded under their caller, in the shape `toJSON(needs)` gives
+(#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result),
+and the verdict step runs .github/scripts/ci-ok.sh over it as the `ci-ok` job runs it.
+
+While a judged job is unfinished, the wait reads the run's jobs in full every 60 seconds, whatever its other reads show:
+`actions/runs/<id>/jobs?filter=latest`, 30 jobs a page and every page, as ci-ok-report.sh reads them,
+on a grid that starts with the first full read, so the time a read takes moves no time of the grid.
+It does not wait for a change it sees first:
+a job GitHub creates and a cancel ends between two 30-second reads leaves the queued and running sets as they were, and only a full read shows it.
+Halfway between two full reads it polls, with one conditional request for the head's check runs that are `queued` and one for those `in_progress`
+(`commits/<head sha>/check-runs?status=…&filter=all&per_page=100`),
+and counts only the check runs of the judged jobs that the last full read left unfinished, by id, in this run and in each replacement run it follows.
+A poll that counts none starts a full read at once, and so does one that names a judged job the last full read did not list yet,
+or a page of 100 check runs none of which counts, since no later page is read;
+that full read alone decides.
+Once a poll counts none, the wait sleeps no more: the last full read starts at once,
+and the verdict and the reconcile step follow with no sleep of their own,
+so the verdict adds at most 30 seconds of wait after the last judged job ends, except while it holds a failing verdict.
+The 30 seconds keep the time from the last job's end to the verdict under 60 seconds at the 90th percentile:
+at most 30 seconds to see the end, at most 20 for a full read of four pages (ci-ok-report.sh's header measured 0.9 to 4.9 seconds a page),
+1 to 3 seconds of the verdict's own steps, and at most 5 for the reconcile step's one read.
+A run that selects every job lists about 122 (run 46179591750, a pull-request run), so its fifth page adds up to 5 seconds.
+
+Those bounds hold when GitHub answers each read at its first attempt.
+Every read the verdict decides from (the run, its jobs pages, the `changes-outputs` artifact, the group's replacement runs)
+goes through `.github/scripts/gh-read.sh#gh_read`: three attempts, and a wait for a spent API budget, within the run's 170-minute bound.
+A read that took more than 5 seconds, or more than one attempt, is named in a warning with its time,
+and a full read still running when the next falls due delays that one, which starts the moment it ends; the grid holds after it.
+A read the verdict decides from that GitHub refuses at every attempt fails the verdict,
+and so does a refusal of the replacement script's own reads, which the script reports by its exit status.
+A poll makes one request per route with no retry and no wait for a budget, and a poll refused, or cut at the next full read, reads as a judged job still unfinished.
+The first read, of the run's creation time, waits for no spent budget and stops each attempt at 30 seconds, as the hold's read of it does:
+it gives the bound every later read waits within.
+The reconcile step's refused read warns and leaves the verdict as it is, as it always has.
+
+`gh api` exits 1 on a 304 answer to a request that carries `If-None-Match`, and gh_read has no path for that answer and tries every failure three times.
+So each poll goes through `.github/scripts/gh-read.sh#gh_read_conditional`:
+one curl request, never `gh api`, which follows a redirect with a second request;
+`If-None-Match` with the ETag it kept for the route;
+a 304 read as the route's unchanged answer, the body kept from the last 200;
+and any other answer a failure after that one request, with no retry, no redirect and no wait for a spent budget, the kept ETag and body left as they were.
+GitHub does not count a 304 answer to a conditional request against the primary rate limit
+(https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate).
+
+With the queue's 5 groups building at once, each verdict sends at most 4 poll requests and 5 jobs pages a minute:
+2,700 requests an hour for the 5, before GitHub's 304 answers, which cost nothing.
+The installation's core limit is 15,000 requests an hour, as the description of .github/actions/install-omp/action.yml records it (`github rate limit: 0/15000 (core)`).
+No loop of calls of the replacement script, or of full reads, runs without a sleep, so a replacement run that never shows keeps one verdict within that figure.
+On one full read the wait calls the script once more, with no sleep, when its own read of the group's replacement runs shows a run dispatched with no run id completed
+and the script's line still says `replacing pending`;
+after that one call such a work waits for the next 30-second read, which starts a full read at once while nothing else is unfinished.
+For a replacement whose run the script names, which the wait's own reads show completed with every job of its work ended,
+the script's `replacing` is a stale read of GitHub, and the wait calls the script again on the same full read, at most twice beyond the first call;
+past that, the work waits for the next 30-second read too.
+
+The replacement script asks, at most once in a group, for one upload of `merge-group-work`, a directory it names.
+The wait step then writes `upload_dir` to its outputs and ends with no `needs`,
+the job's one `actions/upload-artifact` step uploads that directory (`continue-on-error`, within 1 minute, kept 7 days),
+and the verdict step first resumes the wait from what the wait step kept, its grid and its bound,
+with a full read at once that hands the script the upload's outcome (`MERGE_GROUP_WORK_UPLOAD`).
+An upload that failed makes the script answer `no-replacement`, which fails the group on that read.
+The reads pause for that one step, and the bounds above hold again from that full read.
+
+The wait stops at the run's age of 170 minutes, the `created_at` of its first read plus `CI_OK_WAIT_AGE_SECONDS` (10,200 seconds),
+in the wait step and in the verdict step's resumed wait alike.
+That is the hold's own age bound (`CI_OK_HOLD_AGE_SECONDS`), ten minutes under the queue's 180-minute check timeout:
+past it, the queue has already removed the group.
+The wait hands gh-read.sh that instant as `GH_READ_DEADLINE` for every later read, the replacement script's among them:
+no retry, no wait for a spent budget and no request crosses it, a read in flight is cut there, and no read starts after it.
+A wait cut there has not seen the run through, so it leaves `refused`, the verdict step fails before ci-ok.sh runs,
+and the hold step runs and ends at once on its own age bound, the same instant.
+The verdict step's ci-ok.sh and the reconcile step read under the same deadline:
+ci-ok.sh reads GitHub only for a job that failed (runner-shutdown.sh), so a group whose jobs all passed passes whenever the step runs,
+and a refused read of the reconcile step only warns.
+
+The job holds one arm64 runner through each merge-group run.
+In the week the CI review of 2026-12-04 read, 1,913 merge-group runs lasted 27.8 minutes on average from creation to their last update,
+so the job holds about 53,000 arm64 runner-minutes a week, about 5.3 runners at any time:
+at 735 merged pull requests a week, about 72 runner-minutes for each, and the CI work's budget of 300 runner-minutes for each merged pull request counts them.
+The same verdict on every pull-request run would hold about 431,000 a week, about 43 runners at all times,
+so the pull-request verdict keeps needing its jobs: the merge queue, not a pull request's own run, sets how fast changes merge.
+The price falls as merge-group runs get shorter and as fewer of them fail.
+
+The job has no `needs` edge to `changes`, so it reads `changes`' result off the run's jobs, with every other job,
+and its outputs from the `changes-outputs` artifact: one file, `changes-outputs.json`, which `changes` uploads in its last step, only when it succeeded.
+The `ci-filters` artifact is no such source:
+`changes` uploads it, in its step "Keep the filters this run computed", before the `dorny/paths-filter` step that sets the outputs.
+The wait reads the artifact once, at the first full read that finds `changes` ended `success`:
+of that run's `changes-outputs` artifacts, the one created while that `changes` ran at the run's attempt 1, downloaded by its id.
+It keeps the outputs, so no read of them falls between the last judged job's end and the verdict.
+Where `changes` itself was cancelled from outside and replaced, the outputs are the replacement run's, read the same way once its `changes` ends `success`.
+A `changes` that succeeded and left no such file, or one that is not a JSON object of strings holding every output ci-ok's classes name,
+fails the verdict, rather than reading as a run that selected nothing;
+a `changes` that failed or was cancelled left no outputs, and ci-ok.sh judges it as it always has.
+
+The rule that classes a job as cancelled from outside its run,
+the script beside ci-ok.sh that applies it and dispatches the run that does that job's work again (`ci-ok-replace.sh`),
+the `changes-outputs` artifact, and the changes those need in ci-ok.sh and ci-ok-report.sh
+belong to the work on jobs cancelled from outside, which uses this verdict as the observer of its own bounds.
+This job owns the wait, its reads and the rule above.
+It calls the script at each full read, over the run's jobs, with its own GITHUB_TOKEN:
+GitHub starts a run for a `workflow_dispatch` event that GITHUB_TOKEN creates, the one exception to its rule that such events start no run
+(https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication#using-the-github_token-in-a-workflow).
+That dispatch, and the reads of the run's jobs and of the artifact, are the job's `actions: write`;
+its `checks: write` is for the polls and the reconcile step, as the `ci-ok` job's is for its reads of check runs.
+The full read comes every 60 seconds and the script runs as it ends,
+so a job cancelled from outside is handed to the script at most 60 seconds plus one full read after GitHub lists it completed:
+about 85 seconds at five pages of 4.9 seconds, well inside the 15 minutes within which that work runs the job again.
+The script answers each job it does not leave at its own conclusion with one line, `upload`, `replacing`, `replaced` or `no-replacement`,
+and prints a class line for each ended job on stderr, which the wait passes to the log unchanged;
+.github/scripts/ci-ok-merge-group-stand-in.py answers the same way for the tests.
+
+What does not change: the refusal of a re-run attempt (#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step),
+the hold (#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front),
+the reconcile step (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion)
+and each job's early failing post through the ci-ok-report step stay as they were.
+The verdict stays a job's own check run, in its run's own check suite.
 
 ## Why a dispatched run off main reports under names of its own
 
@@ -4684,7 +4908,7 @@ dispatched run's success as the head's ci-ok, and its skipped pr-title as the he
 So on such a run the `ci-ok` job is named `ci-ok (dispatch)`, and the reconcile step, "Set every
 other ci-ok on this head to this job's conclusion", is skipped, since every ci-ok that step could
 set is the pull request's or the queue's. GitHub evaluates a job's name only when the job runs.
-ci-ok runs on every event, so it is `ci-ok` on every run but a dispatch off main, and GitHub
+ci-ok runs on every event but a merge group, whose ci-ok `ci-ok-merge-group` carries, so it is `ci-ok` on every other run but a dispatch off main, and GitHub
 evaluates its name when the job is queued, after its needs: on scratch run 44872165102 the queued
 check run 136750697832 was already named ci-ok. pr-title runs on every run but a draft's, and is
 named `pr-title (dispatch)` on a dispatch, main's included, `pr-title (schedule)` on a scheduled
@@ -4731,7 +4955,7 @@ looks for it. The name is chosen by the event and the ref of the run alone, so n
 whether another run exists, and nothing races. check-ci-filters.sh holds both jobs to their one
 `name:` (ci_filter_coverage.py's DISPATCH_NAMES), the reconcile step to its one `if:`
 (RECONCILE_IF), the changes job to the output and the exact step (REF_OUTPUT, REF_STEP_RUN), and
-every other job to a name that can evaluate to neither check.
+every other job but `ci-ok-merge-group`, whose name is ci-ok on a merge group alone, to a name that can evaluate to neither check.
 
 ## A cache restore comes before every step that can write a path it names
 

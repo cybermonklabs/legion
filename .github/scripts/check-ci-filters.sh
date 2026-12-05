@@ -114,11 +114,12 @@
 #      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
 #      calls a workflow with no such step reporting for it, since a merge-group run that job's
-#      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
-#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
+#      own result decides then gets no failing ci-ok until the merge group's verdict has waited for
+#      every other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
-#      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
+#      that name, but ci-ok-merge-group, which may carry ci-ok; ci-ok carrying any `name:` but
+#      `${{ github.event_name == 'workflow_dispatch' &&
 #      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
 #      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
 #      github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}`, since a job
@@ -129,7 +130,10 @@
 #      other ci-ok on this head to this job's conclusion" carrying any `if:` but `${{ always() &&
 #      (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true')
 #      }}`, since on any other dispatch it would set a pull request's ci-ok check runs to that
-#      run's verdict; the changes job lacking the output `ref_is_main: ${{
+#      run's verdict; the ci-ok job carrying any `if:` but `${{ always() && github.event_name !=
+#      'merge_group' }}`, or holding the hold step or the refusal of a re-run attempt, since it runs
+#      on no merge group and those steps are ci-ok-merge-group's; the changes job lacking the
+#      output `ref_is_main: ${{
 #      steps.ref.outputs.is_main }}` or its one step `ref`, whose `run:` is exactly `if [
 #      "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >>
 #      "$GITHUB_OUTPUT"` with no `if:`, since an expression's `==` and `!=` ignore case and read
@@ -146,11 +150,23 @@
 #      request's head gets the check from .github/workflows/private-names.yaml and nothing else
 #      may post it there, and a scheduled run, which no merge group started, must carry no check
 #      of that name; a
-#      ci-ok job — the verdict, whose own
+#      ci-ok job — the verdict of every run but a merge group's, whose own
 #      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
 #      needs: is not every job of the file but itself and the exempt ones, since a job outside
-#      that list ends after a verdict that says nothing about it,
+#      that list ends after a verdict that says nothing about it; a ci-ok-merge-group job — the
+#      merge group's verdict — whose `name:` is any but `${{ github.event_name == 'merge_group' &&
+#      'ci-ok' || 'ci-ok (not run)' }}`, whose `if:` is any but `github.event_name ==
+#      'merge_group'`, that needs any job, whose `permissions:` are not exactly `actions: write` and
+#      `checks: write`, that CI_OK_EXEMPT does not name, whose env binds GH_TOKEN to anything but
+#      `${{ github.token }}` or one of whose steps binds it to another value, or whose steps are not
+#      the seven of the merge group's verdict in their order, each under its own `if:` and running
+#      its subcommand of ci-ok-merge-group.sh, its checkout and its reconcile step's env the aliases
+#      of ci-ok's, since it runs on every attempt of a merge group, needs no job so that GitHub
+#      creates it with the run, and reports ci-ok there alone; and an event of the router, or of a
+#      workflow that calls it, on which two jobs or more can carry ci-ok, or a pull request or a
+#      merge group on which none can, since a reader by name takes either of two ci-ok check runs
+#      as the head's, and nothing reports a check that no job carries,
 #   8. a workflow ci_job_reads.py's PUSH_WORKFLOWS pairs with a filter whose on.push.paths do not
 #      name exactly that computed filter's patterns, naming each missing and extra one, or that
 #      is missing or has no on.push.paths: it runs on main the work the filter's job runs on pull
@@ -238,11 +254,12 @@
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
-#      the queue has thrown away. Each job needs the one term and never both, and the jobs named
-#      for a check main's ruleset requires that run on every event, `ci-ok` and `pr-title`, must
-#      hold neither: a skipped job's check run is a passing required check, so a term that held one
-#      of them back on such an attempt would hand the group that check concluded by nothing. Each
-#      of the two runs on every attempt and refuses one above the first in a step. `private-names`,
+#      the queue has thrown away. Each job needs the one term and never both, and the jobs that
+#      can carry a check main's ruleset requires on a pull request or a merge group, `ci-ok`,
+#      `ci-ok-merge-group` and `pr-title`, must hold neither: a skipped job's check run is a passing
+#      required check, so a term that held one of them back on such an attempt would hand the group
+#      that check concluded by nothing. `ci-ok` runs on no merge group, and each of the other two
+#      runs on every attempt of one and refuses an attempt above the first in a step. `private-names`,
 #      named for a required check only on a merge group's first attempt, holds the attempt term,
 #      as a merge-group-only job does.
 #  13. a workspace of the root package.json that ci_job_reads.py's WORKSPACES does not name, or a

@@ -197,7 +197,9 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
 # job's check run is a passing required check, so the term that saves every other job from a dead
 # group would hand that group the check it merges on, concluded by nothing. Each of those jobs
-# runs on every attempt and refuses an attempt above the first in a step, which fails and makes
+# that runs on a merge group (pr-title, and ci-ok-merge-group, which carries ci-ok there; ci-ok
+# itself runs on no merge group) runs on every attempt of it and refuses an attempt above the
+# first in a step, which fails and makes
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
 # Such a job is read by the name it can carry, not by its id: its `name:`, or its id where it has
@@ -979,8 +981,8 @@ def check_one_merge_group_workflow(problems: list) -> None:
     """ci.yaml is the only workflow of this repository that runs on a merge group.
 
     What holds it there is ci-ok-report.sh: it POSTs the failing ci-ok of a merge-group run the
-    reporting job's own result decides, rather than waiting for the ci-ok job, so the queue
-    learns the group is doomed while the rest of the run is still going. A POSTed check run
+    reporting job's own result decides, rather than waiting for the merge group's verdict job, so
+    the queue learns the group is doomed while the rest of the run is still going. A POSTed check run
     joins the Actions App's first check suite at that commit rather than the posting run's
     (measured on pull request #2860 at 57182d42), and a ci-ok in a suite the queue does not read
     is a ci-ok the queue does not have: #2847 was refused with `Required status check "ci-ok" is

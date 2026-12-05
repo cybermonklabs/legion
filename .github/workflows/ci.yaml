@@ -1139,6 +1139,7 @@ jobs:
       - merge-window-image
     if: ${{ always() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04-arm
+    # why: .github/ci-notes/ci-job-ci-ok.md#its-limits-and-its-runner
     timeout-minutes: 189
     env:
       JOB_TIMEOUT_MINUTES: 189
@@ -1193,7 +1194,7 @@ jobs:
           CONCLUSION: ${{ job.status }}
         run: .github/scripts/ci-ok-reconcile.sh
 
-  # why: .github/ci-notes/ci.md#the-merge-group-verdict-starts-with-the-run-and-waits-in-place
+  # why: .github/ci-notes/ci-job-ci-ok-merge-group.md#its-limits-its-runner-and-its-steps
   ci-ok-merge-group:
     name: ${{ github.event_name == 'merge_group' && 'ci-ok' || 'ci-ok (not run)' }}
     if: github.event_name == 'merge_group'

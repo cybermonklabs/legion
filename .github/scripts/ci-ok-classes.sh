@@ -4,8 +4,9 @@
 # and unclassified. With --outputs, the same four as step outputs, one `name=<JSON>` line each,
 # for `>> "$GITHUB_OUTPUT"`.
 #
-# The ci-ok job runs it before its verdict, and ci-ok-report.sh before the verdict it posts; both
-# hand the three classes to ci-ok.sh. No list of the classes is written in ci.yaml: a job's `if:`
+# The ci-ok job runs it before its verdict, the merge group's verdict in its wait step
+# (ci-ok-merge-group.sh), and ci-ok-report.sh before the verdict it posts; each hands the three
+# classes to ci-ok.sh. No list of the classes is written in ci.yaml: a job's `if:`
 # is the one place that says what selects it.
 #
 # Exits non-zero, printing nothing on standard output, when the file cannot be read as YAML or

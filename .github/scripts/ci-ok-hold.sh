@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Holds a failing verdict of `.github/workflows/ci.yaml#ci-ok` job on a merge-group run until the group is the
-# front of the queue: until the queue's branch is at the group's base, the merge group's parent
-# commit. It is the step right after the verdict step and runs only when that step failed, on a
-# merge group's first attempt; the reconcile step is skipped then, so this is the job's last step,
-# the job's own check run, the ci-ok main's ruleset reads, stays in progress while it waits, and
-# the check run concludes failure the moment it ends.
+# Holds a failing verdict of `.github/workflows/ci.yaml#ci-ok-merge-group` job, the merge group's
+# verdict, until the group is the front of the queue: until the queue's branch is at the group's
+# base, the merge group's parent commit. It is the step right after the verdict step, run through
+# ci-ok-merge-group.sh's hold subcommand, and runs only when that step failed, on a merge group's
+# first attempt; the reconcile step is skipped then, so this is the job's last step, the job's own
+# check run, the ci-ok the queue reads, stays in progress while it waits, and the check run
+# concludes failure the moment it ends.
 #
 # Why it waits. The queue counts a group whose ci-ok failed as no longer building and builds the
 # next entry at once, on top of the failed one, and it takes a failed entry out only once every
@@ -61,21 +62,23 @@
 #     74.6 to 83.7 minutes earlier. When GitHub refuses that read, the hold counts from its own
 #     start instead, with CI_OK_HOLD_RUN_SECONDS taken off the age: the longest run measured.
 #
-# What it costs: the ci-ok job's ubuntu-24.04-arm runner while it waits. Over those 8 failures the
+# What it costs: the ci-ok-merge-group job's ubuntu-24.04-arm runner while it waits. Over those 8 failures the
 # runners would have waited 122 minutes in all: 3.9 to 19.4 minutes for each of the six failed
 # groups whose runs ended behind the front, and 66.5 for the failing groups built on them until
 # their rebuild, which their branches' deletion now ends within one read. The entry leaves up to
 # one pause between reads later than a verdict already standing would let it.
 #
-# Its inputs, from the step's env:
-#   GH_TOKEN                 the job's github.token, with `actions: read` (the run's creation).
+# Its inputs, from the step's environment: the job's GH_TOKEN, and what ci-ok-merge-group.sh's
+# hold subcommand exports before it runs this script:
+#   GH_TOKEN                 the job's github.token, with `actions: write`, whose read covers the
+#                            run's creation.
 #   BASE_SHA, BASE_REF       the merge group's parent commit and the queue's branch
 #                            (`github.event.merge_group.base_sha` and `.base_ref`, a full ref).
 #   HEAD_SHA, HEAD_REF       the group's head commit and its branch (`github.event.merge_group.
 #                            head_sha` and `.head_ref`, a full ref).
 #   CI_OK_HOLD_AGE_SECONDS   the group's age, from its run's creation, past which it waits no more.
-#   CI_OK_HOLD_RUN_SECONDS   the longest a merge-group run takes before its ci-ok job, taken off
-#                            that age when the run's creation cannot be read.
+#   CI_OK_HOLD_RUN_SECONDS   the longest a merge-group run takes before this step starts, taken
+#                            off that age when the run's creation cannot be read.
 #   CI_OK_HOLD_POLL_SECONDS  optional: the pause between two reads, 30 by default (the tests'
 #                            knob): the verdict reaches the queue at most that long after the
 #                            group becomes the front, plus one read.
