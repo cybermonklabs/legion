@@ -325,17 +325,14 @@ function renderAgents({
       }
   );
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue({
-    accepted_as: null,
-    accepted_at: null,
+    ...messageDeliveryFields(),
     attempt: 2,
     created_at: recentAttemptAt,
     delivery: "steer",
-    duplicate: false,
     envelope_id: "envelope-2",
     error: null,
     message_id: "message-1",
     reply_id: null,
-    requested_by: null,
     session_id: "planner-session",
     state: "sent",
   });

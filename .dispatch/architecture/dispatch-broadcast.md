@@ -9,3 +9,7 @@ One person's message to several live sessions at once, sent from the Agents page
 The Agents page's line for a send in flight says it waits for a sign-out in another tab while the write store holds the send undecided - queued, sending or late - by the store's one test of whether a write may still reach Dispatch (`isLive`, `features/writes/write-store.ts`), which the issue page's field writes and its pin read too (`features/issue/issue-field-writes.ts`, `features/issue/pin-write.ts`).
 
 The dashboard's broadcast writes state their method to the write store: the broadcast itself (`broadcast-queue.ts`, `enqueueBroadcast`) and each recipient's delivery again in another mode (`BroadcastPage.tsx`, and the Agents page's two retries in `AgentsPage.tsx`) are `POST`s, so the store records each as a write under its key, and a stopped one's Retry is said and sent as the `POST` it is, asked again under that key (`retryNote`, `keyed-write.ts`); the Agents page's Clear is a `PUT`, which sends no key and is the same change however often it is sent.
+
+The Agents conversation card and the broadcast recipient list read each attempt's `withdrawn_at`
+from the stored delivery record. Where a stop withdrew an attempt, its line says so instead of
+saying the session took the message as a turn.

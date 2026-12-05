@@ -17,6 +17,15 @@ An ownerless event is one of three kinds, each told by its payload, and any othe
 a session-addressed message or viewer state, a priority's write (`priority.updated`), and `going_plan.updated`, a change of what one person's command-bar plans wait on (`model.GoingPlanEventPayload`), which names that person's login and nothing of the plan.
 The command bar appends `going_plan.updated` after it writes the `going_runs` row of the run whose plan changed (`appendGoingPlanEvent`), and the row's lock, which that update holds until the transaction ends, orders the event against every other write of that row.
 It is quiet (`Quiet`): the event feed carries it, so the person's open pages read their Inbox and History again, and it wakes no agent.
+
+`message.withdrawn` is a receipt with no message body.
+It names the message, attempt, stopped session, original target and turn.
+The caller who requested the stop is its actor.
+The message's issue owns an issue receipt. A direct receipt has no sequence owner.
+Dispatch keeps the receipt in the event log and live feed with `notify=false`.
+The insert sets `published_at` without a destination, so even an older outbox lease holder cannot send the receipt to Envoy during a roll.
+The stop handler locks all owners before locking message rows and appending the receipts.
+
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
