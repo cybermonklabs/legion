@@ -3,6 +3,7 @@ import {
   DELIVERY_CAPABILITIES,
   SHELL_INPUT_CAPABILITY,
 } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -466,13 +467,18 @@ export function AgentConversationPage({
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
+  // A Send again from the live view is a live-view send too, so both paths name the live view as
+  // the message's source.
   const onSend = useCallback(
     (body: string, again?: string, press?: Event) => {
       setStopPress((press) => (press?.result === undefined ? press : null));
       if (again === undefined) {
-        sends.send(["agent-live", sessionId], body, mode, press);
+        sends.send(["agent-live", sessionId], body, mode, press, {
+          messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+        });
       } else {
         sends.send(["agent-live", sessionId, "send-again", again], body, mode, press, {
+          messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
           singleFlight: true,
         });
       }

@@ -107,8 +107,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller, message, search and cut fields. Other goroutines can record and read
-	// those fields while the handler is still writing.
+	// mu guards optional request facts and the caller, which other goroutines can note or read.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -124,8 +123,15 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
-	status         int
-	written        int64
+
+	// These identify successful conversation writes, never request body fields.
+	uploadArtifactID      string
+	uploadArtifactVersion int
+	directMessageID       string
+	liveViewMessage       bool
+
+	status  int
+	written int64
 	// Browser timing is opt-in. Only the final writer assigns the ID, outside the keyed answer
 	// whose headers a replay keeps.
 	browserTiming   bool
@@ -452,6 +458,43 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteFilePickerUpload records the ID and version Dispatch committed for a marked upload
+// to a conversation. The line names them only on a signed-in person's successful request.
+func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.uploadArtifactID, rec.uploadArtifactVersion = artifactID, version
+	rec.mu.Unlock()
+}
+
+// FilePickerUpload returns the recorded artifact ID and version for a keyed response to keep.
+// It returns an empty ID and zero version if the request recorded no file picker upload.
+func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return "", 0
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.uploadArtifactID, rec.uploadArtifactVersion
+}
+
+// NoteDirectMessage records the stored message ID a direct Send answers. liveView reports
+// the fixed source marker, never the raw header. The line names them only on a signed-in
+// person's successful request.
+func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.directMessageID, rec.liveViewMessage = messageID, liveView
+	rec.mu.Unlock()
+}
+
 // SearchShape returns the primary statement's shape for a diagnostic log.
 func SearchShape(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -571,6 +614,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
+	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
+	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
 	cut := rec.cut
 	rec.mu.Unlock()
 	status := rec.status
@@ -637,6 +682,17 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, "request_id", rec.browserTimingID)
+	}
+	if kind == KindUser && status == http.StatusCreated && !aborted {
+		if uploadArtifactID != "" {
+			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
+		}
+		if directMessageID != "" {
+			attrs = append(attrs, "dispatch_message_id", directMessageID)
+			if liveViewMessage {
+				attrs = append(attrs, "message_source", contracts.DispatchLiveViewMessageSource)
+			}
+		}
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

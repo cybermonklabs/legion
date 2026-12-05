@@ -1104,6 +1104,8 @@ than 20 events gives its count only.
 `dispatch.first-screen` measures the Inbox, issue page and agent live view.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
+The live-view Send mark also times Send again from its original click.
+An ignored second press emits no timing mark.
 The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.display-missing`.
 The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
 This module imports no browser or live socket implementation.
@@ -1646,10 +1648,11 @@ phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
 `e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
-`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, and the phone
+`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, the phone
 layout and interaction rows of `e2e/inbox-phone.e2e.ts`, `e2e/inbox-reading-pane.e2e.ts` and
-`e2e/inbox.e2e.ts`, selected by title, in WebKit with the iPhone 13 profile, since iOS Safari is
-the engine a phone opens those pages in.
+`e2e/inbox.e2e.ts`, and the touch chooser row of `e2e/agent-attach-file.e2e.ts`, selected by
+title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone opens those
+pages in.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
