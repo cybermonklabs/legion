@@ -12,6 +12,8 @@
 
 - Below 1280 px every link outside prose and every button is an inline-flex box, where `truncate` draws no ellipsis: put the text in `TruncatedText`.
 
+## Code (paths under `web/src/`)
+
 - Search, sort and filter controls: a page draws these.
   `components/one-definition.test.ts` refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
   It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
