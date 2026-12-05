@@ -540,7 +540,12 @@ async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInS
     };
     await watch(`${subjects.reader} signs out`, async () => {
       await first.getByRole("button", { name: "Sign out" }).click();
-      await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+      // A large shape's signed-in page can take minutes to let go of its reads before the
+      // signed-out page draws (production-10x on the base build, 2026-12-05), so the wait is the
+      // load's.
+      await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
+        timeout: LOAD_TIMEOUT_MS,
+      });
     });
     await watch(`${subjects.reader} signs in`, async () => {
       await first.goto(api.devSignInPath(subjects.reader));
@@ -561,14 +566,18 @@ async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInS
     ];
     for (const page of settled) {
       await page.goto("/");
-      await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
+        timeout: LOAD_TIMEOUT_MS,
+      });
     }
     await tracker.quietWithin(10_000);
     const from = settled.map((page) => tracker.whoami(page));
     const counted = () => settled.map((page, at) => tracker.whoami(page) - (from[at] ?? 0));
     const third = tracker.track(await signedOut.newPage());
     await third.goto("/");
-    await expect(third.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    await expect(third.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
+      timeout: LOAD_TIMEOUT_MS,
+    });
     const run = await runSignedOutClock(
       signedOut,
       tracker.whenWhoami(() => counted().every((count) => count > SIGNED_OUT_WHOAMI_CAP))
