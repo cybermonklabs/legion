@@ -99,6 +99,21 @@ func assertNoClose(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
+// lingeringMergeChild seeds a child with an open pull request under a root that left the workflow.
+func lingeringMergeChild(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
+	t.Helper()
+	until := stepClock.Add(time.Hour)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	child := stepChild(t, pool, heldParentChild, at, nil)
+	if status := PhaseStatus(at); child.Status != status {
+		child.Status = status
+		seedIssue(t, pool, child)
+	}
+	seedChildPR(t, pool, record.PullRequestOpen)
+	return child
+}
+
 // An early merge makes only its task done, even in a lingering tree. The control omits the
 // last-task check: the running tree waits for its child, and the lingering tree writes a close.
 // A merge already in progress also closes if the task no longer has a live merge slot.
@@ -121,12 +136,7 @@ func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 			var issue record.Issue
 			number := 42
 			if tc.lingers {
-				until := stepClock.Add(time.Hour)
-				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
-				issue = stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-				seedChildPR(t, pool, record.PullRequestOpen)
-				number = 43
+				issue, number = lingeringMergeChild(t, pool, phase.Implementing), 43
 			} else {
 				issue = stepRoot(t, pool, phase.Implementing)
 				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
@@ -160,91 +170,124 @@ func TestTheMergeOfOneTaskMakesItDoneAndTheIssueGoesOn(t *testing.T) {
 	}
 }
 
-// The last merge ends its task at once and moves the issue into verifying. Both webhook and boot
-// paths take a recorded merge even after the task loses its live merge slot. The child and both
-// tasks' production checks hold the issue's close.
+// The last merge ends its task at once and moves the issue into verifying. In the live tree,
+// the child and both tasks' production checks hold the close, even when the final merge was
+// recorded for a task outside the current merge set. In the lingering tree, both tasks start
+// at their merge. If closeMerged skips its last-task check there, the webhook and boot sweep
+// both write a close-waits notice on the first merge instead of waiting for the second.
 func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		boot     bool
 		recorded bool
+		lingers  bool
 	}{
 		{name: "child leaves"},
 		{name: "boot sweep", boot: true},
 		{name: "child leaves with a recorded merge outside the current merge set", recorded: true},
 		{name: "boot sweep with a recorded merge outside the current merge set", boot: true, recorded: true},
+		{name: "lingering tree webhook", lingers: true},
+		{name: "lingering tree boot sweep", lingers: true, boot: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Retro)
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-			seedMergingPair(t, pool, root, atMerge, atRetro, false)
+			var issue record.Issue
+			number, bPlace := 42, atRetro
+			if tc.lingers {
+				issue, number, bPlace = lingeringMergeChild(t, pool, phase.Merging), 43, atMerge
+			} else {
+				issue = stepRoot(t, pool, phase.Retro)
+				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			}
+			seedMergingPair(t, pool, issue, atMerge, bPlace, false)
 			apply := applyFacts(t, pool, engine)
 
-			mustTake(t, "merge a's pull request", apply("merged-a", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
-			tasks := tasksOf(t, pool, engine, root.Key)
+			takeMerge := func(task string, pr int, boot bool) {
+				sha := "merge-" + task
+				if boot {
+					execSQL(t, pool, `update pull_requests set state = 'merged', merge_sha = $1 where issue = $2 and number = $3`, sha, issue.Key, pr)
+					factTx(t, pool, engine, engine.sweepMerged)
+				} else {
+					mustTake(t, "merge "+task+"'s pull request", apply("merged-"+task, intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: pr, MergeSHA: sha}))
+				}
+			}
+			if tc.lingers && tc.boot {
+				bootBefore(t, pool, engine)
+			}
+			takeMerge("a", number, tc.lingers && tc.boot)
+			tasks := tasksOf(t, pool, engine, issue.Key)
 			assertTask(t, tasks, "a", record.TaskDone, atMerge)
-			assertTask(t, tasks, "b", record.TaskRunning, atRetro)
-			if notices := noticesOfKind(t, pool, root.Key, "pr-merged"); len(notices) != 0 {
+			assertTask(t, tasks, "b", record.TaskRunning, bPlace)
+			if notices := noticesOfKind(t, pool, issue.Key, "pr-merged"); len(notices) != 0 {
 				t.Fatalf("pr-merged notices after a's merge = %+v, want none", notices)
 			}
-
-			// Seed an earlier check of the run. The close must keep and wait for it when
-			// the verifying read opens the last merge's check.
-			firstMerge := issueOf(t, pool, engine, root.Key)
-			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.openCheck(ctx, tx, firstMerge, firstMerge.Merge, false)
-			})
-
-			completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
-			assertPassedAct(t, pool, root.Key, "b", record.PlaceRetro)
-			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, atMerge)
-			if tc.recorded {
-				execSQL(t, pool, `update plan_tasks set needs = array['b'] where issue = $1 and generation = $2 and task = 'a'`, root.Key, root.Generation)
-			}
-			if tc.boot {
-				execSQL(t, pool, `update pull_requests set state = 'merged', merge_sha = 'merge-b' where issue = $1 and number = 45`, root.Key)
-				factTx(t, pool, engine, engine.sweepMerged)
+			if tc.lingers {
+				assertNoClose(t, pool, issue.Key)
+				if got := issueOf(t, pool, engine, issue.Key); got.Phase != phase.Merging || got.Hold != nil || got.Status != issue.Status {
+					t.Errorf("%s after a's merge stands in %s (hold %+v) with status %q, want merging with status %q", issue.Key, got.Phase, got.Hold, got.Status, issue.Status)
+				}
+				if notices := noticesOfKind(t, pool, issue.Key, "close-waits"); len(notices) != 0 {
+					t.Fatalf("close-waits notices after a's merge = %+v, want none before b merges", notices)
+				}
 			} else {
-				mustTake(t, "merge b's pull request", apply("merged-b", intake.PullRequestMerged{Repo: root.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
+				// Seed an earlier check of the run. The close must keep and wait for it when
+				// the verifying read opens the last merge's check.
+				firstMerge := issueOf(t, pool, engine, issue.Key)
+				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					return engine.openCheck(ctx, tx, firstMerge, firstMerge.Merge, false)
+				})
+
+				completeTaskAct(t, pool, engine, issue.Key, "b", TriggerRetroCompleted)
+				assertPassedAct(t, pool, issue.Key, "b", record.PlaceRetro)
+				assertTask(t, tasksOf(t, pool, engine, issue.Key), "b", record.TaskRunning, atMerge)
+				if tc.recorded {
+					execSQL(t, pool, `update plan_tasks set needs = array['b'] where issue = $1 and generation = $2 and task = 'a'`, issue.Key, issue.Generation)
+				}
 			}
-			assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, atMerge)
-			assertPassedAct(t, pool, root.Key, "b", record.PlaceMerge)
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Verifying || got.Status != "testing" || got.Lingers() {
-				t.Fatalf("%s after b's merge stands in %s with status %q (lingers %t), want verifying/testing without linger", root.Key, got.Phase, got.Status, got.Lingers())
+			takeMerge("b", 45, tc.boot)
+			assertTask(t, tasksOf(t, pool, engine, issue.Key), "b", record.TaskDone, atMerge)
+			assertPassedAct(t, pool, issue.Key, "b", record.PlaceMerge)
+			if got := issueOf(t, pool, engine, issue.Key); got.Phase != phase.Verifying || got.Status != "testing" || got.Lingers() {
+				t.Fatalf("%s after b's merge stands in %s with status %q (lingers %t), want verifying/testing without linger", issue.Key, got.Phase, got.Status, got.Lingers())
 			}
-			notices := noticesOfKind(t, pool, root.Key, "close-waits")
-			if len(notices) != 1 || !strings.Contains(notices[0].Reason, heldParentChild) {
-				t.Fatalf("close-waits notices after b's merge = %+v, want one naming its child", notices)
+			notices := noticesOfKind(t, pool, issue.Key, "close-waits")
+			if len(notices) != 1 {
+				t.Fatalf("close-waits notices after b's merge = %+v, want one", notices)
 			}
-			first := productionCheck(t, pool, root.Key)
+			if tc.lingers {
+				return
+			}
+			if !strings.Contains(notices[0].Reason, heldParentChild) {
+				t.Fatalf("close-waits notice after b's merge = %+v, want it to name its child", notices[0])
+			}
+			first := productionCheck(t, pool, issue.Key)
 			if first == nil || first.MergeSHA != "merge-a" {
 				t.Fatalf("check while the child runs = %+v, want task a's earlier check", first)
 			}
 			childLeavesDone(t, pool, engine)
-			answer := answerOf(root.Key, nil, passing("c-after", "merge-b"))
-			mustTake(t, "read the close checks", apply("last-merge-read", intake.CloseChecksRead{Issue: root.Key,
-				Generation: root.Generation, ReadAt: stepClock.Add(time.Minute), Answer: &answer}))
-			last := productionCheck(t, pool, root.Key)
+			answer := answerOf(issue.Key, nil, passing("c-after", "merge-b"))
+			mustTake(t, "read the close checks", apply("last-merge-read", intake.CloseChecksRead{Issue: issue.Key,
+				Generation: issue.Generation, ReadAt: stepClock.Add(time.Minute), Answer: &answer}))
+			last := productionCheck(t, pool, issue.Key)
 			if last == nil || last.MergeSHA != "merge-b" || last.OpenedAt.Equal(first.OpenedAt) {
 				t.Fatalf("check after the fresh read = %+v, want task b's check beside a's", last)
 			}
-			mustTake(t, "pass b's check", apply("check-b-passed", intake.CheckReport{Issue: root.Key, Look: last.Looks, OpenedAt: last.OpenedAt, Verdict: "pass"}))
-			mustTake(t, "read after b's check passes", apply("read-after-b", intake.CloseChecksRead{Issue: root.Key,
-				Generation: root.Generation, ReadAt: stepClock.Add(2 * time.Minute), Answer: &answer}))
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Verifying {
-				t.Fatalf("before a's check passes, %s stands in %s, want verifying", root.Key, got.Phase)
+			mustTake(t, "pass b's check", apply("check-b-passed", intake.CheckReport{Issue: issue.Key, Look: last.Looks, OpenedAt: last.OpenedAt, Verdict: "pass"}))
+			mustTake(t, "read after b's check passes", apply("read-after-b", intake.CloseChecksRead{Issue: issue.Key,
+				Generation: issue.Generation, ReadAt: stepClock.Add(2 * time.Minute), Answer: &answer}))
+			if got := issueOf(t, pool, engine, issue.Key); got.Phase != phase.Verifying {
+				t.Fatalf("before a's check passes, %s stands in %s, want verifying", issue.Key, got.Phase)
 			}
-			mustTake(t, "pass a's check", apply("check-a-passed", intake.CheckReport{Issue: root.Key, Look: first.Looks, OpenedAt: first.OpenedAt, Verdict: "pass"}))
-			mustTake(t, "read after both checks pass", apply("read-after-a", intake.CloseChecksRead{Issue: root.Key,
-				Generation: root.Generation, ReadAt: stepClock.Add(3 * time.Minute), Answer: &answer}))
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Done || got.Status != record.DoneStatus || !got.Lingers() {
-				t.Fatalf("%s stands in %s with status %q (lingers %t), want done and lingering", root.Key, got.Phase, got.Status, got.Lingers())
+			mustTake(t, "pass a's check", apply("check-a-passed", intake.CheckReport{Issue: issue.Key, Look: first.Looks, OpenedAt: first.OpenedAt, Verdict: "pass"}))
+			mustTake(t, "read after both checks pass", apply("read-after-a", intake.CloseChecksRead{Issue: issue.Key,
+				Generation: issue.Generation, ReadAt: stepClock.Add(3 * time.Minute), Answer: &answer}))
+			if got := issueOf(t, pool, engine, issue.Key); got.Phase != phase.Done || got.Status != record.DoneStatus || !got.Lingers() {
+				t.Fatalf("%s stands in %s with status %q (lingers %t), want done and lingering", issue.Key, got.Phase, got.Status, got.Lingers())
 			}
-			if notices := noticesOfKind(t, pool, root.Key, "close-waits"); len(notices) != 1 {
+			if notices := noticesOfKind(t, pool, issue.Key, "close-waits"); len(notices) != 1 {
 				t.Errorf("close-waits notices after close = %+v, want only the original wait", notices)
 			}
 		})
