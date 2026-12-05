@@ -53,9 +53,17 @@
 #      whose job has no step running that script with the service's container id
 #      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
 #      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
-#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
-#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
-#      the revision is in the step's `env:`.
+#      `${{ job.workflow_sha }}` in its own `env:`. A `command:` that is
+#      `${{ needs.<job>.outputs.<output> }}` whole takes the checkout's line at run time instead,
+#      and is refused, naming the link, unless its job needs <job>, a job of the same file whose
+#      output <output> is one step's output (`${{ steps.<step>.outputs.<name> }}`), and that step
+#      has a line, outside a comment, that runs the script with --command and a line that writes
+#      <name>= to $GITHUB_OUTPUT. Such a server runs the checkout's list, so its read-back step must
+#      set neither variable. .github/workflows/ci-results.yaml's go-checks is the one such service,
+#      since a branch's push runs main's copy of that file on the branch's checkout, whose script
+#      can ask for other settings than main's. The rule is
+#      .github/scripts/postgres_service_steps.py, whose head says what each check is for, why the
+#      revision is in the step's `env:`, and why a line taken at run time names none.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant

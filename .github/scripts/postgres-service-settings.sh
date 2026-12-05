@@ -10,13 +10,16 @@
 # .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (the check names each one it refuses). The second form reads each setting
-# back from the server in the container and fails unless each is what the command line asks for:
-# the line of the workflow revision that defined the service when the step names that revision
-# (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the step sets in its own `env:`), else this copy's.
-# Every job with a Postgres service runs it in its step "Read the service's settings back", and
-# check-workflow-files.sh refuses a job with no such step for each of its Postgres services, and
-# such a step whose `env:` does not set the two.
+# `command:` with it (the check names each one it refuses). One more service takes the line at run
+# time: go-checks of .github/workflows/ci-results.yaml, whose job postgres-command runs this form
+# on the checkout and passes its line through needs, since a branch's push runs main's copy of
+# that file. The second form reads each setting back from the server in the container and fails
+# unless each is what the command line asks for: the line of the workflow revision that defined
+# the service when the step names that revision (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the
+# step sets in its own `env:`), else this copy's. Every job with a Postgres service runs it in its
+# step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
+# step for each of its Postgres services, and such a step whose `env:` does not set the two, but
+# go-checks', which must set neither.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
@@ -36,28 +39,29 @@
 # Why the workflow revision: a service's `command:` line is in the workflow file that defines its
 # job, and that file need not be at the commit the job checked out. A push run of a branch runs
 # ci-results-push.yaml, which calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so
-# ci-results' go-checks job starts its service on main's command line while its checkout, and this
-# file in it, is the branch's: a branch that changes this list would fail that job against main's
-# server. So each read-back step sets, in its own `env:`, WORKFLOW_REPOSITORY to
-# `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}`, the repository
-# and commit of the workflow file that defines the current job, a reusable workflow's own included
-# (docs.github.com, "Contexts reference", "job context"). `github.workflow_sha` and
-# GITHUB_WORKFLOW_SHA name the caller's file instead, and no variable the runner sets carries the
-# job's. The server is then held to that revision's list: this copy's where the revision is the
-# checked-out commit, else the line that revision's own copy of this file prints with --command.
-# The script runs that copy with --command alone, which reads nothing but its own list, and the
-# job already runs that revision's workflow file. The /dev/shm size stays this copy's own
-# constant, since --command prints only the server's settings.
+# a service whose line that file wrote would start on main's command line while its checkout, and
+# this file in it, is the branch's: a branch that changes this list would fail that job against
+# main's server. So each read-back step of a service whose line its workflow file writes sets, in
+# its own `env:`, WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
+# `${{ job.workflow_sha }}`, the repository and commit of the workflow file that defines the
+# current job, a reusable workflow's own included (docs.github.com, "Contexts reference", "job
+# context"). `github.workflow_sha` and GITHUB_WORKFLOW_SHA name the caller's file instead, and no
+# variable the runner sets carries the job's. The server is then held to that revision's list:
+# this copy's where the revision is the checked-out commit, else the line that revision's own copy
+# of this file prints with --command. The script runs that copy with --command alone, which reads
+# nothing but its own list, and the job already runs that revision's workflow file. The /dev/shm
+# size stays this copy's own constant, since --command prints only the server's settings.
 #
-# Why variables and not arguments: that same push run runs main's step on the branch's copy of
-# this file, and a branch that has not merged main since the variables came holds a copy that
-# takes exactly two arguments and exits 1 on more. Such a copy ignores both variables and holds
-# the server to its own list, as it did before them. A value in `env:` also reaches the script as
-# data rather than as text of the step's shell line (docs.github.com, "Secure use reference", "Use
-# an intermediate environment variable"). Neither variable set, as on a step of a workflow file
-# older than them, names no revision. One set without the other, or either set but empty, as its
-# expression evaluates where the runner has no such value, fails the step: a copy that named no
-# revision there would hold main's server to the branch's list with nothing that says so.
+# Why variables and not arguments: a job whose workflow file is at another revision than its
+# checkout runs that revision's step on the checkout's copy of this file, and a checkout older than
+# the variables holds a copy that takes exactly two arguments and exits 1 on more. Such a copy
+# ignores both variables and holds the server to its own list, as it did before them. A value in
+# `env:` also reaches the script as data rather than as text of the step's shell line
+# (docs.github.com, "Secure use reference", "Use an intermediate environment variable"). Neither
+# variable set, as on a step of a workflow file older than them, names no revision. One set
+# without the other, or either set but empty, as its expression evaluates where the runner has no
+# such value, fails the step: a copy that named no revision there would hold the workflow
+# revision's server to the checkout's list with nothing that says so.
 #
 # What each setting is for:
 #
