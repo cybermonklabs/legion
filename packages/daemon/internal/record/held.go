@@ -71,7 +71,7 @@ const (
 	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: for example,
 	// one held from accepting, retro or merging with no live binding (SlotRule.KeepsSlotAt).
 	// No issue holds it, so heldBy is empty. A later plan version from its owner that changes the
-	// stopped task, or a person's todo on the root, ends the hold (workflow's restartTask and
+	// stopped task, or a person's todo on the root, ends the hold (workflow's startAtFirstStep and
 	// waitForFirstStep). A task stopped at a step keeps that step's slot and stands in the active
 	// set. A task that keeps its slot but holds none reads unclassified. The two hold reasons,
 	// task_stopped and children_before_retro, cannot apply to the same issue.

@@ -249,6 +249,105 @@ func TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced(t *tes
 	}
 }
 
+const sessionPeerTestOMPWrapper = `#!/bin/sh
+# agent-session omp wrapper: installed entry point
+real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
+exec "$real" "$@"
+`
+
+func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing.T) {
+	r := newPeerRig(t)
+	entry := filepath.Join(t.TempDir(), "omp")
+	backing := entry + ".real"
+	if err := testexec.WriteFile(backing, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.start.AgentExecutable = entry
+	r.pod.add(guardProcess{
+		pid: peerAgent, ppid: peerShim, exe: backing,
+		args: []string{backing, "--mode", "rpc"}, ns: testerNamespace,
+	})
+
+	const unmarked = "#!/bin/sh\n# This is not the marked installation wrapper.\nexec \"$0.real\" \"$@\"\n"
+	if err := testexec.WriteFile(entry, []byte(unmarked), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err == nil {
+		t.Fatal("a sibling executable was admitted for an unmarked entry")
+	}
+
+	if err := testexec.WriteFile(entry, []byte(sessionPeerTestOMPWrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+		t.Fatalf("the agent behind the installed wrapper was refused: %v", err)
+	}
+}
+
+func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
+	entry := filepath.Join(t.TempDir(), "omp")
+	if err := testexec.WriteFile(entry, []byte(sessionPeerTestOMPWrapper), 0o111); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(entry)
+	if err == nil {
+		f.Close()
+		t.Skip("this process can read files without read permission")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("setting up an unreadable entry: %v", err)
+	}
+	if path, err := resolveSessionAgent(entry); path != "" || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("resolveSessionAgent = (%q, %v); want a permission error and no executable", path, err)
+	}
+}
+
+func TestResolveSessionAgentRejectsAnUnsafeOMPWrapperInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		entryMode   fs.FileMode
+		backingMode fs.FileMode
+		backingLink bool
+	}{
+		{name: "missing backing file", entryMode: 0o755},
+		{name: "symlink backing file", entryMode: 0o755, backingMode: 0o755, backingLink: true},
+		{name: "group-writable backing file", entryMode: 0o755, backingMode: 0o775},
+		{name: "nonexecutable backing file", entryMode: 0o755, backingMode: 0o644},
+		{name: "world-writable entry", entryMode: 0o757, backingMode: 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := filepath.Join(t.TempDir(), "omp")
+			if err := testexec.WriteFile(entry, []byte(sessionPeerTestOMPWrapper), tc.entryMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(entry, tc.entryMode); err != nil {
+				t.Fatal(err)
+			}
+			backing := entry + ".real"
+			if tc.backingMode != 0 {
+				file := backing
+				if tc.backingLink {
+					file += ".target"
+				}
+				if err := testexec.WriteFile(file, nil, tc.backingMode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(file, tc.backingMode); err != nil {
+					t.Fatal(err)
+				}
+				if tc.backingLink {
+					if err := os.Symlink(file, backing); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if path, err := resolveSessionAgent(entry); path != "" || err == nil {
+				t.Fatalf("resolveSessionAgent = (%q, %v); want a refusal and no executable", path, err)
+			}
+		})
+	}
+}
+
 // A Claude Code generation has no agent that connects: the launcher keeps its session. So its
 // check admits the launcher alone, and it needs no agent executable.
 func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *testing.T) {

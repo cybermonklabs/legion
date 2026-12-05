@@ -28,9 +28,10 @@ import (
 // the round is over a drift the pod's roles can keep working under, or the read
 // protects an unused post-pause disk even over breaking drift (read.allHeads).
 // The roles can keep working under the drift of a round the project's controller asked for, and
-// of a round the walk opened only for a start or a claim of a role the pod was built without
-// (runtime.DriftRoles, a kind that drains and that a start waits on): every role the pod was built
-// with keeps working in it, and only the waiting role cannot start until the pod is replaced.
+// of a round the walk opened only for a start or a claim of a role the pod was built without, or
+// for a start on a task's own branch where the pod lacks task-branch adoption (runtime.DriftRoles,
+// a kind that drains and that a start waits on): every role the pod was built with keeps working
+// in it, and only the start or the claim that waits cannot start until the pod is replaced.
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // Except for an unused post-pause disk, a round over breaking drift replaces

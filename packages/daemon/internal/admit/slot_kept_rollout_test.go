@@ -62,7 +62,11 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	// engine does when it resumes a phase worker, so this issue too has a start at the release.
 	acceptingIssue := issue(t, pool, accepting)
 	inTx(t, pool, func(tx pgx.Tx) {
-		held, err := old.engine.StartPromotedWorker(t.Context(), tx, acceptingIssue, claim.RoleArchitect, false)
+		s, err := old.engine.PromotedScope(t.Context(), tx, acceptingIssue, claim.RoleArchitect)
+		if err != nil {
+			t.Fatalf("scope the accepting start: %v", err)
+		}
+		held, err := old.engine.StartPromotedWorker(t.Context(), tx, s, claim.RoleArchitect, false)
 		if err != nil || held {
 			t.Fatalf("queue the accepting start: held %t, error %v", held, err)
 		}
