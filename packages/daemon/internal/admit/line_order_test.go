@@ -28,6 +28,7 @@ func lineIssue(key, tree, status string, stands phase.Phase, rank string) record
 // ranked below its tree's root. A person's todo on a running root that holds no slot does not
 // put it in the line as a root that never ran.
 func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
+	t.Parallel()
 	opened := fixedNow.Add(-2 * time.Hour)
 	approved := 1
 	issues := []record.Issue{
@@ -94,6 +95,7 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 // stands is in no line, however long it has waited, and the line the caller reads says so only
 // because the caller judged the mirror for it (record.LineFacts.Held, blockers.HeldIssues).
 func TestTheWaitingLineLeavesOutAnIssueABlockerHolds(t *testing.T) {
+	t.Parallel()
 	issues := []record.Issue{
 		lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),

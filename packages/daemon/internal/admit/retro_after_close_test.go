@@ -165,6 +165,7 @@ func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (
 // root, so the end finds the tree running again and stops nothing of it: no suspend of the root
 // architect and no linger_close row for the hour after the end.
 func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	now := fixedNow
 	engine, admission := retroAdmission(&now)
@@ -219,6 +220,7 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 // the end), whose rows the workflow's TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState
 // asserts.
 func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	now := fixedNow
 	engine, admission := retroAdmission(&now)

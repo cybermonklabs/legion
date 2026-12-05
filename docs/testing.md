@@ -784,9 +784,11 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
+- in the envoy-infra module: `infra/gcp` (`packages/envoy/infra/gcp`);
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
-  `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
-  `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
+  `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
+  `internal/ghroute` and `internal/admit` (#5660; "A test in a daemon package that states the
+  rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
 `t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
@@ -800,11 +802,12 @@ go test starts no parallel test until every serial one has run, so a test with n
 nor the comment runs alone for no reason, as 46 of `internal/daemon`'s did by 2026-11-25.
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`,
-or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
+or the file that declares `TestMain` in eight daemon packages: `main_test.go`, and `workspace_test.go`
 in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
-daemon module's packages call the same check, since that module requires this one. A package that
-comes to run its tests beside each other adds itself to the list above and that test.
+daemon module's and the envoy-infra module's packages call the same check, since each module
+requires this one. A package that comes to run its tests beside each other adds itself to the
+list above and that test.
 
 ## A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 
@@ -854,17 +857,19 @@ such a test would take the binary toward the step's limit.
 
 ## A test in a daemon package that states the rule runs beside the others
 
-Seven packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
+Eight packages of `packages/daemon` hold to the rule above in every build, the live drivers behind
 `//go:build e2e` of `internal/daemon` included: `internal/daemon`, `internal/workflow`,
-`internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
-`internal/ghroute`. Each `TestMain` sets how many run at once (`daemonTestParallelism`,
-`workflowTestParallelism` and `storeTestParallelism` 4, `sandboxTestParallelism`,
-`workspaceTestParallelism`, `cmdTestParallelism` and `ghrouteTestParallelism` 8). Each test of
-`internal/daemon` already has a database of
-its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and
-state directory, and a NATS server of the package's pool (`internal/testnats`); each test of
-`internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from
-values of its own, each of `internal/store` opens a database of its own, and each of
+`internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`,
+`internal/ghroute` and `internal/admit`. Each `TestMain` sets how many run at once
+(`daemonTestParallelism`, `workflowTestParallelism`, `storeTestParallelism` and
+`admitTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`,
+`cmdTestParallelism` and `ghrouteTestParallelism` 8). Each test of `internal/daemon` already has a
+database of its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its
+own ports and state directory, and a NATS server of the package's pool (`internal/testnats`); each
+test of `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders
+text from values of its own, and each of `internal/admit` drives admission over a clone of its own
+(`migratedPool`) or judges values of its own, its one NATS test holding a server of
+`internal/testnats`' pool alone; each of `internal/store` opens a database of its own, and each of
 `internal/runtime/sandbox` drives a rig of its own (`newRig`). go test starts no parallel test
 until every serial one has run, so a serial test runs alone while the runner's other cores wait.
 
@@ -877,12 +882,10 @@ one second in `TestAPodStartsItsRolesOneLoadAtATime`, or the rig's two-second bo
 `TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`). A new test with neither the call nor
 the comment runs alone for no reason.
 
-So each of the seven packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
+So each of the eight packages fails such a test by name: `TestEveryTestCallsParallelOrSaysWhyNot`,
 in the file that declares `TestMain`, runs the one check of "A test in a package whose tests run
-beside each other" above. #5660 brought five of them under the rule with a check of the daemon
-module's own (`packages/daemon/internal/testparallel`), which read only the default build, and
-#5848 and #5913 added `internal/workspace` and `internal/ghroute` to them; it is folded into `packages/envoy/testparallel`, whose
-own tests plant a package with a test of each shape.
+beside each other" above (`packages/envoy/testparallel`, whose own tests plant a package with a
+test of each shape).
 
 ## A test in the broker's `requests`, `api` or `cmd/cipherd` package runs beside the others
 

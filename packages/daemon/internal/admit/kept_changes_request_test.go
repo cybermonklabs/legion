@@ -25,6 +25,7 @@ import (
 // that came after, and a task naming the changes request sends the architect to revise a spec
 // the person has just approved, which is dispatch://INFRA-3111's defect on the kept-decision path.
 func TestAChangesRequestKeptOnARootInTheBacklogIsNotNamedOnceThePersonsApprovalHandsItOver(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)

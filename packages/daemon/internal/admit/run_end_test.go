@@ -234,6 +234,7 @@ func runningFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handl
 // the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
 // one run it should, so the measure is of a settle that ran.
 func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
+	t.Parallel()
 	type cost struct{ statements, rows int64 }
 	measure := func(t *testing.T, others int) cost {
 		t.Helper()
@@ -306,6 +307,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 // which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
 // fact the table has no row for fails by name.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name   string
 		source string
