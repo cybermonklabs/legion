@@ -205,6 +205,10 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	f.loginLifetime = 3 * time.Hour
 	f.mu.Unlock()
 	old := expiryLogin(t, b)
+	// The first install reads testInstalled on the poll goroutine after it publishes old, and only
+	// then starts old's watch, which arms its warning under the fake's lock: waiting for that arm
+	// orders the write of the hook below after that read.
+	timers.fake.AwaitArmedAt(t, "the old credential's warning", old.expiresAt.Add(-time.Hour))
 	inWindow := make(chan struct{})
 	release := make(chan struct{})
 	b.testInstalled = func() {
