@@ -202,8 +202,12 @@ func sourceScope(kind string, visible scopeVisibility) string {
 // (store.CastableUUID), so one such row does not fail the statement of the whole list.
 //
 // The two must agree on every shape and for every reader (TestScopesOfAgreesWithScopeOf).
+//
+// The column is named text_scope in the read's select list: unnamed, it would take the name of
+// the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a
+// column of its own named id would find two.
 func ScopeColumn(kind, id, param string) string {
-	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` from (select ` + id + ` as id) scope_source)`
+	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id) scope_source)`
 }
 
 // ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind
@@ -216,5 +220,5 @@ func ScopeColumnByKind(kind, id, param string) string {
 	for _, scoped := range scopedKinds {
 		arms.WriteString(` when '` + scoped + `' then ` + sourceScope(scoped, visible))
 	}
-	return `(select case scope_source.kind` + arms.String() + ` end from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
+	return `(select case scope_source.kind` + arms.String() + ` end as text_scope from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
 }
