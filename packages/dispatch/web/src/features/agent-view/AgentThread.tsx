@@ -136,13 +136,19 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
+  <MarkdownBody
+    markdown={useFrameCoalesced(text)}
+    preservePaintedNodes
+    softBreaks="line"
+    surface="agent-turn-text"
+  />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
   <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
     <MarkdownBody
       markdown={useFrameCoalesced(text)}
+      preservePaintedNodes
       softBreaks="line"
       surface="agent-turn-reasoning"
     />
@@ -215,34 +221,28 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
   const held = heldSendRowKey !== undefined;
-  if (actor !== undefined) {
-    return (
-      <div
-        className={`mt-4 max-w-[80%] rounded-xl border px-3 py-2 text-sm ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-message-other"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          <AgentName actor={actor} inline />
-          {issue === undefined ? null : ` · ${issue}`}
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
-      </div>
-    );
-  }
+  const testId = actor === undefined ? "agent-message-user" : "agent-message-other";
+  // Attribution can arrive or disappear after the row is painted. Keep the body in the same
+  // subtree, and change only the alignment, bubble style and byline.
   return (
     <div
-      className="mt-4 flex flex-col items-end gap-1"
+      className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
-      data-testid={held ? "agent-send-held" : "agent-message-user"}
+      data-testid={held ? "agent-send-held" : testId}
       {...(held ? ROW_MARKER : {})}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
       >
         {held ? <PendingSendLabel /> : null}
+        {actor === undefined ? null : (
+          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
+            <AgentName actor={actor} inline />
+            {issue === undefined ? null : ` · ${issue}`}
+            <EditedMark at={edited} deleted={deleted} />
+          </p>
+        )}
         <CorrectedParts deleted={deleted} />
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
@@ -635,8 +635,8 @@ export function AgentThread({
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
   front: boolean;
-  /** Whether a model or thinking switch is pending on this session: Send is disabled, still
-   *  reading "Send", until it ends, and `placeholder` is what says why. */
+  /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
+   *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
@@ -683,8 +683,8 @@ export function AgentThread({
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
   // An empty box is the one thing that refuses Send (INFRA-442): a message still out, late or
-  // refused is a turn of its own, and the next message goes out behind it. A pending switch
-  // disables Send and names why instead. A turn still streaming does not refuse: the session
+  // refused is a turn of its own, and the next message goes out behind it. A pending switch holds
+  // Send and names why instead. A turn still streaming does not refuse: the session
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const refusal = boxEmpty && !held ? "Type a message first." : null;

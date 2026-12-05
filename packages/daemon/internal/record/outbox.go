@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
@@ -221,6 +223,14 @@ func OutboxLanes() []OutboxLane {
 type LaneKey struct {
 	Issue string
 	Lane  OutboxLane
+}
+
+// SeedStep names the step of an issue one seed reads, and the seed's kind: OutboxKindGateSeed or
+// OutboxKindPendingBasisSeed (Store.QueuedSeedSteps).
+type SeedStep struct {
+	Issue string
+	Kind  OutboxKind
+	Step  DesignStep
 }
 
 // HeldRow is a due lifecycle row its lane cannot run yet: WaitsOn is the id of the row of its issue
@@ -1390,15 +1400,27 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	// Claim is the claim the request stands for where its producer names one that is not Role's
-	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
-	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
-	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
-	// key, and with no plan that names a key no row carries one. The executor of this release
-	// reads Role alone, and acts on that role's own token. A release before this field refuses a
-	// row that carries it (DisallowUnknownFields).
+	// Claim is the claim the row names and acts on where it is not Role's own token: a start of an
+	// agent whose name no role has, such as a second agent of one role `…-implementer-2`, names that
+	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own; a
+	// row of a walk over every claim of an issue names each stored claim it reaches that is not its
+	// role's own (workflow's claimTargets); and a pause's stop names the claim it stops
+	// (pause.StopRow); all through SuperviseClaimNamed. A row that names none stands for Role's own
+	// token (ClaimOf), so a row of a role's own claim carries no claim key, and with no plan that
+	// names a key no row carries one. validateOutboxPayload checks a named claim against ClaimIssue.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields),
+	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// PlanTask is the id of the plan task whose step a phase worker's start starts
+	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
+	// rows; Task is that start's text. Every other request names none: a start of a run with no
+	// plan rows, every other op, and a row the release before wrote. EnqueueStart takes out only a
+	// pending start of the same plan task, one that names none, or one of a task the plan no longer
+	// holds, so the starts of two tasks' steps stand side by side.
+	PlanTask string `json:"planTask,omitempty"`
+	// Branch is the start's task branch. Empty means the issue's own branch.
+	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
@@ -1580,6 +1602,18 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
+	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
+	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
+	// step with no key, or empty, a start that names none. Of a start that names none, of a claim
+	// that records none (supervise.Claim.SessionAgent) and has run nothing, whichever try of the
+	// start made the claim, the runner takes the agent the steps give the claim's name
+	// (store.ClaimAgentFromSteps). It hands the agent to the decision that brings the claim back
+	// (supervise.StartWork.Agent), which leaves the claim's session behind where it is another
+	// agent's and records this agent as the agent of the session it begins or takes. A start that
+	// hands no agent takes the session its claim holds. The release before decodes strictly
+	// (DisallowUnknownFields), so the way back of 20261203110224_claim_session_agent takes the key
+	// off each queued supervise row.
+	Agent plan.AgentID `json:"agent,omitempty"`
 	// Linger is the root generation whose linger a tree close expires. A member keeps its
 	// generation across re-admission, so the close acts only while its tree lingers at that root
 	// generation: never in the tree's next run, nor in a later linger of it.
@@ -1704,12 +1738,24 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
+// (SuperviseClaimNamed). It is the one reading of a row's claim and the one check of its project,
+// the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses a named
+// claim of another project before any executor path acts on it.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		return r.Claim, nil
+	if r.Claim == "" {
+		return claim.NewToken(project, issue, r.Role)
 	}
-	return claim.NewToken(project, issue, r.Role)
+	if p, ok := r.Claim.Project(); !ok || p != project {
+		return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
+	}
+	return r.Claim, nil
+}
+
+// ClaimIssue is the issue a named claim (SuperviseRequest.Claim) must belong to: the issue its
+// payload names (SuperviseRequest.Issue) where it carries one, as a pause_stop row keyed by the
+// project does, else key, the row's own.
+func (r SuperviseRequest) ClaimIssue(key string) string {
+	return cmp.Or(r.Issue, key)
 }
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
@@ -3677,7 +3723,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
 		}
 		if value.Op == "start" && value.Tree == "" {
@@ -3685,6 +3731,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
+		}
+		if value.Branch != "" {
+			key, slug, ok := claim.BranchTask(value.Branch)
+			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {
+				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
+			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
@@ -4388,14 +4440,20 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	}
 }
 
-// namedClaim refuses a claim a row names that is no agent's claim token on an issue
-// (claim.Token.Cut), so such a row is never written. A row that names none passes.
-func namedClaim(named claim.Token) error {
+// namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
+// or is a claim of another issue, so such a row is never written; a row that names none passes. The
+// claim's project is the executor's to check (SuperviseRequest.ClaimOf).
+func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil
 	}
-	if _, _, ok := named.Cut(); !ok {
+	project, _ := named.Project()
+	_, agent, ok := named.Cut()
+	if !ok {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
+	}
+	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
+		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

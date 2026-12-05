@@ -62,10 +62,23 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
     : { actor: message.author, issue: message.issue_key ?? undefined };
 }
 
+const DISPATCH_ID_PREFIX = "dispatch:";
+const STREAM_ID_PREFIX = "stream:";
+const SEND_ID_PREFIX = sendRowId("");
+
 /** The id a stored Dispatch message is rendered under, which a streamed turn that took that
  *  message over carries as its `turn` mark: one key for both, spelt here alone. */
 function dispatchId(messageId: string): string {
-  return `dispatch:${messageId}`;
+  return `${DISPATCH_ID_PREFIX}${messageId}`;
+}
+
+/** Escape the reserved prefixes so raw frame IDs cannot claim another row's rendered ID. */
+function streamId(rawId: string): string {
+  const reserved =
+    rawId.startsWith(DISPATCH_ID_PREFIX) ||
+    rawId.startsWith(STREAM_ID_PREFIX) ||
+    rawId.startsWith(SEND_ID_PREFIX);
+  return reserved ? `${STREAM_ID_PREFIX}${rawId}` : rawId;
 }
 
 /** An exact takeover uses the original Markdown part, with shell output in a separate part.
@@ -155,13 +168,18 @@ function shellContent(
   const content = [{ text: body, type: "text" as const }];
   for (const text of outputs) content.push({ text, type: "text" });
   if (previous === undefined || typeof previous === "string") return content;
-  if (
-    previous.length === 1 &&
-    previous[0]?.type === "text" &&
-    content.length === 2 &&
-    previous[0].text === `${body}${SHELL_COMMAND_REPORT_SEPARATOR}${content[1]?.text}`
-  ) {
-    return previous;
+  const priorReport = previous[0];
+  const output = content.length === 2 ? content[1]?.text : undefined;
+  if (previous.length === 1 && priorReport?.type === "text" && output !== undefined) {
+    const outputAt = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
+    if (
+      priorReport.text.length === outputAt + output.length &&
+      priorReport.text.startsWith(body) &&
+      priorReport.text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length) &&
+      priorReport.text.startsWith(output, outputAt)
+    ) {
+      return previous;
+    }
   }
   let unchanged = previous.length === content.length;
   for (const [index, part] of content.entries()) {
@@ -225,13 +243,20 @@ function mergeTranscript(
   const deferredPlaces = new Map<string, StreamPosition | null>();
   const shellEchoes = new Map<string, ShellEcho>();
   let drawn: Map<string, TranscriptMessage> | undefined;
+  let borrowed: Map<string, string> | undefined;
   function drawnRow(id: string): TranscriptMessage | undefined {
     if (drawn === undefined) {
       drawn = new Map();
       for (const row of previous ?? []) {
         if (row.role !== "user") continue;
-        drawn.set(row.id, row);
-        drawn.set(messageKey(row), row);
+        // The logical key can differ from a row's runtime ID. Prefer the logical match.
+        const key = messageKey(row);
+        drawn.set(key, row);
+        if (key !== row.id && !drawn.has(row.id)) drawn.set(row.id, row);
+        if (row.stream !== undefined && row.id.startsWith(DISPATCH_ID_PREFIX)) {
+          borrowed ??= new Map();
+          borrowed.set(row.stream.id, row.id);
+        }
       }
     }
     return drawn.get(id);
@@ -294,14 +319,11 @@ function mergeTranscript(
       // `turn` is written only after matching stored text. A raw frame counts as the first
       // row only if it passed the match in this merge. Do not reuse an id now drawn separately.
       const known = drawnRow(id);
-      if (
-        known !== undefined &&
-        (known.id === id || known.id === echo?.drawn?.id || !hasStreamRow(known.id))
-      ) {
-        first = known;
-      } else {
-        first = echo?.drawn;
-      }
+      const keepsFrame =
+        known?.stream !== undefined &&
+        !known.id.startsWith(DISPATCH_ID_PREFIX) &&
+        (known.id === echo?.drawn?.id || !hasStreamRow(known.stream.id));
+      first = known?.id === id || keepsFrame ? known : echo?.drawn;
       // With no earlier paint, use the stored position for a stored report, as without replay.
       if (outputs === undefined) first ??= echo?.frame;
     }
@@ -332,9 +354,9 @@ function mergeTranscript(
   }
 
   const taken = new Set<string>();
-  for (const message of stream) {
-    const waiting = deferred.get(message.id);
-    const turn = turns.get(message.id);
+  for (const frame of stream) {
+    const waiting = deferred.get(frame.id);
+    const turn = turns.get(frame.id);
     if (waiting !== undefined) {
       const body = sendSlotBody(waiting);
       if (
@@ -344,11 +366,13 @@ function mergeTranscript(
         // The current holder and a single matching tag can suggest a position, not an identity.
         deferredPlaces.set(
           waiting.rowKey,
-          deferredPlaces.has(waiting.rowKey) ? null : message.stream
+          deferredPlaces.has(waiting.rowKey) ? null : frame.stream
         );
       }
       continue;
     }
+    const id = streamId(frame.id);
+    const message = id === frame.id ? frame : { ...frame, id };
     if (turn === undefined) {
       timeline.push(message);
       continue;
@@ -378,7 +402,8 @@ function mergeTranscript(
         timeline.push(message);
         continue;
       }
-      const before = drawnRow(message.id);
+      const prior = drawnRow(message.id);
+      const before = prior?.id === message.id ? prior : undefined;
       const canonical = dispatchId(source.id);
       const key = before === undefined ? undefined : messageKey(before);
       // Prefer the canonical row if it already took over this command from a raw frame.
@@ -401,15 +426,19 @@ function mergeTranscript(
       }
       continue;
     }
-    if (slot !== undefined && taken.has(source.id)) continue;
-    taken.add(source.id);
+    const first = !taken.has(source.id);
+    if (first) taken.add(source.id);
+    else if (slot !== undefined) continue;
     const content =
       slot === undefined
         ? message.content
         : localSendContent(message.content, source.body, turn.text, report);
     addUser(
       { ...message, content },
-      { author: otherAuthor(source, viewer), turn: dispatchId(source.id) },
+      {
+        author: otherAuthor(source, viewer),
+        turn: first && slot === undefined ? dispatchId(source.id) : undefined,
+      },
       source
     );
   }
@@ -419,7 +448,45 @@ function mergeTranscript(
   const remaining = messagesOfReads
     .filter((message) => !taken.has(message.id) && !shellReports.replies.has(message.id))
     .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
+  const streamedCount = timeline.length;
   for (const message of remaining) addStored(message);
+
+  // Only ordinary streamed rows can borrow a stored runtime ID. Keep it after attribution
+  // disappears unless a stored row needs it. A matching echo can also take over a stored user
+  // already on screen; its other echoes keep their own turn keys.
+  let neededStoredIds: Set<string> | undefined;
+  for (let index = 0; previous !== undefined && index < streamedCount; index++) {
+    const row = timeline[index];
+    if (row?.role !== "user" || row.stream === undefined) continue;
+    const key = messageKey(row);
+    const before = drawnRow(key);
+    let id = borrowed?.get(row.stream.id);
+    if (id !== undefined) {
+      if (neededStoredIds === undefined) {
+        neededStoredIds = new Set();
+        for (let at = streamedCount; at < timeline.length; at++) {
+          const storedRow = timeline[at];
+          if (storedRow !== undefined) neededStoredIds.add(storedRow.id);
+        }
+      }
+      if (neededStoredIds.has(id)) id = undefined;
+    }
+    if (
+      id === undefined &&
+      key.startsWith(DISPATCH_ID_PREFIX) &&
+      before?.id === key &&
+      before.stream === undefined
+    ) {
+      id = key;
+    }
+    if (id !== undefined) {
+      timeline[index] = {
+        ...row,
+        id,
+        metadata: dispatchMetadata({ ...row.metadata?.custom, turn: key === id ? undefined : key }),
+      };
+    }
+  }
 
   const sends = new Map<string, TranscriptSend>();
   for (const slot of slots.values()) {

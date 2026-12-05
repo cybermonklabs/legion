@@ -323,8 +323,8 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	if item.Kind != "ask" || item.Owner.Project != "XOTH" || item.Owner.Key != owner {
 		t.Fatalf("the offered item = %+v, want the ask of %s, carrying its project XOTH", item, owner)
 	}
-	if item.Ask == nil || item.Ask.Answer == nil || strings.TrimSpace(deref(item.Ask.Answer.Text)) == "" {
-		t.Fatalf("the offered item = %+v, want the ask state and the answer the row brought with it", item)
+	if item.Ask == nil || item.Ask.State != "answered" || item.Snippet != "" {
+		t.Fatalf("the offered item = %+v, want the answered state without a snippet", item)
 	}
 	for _, related := range posted.Related {
 		if related.ID == offered || related.Owner.Project == "XOTH" {
