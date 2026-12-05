@@ -7,8 +7,6 @@
  *
  * The viewport disables browser anchoring and reserves its last verified scroll range while
  * following. A layout can then shrink and grow again without clamping the scroll position.
- * A move from the verified position only leaves the reader behind if it stops short of the real
- * live end and was not the keyboard overlay restoring the live end of an earlier layout.
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
@@ -25,7 +23,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
 
-/** assistant-ui's own tolerance: a sub-pixel remainder is still the end of the transcript. */
 const END_TOLERANCE_PX = 1;
 /** AgentThread's inert viewport pseudo-element adds this range without sizing the transcript. */
 export const LIVE_SCROLL_FLOOR = "--live-scroll-floor";
@@ -34,6 +31,7 @@ const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
 /** How far below the viewport's top edge the probe below walks, and in what steps, while it
  *  lands on nothing a turn owns. */
+const PROBE_INSET_PX = 1;
 const PROBE_STEPS = 5;
 const PROBE_STEP_PX = 8;
 
@@ -46,14 +44,14 @@ export interface LiveFollowControl {
   newCount: number;
 }
 
-function liveEndTop(element: HTMLElement): number {
-  return Math.max(0, element.scrollHeight - element.clientHeight);
-}
-
-/** A transcript shorter than the viewport is always at its live end. */
-export function atLiveEnd(element: HTMLElement): boolean {
-  const end = liveEndTop(element);
-  return end === 0 || end - element.scrollTop <= END_TOLERANCE_PX;
+/**
+ * A transcript that fits the viewport is at its live end. Otherwise the browser can stop up
+ * to one CSS pixel short of the end from the rounded heights. A reader scroll leaves the live
+ * end only if it stops farther away. Returning to this range resumes following.
+ */
+export function atLiveEnd(element: HTMLElement, top = element.scrollTop): boolean {
+  const end = element.scrollHeight - element.clientHeight;
+  return end <= 0 || end - top <= END_TOLERANCE_PX;
 }
 
 /** A keyboard placement is only evidence for the next observation, not a permanent exception
@@ -68,20 +66,6 @@ export function restoreKeyboardLiveEnd(element: HTMLElement): void {
   putTheBoxAt(element, height);
   const top = element.scrollTop;
   if (top !== before) pendingKeyboardEnds.set(element, top);
-}
-
-/** Scroll offsets and the rounded CSSOM heights can disagree by a pixel under CSS zoom.
- *  At an ambiguous boundary, compare the pixel heights of the viewport and its sole content
- *  wrapper, not a tolerance that also accepts the last scroll step before the end. */
-function atRealLiveEnd(element: HTMLElement, top: number): boolean {
-  const end = liveEndTop(element);
-  if (Math.abs(end - top) > 1) return top >= end;
-  const zoom = element.currentCSSZoom;
-  const content = element.firstElementChild;
-  if (zoom === undefined || zoom === 1 || content === null) return top >= end;
-  const contentPixels = Math.round(content.getBoundingClientRect().height);
-  const viewportPixels = Math.round(element.getBoundingClientRect().height);
-  return Math.round(top * zoom) >= contentPixels - viewportPixels;
 }
 
 /**
@@ -100,9 +84,9 @@ function rememberTurn(element: HTMLElement): LivePlace | null {
     const turn = at?.closest<HTMLElement>(TURN_SELECTOR) ?? null;
     return turn !== null && element.contains(turn) ? turn : null;
   };
-  let found = hit(END_TOLERANCE_PX);
+  let found = hit(PROBE_INSET_PX);
   for (let step = 1; found === null && step <= PROBE_STEPS; step += 1) {
-    found = hit(END_TOLERANCE_PX + step * PROBE_STEP_PX);
+    found = hit(PROBE_INSET_PX + step * PROBE_STEP_PX);
   }
   // Every probe missing is a viewport nothing can hit-test - one scrolled off the screen, or a
   // DOM with no layout at all - where the first turn is still a place to remember: losing the
@@ -346,12 +330,10 @@ export function useLiveFollow({
         return true;
       }
 
-      // Drop the reservation before comparing the new position with the real end. At that end,
-      // even at zero range, there is no departure. Do not use the keyboard overlay's end
-      // tolerance: even a subpixel scroll above the real end can be the reader's.
+      // Drop the reservation before measuring the live end, so it cannot count as content.
       if (wasFollowing) setScrollFloor(element, 0);
       const top = wasFollowing ? element.scrollTop : observedTop;
-      if (atRealLiveEnd(element, top)) {
+      if (atLiveEnd(element, top)) {
         if (top !== observedTop) thePageLeftIt(element);
         follow(element, top, source === "resize");
         return false;

@@ -7,6 +7,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
 import {
+  atLiveEnd,
   LIVE_SCROLL_FLOOR,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
@@ -571,28 +572,140 @@ test.each(["scroll first", "resize first"] as const)(
   }
 );
 
-test.each([0, -36])(
-  "a subpixel departure stops following with a change in content height of %i",
-  (extraHeight) => {
-    const live = startHarness([...SIX]);
-
-    try {
+test.each([
+  ...[
+    { name: "the integer end", top: 300, extraHeight: 0 },
+    { name: "one CSS pixel short after End at scale 1", top: 299, extraHeight: 0 },
+    { name: "a fractional end at scale 1.25", top: 1_069.6, extraHeight: 770 },
+    { name: "a fractional end at scale 1.5", top: 449 / 1.5, extraHeight: 0 },
+    { name: "a fractional end at scale 2", top: 299.5, extraHeight: 0 },
+  ].map(({ name, top, extraHeight }) => ({
+    name,
+    top: 310 + extraHeight,
+    following: true,
+    observe(live: LiveFollowHarness) {
+      if (extraHeight !== 0) {
+        live.layout({ extraHeight });
+        live.resize();
+      }
+      live.scroll({ scrollTop: top });
+      expect(live.atEnd()).toBe(true);
+      live.scroll({ scrollTop: 100 });
+      expect(live.atEnd()).toBe(false);
+      live.scroll({ scrollTop: top });
+      expect(live.atEnd()).toBe(true);
+      expect(live.position()).toBe(top);
+      live.layout({ extraHeight: extraHeight + 10 });
+      live.resize();
+    },
+  })),
+  ...[
+    { name: "more than one CSS pixel short without a height change", top: 298.5, extraHeight: 0 },
+    { name: "more than one CSS pixel short after content shrinks", top: 262.5, extraHeight: -36 },
+  ].map(({ name, top, extraHeight }) => ({
+    name,
+    top,
+    following: false,
+    observe(live: LiveFollowHarness) {
       live.layout({ extraHeight });
-      const top = 299.5 + extraHeight;
       live.viewport().scrollTop = top;
       live.resize();
       expect(live.atEnd()).toBe(false);
-
       live.scroll();
       live.layout({ extraHeight: 10 });
       live.resize();
-      expect(live.position()).toBe(top);
+    },
+  })),
+  {
+    name: "a viewport that grows to fit the whole transcript",
+    top: 0,
+    following: true,
+    observe(live: LiveFollowHarness) {
+      live.scroll({ scrollTop: 100 });
       expect(live.atEnd()).toBe(false);
-    } finally {
-      live.stop();
-    }
+      live.layout({ viewportHeight: 650 });
+      live.resize(live.viewport());
+    },
+  },
+  {
+    name: "a keyboard placement before the viewport finishes shrinking",
+    top: 375,
+    following: true,
+    observe(live: LiveFollowHarness) {
+      live.scroll({ scrollTop: 299.5 });
+      const viewport = live.viewport();
+      expect(atLiveEnd(viewport)).toBe(true);
+      live.layout({ viewportHeight: 250 });
+      restoreKeyboardLiveEnd(viewport);
+      expect(live.position()).toBe(350);
+      live.layout({ viewportHeight: 225 });
+      live.scroll();
+      expect(live.atEnd()).toBe(true);
+      live.resize(viewport);
+    },
+  },
+  {
+    name: "a shrink and growth in the same task",
+    top: 310,
+    following: true,
+    observe(live: LiveFollowHarness) {
+      live.layout({ extraHeight: -36 });
+      live.update({ contentIds: [...SIX] });
+      expect(live.position()).toBe(300);
+      live.layout({ extraHeight: 10 });
+      expect(live.position()).toBe(300);
+      live.resize();
+    },
+  },
+  {
+    name: "a shrink while following",
+    top: 264,
+    following: true,
+    observe(live: LiveFollowHarness) {
+      live.layout({ extraHeight: -36 });
+      live.scroll();
+      expect(live.position()).toBe(300);
+      live.resize();
+      const viewport = live.viewport();
+      expect(viewport.scrollHeight - viewport.clientHeight).toBe(264);
+    },
+  },
+  {
+    name: "a programmatic scroll to an older turn before growth",
+    top: 264,
+    following: false,
+    observe(live: LiveFollowHarness) {
+      live.viewport().scrollTop = 264;
+      live.scroll();
+      expect(live.atEnd()).toBe(false);
+      live.layout({ extraHeight: 10 });
+      live.resize();
+      expect(live.reported().at(-1)).toEqual({ id: "c", top: -64 });
+    },
+  },
+  {
+    name: "a scroll landing exactly at the smaller end before resize",
+    top: 264,
+    following: true,
+    observe(live: LiveFollowHarness) {
+      live.layout({ extraHeight: -36 });
+      expect(live.position()).toBe(300);
+      live.scroll({ scrollTop: 264 });
+    },
+  },
+])("the live-end rule: $name", ({ top, following, observe }) => {
+  const live = startHarness([...SIX]);
+
+  try {
+    observe(live);
+    expect(live.position()).toBe(top);
+    expect(live.atEnd()).toBe(following);
+    expect(atLiveEnd(live.viewport())).toBe(following);
+    expect(live.reported().at(-1) === null).toBe(following);
+  } finally {
+    live.stop();
   }
-);
+});
 
 test("the count holds the ids the reader has not seen", () => {
   const live = startHarness([...SIX]);
