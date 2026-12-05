@@ -342,19 +342,24 @@ func (kv KeyValue) MaxPayload() int {
 }
 
 // tooLarge names the bus's refusal of a write of value bytes under key for the value's size as the
-// ErrTooLarge it is, naming the size and the bound: nats.go's refusal of a message past the
-// server's max payload, which it makes before sending anything (nats.ErrMaxPayload), and the
-// stream's refusal of a value past the bucket's largest value (jsStreamMessageExceedsMaximum). The
-// same write is refused at every retry, so its caller answers it as the caller's own input, a 413,
-// rather than as a bus that did not answer. The bucket's bound is read from its stream only here,
-// on the refusal, and a read of it that fails leaves it out of the error. Any other error is
-// returned as it is.
+// ErrTooLarge it is. For nats.go's refusal before a send (nats.ErrMaxPayload), an owned handle
+// reports the last observed payload limit, if known, without taking the connection lock again.
+// For a stream's refusal (jsStreamMessageExceedsMaximum), it reads the bucket's limit from the
+// stream and leaves the limit out if the read fails. The same write is refused at every retry,
+// so its caller answers it as the caller's own input, a 413, rather than as a bus that did not
+// answer. Any other error is returned as it is.
 func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, nats.ErrMaxPayload) {
-		return fmt.Errorf("%w: a value of %d bytes for key %q against the server's max payload of %d bytes: %w", ErrTooLarge, value, key, kv.MaxPayload(), err)
+		var maxPayload int64
+		if kv.owner == nil {
+			maxPayload = int64(kv.MaxPayload())
+		} else if maxPayload = kv.owner.maxPayload.Load(); maxPayload == 0 {
+			return fmt.Errorf("%w: a value of %d bytes for key %q exceeds the server's max payload: %w", ErrTooLarge, value, key, err)
+		}
+		return fmt.Errorf("%w: a value of %d bytes for key %q against the server's max payload of %d bytes: %w", ErrTooLarge, value, key, maxPayload, err)
 	}
 	var apiErr *nats.APIError
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
@@ -362,12 +367,24 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	}
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), RequestTimeout)
 	defer cancel()
-	stream, streamErr := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
+	bucket := kv.Bucket()
+	read := func() (jetstream.Stream, error) { return kv.streams.Stream(ctx, "KV_"+bucket) }
+	var (
+		stream    jetstream.Stream
+		streamErr error
+	)
+	if kv.owner == nil {
+		stream, streamErr = read()
+	} else {
+		// The request can wait for nats.go's connection lock before the send or after its
+		// context ends. Wait only until RequestTimeout; the diagnostic needs no retry.
+		stream, _, streamErr = Bounded(ctx, nil, read)
+	}
 	if streamErr != nil {
-		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, kv.Bucket(), err)
+		return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s: %w", ErrTooLarge, value, key, bucket, err)
 	}
 	return fmt.Errorf("%w: a value of %d bytes for key %q past the largest value of bucket %s, %d bytes with its headers: %w",
-		ErrTooLarge, value, key, kv.Bucket(), stream.CachedInfo().Config.MaxMsgSize, err)
+		ErrTooLarge, value, key, bucket, stream.CachedInfo().Config.MaxMsgSize, err)
 }
 
 // Get reads key's latest value from the bucket.

@@ -96,8 +96,6 @@ others_equal() {
 # by the label read in each expression's text (ci_router_outputs.py --held-back), so no broken
 # term of an output can take it out of the set the cases below test.
 held_of() { "$script_dir/ci_router_outputs.py" "$1" --held-back; }
-# not_value <workflow> <want> <argument>...: each output of held_of that does not read <want>
-# for that event and those labels.
 not_value() {
   local workflow=$1 want=$2 name got
   shift 2
@@ -106,8 +104,6 @@ not_value() {
     [ "$(value "$got" "$name")" = "$want" ] || echo "$name"
   done < <(held_of "$workflow")
 }
-# off_under <workflow> <label>...: each output of held_of that those labels leave off on a pull
-# request.
 off_under() {
   local workflow=$1 label
   local args=()
@@ -321,10 +317,6 @@ sys.exit(subprocess.run([verdicts], env=env).returncode)
   set -e
   said_err=$(cat "$work/said.err")
 }
-# lines_hold <outputs>: every gated output's line against its value in <outputs>, as `<job>: <why>`
-# for each line that does not hold; empty when all do. A non-zero exit is one such line, and so is
-# every ::error::. A true output's line starts `<job>: runs`, a false one's `<job>: does not run` or
-# `<job>: not selected`.
 lines_hold() {
   if [ "$said_status" -ne 0 ]; then
     if [ "$said_by" = harness ]; then
@@ -354,7 +346,6 @@ for name in sys.argv[4:]:
         print(f"{job}: the line says {mine[0][len(job) + 2:]!r} and output {name} is {outputs.get(name)}")
 ' "$said" "$1" "$selected_by" "${held[@]}"
 }
-# lines_with <text>: how many lines say <text>.
 lines_with() { grep -cF -- "$1" <<<"$said" || true; }
 ci_yaml="$repo/.github/workflows/ci.yaml"
 # Each gated job's output as ci-ok reads it off the jobs' if:s, the map lines_hold names each

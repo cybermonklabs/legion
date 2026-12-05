@@ -599,10 +599,11 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 }
 
 // liveSocketSet is every open GET /ws/live socket: the test hooks close them, and the shutdown
-// (server.waitBackground) waits for every socket's handler, and so every subscription it ran, to
-// return before the database pool closes. http.Server.Shutdown counts no hijacked connection, so an
-// upgrade still in flight at the signal can reach add after that wait has begun. The set takes no
-// socket from then on: a socket taken after the wait returned would serve on while the pool closes.
+// (server.waitBackground) waits for every socket's handler to return before the database pool
+// closes. A handler waits for its events subscriptions and, until the exit deadline, its agent
+// subscriptions. http.Server.Shutdown counts no hijacked connection, so an upgrade still in flight
+// at the signal can reach add after that wait has begun. The set takes no socket from then on: a
+// socket taken after the wait returned would serve on while the pool closes.
 type liveSocketSet struct {
 	mu   sync.Mutex
 	open map[*liveSocket]struct{}
