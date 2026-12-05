@@ -22,10 +22,13 @@ func endingEngineAt(d time.Duration, ended *[]string) *Engine {
 	return e
 }
 
+// wantTakeMergeOwed reads, as the take of the tester's claim on entryIssue reads it, whether a merge
+// forward is owed and to whom: on a run with no plan rows every role's agent reads the issue's own
+// pull request.
 func wantTakeMergeOwed(t *testing.T, pool *pgxpool.Pool, want claim.Role) {
 	t.Helper()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		role, owed, err := MergeForwardOwed(ctx, record.NewStore(), tx, entryIssue)
+		role, owed, err := MergeForwardOwed(ctx, record.NewStore(), tx, entryIssue, claim.RoleTester, "")
 		if err == nil && (role != want || owed != (want != "")) {
 			t.Errorf("merge forward owed to %q (owed %t), want %q", role, owed, want)
 		}

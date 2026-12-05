@@ -255,6 +255,8 @@ type adoption struct {
 	issue      string
 	role       claim.Role
 	loc        *runtime.Locator
+	// branch is the delivery's task branch (Delivery.Branch): "" adopts the issue's own working copy.
+	branch string
 }
 
 // Take answers a take of the claim's task. The answer comes from the record and is applied in
@@ -527,7 +529,7 @@ func (m *Machine) takePending(ctx context.Context, request RequestTake) error {
 	if m.adopts(*p) {
 		request.t.adopt = &adoption{
 			number: p.Number, generation: m.claim.Generation, delivery: p.ID, phase: p.Phase,
-			token: m.claim.Token, issue: m.claim.Issue, role: m.claim.Role, loc: m.claim.Locator,
+			token: m.claim.Token, issue: m.claim.Issue, role: m.claim.Role, loc: m.claim.Locator, branch: p.Branch,
 		}
 		return nil
 	}
@@ -1091,11 +1093,12 @@ func (m *Machine) adoptTake(ctx context.Context, a adoption) error {
 		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, a.token, err)
 	}
 	started := m.deps.Clock.Now()
-	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *a.loc, id, ""); err != nil {
+	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *a.loc, id, a.branch); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
-		"task", a.number, "delivery", a.delivery, "phase", string(a.phase), "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
+		"task", a.number, "delivery", a.delivery, "phase", string(a.phase), "branch", a.branch, "identity", id.Name,
+		"took", m.deps.Clock.Now().Sub(started))
 	return nil
 }
 
@@ -1142,7 +1145,7 @@ func (m *Machine) mergeForwardOwed(ctx context.Context) (claim.Role, bool, error
 	if m.deps.MergeForwardOwed == nil || m.claim.Issue == "" {
 		return "", false, nil
 	}
-	return m.deps.MergeForwardOwed(ctx, m.claim.Issue)
+	return m.deps.MergeForwardOwed(ctx, m.claim)
 }
 
 // replaceableTake is the take-row counterpart of replaceable. A take in flight

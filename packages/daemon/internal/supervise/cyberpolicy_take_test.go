@@ -3,18 +3,19 @@ package supervise
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A turn that was not the take's and that OpenAI refused for cyber policy fails the claim under
-// CauseCyberPolicy, whatever status the report carries, and nothing is given to the session again,
-// however long the claim waits: not the task the daemon queued while that turn ran, which the
-// worker would otherwise take at the turn's end (offer), and not a task delivered after it.
-// The report is the daemon's one record of such a turn. Without the class on the report, a
-// statusless or 503 refusal fails nothing, and the queued task is taken at the turn's end.
-func TestAPluginTurnRefusedForCyberPolicyFailsTheClaimAndNothingIsTakenAgain(t *testing.T) {
+// A turn that was not the take's and that OpenAI refused for cyber policy fails nothing, whatever
+// status the report carries, a 400 among them: the plugin has moved the session to the next model
+// of its chain. The report counts in the claim's run of provider-error turns, and the task the
+// daemon queued while that turn ran is taken in the same session at the turn's end (offer). A
+// daemon before this one failed the claim here and gave the session nothing again.
+func TestAPluginTurnRefusedForCyberPolicyFailsNothingAndTheQueuedTaskIsTaken(t *testing.T) {
 	for _, status := range []int{0, 400, 503} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := idleTakeClaim(t)
@@ -27,25 +28,25 @@ func TestAPluginTurnRefusedForCyberPolicyFailsTheClaimAndNothingIsTakenAgain(t *
 			h.cyberTakePluginTurn(status)
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
-			h.wantHeldForCyberPolicy()
-			if c := h.claim(); c.Session != session || c.Pending == nil || c.Pending.Task != providerErrorTaskText {
-				t.Errorf("the failed claim records session %q and holds %+v, want its session and the queued task kept for its architect",
-					c.Session, c.Pending)
+			h.wantNoFailure()
+			if c := h.claim(); c.Session != session || c.ProviderErrorRun != 1 {
+				t.Errorf("the claim records session %q and a run of %d provider-error turns, want %q and 1", c.Session, c.ProviderErrorRun, session)
 			}
-			_ = h.handle(RequestDeliver{Claim: h.token, Task: "a later task", Phase: phase.Implementing, Generation: 7, Entry: 2})
-			h.advance(2 * promptRetryMax)
-			h.wantPrompts(taken)
+			if takes := h.wantPrompts(taken + 1); !strings.HasSuffix(takes[taken].Message, providerErrorTaskText) {
+				t.Errorf("the turn's end answered the take with %q, want the queued task", takes[taken].Message)
+			}
 		})
 	}
 }
 
 // A take's report refused for cyber policy that the store took while it refused every write after
-// it — the take-back and the claim's failure written nowhere — is decided again by a daemon
-// restarted over what the store holds, from the class the report's entry in the window keeps
-// (TurnOutcome.ProviderErrorCode, Machine.ladderOwed, takeToLadder): the take goes back and the
-// claim fails under CauseCyberPolicy, once, and nothing is taken again. The control is the same
-// report with no class, whose 503 the restart takes to the ladder.
-func TestACyberPolicyReportWhoseTakeBackTheStoreRefusedFailsTheClaimAfterADaemonRestart(t *testing.T) {
+// it — the take-back written nowhere — is decided again by a daemon restarted over what the store
+// holds, from the report's entry in the window (TurnOutcome.ProviderErrorCode, Machine.ladderOwed,
+// takeToLadder): the take goes back onto the ladder's first step and the claim fails nothing, with
+// the class and without it. The class names the refusal: the sentence the task is taken behind
+// names cyber_policy for the report that carries the class, and not for the same report with no
+// class, the control, whose 503 is a provider error like any other.
+func TestACyberPolicyReportWhoseTakeBackTheStoreRefusedGoesOnTheLadderAfterADaemonRestart(t *testing.T) {
 	for _, coded := range []bool{true, false} {
 		t.Run(map[bool]string{true: "with the class", false: "with no class, the control"}[coded], func(t *testing.T) {
 			cut := &cutOffStore{takes: -1}
@@ -78,18 +79,12 @@ func TestACyberPolicyReportWhoseTakeBackTheStoreRefusedFailsTheClaimAfterADaemon
 			h.connect()
 			h.wantLadderOwedLine(true)
 			p := h.claim().Pending
-			if !coded {
-				if p == nil || p.taken() || p.ProviderErrorRetries != 1 || h.state() == StateFailed {
-					t.Fatalf("the restarted claim is %s holding %+v, want the task on the ladder's first step", h.state(), p)
-				}
-				return
+			if p == nil || p.Number != number || p.taken() || p.ProviderErrorRetries != 1 || h.state() == StateFailed {
+				t.Fatalf("the restarted claim is %s holding %+v, want task %d on the ladder's first step", h.state(), p, number)
 			}
-			h.wantHeldForCyberPolicy()
-			if p == nil || p.Number != number || p.taken() || p.ProviderErrorRetries != 0 {
-				t.Fatalf("the restarted claim holds %+v, want task %d taken back with no ladder step", p, number)
+			if named := strings.Contains(p.ProviderErrorNote, "cyber_policy"); named != coded {
+				t.Fatalf("the restarted claim's task goes behind %q, want cyber_policy named: %t", p.ProviderErrorNote, coded)
 			}
-			h.advance(2 * promptRetryMax)
-			h.wantPrompts(1)
 		})
 	}
 }
@@ -97,11 +92,13 @@ func TestACyberPolicyReportWhoseTakeBackTheStoreRefusedFailsTheClaimAfterADaemon
 // The plugin's report and the worker stream's turn end come from one agent_end on two channels,
 // in no fixed order, and pi-legion's take hears the end before the report goes (its agent_end
 // entry). Where the end reaches the daemon first and a task waits, the worker takes that task
-// before the report arrives: one take, whose turn ends Oh My Pi's hold. That take is the bound.
-// The report of its own turn names its number and cyber_policy, which takes the task back and
-// fails the claim under CauseCyberPolicy, and the report of the first turn, arriving after it,
-// changes nothing; nothing is taken a second time.
-func TestARaceBetweenTheTurnsEndAndItsReportCostsOneTakeAtMost(t *testing.T) {
+// before the report arrives. OpenAI refuses that take's turn for cyber policy too: the report of
+// its own turn names its number and cyber_policy, which takes the task back onto the ladder's
+// first step and fails nothing. The report of the first turn, arriving after it, changes nothing
+// of that ladder: the task is taken again 30 s after the refusal, behind a sentence that names
+// cyber_policy and none of the provider's own words. A daemon before this one failed the claim on
+// the take's report.
+func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingTakeAsItIs(t *testing.T) {
 	h := idleTakeClaim(t)
 	taken := len(h.prompts())
 	h.must(StreamTurnStart{Claim: h.token})
@@ -114,19 +111,24 @@ func TestARaceBetweenTheTurnsEndAndItsReportCostsOneTakeAtMost(t *testing.T) {
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	h.wantPrompts(taken + 1)
 	h.must(StreamTurnStart{Claim: h.token})
-	// The racing take ended Oh My Pi's hold, and OpenAI refused its turn again.
+	// OpenAI refuses the racing take's turn as well.
 	if err := h.cyberTakeTurn(503); err != nil {
 		t.Fatalf("report the take's turn: %v", err)
 	}
-	h.wantHeldForCyberPolicy()
-	if p := h.claim().Pending; p == nil || p.taken() {
-		t.Fatalf("the failed claim holds %+v, want the racing take's task kept with its take given back", p)
+	h.wantNoFailure()
+	if p := h.claim().Pending; p == nil || p.taken() || p.ProviderErrorRetries != 1 {
+		t.Fatalf("the claim holds %+v, want the racing take's task taken back onto the ladder's first step", p)
 	}
 
 	// The plugin's report of the first turn arrives late.
 	_ = h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: late, Refused: true,
 		Message: "cyber_policy: synthetic refusal text", ProviderError: cyberRefusal(0), Code: codeCyberPolicy})
-	h.advance(2 * promptRetryMax)
-	h.wantPrompts(taken + 1)
-	h.wantHeldForCyberPolicy()
+	h.wantNoFailure()
+	if p := h.claim().Pending; p == nil || p.taken() || p.ProviderErrorRetries != 1 {
+		t.Fatalf("after the late report the claim holds %+v, want the ladder's first step as the take's report left it", p)
+	}
+	message := h.climbs(taken+1, 30*time.Second)
+	if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) || strings.Contains(message, "synthetic refusal text") {
+		t.Fatalf("the task was taken again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
+	}
 }

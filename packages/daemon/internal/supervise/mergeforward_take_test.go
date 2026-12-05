@@ -30,10 +30,10 @@ func (r *mergeForwardRecord) set(owed bool, fail error) {
 	r.owed, r.fail = owed, fail
 }
 
-func (r *mergeForwardRecord) read(_ context.Context, issue string) (claim.Role, bool, error) {
+func (r *mergeForwardRecord) read(_ context.Context, c Claim) (claim.Role, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.issues = append(r.issues, issue)
+	r.issues = append(r.issues, c.Issue)
 	if r.fail != nil {
 		return "", false, r.fail
 	}

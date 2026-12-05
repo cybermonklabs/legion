@@ -27,26 +27,25 @@ func TestEveryWorkflowTaskNamesTheOriginItsValueLogCarries(t *testing.T) {
 			return startTold(ctx, tx, e, resumeRuleIssue, claim.RoleTester, "Test the head.")
 		})},
 		{"the held phase's retry", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
-			w, err := e.walk(ctx, tx, resumeRuleIssue)
+			s, err := firstScope(ctx, tx, e, resumeRuleIssue)
 			if err != nil {
 				return err
 			}
-			return e.restart(ctx, tx, resumeRuleIssue, w, claim.RoleTester, func(Standing) string { return "Test it again." }, false)
+			return e.restart(ctx, tx, s, claim.RoleTester, func(Standing) string { return "Test it again." }, false)
 		})},
 		{"the fresh-session retry", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
-			w, err := e.walk(ctx, tx, resumeRuleIssue)
+			s, err := firstScope(ctx, tx, e, resumeRuleIssue)
 			if err != nil {
 				return err
 			}
-			return e.restart(ctx, tx, resumeRuleIssue, w, claim.RoleTester, func(Standing) string { return "Test it again in a new session." }, true)
+			return e.restart(ctx, tx, s, claim.RoleTester, func(Standing) string { return "Test it again in a new session." }, true)
 		})},
 		{"an owed entry", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
-			return e.SendOwedEntry(ctx, tx, resumeRuleIssue, claim.RoleTester, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester,
+			return e.sendOwedOn(ctx, tx, resumeRuleIssue, claim.RoleTester, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester,
 				Entry: seededEntry, EntryTask: seededEntryTask})
 		})},
 		{"a promoted mid-phase worker", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
-			_, err := e.StartPromotedWorker(ctx, tx, resumeRuleIssue, claim.RoleTester, false)
-			return err
+			return e.startPromotedOn(ctx, tx, resumeRuleIssue, claim.RoleTester)
 		})},
 		{"a ready worker behind its entry", supervise.OriginPhaseStart, resumeOriginFixture(seededEntry-1, false)},
 		{"a ready worker level with its entry", supervise.OriginResume, resumeOriginFixture(seededEntry, false)},

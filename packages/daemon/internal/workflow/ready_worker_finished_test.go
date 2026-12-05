@@ -254,10 +254,12 @@ func TestWaitingWorkerSilenceRepairWritesOriginSilenceInBothBranches(t *testing.
 	}
 }
 
+// startTold starts role's worker of issue on the first scope of its run (firstScope), told task as
+// written (record.WaitedStart.StartTask).
 func startTold(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue, role claim.Role, task string) error {
-	w, err := e.walk(ctx, tx, issue)
+	s, err := firstScope(ctx, tx, e, issue)
 	if err != nil {
 		return err
 	}
-	return e.start(ctx, tx, issue, w, role, func(Standing) string { return task }, "", false)
+	return e.start(ctx, tx, s, role, record.WaitedStart{StartTask: task})
 }
