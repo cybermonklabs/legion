@@ -1795,9 +1795,9 @@ test("an approval's floor rises inside its observer's notification and comes dow
     });
     expect(box.style.minHeight).toBe("260px");
   } finally {
+    view.unmount();
     requestFrame.mockRestore();
     cancelFrame.mockRestore();
-    view.unmount();
     resizing.restore();
   }
 });
