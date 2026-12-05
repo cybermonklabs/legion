@@ -25,11 +25,15 @@
  *
  *  The bundle holds the command's source as it stood when the run started: an edit to it reaches
  *  the next run, and in Playwright's UI mode the next re-run, which sets up again. A build that
- *  bun refuses stops the run's setup with bun's own words, before any row starts the command.
- *  Where the variable is unset, in a run of the stubbed layer alone or for a caller outside the
- *  runner, `cliScript` answers the TypeScript entry, and Bun compiles it as it starts, keeping its
- *  cache under the row's HOME, its default. `e2e/__tests__/cli-bundle.test.ts` builds the bundle
- *  as `globalSetup` does and holds it to the entry's answers. */
+ *  bun refuses stops the run's setup with bun's own words, before any row starts the command. Where
+ *  `bun` cannot be started at all (no `bun` on `PATH`, as inside `e2e/visual-run.sh`'s container,
+ *  which carries `node` and no `bun` and runs no row that starts the command), `openCliBundle`
+ *  removes its directory, prints one line to stderr, leaves `cliBundleVariable` unset, and answers
+ *  a function that removes nothing. Where the variable is unset — in such a run, in a run of the
+ *  stubbed layer alone, or for a caller outside the runner — `cliScript` answers the TypeScript
+ *  entry, and Bun compiles it as it starts, keeping its cache under the row's HOME, its default.
+ *  `e2e/__tests__/cli-bundle.test.ts` builds the bundle as `globalSetup` does and holds it to the
+ *  entry's answers. */
 import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,8 +42,8 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-/** What this module's failures are prefixed with, as `e2e/global-setup.ts`'s lines are with its
- *  name. */
+/** What this module's lines and failures are prefixed with, as `e2e/global-setup.ts`'s lines are
+ *  with its name. */
 const named = "e2e/cli-bundle.ts";
 
 /** The variable the run's bundle is published in, as the path of the file. `cliScript` reads it,
@@ -48,10 +52,13 @@ export const cliBundleVariable = "DISPATCH_E2E_CLI_BUNDLE";
 
 /** Bundles `entry`, the command's TypeScript entry, into a fresh directory of this run's own,
  *  publishes the bundle's path in `env`, and answers the function that takes the variable out
- *  again and removes the directory. A build that fails throws with what bun printed and leaves
- *  neither the directory nor the variable behind, since a setup that throws hands Playwright no
- *  function to remove them with. The entry is the caller's, so `e2e/__tests__/cli-bundle.test.ts`
- *  builds the bundle from the entry `globalSetup` builds it from. */
+ *  again and removes the directory. Where `bun` cannot be started at all (the spawn fails with
+ *  `ENOENT` for the `bun` executable), it publishes no bundle, removes its directory, prints one
+ *  line to stderr, and answers a function that removes nothing. Every other failure of the build
+ *  throws with what bun printed and leaves neither the directory nor the variable behind, since a
+ *  setup that throws hands Playwright no function to remove them with. The entry is the caller's,
+ *  so `e2e/__tests__/cli-bundle.test.ts` builds the bundle from the entry `globalSetup` builds it
+ *  from, and overrides in `env` reach the spawned `bun build`. */
 export async function openCliBundle(
   entry: string,
   env: NodeJS.ProcessEnv = process.env
@@ -59,12 +66,30 @@ export async function openCliBundle(
   const directory = mkdtempSync(join(tmpdir(), "dispatch-e2e-cli-"));
   const bundle = join(directory, "dispatch.js");
   try {
-    await execFileAsync("bun", ["build", "--target=bun", entry, "--outfile", bundle]);
+    await execFileAsync("bun", ["build", "--target=bun", entry, "--outfile", bundle], {
+      env: env === process.env ? process.env : { ...process.env, ...env },
+    });
   } catch (error) {
     rmSync(directory, { force: true, recursive: true });
     // A rejection of the promised `execFile` carries what the child printed, and its message
     // holds the command line and the child's stderr, where bun writes why it refused.
-    const failure = error as Error & { stdout?: string };
+    const failure = error as Error & {
+      code?: number | string;
+      path?: string;
+      stdout?: string;
+      syscall?: string;
+    };
+    // A container with node and no bun (`e2e/visual-run.sh`) cannot spawn `bun` at all, and none
+    // of its rows starts the `dispatch` command. Match only an `ENOENT` on spawning `bun` itself,
+    // not a `bun build` refusal (whose stderr can itself say `ENOENT` for a missing entry, with a
+    // numeric exit code).
+    if (failure.code === "ENOENT" && failure.path === "bun" && failure.syscall === "spawn bun") {
+      console.error(
+        `${named}: this run has no bun on its PATH, so no bundle is built; a row that starts ` +
+          "the dispatch command starts its TypeScript entry (and fails as it did before, for want of bun)"
+      );
+      return () => {};
+    }
     const printed = (failure.stdout ?? "").trim();
     throw new Error(
       `${named}: no row can start the dispatch command, since bundling ${entry} failed: ` +

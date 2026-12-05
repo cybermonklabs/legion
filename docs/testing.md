@@ -311,12 +311,15 @@ itself, whose tests import its sources by relative path.
   Playwright run need no such variable: `globalSetup` bundles the command once for the run with
   `bun build --target=bun`, into a directory it makes under the temporary directory, and names the
   bundle in `DISPATCH_E2E_CLI_BUNDLE`; `runDispatch` starts that bundle, and the run's end removes
-  the directory (`packages/dispatch/e2e/cli-bundle.ts`). Bun runs a bundle it built for itself
-  without compiling it again and writes no cache entry for it, so a start writes nothing into its
-  row's HOME, and the HOME of each row stays private to that row: the command still reads its
-  configuration and its state from there alone. So a run compiles the command once rather than
-  once for each row. The bundle holds the command's source as it stood when the run started, and
-  an edit reaches the next run.
+  the directory (`packages/dispatch/e2e/cli-bundle.ts`). Where the run has no `bun` on its `PATH`
+  (such as `e2e/visual-run.sh`'s container, which carries `node` and runs no row that starts the
+  command), `openCliBundle` prints one line to stderr, removes its directory, and leaves
+  `DISPATCH_E2E_CLI_BUNDLE` unset; any other build failure still stops the run before its rows.
+  Bun runs a bundle it built for itself without compiling it again and writes no cache entry for
+  it, so a start writes nothing into its row's HOME, and the HOME of each row stays private to
+  that row: the command still reads its configuration and its state from there alone. So a run
+  compiles the command once rather than once for each row. The bundle holds the command's source
+  as it stood when the run started, and an edit reaches the next run.
 
 - Two caches stay where their tool puts them, under the user's cache directory, and this is the one
   rule here that holds only under a condition. Oh My Pi's native modules, about 125 MiB a pin, are

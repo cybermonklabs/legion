@@ -67,8 +67,12 @@ directory of the run's own under the temporary directory, once its preflight
 has passed, or as it returns for servers you started. Each `dispatch` command a
 row starts runs that bundle rather than compiling the command's TypeScript
 again, and the directory and its variable go when the run ends
-(`e2e/cli-bundle.ts`). A bundle that does not build stops the run before any
-row, with bun's own output. A run of the stubbed layer alone makes none.
+(`e2e/cli-bundle.ts`). Where the run has no `bun` on its `PATH` (as inside
+`e2e/visual-run.sh`'s container, which carries `node` and no `bun` and runs no
+row that starts the command), the hook prints one line to stderr, removes its
+directory, and leaves the variable unset; any other failure of the build still
+stops the run before any row, with bun's own output. A run of the stubbed layer
+alone makes none.
 
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.

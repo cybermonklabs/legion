@@ -6,7 +6,7 @@
  *  (`DISPATCH_E2E_REUSE_SERVERS=1`, which is also what `e2e/harness-up.ts` prints) and a run of
  *  the stubbed layer alone (`e2e/stub/selection.ts`) each return here before a server starts. The
  *  run of the stubbed layer alone makes no directory either; the run against servers a person
- *  started makes one, the command's bundle below.
+ *  started makes one when `bun` is on its `PATH`, the command's bundle below.
  *
  *  The one thing it does BEFORE the reuse return is refuse a run of more than one worker whose
  *  caller set a variable one stack owns (`refuseStackConflicts`, `e2e/harness-ports.ts`), since
@@ -50,14 +50,18 @@
  *  spec it runs signs a person in through the issuer and asks both processes who they are.
  *
  *  THE COMMAND'S BUNDLE. Every run that reaches a server - the stacks this hook starts, a
- *  deployed server, or servers a person started - gets one directory of its own, which holds the
- *  `dispatch` command bundled once from its entry; each `dispatch` command a row starts runs that
- *  bundle (`e2e/cli-bundle.ts` says why one bundle serves the whole run). The hook makes it last:
- *  after the preflight, or just before it returns for servers a person started. A bundle that
- *  does not build fails the hook with bun's own output and leaves no directory. Otherwise the
- *  hook returns the function that removes the directory and its variable, which Playwright keeps
- *  and calls when the run ends, and in its UI mode before a re-run sets up again; a hook that
- *  throws returns nothing to call
+ *  deployed server, or servers a person started - gets one directory of its own when `bun` is on
+ *  its `PATH`, which holds the `dispatch` command bundled once from its entry; each `dispatch`
+ *  command a row starts runs that bundle (`e2e/cli-bundle.ts` says why one bundle serves the
+ *  whole run). The hook makes it last: after the preflight, or just before it returns for servers
+ *  a person started. Where `bun` cannot be started at all (no `bun` on `PATH`, as inside
+ *  `e2e/visual-run.sh`'s container, which carries `node` and no `bun` and runs no row that starts
+ *  the command), `openCliBundle` removes its directory, prints one line to stderr, leaves the
+ *  variable unset, and returns a function that removes nothing. Every other failure of the build
+ *  fails the hook with bun's own output and leaves no directory. Otherwise the hook returns the
+ *  function that removes the directory and its variable, which Playwright keeps and calls when
+ *  the run ends, and in its UI mode before a re-run sets up again; a hook that throws returns
+ *  nothing to call
  *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6597-6612 and
  *  6936-6961), so a refused or failed setup makes no directory to leave behind.
  */
@@ -263,9 +267,10 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   // the rows would delete each other's fixtures and fail as though the product were broken.
   if (config.workers > 1) refuseStackConflicts(config.workers);
   // Servers a person started still give the `dispatch` command's rows this run's own bundle of
-  // it. It is made here, after the refusal above, and nothing is left to fail between the making
-  // and Playwright taking the function that removes it: a build that fails removes its own
-  // directory before it throws.
+  // it when `bun` is on `PATH` (a container with no `bun`, such as `e2e/visual-run.sh`'s, leaves
+  // no bundle and no directory). It is made here, after the refusal above, and nothing is left to
+  // fail between the making and Playwright taking the function that removes it: a build that fails
+  // removes its own directory before it throws.
   if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return openCliBundle(dispatchEntry);
 
   // Before a directory is made or a server starts, so a run whose browsers are missing says so
