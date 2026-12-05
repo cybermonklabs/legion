@@ -1348,10 +1348,8 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
 	// claim that now works the step: the publication putClaim queues on a role holder's change
 	// (store's roleHolder) does not see a works_step that this phases write alone moved
-	// (record.WorkerClaim). It queues through the one queue-and-wake path the daemon wires
-	// (Config.PublishRoleHolders, workflowRuntime.enqueueRoleHolders), which wakes the issue's board
-	// lane once tx commits, so Dispatch does not keep the old works_step until the next outbox sweep.
-	// An issue whose key names no claim has no worker to read or move (recordsSteps, as entryClaim is
+	// (record.WorkerClaim). An issue whose key names no claim has no worker to read or move
+	// (recordsSteps, as entryClaim is
 	// guarded above), so the reads and the queueing run only where it records steps.
 	if recordsSteps(issue) {
 		before, err := rowWorker(issue, role, now)

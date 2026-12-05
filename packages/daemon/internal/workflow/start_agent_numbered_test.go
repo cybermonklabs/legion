@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // numberedStepIssue seeds LEGION-208 standing at the implementer's step of a plan `implementer
@@ -116,24 +115,20 @@ func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.
 }
 
 // An entry that moves the step's worker between two claims (here from a numbered agent's claim an
-// earlier version left to the role's own that works the step now, record.WorkerClaim) queues a
-// role-holders publication through the one queue-and-wake path the daemon wires
-// (Config.PublishRoleHolders, workflowRuntime.enqueueRoleHolders), which wakes the issue's board
-// lane once tx commits, so Dispatch's fold reaches the claim that works the step now without waiting
-// for the next outbox sweep: the publication a claim write queues on a holder change (store's
-// roleHolder) does not see a works_step the phases write alone moved. The double here is that path,
-// store.EnqueueRoleHolders then the wake on commit. The control, the wake dropped from the double,
-// wakes the lane for none.
+// earlier version left to the role's own that works the step now, record.WorkerClaim) calls
+// PublishRoleHolders with the issue, so the entry republishes the issue's role holders and
+// Dispatch's fold reaches the claim that works the step now: the publication a claim write queues on
+// a holder change (store's roleHolder) does not see a works_step the phases write alone moved. The
+// fake here runs inside enter's transaction and records the call alone; the real path's queue and
+// its commit wake are checked in daemon/role_holder_publish_test.go. The control, enter's call to
+// PublishRoleHolders removed, records none.
 func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	var woke []string
+	var calls []string
 	engine.cfg.PublishRoleHolders = func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error {
-		if _, err := store.EnqueueRoleHolders(ctx, tx, engine.cfg.Project, issue, nextAt); err != nil {
-			return err
-		}
-		store.OnCommit(ctx, func() { woke = append(woke, issue) })
+		calls = append(calls, issue)
 		return nil
 	}
 	issue, numbered := movedWorkerIssue(t, pool, engine)
@@ -148,16 +143,8 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 		_, _, err = engine.enter(ctx, tx, issue, &w, claim.RoleImplementer, "implement", "", false, nil)
 		return err
 	})
-	var publishes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2`,
-		string(record.OutboxKindRoleHoldersPublish), issue.Key).Scan(&publishes); err != nil {
-		t.Fatalf("read the role-holders publications of %s: %v", issue.Key, err)
-	}
-	if publishes != 1 {
-		t.Fatalf("role-holders publications queued for %s = %d, want 1: an entry that moves the step's worker must republish the role holders", issue.Key, publishes)
-	}
-	if len(woke) != 1 || woke[0] != issue.Key {
-		t.Fatalf("the board lane woken for the role-holders republish = %v, want [%s] once: the entry queues through the one path the daemon wires, which wakes the lane on commit", woke, issue.Key)
+	if len(calls) != 1 || calls[0] != issue.Key {
+		t.Fatalf("enter called PublishRoleHolders with %v, want [%s] once: an entry that moves the step's worker republishes its role holders", calls, issue.Key)
 	}
 }
 

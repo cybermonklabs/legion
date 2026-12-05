@@ -49,8 +49,7 @@ func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 }
 
 // seedPlanSteps writes version 2 of key's owner plan for its run generation — one task a, waiting at
-// no act, whose steps are the ones given. Its callers build the steps, by words or by hand, and move
-// the task where the run stands with forgeTaskPlace.
+// no act, whose steps are the ones given.
 func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
