@@ -170,7 +170,7 @@ export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOu
 export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
 export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
 export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
-export type { EditorInsertHost, PendingPicture, RetryPlace } from './file-insertion';
+export type { EditorInsertHost, FileInsertion, PendingPicture, RetryPlace } from './file-insertion';
 export type { BlockMark } from './editor-highlights';
 export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {

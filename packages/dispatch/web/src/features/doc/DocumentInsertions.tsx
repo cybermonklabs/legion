@@ -1,15 +1,10 @@
-import type { PendingPicture, RetryPlace } from "@legion/proof-editor";
+import type { FileInsertion, PendingPicture, RetryPlace } from "@legion/proof-editor";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import { DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { endedStopped } from "../writes/useKeyedWrite";
 import type { EditorHandle } from "./editor";
-
-interface FileInsertion {
-  file: File;
-  picture: PendingPicture;
-}
 
 /** Hosts the editor's menus and sends each file after the editor inserts its pending picture. */
 export function DocumentInsertions({
@@ -31,11 +26,8 @@ export function DocumentInsertions({
   useEffect(() => {
     if (!enabled || editor === undefined) return;
     editor.setInsertHost({
-      receiveFiles(files, pictures) {
-        setFiles((current) => [
-          ...current,
-          ...files.map((file, i) => ({ file, picture: pictures[i] })),
-        ]);
+      receiveFiles(insertions) {
+        setFiles((current) => [...current, ...insertions]);
       },
     });
     return () => editor.setInsertHost(null);

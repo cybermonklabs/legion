@@ -71,9 +71,7 @@ function guardBrokenAskKeys(view: EditorView, event: KeyboardEvent): boolean {
   try {
     return (
       view.someProp("handleKeyDown", (handleKeyDown) =>
-        handleKeyDown === guardBrokenAskKeys || handleKeyDown === view.props.handleKeyDown
-          ? undefined
-          : handleKeyDown(view, event)
+        handleKeyDown === view.props.handleKeyDown ? undefined : handleKeyDown(view, event)
       ) ?? false
     );
   } catch {
@@ -126,9 +124,9 @@ function deletionThrows(view: EditorView): boolean {
 /**
  * The view props that keep user input inside an ask its content rule refuses from throwing, and
  * from letting the browser apply its own edit: `guardBrokenAskKeys` and `guardBrokenAskTextInput`
- * above, and the handlers below. Installed as direct view props (`view.setProps`), which
- * ProseMirror consults before every plugin's; the editor sets no other direct `handleKeyDown`,
- * `handleTextInput`, `handleDrop` or `handleDOMEvents`, so none is replaced.
+ * above, and the handlers below. `lib.ts` installs `handleTextInput`, `handleDrop` and the other
+ * DOM-event guards as direct view props. Its combined `handleKeyDown` and `beforeinput` handlers
+ * call their guards last. ProseMirror checks direct props before plugin props.
  *
  * - `cut`: ProseMirror's cut handler fills the clipboard, then dispatches the selection's
  *   deletion, which across blocks of such an ask throws; when it would, the cut is cancelled

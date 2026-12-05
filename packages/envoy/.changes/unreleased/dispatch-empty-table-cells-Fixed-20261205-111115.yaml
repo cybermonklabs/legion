@@ -1,4 +1,0 @@
-kind: Fixed
-body: |-
-  Empty cells in newly added document table rows accept taps on phones, so you can open the table menu again.
-time: 2026-12-05T11:11:15Z

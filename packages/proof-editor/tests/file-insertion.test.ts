@@ -5,7 +5,7 @@ import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
-import type { PendingPicture, ProofEditorHandle } from "../src/lib";
+import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { keyEvent } from "./marks-editor";
 import { pasteHtml, placeCaret, withDomGlobals } from "./paste";
@@ -93,18 +93,17 @@ function pendingAttrs({ address, name }: PendingPicture) {
 }
 
 function host(handle: ProofEditorHandle) {
-  const calls: { files: readonly File[]; pictures: readonly PendingPicture[] }[] = [];
+  const calls: (readonly FileInsertion[])[] = [];
   handle.setInsertHost({
-    receiveFiles(files, pictures) {
-      expect(attrs(handle.view.state.doc).slice(-pictures.length)).toEqual(
-        pictures.map(pendingAttrs)
+    receiveFiles(insertions) {
+      expect(attrs(handle.view.state.doc).slice(-insertions.length)).toEqual(
+        insertions.map(({ picture }) => pendingAttrs(picture))
       );
-      expect(pictures).toHaveLength(files.length);
-      for (const [index, picture] of pictures.entries()) {
+      for (const { file, picture } of insertions) {
         expect(isPendingPictureAddress(picture.address)).toBe(true);
-        expect(picture.name).toBe(files[index].name);
+        expect(picture.name).toBe(file.name);
       }
-      calls.push({ files, pictures });
+      calls.push(insertions);
     },
   });
   return calls;
@@ -115,7 +114,7 @@ function start(handle: ProofEditorHandle, file = png(), at = GAP) {
   placeCaret(handle.view, at);
   expect(paste(handle.view, [file]).defaultPrevented).toBe(true);
   expect(calls).toHaveLength(1);
-  return { calls, picture: calls[0].pictures[0] };
+  return { calls, picture: calls[0][0].picture };
 }
 
 function key(view: EditorView, chord: Parameters<typeof keyEvent>[0]): void {
@@ -177,8 +176,10 @@ for (const { name, enter } of PICTURE_ENTRIES) {
         aliceHandle.setAccess("edit");
         enter(alice, 1, file);
         expect(calls).toHaveLength(1);
-        expect(calls[0].files).toEqual([file]);
-        expect(attrs(alice.state.doc)).toEqual(calls[0].pictures.map(pendingAttrs));
+        expect(calls[0].map(({ file }) => file)).toEqual([file]);
+        expect(attrs(alice.state.doc)).toEqual(
+          calls[0].map(({ picture }) => pendingAttrs(picture))
+        );
         sync();
         expect(attrs(bob.state.doc)).toEqual(attrs(alice.state.doc));
       },
@@ -496,9 +497,9 @@ test("P17: equal file names have separate addresses and settle or retry independ
       placeCaret(alice, GAP);
       paste(alice, files);
       expect(calls).toHaveLength(1);
-      expect(calls[0].files[0]).toBe(files[0]);
-      expect(calls[0].files[1]).toBe(files[1]);
-      const [first, second] = calls[0].pictures;
+      expect(calls[0][0].file).toBe(files[0]);
+      expect(calls[0][1].file).toBe(files[1]);
+      const [{ picture: first }, { picture: second }] = calls[0];
       expect(first.address).not.toBe(second.address);
       expect(attrs(alice.state.doc)).toEqual([pendingAttrs(first), pendingAttrs(second)]);
       expect(aliceHandle.resolvePendingPicture(second.address, PICTURE)).toBe(true);
@@ -569,8 +570,8 @@ test("P26: choosing a GIF in the empty line inserts there before the host call a
       const file = new window.File(["gif"], "shot.gif", { type: "image/gif" });
       choose(input, [file]);
       expect(calls).toHaveLength(1);
-      expect(calls[0].files).toEqual([file]);
-      const [picture] = calls[0].pictures;
+      expect(calls[0].map(({ file }) => file)).toEqual([file]);
+      const [{ picture }] = calls[0];
       expect(images(alice.state.doc)[0].pos).toBe(at);
       expect(aliceHandle.resolvePendingPicture(picture.address, PICTURE)).toBe(true);
       expect(attrs(alice.state.doc)).toEqual([pendingAttrs({ ...picture, address: STORED })]);
@@ -594,7 +595,7 @@ test("P27: cancel changes nothing and choosing the same file again is a new chan
       const file = png();
       choose(openChoice(alice), [file]);
       expect(calls).toHaveLength(1);
-      const [picture] = calls[0].pictures;
+      const [{ picture }] = calls[0];
       expect(aliceHandle.removePendingPicture(picture.address)).toBeDefined();
       placeCaret(alice, 1);
       // happy-dom has no native picker. Observe the value reset at the next click, which lets a
@@ -612,8 +613,8 @@ test("P27: cancel changes nothing and choosing the same file again is a new chan
       expect(value).toBe("");
       choose(input, [file]);
       expect(calls).toHaveLength(2);
-      expect(calls[1].files).toEqual([file]);
-      expect(calls[1].pictures[0].address).not.toBe(picture.address);
+      expect(calls[1].map(({ file }) => file)).toEqual([file]);
+      expect(calls[1][0].picture.address).not.toBe(picture.address);
     },
     SHARED
   );
@@ -659,7 +660,7 @@ test("P29: a JPEG drop uses the drop point even with the caret in code", async (
       const jpeg = new window.File(["jpeg"], "shot.jpg", { type: "image/jpeg" });
       expect(dropFiles(alice, at, [jpeg]).defaultPrevented).toBe(true);
       expect(calls).toHaveLength(1);
-      const [picture] = calls[0].pictures;
+      const [{ picture }] = calls[0];
       expectGap(alice.state.doc, picture, 1, "left ", "right");
     },
     SHARED
@@ -705,19 +706,110 @@ test("P30: dragging the document's own image moves it once without calling the h
   );
 });
 
-test("P31: files take precedence over HTML and plain text still pastes normally", async () => {
+test("P31: files take precedence over ordinary HTML and plain text still pastes normally", async () => {
   await withTwoEditors(
     WORD,
     ({ alice, aliceHandle }) => {
       const calls = host(aliceHandle);
       placeCaret(alice, GAP);
-      expect(paste(alice, [png()], "<p>Not pasted</p>", "Not pasted").defaultPrevented).toBe(true);
+      expect(
+        paste(alice, [png()], "<p>Clipboard HTML must not appear.</p>", "Not pasted")
+          .defaultPrevented
+      ).toBe(true);
       expect(calls).toHaveLength(1);
-      expectGap(alice.state.doc, calls[0].pictures[0]);
+      expectGap(alice.state.doc, calls[0][0].picture);
       placeCaret(alice, endOfParagraph(alice.state.doc, 0));
       withDomGlobals(["HTMLElement"], () => paste(alice, [], "", "plain text"));
       expect(alice.state.doc.textContent).toBe(`${WORD}plain text`);
       expect(calls).toHaveLength(1);
+    },
+    SHARED
+  );
+});
+
+test("office paste: a PNG beside an HTML table pastes the cells without uploading", async () => {
+  await withTwoEditors(
+    "Before\n\nBlank\n\nAfter",
+    ({ alice, aliceHandle, bob, sync }) => {
+      const calls = host(aliceHandle);
+      const at = endOfParagraph(alice.state.doc, 1) - "Blank".length;
+      alice.dispatch(
+        alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at, at + "Blank".length))
+      );
+      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+        paste(
+          alice,
+          [png()],
+          "<table><tr><td>A1</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></table>"
+        )
+      );
+      const table = alice.state.doc.children.find((node) => node.type.name === "table");
+      expect(table?.children.map((row) => row.children.map((cell) => cell.textContent))).toEqual([
+        ["A1", "B1"],
+        ["A2", "B2"],
+      ]);
+      expect(alice.state.doc.textContent).toBe("BeforeA1B1A2B2After");
+      expect(images(alice.state.doc)).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+      sync();
+      expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+    },
+    SHARED
+  );
+});
+
+test("office paste: a PNG beside Office body text pastes the text without uploading", async () => {
+  await withTwoEditors(
+    WORD,
+    ({ alice, aliceHandle, bob, sync }) => {
+      const calls = host(aliceHandle);
+      placeCaret(alice, GAP);
+      withDomGlobals(["HTMLElement", "CSSStyleRule"], () =>
+        paste(
+          alice,
+          [png()],
+          `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head>
+            <meta name="Generator" content="Microsoft Word">
+          </head><body><p class="MsoNormal">Office paragraph.</p></body></html>`
+        )
+      );
+      expect(alice.state.doc.textContent).toBe("catXhaOffice paragraph.t");
+      expect(images(alice.state.doc)).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+      sync();
+      expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+    },
+    SHARED
+  );
+});
+
+test("office paste: image-only whitespace ignores Office header text and uploads the PNG", async () => {
+  await withTwoEditors(
+    WORD,
+    ({ alice, aliceHandle, bob, sync }) => {
+      const calls = host(aliceHandle);
+      const file = png();
+      placeCaret(alice, GAP);
+      expect(
+        paste(
+          alice,
+          [file],
+          `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head>
+            <title>Office clipboard metadata</title>
+            <meta name="Generator" content="Microsoft Word">
+            <style>p.MsoNormal { margin: 0; }</style>
+          </head><body> \n<p class="MsoNormal">&nbsp;<img src="file:///clipboard.png"> \t</p>\n </body></html>`
+        ).defaultPrevented
+      ).toBe(true);
+      expect(calls).toHaveLength(1);
+      const [{ picture }] = calls[0];
+      expect(calls[0][0].file).toBe(file);
+      expectGap(alice.state.doc, picture);
+      expect(aliceHandle.resolvePendingPicture(picture.address, PICTURE)).toBe(true);
+      expectGap(alice.state.doc, { ...picture, address: STORED });
+      expect(alice.state.doc.textContent).toBe(WORD);
+      sync();
+      expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
     },
     SHARED
   );
@@ -731,7 +823,7 @@ test("P32: paste keeps the selected text and inserts at the selection's end", as
       alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, GAP, 1)));
       paste(alice, [png()]);
       expect(calls).toHaveLength(1);
-      expectGap(alice.state.doc, calls[0].pictures[0]);
+      expectGap(alice.state.doc, calls[0][0].picture);
     },
     SHARED
   );

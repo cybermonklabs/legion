@@ -106,7 +106,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)` and `.use(fileIntakePlugin)`.
     The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
-    `src/lib.ts` re-exports `EditorInsertHost`, `PendingPicture` and `RetryPlace`.
+    `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
     `src/lib.css` positions and styles the editor menu and its gutter buttons.
 
 35. Shared Undo in `src/lib.ts`, through `./shared-undo`.

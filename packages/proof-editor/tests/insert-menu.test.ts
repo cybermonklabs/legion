@@ -4,7 +4,7 @@ import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
 import { Plugin } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey } from "y-prosemirror";
-import type { PendingPicture } from "../src/lib";
+import type { FileInsertion } from "../src/lib";
 import { blockIdOf } from "../src/lib-headless";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { keyEvent, type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
@@ -350,17 +350,21 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
     ({ alice: view, aliceHandle: handle }) => {
       emptyLine(view);
       view.focus();
-      const calls: { files: readonly File[]; pictures: readonly PendingPicture[] }[] = [];
+      const calls: (readonly FileInsertion[])[] = [];
       handle.setInsertHost({
-        receiveFiles(files, pictures) {
+        receiveFiles(insertions) {
           const paragraph = view.state.doc.child(1);
           expect(blockIdOf(paragraph)).toBe(line);
           expect(paragraph.childCount).toBe(1);
           const node = paragraph.child(0);
           expect(node.type.name).toBe("image");
           expect(isPendingPictureAddress(node.attrs.src)).toBe(true);
-          expect(node.attrs).toEqual({ src: pictures[0].address, alt: file.name, title: "" });
-          calls.push({ files, pictures });
+          expect(node.attrs).toEqual({
+            src: insertions[0].picture.address,
+            alt: file.name,
+            title: "",
+          });
+          calls.push(insertions);
         },
       });
       typeText(view, "/");
@@ -387,9 +391,7 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
         input.dispatchEvent(new window.Event("change"));
         const node = view.state.doc.nodeAt(caret);
         expect(node?.type.name).toBe("image");
-        expect(calls).toEqual([
-          { files: [file], pictures: [{ address: node?.attrs.src, name: file.name }] },
-        ]);
+        expect(calls).toEqual([[{ file, picture: { address: node?.attrs.src, name: file.name } }]]);
         expect(depth()).toBe(before + 2);
         const undo = () => {
           const event = keyEvent("Mod-z");

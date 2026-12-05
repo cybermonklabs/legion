@@ -5,7 +5,6 @@ body: |-
   and agent uploads on both `/api/v1` and `/api/v2`, without storing the file again. Keys
   committed before this change still return `409 KEY_COMMITTED` for lost answers within their
   24-hour window.
-  A kept upload answer retains its headers and file-picker attribution when replayed.
 time: 2026-12-04T16:37:26Z
 custom:
-    Issue: upload-replays-its-version
+    Issue: pr7246
