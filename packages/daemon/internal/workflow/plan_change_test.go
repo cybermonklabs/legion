@@ -804,15 +804,22 @@ func recordedAt(t *testing.T, pool *pgxpool.Pool, key, tree string) {
 	seedIssue(t, pool, issue)
 }
 
-// firstStep starts key's first phase as the waiting line does (StartFirstPhase, whose gateOpened
-// reads the plans of the issue), on its record as the store holds it now, and ends the join of each
-// task whose step waits for one (joinsEnd), as the outbox's row of that join does: a task that
-// starts on a branch of its own starts its step when its join ends, so the test reads the plan as
-// the start left it once each join has ended.
-func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+// firstStepRaw starts key's first phase as the waiting line does (StartFirstPhase, whose
+// gateOpened reads the plans of the issue), on its record as the store holds it now. It ends no
+// join: a test of the wait itself reads the plan as the start left it.
+func firstStepRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, issue, nil) })
+}
+
+// firstStep is firstStepRaw, then the end of the join of each task whose step waits for one
+// (joinsEnd), as the outbox's row of that join does: a task that starts on a branch of its own
+// starts its step when its join ends, so the test reads the plan as the start left it once each
+// join has ended.
+func firstStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	firstStepRaw(t, pool, engine, key)
 	joinsEnd(t, pool, engine, key)
 }
 

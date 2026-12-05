@@ -67,17 +67,15 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 	})
 }
 
-// taskMoves runs one transition of task of key on trigger, as a completion of the step task
+// taskMovesRaw runs one transition of task of key on trigger, as a completion of the step task
 // stands at moves it: on the copy of key read for task, with the phases row of that step's role
 // and the pull request of that task (Engine.scopePullRequest), as the completion reads it, and
 // reason for the move's notice and the step its work returns to. The implementer's pass moves a
 // task only on an open or merged pull request of its own (hasOpenOrMergedPR): stepRoot's #42 on
 // the issue's branch where the task holds that branch (record.StoredPlan.TaskOfBranch), and else
-// one the test gives it (seedTaskPRs).
-// A move to done starts each task whose needs it made done, and a task that starts on a branch of
-// its own waits for the join of its needs, so the join of each such task ends after the move
-// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
-func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
+// one the test gives it (seedTaskPRs). It ends no join: a test of the wait itself reads the plan
+// as the move left it.
+func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		pr, err := engine.scopePullRequest(ctx, tx, s)
@@ -90,6 +88,15 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		}
 		return engine.transition(ctx, tx, s, trigger, "", row, pr, reason)
 	})
+}
+
+// taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
+// move to done starts each task whose needs it made done, and a task that starts on a branch of
+// its own waits for the join of its needs, so the join of each such task ends after the move
+// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
+func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
+	t.Helper()
+	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
 	joinsEnd(t, pool, engine, key)
 }
 
