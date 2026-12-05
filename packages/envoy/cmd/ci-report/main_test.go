@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/internal/dispatch/specreport/testdata/cached.jsonl TestEachTestThatRanWritesOneResult joins it onto probeData and gives it to the reporter as its report
+
 import (
 	"errors"
 	"fmt"

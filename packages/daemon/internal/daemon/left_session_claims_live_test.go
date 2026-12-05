@@ -1,13 +1,13 @@
-//go:build e2e
-
-// The live proof's driver for dispatch://INFRA-3144's check c-live-proof: the daemon releases the
-// Dispatch claim of a session it has left behind, a move out of the workflow releases the claim of
-// its tree's session, and a release that leaves a claim on purpose says why in the issue's record.
-// scripts/e2e/left-session-claims.sh builds this driver with `-tags e2e` and owns the nats-server it
-// runs against, which it names in LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
+// The live proof of dispatch://INFRA-3144's check c-live-proof, its first part: the daemon
+// releases the Dispatch claim of a session it has left behind. It is an ordinary test of the
+// package, which CI's daemon-live job runs by name, on the job's PostgreSQL (testdb.DSNFor names
+// that job when LEGION_TEST_PG_DSN is missing on GitHub Actions), the package's test NATS server
+// (testnats.URL), and the job's bun and its frozen install for the `dispatch` CLI
+// (liveCLICheckout). The daemon's, Dispatch's and the listener's logs go to the test's directory
+// under LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // Nothing of the release path is stood in for. The rig is the person-handover proofs'
-// (person_handover_scratch_dispatch_test.go), as register_gate_basis_live_test.go runs it: the real
+// (person_handover_scratch_dispatch_test.go, newPersonHandoverRigOn): the real
 // Dispatch server this checkout builds, on a database of its own, publishing its events on that
 // broker, and the whole daemon (run, through startDaemonLogging) with dispatch_url at it, reading
 // those events. Dispatch judges a session's claim by that session's record in the Envoy registry,
@@ -21,26 +21,23 @@
 // its own consumer, as pi-envoy registers). Its process ends with that registration: DELETE
 // /v1/sessions/<id>, which a plugin sends at its stop and the daemon's clean stop sends for a role
 // whose process it found gone, after which the listener answers the session 404, and Dispatch reads
-// it gone. Each claim a session makes is the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts
-// under bun) run as that session; a person's claim and each move are Dispatch's own routes under the
-// trusted identity header; the controller's fresh_session is the daemon's own route under a
-// controller grant. Every assertion is a read of Dispatch's events and issue, of what the CLI
-// printed, of the listener's registry, or of the daemon's state, record route and operator claims.
+// it gone. The claim the session makes is the real `dispatch` CLI
+// (packages/envoy-client/bin/dispatch.ts under bun) run as that session; the move of the root to
+// todo is Dispatch's own route under the trusted identity header; the controller's fresh_session is
+// the daemon's own route under a controller grant. Every assertion is a read of Dispatch's events
+// and issue, of what the CLI printed, of the listener's registry, or of the daemon's state and
+// operator claims.
 //
 // What is stood in for lies outside the release: GitHub (blockersGitHub), the Apps' tokens, and the
 // runtime: the package's fake runtime launches every claim, and no agent runs. The daemon's own
 // Envoy address is the rig's default, not this run's listener, so its notices and its clean stops
 // are no part of what Dispatch reads here.
 //
-// Each step runs as a subtest of its own (step), so a step that fails ends there and the next step
-// still runs, and a failure names the assertion it failed at (fails): the script's negative
-// control runs this driver over the commit the change starts from and reads each step's own
-// failure. So the driver names no Go symbol that commit lacks: it reads `claimLeft` from the record
-// route as plain JSON, as a role's read_record hands it on, and the contract it states below the
-// claim-left entry is the number the build it runs in gives that entry, read at run time
-// (api.NumberedEntries). Over that commit the driver builds and runs, and its steps fail where the
-// change is missing.
+// The step runs as a subtest of its own (step), and a failure names the assertion it failed at
+// (fails).
 package daemon
+
+//ci:builds packages/envoy ./cmd/listener startSessionsListener starts the listener command testbuild.EnvoyBinary builds, which runs go build ./cmd/listener in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
 
 import (
 	"bytes"
@@ -50,10 +47,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,8 +60,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -77,19 +77,6 @@ const leftClaimsWait = 2 * time.Minute
 // claims anything, so a read changes nothing a step holds.
 const leftClaimsReader = "ses-left-claims-reader"
 
-// leftClaimsContractHeader is the request header a caller states its plugin's contract in, which
-// the daemon places it by (internal/api's pluginContractHeader, shaping.go).
-const leftClaimsContractHeader = "Legion-Plugin-Contract"
-
-// leftClaimsEntrySlug is the slug of the contract entry `claimLeft` arrived at
-// (internal/api/contract_20261127202231_claim-left.go), as `legion version --contracts` prints it.
-const leftClaimsEntrySlug = "claim-left"
-
-// leftClaimsPerson is the person every person's act of the run is made as: the trusted identity
-// header the rig's Dispatch takes (signedInAsThePerson), whose holder the daemon writes
-// `user:smoke`.
-var leftClaimsPerson = scratchActor{Kind: "user", ID: "smoke"}
-
 // leftSessionClaimsLive is one run of the proof: the rig, the checkout whose dispatch CLI runs and
 // the home it runs under, the Envoy listener Dispatch reads every session holder from, and the
 // assertion the running step failed at (fails), which step prints.
@@ -101,45 +88,40 @@ type leftSessionClaimsLive struct {
 	failedAt          string
 }
 
-// TestLeftSessionClaimsLive drives the proof's steps against one booted daemon, one Dispatch and
+// TestLeftSessionClaimsLive drives the proof's step against one booted daemon, one Dispatch and
 // one listener.
 func TestLeftSessionClaimsLive(t *testing.T) {
-	// Not parallel: a live proof whose daemon, scratch Dispatch and listener run on the one NATS
-	// server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
-	// dispatch.log and listener.log beside it, which a proof beside it would share.
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newLeftSessionClaimsLive(t)
 	r.step("a-fresh-session-releases-the-left-session", r.freshSessionReleasesTheLeftSession)
-	r.step("a-move-releases-its-trees-claim", r.moveReleasesTheTreesClaim)
-	r.step("a-persons-claim-stays-with-its-reason", r.personsClaimStays)
 }
 
-// newLeftSessionClaimsLive starts the listener on the script's broker, then Dispatch on that broker
-// with ENVOY_URL at the listener, and boots the daemon on the rig with a cap of three, one slot for
-// each step's root. The design gate is off, as the blockers proof runs it, so a root's architect's
-// own registration of its design opens its tree and starts its planning.
+// newLeftSessionClaimsLive takes the package's test NATS server, starts the listener on it, then
+// Dispatch on it with ENVOY_URL at the listener, and boots the daemon on the rig with a cap of one,
+// the slot of the step's root. The design gate is off, as the blockers proof runs it, so a root's
+// architect's own registration of its design opens its tree and starts its planning.
 func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
-	natsURL := os.Getenv(liveNATSURLEnv)
-	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker for Dispatch's events, the listener and the daemon's intake; scripts/e2e/left-session-claims.sh starts a nats-server and sets it", liveNATSURLEnv)
-	}
+	testdb.DSNFor(t, liveJob)
 	checkout := liveCLICheckout(t)
-	logs := t.TempDir()
-	daemonLog := os.Getenv(liveDaemonLogEnv)
-	if daemonLog != "" {
-		logs = filepath.Dir(daemonLog)
+	// The NATS server is taken first, as newPersonHandoverRig takes it: testnats.URL empties it of
+	// every stream, and Dispatch reconciles ENVOY_NOTIFICATIONS on it once it connects.
+	natsURL := testnats.URL(t)
+	dir := liveLogDir(t)
+	logs := dir
+	if logs == "" {
+		logs = t.TempDir()
 	}
-	// The listener first, as approved-version-news.sh's part two starts the two on one broker:
-	// Dispatch reconciles the ENVOY_NOTIFICATIONS stream there once it connects.
 	listener := startSessionsListener(t, logs, natsURL)
 	board := scratchDispatchOptions{natsURL: natsURL, root: checkout, env: []string{"ENVOY_URL=" + listener}}
-	if daemonLog != "" {
-		board.log = evidenceFile(t, filepath.Join(logs, "dispatch.log"))
+	if dir != "" {
+		board.log = evidenceFile(t, filepath.Join(dir, "dispatch.log"))
 	}
-	rig := newPersonHandoverRigOn(t, board, 3)
+	rig := newPersonHandoverRigOn(t, board, 1)
 	rig.cfg.Gates.Design = config.DesignGateOff.Steps()
-	if daemonLog != "" {
-		rig.daemonLog = evidenceFile(t, daemonLog)
+	if dir != "" {
+		rig.daemonLog = evidenceFile(t, filepath.Join(dir, "daemon.log"))
 	}
 	r := &leftSessionClaimsLive{personHandoverRig: rig, checkout: checkout, cliHome: t.TempDir(), listener: listener,
 		client: &http.Client{Timeout: 10 * time.Second}}
@@ -151,11 +133,10 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 
 // ---- how a step runs and fails ------------------------------------------------------------------
 
-// step runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
-// with every read failing that subtest rather than the whole run: the rig's reads go through r.t
-// and the daemon's through r.d.t, which are the step's own testing.T while the step runs. A step
-// that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails),
-// and the next step runs.
+// step runs the step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
+// with every read failing that subtest: the rig's reads go through r.t and the daemon's through
+// r.d.t, which are the step's own testing.T while the step runs. A step that fails prints
+// `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails).
 func (r *leftSessionClaimsLive) step(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
@@ -177,8 +158,7 @@ func (r *leftSessionClaimsLive) step(name string, body func()) {
 	})
 }
 
-// fails ends the running step at its named assertion, which step prints and the script's negative
-// control reads back.
+// fails ends the running step at its named assertion, which step prints.
 func (r *leftSessionClaimsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.failedAt = assertion
@@ -211,7 +191,7 @@ func (r *leftSessionClaimsLive) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
-// ---- the steps ----------------------------------------------------------------------------------
+// ---- the step -----------------------------------------------------------------------------------
 
 // Step 1. A root in planning whose architect session S1 registered on the listener claims the root
 // with the dispatch CLI. S1's process ends, and its registration with it, so Dispatch reads S1 gone.
@@ -242,113 +222,7 @@ func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
 }
 
-// Step 2. A second root in planning whose architect session S3 claims it. S3's process ends, and
-// its registration with it, so Dispatch reads S3 gone. The person moves the root to backlog and
-// leaves it there, which takes it out of the workflow. Dispatch's events of the root then hold an
-// issue.released by the daemon's own session of S3's claim (released), `dispatch read` prints
-// `Claimed by: nobody` (claimed-by-nobody), the record names no claimLeft, since the release took
-// the claim (no-claim-left), and Dispatch still shows the root in backlog (left-in-backlog).
-func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
-	root := r.create(asSession, "Webhook retry budget", map[string]any{"labels": []string{"legion"}})
-	s3 := leftClaimsSession(root.Key, "s3")
-	r.rootInPlanning(root, s3)
-	r.claimAs(root.Key, s3)
-	r.endSession(s3)
-	r.movedToBacklog(root.Key)
-	released := r.releasedByTheDaemon("released", root.Key, s3)
-	r.note("read back: %s's %s", root.Key, describeClaimEvent(released))
-	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
-	if left, read, answered := r.claimLeftServed(root.Key, 0); !answered || left != nil {
-		r.fails("no-claim-left", "GET /legion/v1/issues/%s/record answered %s after the release took the claim, want a record naming no claimLeft", root.Key, read)
-	}
-	r.note("read back: GET /legion/v1/issues/%s/record names no claimLeft", root.Key)
-	if shown := r.issue(root.Key).Status; shown != "backlog" {
-		r.fails("left-in-backlog", "Dispatch shows %s %s after the release, want it left in backlog", root.Key, shown)
-	}
-	r.note("read back: Dispatch shows %s in backlog, where the person left it", root.Key)
-}
-
-// Step 3. The person claims a third root in planning, which then moves to backlog. The move's
-// release leaves a person's claim, and GET /legion/v1/issues/<key>/record names claimLeft with
-// holder user:<id>, reason person and the executor's time (claim-left). Dispatch keeps the claim
-// once that release has run, with no issue.released, and `dispatch read` names the person
-// (claim-stays). A caller stating the claim-left entry's own contract is served the entry
-// (served-at-the-entry); one stating the contract just below it is served no claimLeft
-// (none-below-the-entry).
-func (r *leftSessionClaimsLive) personsClaimStays() {
-	root := r.create(asSession, "Onboarding email copy", map[string]any{"labels": []string{"legion"}})
-	r.rootInPlanning(root, leftClaimsSession(root.Key, "architect"))
-	var claimed struct {
-		Claim *struct {
-			Actor scratchActor `json:"actor"`
-		} `json:"claim"`
-	}
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+root.Key+"/claim", map[string]any{}, &claimed)
-	if claimed.Claim == nil || claimed.Claim.Actor != leftClaimsPerson {
-		r.t.Fatalf("the person's claim of %s answered the claim %+v, want %s:%s", root.Key, claimed.Claim, leftClaimsPerson.Kind, leftClaimsPerson.ID)
-	}
-	r.note("the person %s claimed %s through POST /api/v1/issues/%s/claim", leftClaimsPerson.ID, root.Key, root.Key)
-	before := time.Now()
-	r.movedToBacklog(root.Key)
-
-	var left map[string]any
-	var read string
-	r.within("claim-left", "GET /legion/v1/issues/"+root.Key+"/record to name claimLeft", func() (string, bool) {
-		left, read, _ = r.claimLeftServed(root.Key, 0)
-		return read, left != nil
-	})
-	after := time.Now()
-	holder := leftClaimsPerson.Kind + ":" + leftClaimsPerson.ID
-	if left["holder"] != holder || left["reason"] != "person" {
-		r.fails("claim-left", "GET /legion/v1/issues/%s/record answered %s, want claimLeft with holder %s and reason person", root.Key, read, holder)
-	}
-	at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(left["at"]))
-	if err != nil || at.Before(before.Add(-time.Second)) || at.After(after.Add(time.Second)) {
-		r.fails("claim-left", "claimLeft of %s names the time %v (%v), want an RFC 3339 time on the executor's clock between the move (%s) and the read (%s)",
-			root.Key, left["at"], err, before, after)
-	}
-	r.note("read back: GET /legion/v1/issues/%s/record answers %s", root.Key, read)
-
-	// The release has run, since its verdict wrote that entry: Dispatch keeps the claim, and goes on
-	// keeping it, with no release on the issue.
-	deadline := time.Now().Add(liveSettle)
-	for {
-		if holds := r.dispatchHolder(root.Key); holds == nil || *holds != leftClaimsPerson {
-			r.fails("claim-stays", "Dispatch shows %s's claim held by %+v once the release ran, want the person's %s to stay", root.Key, holds, holder)
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	if releases := r.claimEvents(root.Key, "issue.released"); len(releases) != 0 {
-		r.fails("claim-stays", "Dispatch's events of %s hold %v, want no issue.released of the person's claim", root.Key, releases)
-	}
-	line := r.claimedBy(root.Key)
-	if !strings.HasPrefix(line, "Claimed by: "+leftClaimsPerson.ID+" since ") {
-		r.fails("claim-stays", "dispatch read --issue %s prints %q, want the person's claim, %q", root.Key, line, "Claimed by: "+leftClaimsPerson.ID+" since <at>")
-	}
-	r.note("read back: for %s Dispatch still shows the claim of %s, its events hold no issue.released, and dispatch read --issue %s prints %q",
-		liveSettle, holder, root.Key, line)
-
-	entry, found := claimLeftEntry()
-	if !found {
-		r.fails("served-at-the-entry", "this build registers no contract entry %s; it registers %+v", leftClaimsEntrySlug, api.NumberedEntries())
-	}
-	if left, read, answered := r.claimLeftServed(root.Key, entry.Number); !answered || left == nil {
-		r.fails("served-at-the-entry", "GET /legion/v1/issues/%s/record stating contract %d, the %s entry's own, answered %s, want claimLeft served",
-			root.Key, entry.Number, entry.Slug, read)
-	}
-	below := entry.Number - 1
-	if left, read, answered := r.claimLeftServed(root.Key, below); !answered || left != nil {
-		r.fails("none-below-the-entry", "GET /legion/v1/issues/%s/record stating contract %d, just below the %s entry's %d, answered %s, want a record naming no claimLeft",
-			root.Key, below, entry.Slug, entry.Number, read)
-	}
-	r.note("read back: stating %s %d, the number this build gives entry %d %s (api.NumberedEntries, as `legion version --contracts` prints it), the record names claimLeft; stating %d it names none",
-		leftClaimsContractHeader, entry.Number, entry.ID, entry.Slug, below)
-}
-
-// ---- what the steps drive -----------------------------------------------------------------------
+// ---- what the step drives -----------------------------------------------------------------------
 
 // leftClaimsSession is the session the run names name for root: no dot, colon or space, so the
 // listener takes it as a key and the dispatch CLI as a session id.
@@ -526,21 +400,7 @@ func (r *leftSessionClaimsLive) controllerFreshSession(key string) {
 	}
 }
 
-// movedToBacklog is the person moving key to backlog at the dashboard, once the daemon's own
-// Dispatch writes for key have run, and the daemon recording key out of the workflow off that
-// move's event.
-func (r *leftSessionClaimsLive) movedToBacklog(key string) {
-	r.t.Helper()
-	r.dispatchRowsDone(key)
-	r.setStatus(key, "backlog")
-	r.within("", "the daemon to record "+key+" out of the workflow", func() (string, bool) {
-		recorded := r.record(key)
-		return fmt.Sprintf("phase %s, status %s, Dispatch status %s", recorded.Phase, recorded.Status, recorded.DispatchStatus), record.Stopped(recorded)
-	})
-	r.note("the person moved %s to backlog, and the daemon records it out of the workflow", key)
-}
-
-// ---- what the steps read ------------------------------------------------------------------------
+// ---- what the step reads ------------------------------------------------------------------------
 
 // leftClaimPayload is the part of an issue.claimed or issue.released payload a step reads: the
 // claim the event replaced or cleared, and why.
@@ -561,19 +421,6 @@ func describeClaimEvent(event scratchEvent) string {
 		previous = payload.Previous.Actor.Kind + ":" + payload.Previous.Actor.ID
 	}
 	return fmt.Sprintf("event %d %s by %s:%s of %s's claim (%s)", event.Seq, event.Type, event.Actor.Kind, event.Actor.ID, previous, payload.Reason)
-}
-
-// claimEvents is every event of key of the kinds named, oldest first, as describeClaimEvent writes
-// each.
-func (r *leftSessionClaimsLive) claimEvents(key string, kinds ...string) []string {
-	r.t.Helper()
-	var events []string
-	for _, event := range r.issueEvents(key) {
-		if slices.Contains(kinds, event.Type) {
-			events = append(events, describeClaimEvent(event))
-		}
-	}
-	return events
 }
 
 // releasedByTheDaemon waits, for leftClaimsWait at most, for Dispatch's events of key to hold an
@@ -657,52 +504,81 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 	return &read.Claim.Actor
 }
 
-// claimLeftServed is key's claimLeft as GET /legion/v1/issues/<key>/record serves it to a caller
-// stating contract in leftClaimsContractHeader (0 states none, and is served the daemon's own
-// contract), decoded as a role's read_record reads the body: plain JSON. It answers the entry, nil
-// where the record names none, what the read saw (the status and the claimLeft text, or the whole
-// answer when it is no record), and whether the route answered a record at all.
-func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
-	t := r.t
+// ---- the Envoy listener the run starts ----------------------------------------------------------
+//
+// The run starts the listener this checkout builds as approved-version-news's part two starts it
+// beside each of its runs (approved_version_news_sessions_live_test.go); part two and its setup
+// (approved_version_news_sessions_setup_live_test.go) take these helpers from here.
+
+// startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
+// loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
+// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it.
+func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, r.d.base+"/legion/v1/issues/"+url.PathEscape(key)+"/record", nil)
-	if err != nil {
-		t.Fatal(err)
+	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
+	held, port := heldSocket(t)
+	command := exec.Command(binary)
+	command.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1",
+		"ENVOY_MACHINE_ID=approved-version-news", "NATS_URLS=" + natsURL,
 	}
-	if contract > 0 {
-		request.Header.Set(leftClaimsContractHeader, strconv.Itoa(contract))
-	}
-	response, err := r.d.client.Do(request)
-	if err != nil {
-		t.Fatalf("GET the record of %s: %v", key, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read the record of %s: %v", key, err)
-	}
-	var body map[string]json.RawMessage
-	if response.StatusCode != http.StatusOK || json.Unmarshal(answer, &body) != nil {
-		return nil, fmt.Sprintf("%d %s", response.StatusCode, answer), false
-	}
-	served, named := body["claimLeft"]
-	if !named || string(served) == "null" {
-		return nil, "200, claimLeft absent", true
-	}
-	var left map[string]any
-	if err := json.Unmarshal(served, &left); err != nil || left == nil {
-		return nil, fmt.Sprintf("200, claimLeft %s, which is no object", served), true
-	}
-	return left, fmt.Sprintf("200, claimLeft %s", served), true
+	command.ExtraFiles = []*os.File{held}
+	log := sessionsLog(t, logs, "listener.log", nil)
+	command.Stdout, command.Stderr = log, log
+	startSessionsProcess(t, "the Envoy listener", command)
+	_ = held.Close()
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	sessionsAwait(t, "the Envoy listener's /healthz to answer healthy", 90*time.Second, func() bool {
+		response, err := pollClient.Get(base + "/healthz")
+		if err != nil {
+			return false
+		}
+		defer response.Body.Close()
+		var health struct {
+			Status string `json:"status"`
+		}
+		return json.NewDecoder(response.Body).Decode(&health) == nil && health.Status == "healthy"
+	})
+	return base
 }
 
-// claimLeftEntry is the claim-left contract entry with the number the build the driver runs in
-// gives it, and whether that build registers one at all.
-func claimLeftEntry() (api.NumberedEntry, bool) {
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == leftClaimsEntrySlug {
-			return entry, true
-		}
+// sessionsLog is the file name in the evidence directory, appended to (evidenceFile), with also
+// when it is not nil.
+func sessionsLog(t *testing.T, logs, name string, also io.Writer) io.Writer {
+	t.Helper()
+	file := evidenceFile(t, filepath.Join(logs, name))
+	if also == nil {
+		return file
 	}
-	return api.NumberedEntry{}, false
+	return io.MultiWriter(file, also)
+}
+
+// startSessionsProcess starts command and stops it when the test ends: SIGTERM, then SIGKILL ten
+// seconds on.
+func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
+	t.Helper()
+	if err := command.Start(); err != nil {
+		t.Fatalf("start %s: %v", what, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = command.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = command.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+			_ = command.Process.Kill()
+			<-exited
+		}
+	})
+}
+
+// sessionsAwait polls ready every 250 ms until it holds, and fails the test naming what and
+// within once within has passed (testwait.WithinPolling).
+func sessionsAwait(t *testing.T, what string, within time.Duration, ready func() bool) {
+	t.Helper()
+	testwait.WithinPolling(t, within, 250*time.Millisecond, fmt.Sprintf("%s within %s", what, within), ready)
 }

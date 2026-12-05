@@ -52,9 +52,10 @@ def timings(paths: list) -> tuple:
     beside each other.
 
     A run is read as a `go test -json` stream, or, where a file holds no JSON event of a test, as
-    the verbose lines of that stream: a wrapper that reads the stream itself and writes its Output
-    fields back out (.github/scripts/race_memory.py, which the document service's lane runs) leaves
-    exactly those lines, and they carry each test's and subtest's own seconds and the pause."""
+    the verbose lines of that stream: a step's log under .github/scripts/go-test.sh, whose
+    gotestsum prints each event's Output (its standard-verbose format), leaves those lines and
+    gotestsum's summary after them, beside the lines race_memory.py writes in the document
+    service's lane, and they carry each test's and subtest's own seconds and the pause."""
     seconds, parallel = {}, set()
 
     def took(name: str, elapsed: float) -> None:
@@ -109,7 +110,7 @@ def render(module: str, package: str, source: str, dealt: dict, load: dict, seco
         f"# The groups of {module}/{package}'s top-level tests, one per leg of .github/go-legs.yaml that",
         "# runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,",
         "# and what is an error and what a warning, is in .github/ci-notes/ci-job-daemon-go.md, section",
-        "# \"Why internal/daemon's tests run in three legs\"; .github/scripts/go_legs.py holds it, and prints",
+        "# \"Why internal/daemon's tests run in four legs\"; .github/scripts/go_legs.py holds it, and prints",
         "# a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule",
         "# gives it, the same in every leg, and this file is written again to put it where its time belongs:",
         "# .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.",

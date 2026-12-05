@@ -1,5 +1,3 @@
-//go:build e2e
-
 package daemon
 
 // approved_version_news_steps_live_test.go holds the bodies of part two's three steps
@@ -24,8 +22,8 @@ import (
 )
 
 // sessionsBodies is the body of each step of the step table (sessionsSteps), by the step's name.
-// The table is untagged, so that `go test` runs the test of the picks it makes; the bodies drive
-// real sessions and stay under the e2e tag.
+// The table is approved_version_news_transcript_test.go's, beside the test of the picks it makes;
+// the bodies drive real sessions, which only the benchmark runs.
 var sessionsBodies = map[string]func(*sessionsRun) (sessionsOutcome, string){
 	sessionsA4:      (*sessionsRun).a4,
 	sessionsOff:     (*sessionsRun).off,

@@ -2,7 +2,8 @@
 // operator's shell reaches it. The envoy.json is the one `envoyConfigPath("command")` chooses, and
 // the URL and bearer are what `sessionDispatchSettings` resolves from it, the working directory's
 // `.envoy/envoy.json` and the environment (packages/envoy-client/src/session-settings.ts), so no
-// script keeps its own copy of the which-file or same-server rule. lib/operator-dispatch.sh runs it.
+// script keeps its own copy of the which-file or same-server rule. scripts/e2e/forward-count.sh
+// runs it.
 //
 //   bun scripts/e2e/lib/operator-dispatch.ts <bearer file>
 //     prints one JSON object: {"file","url"} when Dispatch is on, having written the bearer to

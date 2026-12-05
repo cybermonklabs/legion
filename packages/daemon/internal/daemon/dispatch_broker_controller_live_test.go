@@ -22,10 +22,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestBrokerDaemonPublishesProjectController uses the real workflow boot, registration store and
-// outbox runner against scratch Dispatch. Every P0 attempt comes from a broker-proven role.
-func TestBrokerDaemonPublishesProjectController(t *testing.T) {
-	t.Parallel()
+// BenchmarkBrokerDaemonPublishesProjectController is the controller check: under
+// dispatch_token_broker the daemon publishes its project's controller with its own broker token,
+// through the real workflow boot (openWorkflow), registration store and outbox runner, against the
+// rig's Dispatch. Each mint and each registration of P's controller queues one publication in its
+// own transaction, and each boot one more, which the outbox sends: a registration names the
+// controller's session, a replacement names the new one, a new generation revokes it, and a boot
+// publishes the registered controller again where Dispatch was cleared. Each P0 write is a role's,
+// proved with its broker token, which holds no p0 scope, and only the current controller's is
+// accepted.
+//
+// Controls: an empty boot and another project's registration queue nothing, and Dispatch names no
+// controller at revision 0; an aborted registration leaves neither its controller nor its
+// publication; a replaced or revoked controller's P0 write is refused 403 OAUTH_SCOPE_REQUIRED; a
+// publication held in a leased attempt is not overtaken by a second runner, nor its pending change
+// deleted when it completes, and a delayed older revision leaves Dispatch's controller, revision
+// and write time as they were; a same-session publication keeps the write time; a registration at
+// a stale generation is refused; an older daemon's registration, which moves no revision, is
+// published at the next boot; and under dispatch_token_file the daemon queues nothing, leases no
+// broker row a restart left, and sends Dispatch no controller publication.
+//
+// dispatch-broker.sh runs it in its default mode, beside K2 and K4, and alone where
+// LEGION_E2E_CONTROLLER=1 asks for it. No CI job runs it: the daemon queues the controller
+// publication only under dispatch_token_broker (openWorkflow), and only this rig stands up the
+// broker that setting trades at.
+func BenchmarkBrokerDaemonPublishesProjectController(b *testing.B) {
+	runRigCheck(b, "BrokerDaemonPublishesProjectController", brokerDaemonPublishesProjectController)
+}
+
+// brokerDaemonPublishesProjectController is the controller check, which its benchmark runs
+// (runRigCheck).
+func brokerDaemonPublishesProjectController(t *testing.T) {
 	r := newDispatchBrokerRig(t, 15*time.Minute)
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)

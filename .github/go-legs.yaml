@@ -18,7 +18,7 @@
 # leg's tests run; which readings are errors that stop a leg and which are warnings it works
 # through is written in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 # (a package in no place or two, the legs and the matrix, `unlisted`) and
-# #why-internaldaemons-tests-run-in-three-legs (the groups of a split package's tests). A leg sees
+# #why-internaldaemons-tests-run-in-four-legs (the groups of a split package's tests). A leg sees
 # only its own job, so .github/scripts/ci_job_reads.py's hold_daemon_legs and hold_envoy_legs,
 # which the changes job imports, hold each module's job keys to the jobs whose legs run
 # (daemon-go and daemon-go-race; envoy-go and envoy-go-race) beside `elsewhere`, `unlisted` and
@@ -172,13 +172,15 @@ packages/daemon:
       - internal/capabilities                   # 10 s
       - internal/testenvoy                      # 8 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
-  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
-  # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
-  # one leg of it alone was the job's time; the four others are leg 4, whose time is
-  # internal/launcher's.
+  # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in four
+  # legs, 1-3 and 5, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml),
+  # since one leg of it alone was the job's time and three groups held a leg over 13 minutes of job
+  # at the 90th percentile: the four groups model 422 s each, serial tests' sum plus parallel tests'
+  # sum over 4, where three model 562 s each at the same times. The four others are leg 4, whose
+  # time is internal/launcher's.
   daemon-go-race:
     1:
-      - internal/daemon: 1                      # 537 s whole; 293, 260 and 218 s a group in run 45678673783
+      - internal/daemon: 1                      # 537 s whole
     2:
       - internal/daemon: 2
     3:
@@ -188,6 +190,8 @@ packages/daemon:
       - internal/intake                         # 235 s
       - internal/sessionproxy                   # 8 s
       - internal/shimwire                       # 2 s
+    5:
+      - internal/daemon: 4
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/textcheck: text-checks
@@ -198,50 +202,69 @@ packages/envoy:
   # packages/envoy/scripts/database-skips.sh, which counts the skips of the broker's packages among
   # a leg's packages; every package of the module but the race lane's, the text checks, the
   # integration suite and envoy-go-build's. The legs are by area, so a change to one area's code
-  # runs that area's legs (legs 1-2 the broker, 3-4 Dispatch, 5 the rest); each leg lists its
-  # longest package first. The times beside the packages are each package's `Elapsed` in throwaway
-  # run 45676312472 (2026-11-25, main at 7102278681e2), which ran these legs, each on an
-  # ubuntu-24.04-arm runner of its own with this job's setup (unit legs 1-5: jobs 139424681543,
-  # 139424681329, 139424680750, 139424681174, 139424681322; race legs 3-5: 139424681558,
-  # 139424681328, 139424681325, and cmd/listener alone, which legs 1-2 split, 139424681394).
+  # runs that area's legs (legs 1-3 the broker, 1-2 its command, a group of its tests each, 4-5 the
+  # Legion state intake, a group of its tests each, 6 the rest of Dispatch and of the module); each
+  # leg lists its longest package first. The times beside envoy-go-race's packages are each
+  # package's `Elapsed` in a throwaway run, which ran the legs of then, each on an ubuntu-24.04-arm
+  # runner of its own with this job's setup, but envoy-go-race's legs 4-6; the comments below name
+  # the runs the times of those legs and of each of envoy-go's are from.
   # Rebalance from the times the legs' own runs print,
   # `pass <package> <seconds>s` in the unit legs and `ok <package> <seconds>s` in the race legs.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go:
-    # The broker's command, whose time sets the leg's, beside the writer hold's client and the NATS
-    # auth service's plain run.
+    # The broker's command, cmd/cipherd, in two legs, a group of its tests each
+    # (.github/go-legs/packages/envoy/cmd/cipherd.yaml), each group alone in its leg, since a
+    # group's -run would choose the tests of any package beside it. In one leg beside the writer
+    # hold's client and the NATS auth service it took 733-737 s, every test of it serial, and that
+    # leg took 13.7-13.9 minutes as a job in the every-job runs. Its 206 tests are dealt by time, each
+    # test weighed at its longest of the three
+    # runs, into two groups modelled at 373 s each. database-skips.sh counts the skips of the tests
+    # a group's -run selects, so each test's skip is counted in the one leg that runs it.
     1:
-      - cmd/cipherd                             # 527 s
-      - internal/cipher/natscallout             # 186 s
-      - internal/holdrecord                     # 161 s
-    # The rest of the broker: agent-secrets (cmd/cipher), the broker's packages and its clients.
+      - cmd/cipherd: 1                          # 66 tests, 373 s modelled
     2:
-      - cmd/cipher                              # 437 s
-      - internal/cipher/requests                # 298 s
-      - internal/cipher/api                     # 176 s
-      - internal/cipher/helper                  # 114 s
-      - internal/cipher/oauth                   # 102 s
-      - internal/cipher/enroll                  # 77 s
-      - internal/cipher/store                   # 62 s
-      - internal/cipherclient                   # 49 s
+      - cmd/cipherd: 2                          # 140 tests, 373 s modelled
+    # The rest of the broker: agent-secrets (cmd/cipher), the broker's packages and its clients,
+    # with the writer hold's client and the NATS auth service's plain run, which shared
+    # cmd/cipherd's leg until its split. Each time is the package's median `Elapsed` over legs 1 and
+    # 2 of the same three runs: 1,824 s in all, 456 s over four cores, where leg 2's 1,561 s
+    # of them took 8.5-8.6 minutes as a job. Dispatch's command and pmdoc came here from leg 6, the
+    # two packages of leg 6 that hold most of INFRA-5796's moved tests' time, which took that leg
+    # to 14.02, 12.72 and 11.50 minutes in the every-job runs 47060105763, 47066832585 and
+    # 47071138126 (at ac306f8d8674; leg 6 jobs 144095225815, 144116838776 and 144133059670), where
+    # this leg took 5.03, 4.98 and 5.08. Their times are the longest `Elapsed` of those runs.
+    3:
+      - cmd/cipher                              # 426 s
+      - internal/dispatch/pmdoc                 # 338 s (runs 47060105763, 47066832585, 47071138126)
+      - internal/cipher/requests                # 301 s
+      - cmd/dispatch                            # 202 s (runs 47060105763, 47066832585, 47071138126)
+      - internal/cipher/api                     # 196 s
+      - internal/cipher/natscallout             # 195 s
+      - internal/cipher/helper                  # 132 s
+      - internal/cipher/oauth                   # 99 s
+      - internal/cipher/enroll                  # 79 s
+      - internal/holdrecord                     # 69 s
+      - internal/cipher/store                   # 59 s
+      - internal/cipherclient                   # 58 s
       - internal/cipherclient/repeatprobe
+      - internal/cipher/judge                   # 50 s
+      - internal/cipher/approval                # 41 s
       - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)
-      - internal/cipher/approval                # 33 s
-      - internal/cipher/judge                   # 30 s
-      - internal/cipher/proxy                   # 18 s
-      - internal/cipher/hold                    # 15 s (run 45862794170, job 140058256929)
-      - internal/cipher/machine                 # 12 s
-      - internal/cipher/oauthstore              # 12 s
-      - internal/ciphertoken                    # 8 s
+      - internal/cipher/proxy                   # 32 s
+      - internal/cipher/machine                 # 20 s
+      - internal/cipher/oauthstore              # 16 s
+      - internal/cipher/hold                    # 14 s
+      - internal/ciphertoken                    # 9 s
       - internal/cipher/identity/boot           # 8 s (run 46579131681, job 142426699987)
+      - internal/cipher/projectaccess           # 7 s
       - cmd/cipher-helper                       # 5 s
+      - internal/cipher/secrets                 # 4 s
       - internal/cipher/secretstore/backends    # 3 s (locally)
-      - internal/cipher/secrets                 # 3 s
-      - internal/cipher/e2e                     # 2 s
-      - internal/cipher/projectrepos            # 2 s
+      - internal/cipher/e2e                     # 3 s
       - internal/cipher/ciphertest              # 2 s
+      - internal/cipher/projectrepos            # 2 s
       - internal/cipher/policy                  # 2 s
-      - internal/cipher/proxyrules/proxyrulestest  # 1 s
+      - internal/cipher/proxyrules/proxyrulestest  # 2 s
       - internal/cipher/natshold                # 1 s
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
@@ -265,7 +288,6 @@ packages/envoy:
       - internal/cipher/store/storetest
       - internal/cipher/config
       - internal/cipher/answer
-      - internal/cipher/projectaccess
       - internal/cipher/record
       - internal/cipher/logmask
       - internal/cipher/rulehost
@@ -291,64 +313,101 @@ packages/envoy:
       - internal/ciphertoken/ciphertokentest
       - internal/holdrecord/holdrecordtest
       - internal/cipher/api/unreadablekeysettest
-    # Dispatch's commands and the lighter half of its packages.
-    3:
-      - internal/dispatch/legion                # 617 s (run 46059758378, its read-rule seeds beside each other)
-      - cmd/dispatch                            # 316 s
+      - testprereq
+    # The Legion state intake, internal/dispatch/legion, in two legs, a group of its tests each
+    # (.github/go-legs/packages/envoy/internal/dispatch/legion.yaml), each group alone in its leg,
+    # since a group's -run would choose the tests of any package beside it. Whole in one leg it took
+    # 909-919 s in the every-job runs, every test of it serial:
+    # its seeded model of the read rule 508 s and its other 119 tests 414 s, and that leg took
+    # 16.3-16.5 minutes. Group 1 is the model alone and group 2 the rest, each test weighed at its
+    # longest of the three runs. Rebalance from the legs' own times.
+    4:
+      - internal/dispatch/legion: 1             # 1 test, 508 s modelled
+    5:
+      - internal/dispatch/legion: 2             # 119 tests, 414 s modelled
+    # Dispatch's other commands and packages, with everything else: the NATS rig, the migrations
+    # both stores apply, the Postgres helpers, the load test and the small packages. Each time is
+    # the package's longest `Elapsed` over the legs 3-5 of the same three runs: 1,876 s in all,
+    # 469 s over four cores. Four
+    # packages added since, internal/dispatch/specform, internal/dispatch/asof,
+    # internal/dispatch/mergewindow and internal/dispatch/mergewindow/conflicts, carry the time
+    # beside each, measured elsewhere, and add 133 s. cmd/dispatch and internal/dispatch/pmdoc run
+    # in leg 3 (the comment above it says why).
+    6:
+      - internal/dispatch/cireconcile           # 183 s
+      - internal/testnats                       # 142 s
+      - internal/pgmigrate                      # 88 s
+      - internal/dispatch/legionfacts           # 50 s (run 47345337242)
+      - internal/dispatch/outbox                # 85 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
-      - cmd/dispatch-seed                       # 83 s
+      - cmd/dispatch-seed                       # 81 s
+      - internal/dispatch/embedqueue            # 73 s
+      - internal/dispatch/textversions          # 70 s
+      - internal/dispatch/graphstore            # 40 s
+      - internal/dispatch/files                 # 40 s
+      - internal/dispatch/graphcensus           # 34 s
+      - loadtest                                # 32 s
       - internal/dispatch/duty                  # 31 s
-      - internal/dispatch/architecture          # 31 s
+      - internal/dispatch/refs                  # 30 s
+      - internal/dispatch/legion/metrics        # 29 s
       - internal/dispatch/githubapp             # 27 s
-      - internal/dispatch/processes             # 23 s
-      - internal/dispatch/workflowstore         # 21 s
-      - internal/dispatch/events                # 17 s
-      - internal/dispatch/access                # 9 s
+      - internal/dispatch/architecture          # 23 s
+      - internal/cistore                        # 23 s
+      - internal/dispatch/mergewindow/conflicts # 21 s
+      - internal/dispatch/identity              # 19 s
+      - internal/dispatch/mergewindow           # 18 s
+      - internal/dispatch/processes             # 17 s
+      - clitest                                 # 17 s
+      - internal/dispatch/routes                # 17 s
+      - internal/dispatch/redeliver             # 16 s
+      - internal/dispatch/texttreefill          # 14 s
+      - internal/dispatch/prclose               # 12 s (local Postgres run)
+      - internal/dispatch/sessionanswers        # 11 s
+      - internal/dispatch/workflowstore         # 10 s
+      - internal/dispatch/events                # 10 s
+      - internal/dispatch/asof                  # 10 s
+      - tlstimeout                              # 10 s
+      - internal/dispatch/access                # 8 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
+      - internal/pglisten                       # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
+      - cmd/dev-oidc-issuer                     # 6 s
+      - internal/dispatch/texttrees             # 6 s
       - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
-      - internal/dispatch/dashboard             # 5 s
-      - internal/dispatch/legion/metrics        # 5 s
-      - internal/dispatch/startup               # 5 s
       - internal/dispatch/embed                 # 5 s
-      - internal/dispatch/prioritystore         # 5 s
-      - internal/dispatch/githubapp/ratelimit   # 5 s
       - internal/dispatch/asks                  # 5 s
-      - internal/dispatch/texttrees             # 5 s
-      - internal/dispatch/sessionanswers        # 4 s
+      - internal/dispatch/dashboard             # 5 s
+      - internal/dispatch/githubapp/ratelimit   # 5 s
+      - internal/dispatch/legion/legiontest     # 5 s
+      - internal/dispatch/startup               # 5 s
+      - internal/roles                          # 5 s
+      - internal/dispatch/prioritystore         # 5 s
+      - internal/dispatch/legionfacts/independent  # 4 s
+      - internal/bus/kvrecords                  # 4 s
+      - cmd/dev-proxy-stands                    # 3 s
+      - internal/googleidentity                 # 3 s
+      - internal/webhook                        # 3 s
+      - internal/dispatch/githubapi             # 2 s
+      - cmd/natsprobe                           # 2 s
+      - internal/dispatch/bytelru               # 2 s
       - internal/dispatch/outbox/copyrule       # 2 s
+      - internal/kvchunk                        # 2 s
+      - internal/mcpbridge                      # 2 s
+      - internal/cmdtest                        # 1 s
+      - agentloop                               # 1 s
+      - internal/testwait                       # 1 s
+      - internal/nettimeout                     # 0.4 s
+      - legiontasks                             # 0.4 s
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
-      - internal/dispatch/legion/legiontest
-      - internal/dispatch/legionfacts/independent
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
-      - internal/dispatch/specreport
-      - internal/dispatch/specresults
-    # Dispatch's heavier packages.
-    4:
-      - internal/dispatch/outbox                # 320 s
-      - internal/dispatch/pmdoc                 # 242 s
-      - internal/dispatch/refs                  # 186 s
-      - internal/dispatch/cireconcile           # 171 s
-      - internal/dispatch/embedqueue            # 99 s
-      - internal/dispatch/textversions          # 95 s
-      - internal/dispatch/files                 # 40 s
-      - internal/dispatch/graphstore            # 37 s
-      - internal/dispatch/routes                # 25 s
       - internal/dispatch/routefile
-      - internal/dispatch/graphcensus           # 24 s
-      - internal/dispatch/redeliver             # 22 s
-      - internal/dispatch/identity              # 14 s
-      - internal/dispatch/prclose              # 12 s (local Postgres run)
-      - internal/dispatch/texttreefill          # 9 s
-      - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
       - internal/dispatch/agentstream/agentstreamtest
-      - internal/dispatch/bytelru
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
@@ -380,41 +439,20 @@ packages/envoy:
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
-    # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the
-    # load test and the small packages.
-    5:
-      - internal/testnats                       # 142 s
-      - internal/pgmigrate                      # 84 s
-      - internal/dispatch/legionfacts           # 50 s (run 47345337242)
-      - loadtest                                # 41 s
-      - internal/cistore                        # 25 s
-      - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
-      - internal/dispatch/mergewindow           # 18 s (run 46279011553)
-      - clitest                                 # 16 s
-      - internal/pglisten                       # 14 s
-      - internal/dispatch/asof                  # 10 s (run 46107251772)
-      - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
-      - cmd/dev-oidc-issuer                     # 5 s
-      - internal/roles                          # 5 s
-      - internal/legionagents                   # 4 s
+      - internal/dispatch/mergewindow/conflicts/conflictstest
+      - tlstimeout/tlstimeouttest
+      - internal/dispatch/specreport
+      - internal/dispatch/specresults
+      - cmd/merge-window
+      - internal/legionagents
       - internal/legionclaim
-      - internal/bus/kvrecords                  # 4 s
-      - internal/googleidentity                 # 3 s
-      - internal/webhook                        # 3 s
-      - cmd/natsprobe                           # 2 s
-      - cmd/dev-proxy-stands                    # 2 s
-      - internal/mcpbridge                      # 1 s
-      - internal/testwait                       # 1 s
-      - agentloop                               # 1 s
-      - natsversion                             # 1 s
+      - natsversion
       - internal/oidc/oidctest
       - internal/contracts
       - internal/testtmp
       - going
-      - internal/cmdtest
       - internal/testpg/testdb
-      - internal/kvchunk
       - internal/cputest
       - cmd/natstail
       - loadtest/browsertype
@@ -459,6 +497,7 @@ packages/envoy:
       - internal/bus/bustest
       - internal/docnumbers
       - internal/dpopproof
+      - internal/dpopproof/dpopprooftest
       - internal/fixtureenv
       - internal/githubappjwt
       - internal/githubtest
@@ -489,9 +528,6 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
-      - testexec
-      - programfile
-      - lockwaittest
       - fileerr
       - githubrate
       - httpoutage
@@ -499,12 +535,16 @@ packages/envoy:
       - natsurl
       - pgdsn
       - internal/dispatch/answerswindow
-      - internal/dpopproof/dpopprooftest
+      - lockwaittest
+      - programfile
+      - testexec
       - internal/dispatch/legionfacts/independent/cmd
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
+      # The leg whose envoy-go step installs the pinned Quint (.github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint).
       - modelreplay
       - modelreplay/fixturelock
+      - cmd/merge-window-replay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:

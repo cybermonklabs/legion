@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The probe of scripts/e2e/leak-guard-image-job.sh, run inside the worker image by a Kubernetes
+# The probe of the worker image's leak guard, run inside the worker image by a Kubernetes
 # Job. One argument: the arm, which the harness passes as the last argument of the Job's command —
 # `head` for the image under test, `control` for main's published image at the base commit the
 # change merges onto. Both images carry the wrappers and the hook, and the `legion` of each runs

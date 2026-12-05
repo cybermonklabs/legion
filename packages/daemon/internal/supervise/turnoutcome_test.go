@@ -434,3 +434,67 @@ func TestTheReportsSurviveARestartAndTheRunGoesOnFromThem(t *testing.T) {
 	h.wantRefusedRun(3)
 	h.wantState(StateIdle)
 }
+
+// The plugin's report of a turn and the result of the prompt that ran it travel apart, and either
+// can reach the daemon first. A run that starts between Oh My Pi's acceptance of a prompt and its
+// `input` is reported unprompted, and that prompt's result reports the same run
+// (packages/pi-legion/src/turn-outcome.ts), so the report is judged at once (unpromptedTurnEnded).
+// Here the ladder keeps the task through refused turns whose results came first, and the turn its
+// newest send was taken for is such a run, refused with a status that cannot clear. Its report
+// spends the run, failing the claim, before that prompt's result: while the turn still runs, or
+// after its end and before its result. The failure keeps the task for whoever retries the claim, as
+// a failure on the prompt's own result does (TestAFailureKeepsTheTaskTheLadderKept): unconfirmed,
+// under a new id. The result that arrives late names the id the task has left, and is dropped as
+// stale.
+func TestARunSpentBeforeItsPromptsResultKeepsTheTask(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before func(*harness)
+	}{
+		{"the report before the turn's end", func(*harness) {}},
+		{"the report between the turn's end and its result", func(h *harness) {
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			const sends = 3
+			h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+			owed := h.pending()
+			h.report(1, true, "529 overloaded_error")
+			for sent := 1; sent < sends; sent++ {
+				h.climbs(sent, promptRetryDelay(sent))
+				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+				h.report(uint64(sent+1), true, "529 overloaded_error")
+			}
+			h.climbs(sends, promptRetryDelay(sends))
+			running := h.pending()
+			if running.ConfirmedAt.IsZero() {
+				t.Fatalf("the task is %+v in the last turn, want that turn to have confirmed it", running)
+			}
+			tc.before(h)
+
+			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: sends + 1,
+				Refused: true, HTTPStatus: 400, Unprompted: true, Message: "400 invalid_request_error"})
+
+			h.wantState(StateFailed)
+			p := h.claim().Pending
+			if p == nil || p.Task != owed.Task || !p.ConfirmedAt.IsZero() || p.ID == running.ID {
+				t.Fatalf("the failed claim holds %+v, want the task %s it owes, unconfirmed under a new id", p, owed.ID)
+			}
+			if d, ok := h.store.delivery(testToken); !ok || d.Task != owed.Task || d.ID != p.ID {
+				t.Errorf("the store holds %+v (%t) for the failed claim, want the owed task under id %s", d, ok, p.ID)
+			}
+
+			h.must(StreamPromptResult{Claim: h.token, DeliveryID: running.ID, AgentInvoked: true,
+				Error: "invalid_request_error", HTTPStatus: 400})
+
+			if kept := h.pending(); kept.ID != p.ID || !kept.ConfirmedAt.IsZero() {
+				t.Fatalf("after the late result the failed claim holds %+v, want the owed task %s as it was", kept, p.ID)
+			}
+			if lines := h.logs.lines("dropped a stale event", "event=StreamPromptResult", running.ID); len(lines) != 1 {
+				t.Errorf("the late result was dropped %d times, want once as stale: %v", len(lines), lines)
+			}
+		})
+	}
+}

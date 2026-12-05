@@ -7,8 +7,7 @@
 # It is not a CI job. It drives real agent sessions of both plugin hosts — Oh My Pi on this
 # checkout's @sjawhar/pi-envoy and Claude Code on this checkout's packages/claude-envoy — against
 # an Envoy listener and a NATS server built from this checkout, so it needs a model route, which a
-# Legion pod has and a hosted runner does not. Its row in .github/e2e-scripts.json is therefore
-# under `elsewhere`.
+# Legion pod has and a hosted runner does not. No nightly runs it; a person runs it by hand.
 #
 #   LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_FILE=… LEGION_E2E_MODEL_ID=anthropic/… \
 #     LEGION_E2E_CLAUDE_MODEL=… ENVOY_SESSION_STATES_PG_DSN=… \
@@ -312,21 +311,9 @@ max_age_shown=2h0m0s
 older_bucket_max_age=5m
 older_bucket_max_age_shown=5m0s
 
-# own_session PIDFILE COMMAND… runs COMMAND in a session of its own and writes its pid and its start
-# time to PIDFILE (record_pid_sh, lib/process-tree.sh, before it execs COMMAND, so both are
-# COMMAND's own). Every agent this proof stalls needs one. A stopped process in the run's own
-# process group makes the kernel send that whole group a SIGHUP and a SIGCONT the moment the group
-# counts as orphaned — which under a supervisor it already does — so a plain `kill -STOP` would kill
-# this script and un-stall the very session it meant to stall. The pid comes back through a file
-# because `setsid --fork` returns at once and `$!` is the pid of a process that has already gone.
-own_session() {
-  local pidfile=$1
-  shift
-  setsid --fork sh -c "$record_pid_sh" record-pid "$pidfile" "$@"
-}
-
-# agent_pid PIDFILE VAR waits for the pid and start the new session wrote, assigns the pid to VAR and
-# records its start (started_at), which stop_agent's signals are held to.
+# agent_pid PIDFILE VAR waits for the pid and start an agent's new session wrote (own_session,
+# lib/process-tree.sh), assigns the pid to VAR and records its start (started_at), which
+# stop_agent's signals are held to.
 agent_pid() {
   local waited=0 pid start
   while [ ! -s "$1" ]; do
@@ -939,8 +926,11 @@ write_omp_profile() {
 # each want a session of their own, so the launch is a function.
 #
 # It opens the FIFO read-write because a writer's own open waits for a reader, and an Oh My Pi that
-# failed to start never is one; and it runs the session in a session of its own (own_session),
-# because a check stalls it with SIGSTOP.
+# failed to start never is one; and it runs the session in a session of its own (own_session,
+# lib/process-tree.sh), because a check stalls it with SIGSTOP. A stopped process in the run's own
+# process group makes the kernel send that whole group a SIGHUP and a SIGCONT the moment the group
+# counts as orphaned — which under a supervisor it already does — so a plain `kill -STOP` would kill
+# this script and un-stall the very session it meant to stall.
 omp_launch() {
   local label=$1
   local in=$work/$label.in out=$work/$label.out pidfile=$work/$label.pid fd

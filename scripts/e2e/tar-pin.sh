@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
+# legion: tool - the worker image's GNU tar pin report: whether the pin is the newest tar of Ubuntu 26.04's security pocket, and whether the stock tars of Debian 13 and Ubuntu 26.04 still need the custom tar; .github/workflows/tar-pin.yaml runs it each day on main, and a person runs it on a branch that moves the pin
+#
 # The tar pin report. packages/daemon/docker/worker.Dockerfile builds the worker image's
 # /usr/bin/tar from Ubuntu's tar source package at the version its three ARG TAR_ lines pin
 # (TAR_VERSION, TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256). A tar this repository builds takes no
 # security update by itself, and the custom tar is needed only while the stock tars fail, so this
-# proof reports two things each night, which then need no person to remember them:
+# proof reports two things each day, which then need no person to remember them:
 #
 #   * whether the pin is the newest tar of Ubuntu 26.04's security pocket, resolute-security main,
 #     read through apt from the archive's signed Sources index, and whether that index gives the
@@ -25,10 +27,10 @@
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host with docker, as
 #   bash scripts/e2e/tar-pin.sh
-# or on a GitHub-hosted runner as
-#   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are copies that
-# .github/ci-images.yaml makes, named by digest: alpine 3.24.4 compiles
+# or on a GitHub-hosted runner, at a branch's head, as
+#   gh workflow run tar-pin.yaml --repo cybermonklabs/legion --ref <branch>
+# and .github/workflows/tar-pin.yaml runs it each day on main. Its three containers are copies
+# that .github/ci-images.yaml makes, named by digest: alpine 3.24.4 compiles
 # packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory;
 # ubuntu 26.04 turns deb-src on, runs apt-get update, which checks each InRelease against the
 # image's archive keyring, reads the Sources stanzas of tar that apt-get indextargets names,

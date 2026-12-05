@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tests for `go-test-step-expansion.py`'s reading of one line of a step's script: which command a
-# line runs, and which shapes it refuses rather than guesses at; that its step reader reads every
-# `go test` step of this head's workflows; that each script AUDITED_SCRIPTS reads still has the
-# SHA-256 its entry pins; and that it and check-ci-filters.sh's TAG_RUNS rule read every step that
-# is an audited script alike.
+# Tests for the reading `go-test-step-expansion.py` takes of a step's script, which is
+# go_test_steps.py's, the step reader it imports and the test-reach search reads its steps with:
+# which command a line runs, and which shapes the reader refuses rather than guesses at; that it
+# reads every `go test` step of this head's workflows the script picks; that each script
+# AUDITED_SCRIPTS reads still has the SHA-256 its entry pins; and that the script and
+# check-ci-filters.sh's TAG_RUNS rule read every step that is an audited script alike.
 #
 # Only the reader, the pins and that agreement. What the script makes of a command - the packages a
 # `go test -list` names, the pairs two steps share, the exceptions - needs all three Go modules'
@@ -12,12 +13,11 @@
 # it, or a file's hash.
 #
 # The case that named this harness: a step whose line sets a variable before its command, or runs
-# it under the memory wrapper, was refused, and the refusal stopped the whole run at exit 2 with
-# no pair list at all - so the rule answered nothing about any pair while
-# `RACE_MEM_LIMIT_KB=… race_memory.py go test …` stood in ci-job-envoy-go-race-docs.yaml and
-# ci-job-envoy-go-docs-finalizers.yaml, a job since deleted, held
-# `GODEBUG=checkfinalizers=1 go test …`; both now stand on the race-docs line, which the case
-# below reads.
+# it under the memory wrapper, is read as the go command behind them, since a refusal stops the
+# whole run at exit 2 with no pair list at all, and the rule then answers nothing about any pair.
+# The race-docs legs pipe their lister into such a line, `xargs -r env RACE_MEM_LIMIT_KB=…
+# go-test.sh --race-memory go test … -exec 'env GODEBUG=checkfinalizers=1' …`, which the cases
+# below read.
 #
 # The module is imported from the directory it lives in, the way check-ci-filters.sh imports its
 # own (PYTHONPATH, no bytecode), so the code under test is the file a person runs. It needs a
@@ -34,106 +34,107 @@ repo=$(cd "$script_dir/../.." && pwd)
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# py <statements> [argument ...]: the statements with the module as `ex` and the arguments in
-# sys.argv[1:]. The file's name holds dashes, which no import statement can spell, so it is
-# loaded by path - the file a person runs, not a copy - with PYTHONPATH naming the directory
-# beside it so its own `from ci_filter_coverage import …` resolves as it does for the script.
+# py <statements> [argument ...]: the statements with the module as `ex`, the step reader it
+# imports as `reader`, and the arguments in sys.argv[1:]. The script's name holds dashes, which no
+# import statement can spell, so it is loaded by path - the file a person runs, not a copy - with
+# PYTHONPATH naming the directory beside it so its own `from go_test_steps import …` resolves as
+# it does for the script.
 py() {
   local statements=$1
   shift
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c "import importlib.util, sys
+import go_test_steps as reader
 spec = importlib.util.spec_from_file_location('expansion', '$script_dir/go-test-step-expansion.py')
 ex = importlib.util.module_from_spec(spec)
-# @dataclass reads sys.modules for the class's own module, so register it before it executes.
-sys.modules['expansion'] = ex
 spec.loader.exec_module(ex)
 $statements" "$@"
 }
 
 # command_of <line>: the words of the go command the line runs, space-separated.
-command_of() { py 'print(" ".join(ex.go_command(sys.argv[1])[0]))' "$1"; }
+command_of() { py 'print(" ".join(reader.go_command(sys.argv[1])[0]))' "$1"; }
 
 # text_of <line>: the command's text, which keeps the line's own quoting.
-text_of() { py 'print(ex.go_command(sys.argv[1])[1])' "$1"; }
+text_of() { py 'print(reader.go_command(sys.argv[1])[1])' "$1"; }
+
+# steps_read <script>: the packages of each go test the reader reads in a step that runs the
+# script, each lister answered with ./pkg/, or the reader's refusal.
+steps_read() { py 'step = reader.Step(workflow="(a test case)", job="(a job)", name="(a step)", workdir="packages/envoy",
+                   script=sys.argv[1])
+try:
+    print("; ".join(" ".join(command.packages) for command in reader.commands_of(step, lambda _step, _text: "./pkg/")))
+except reader.Refused as refusal:
+    print(refusal)' "$1"; }
+
+# piped_text_of <command>: the text of the one go test the reader reads in a step that pipes a
+# lister into `xargs <command>`, or the reader's refusal.
+piped_text_of() { py 'step = reader.Step(workflow="(a test case)", job="(a job)", name="(a step)", workdir="packages/envoy",
+                   script="go list ./... | xargs " + sys.argv[1])
+try:
+    command, = reader.commands_of(step, lambda _step, _text: "./pkg/")
+    print(command.text)
+except reader.Refused as refusal:
+    print(refusal)' "$1"; }
 
 echo "case: a plain go test line is itself"
 line='go test -count=1 ./internal/dispatch/docs/'
 check "its words are the command's" "$(is "$(command_of "$line")" "go test -count=1 ./internal/dispatch/docs/")"
 check "its text is the line" "$(is "$(text_of "$line")" "$line")"
 
-echo "case: a variable set before the command (the cleanup detector)"
-line='GODEBUG=checkfinalizers=1 go test -v -count=1 -timeout 29m ./internal/dispatch/docs/'
+echo "case: a variable set before the command"
+line='GO_TEST_RETRY=off go test -v -count=1 -timeout 29m ./internal/dispatch/docs/'
 check "the variable is dropped" "$(is "$(command_of "$line")" "go test -v -count=1 -timeout 29m ./internal/dispatch/docs/")"
 check "the text begins at go" "$(is "$(text_of "$line")" "go test -v -count=1 -timeout 29m ./internal/dispatch/docs/")"
 
-echo "case: two variables and the memory wrapper (the race-docs lane, under the cleanup detector)"
-line='GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m ./internal/dispatch/docs/'
-check "all three are dropped" "$(is "$(command_of "$line")" "go test -json -race -count=1 -timeout 60m ./internal/dispatch/docs/")"
+echo "case: the cleanup detector rides on -exec, and its value is no package"
+line="go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 10m -run '^(TestOne|TestTwo)\$' ./internal/dispatch/docs"
+check "the line is the command, with nothing dropped" "$(is "$(text_of "$line")" "$line")"
+check "the -exec value is no package, and -run and the package are read past it" \
+  "$(is "$(py 'step = reader.Step(workflow="(a test case)", job="(a job)", name="(a step)", workdir="packages/envoy", script="")
+command = reader.parse_go_test(step, sys.argv[1], [])
+print(" ".join(command.packages), command.run)' "$line")" \
+    "./internal/dispatch/docs ^(TestOne|TestTwo)\$")"
+
+echo "case: the variable and the memory wrapper before the command, and the detector on -exec (the race-docs lane)"
+line="env RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/go-test.sh --race-memory go test -race -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 60m"
+# The lane pipes its lister into this line, since xargs runs a program and not a shell. The reader
+# reads past an `env` behind an xargs alone, and refuses the same line where no xargs runs it.
+check "behind xargs, the env, the variable, the wrapper and its option are dropped" \
+  "$(is "$(piped_text_of "$line")" "go test -race -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 60m")"
+check "without the env, the variable, the wrapper and its option are dropped on a line of its own" \
+  "$(is "$(command_of "${line#env }")" "go test -race -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 60m")"
+check "on a line of its own, where no xargs runs the env, the line is refused, by step and line" \
+  "$(is "$(steps_read "$line ./pkg/")" "(a test case)'s (a job) / (a step): this reader cannot read \`$line ./pkg/\`")"
 
 echo "case: more than one variable before the command"
 check "each is dropped" "$(is "$(command_of 'A=1 B=2 go test ./pkg')" "go test ./pkg")"
 
 echo "case: the wrapper's own path is read from its end, as a step writes it"
 check "a deeper relative path is still the wrapper" \
-  "$(is "$(command_of '../../../.github/scripts/race_memory.py go test ./pkg')" "go test ./pkg")"
+  "$(is "$(command_of '../../../.github/scripts/go-test.sh go test ./pkg')" "go test ./pkg")"
 
 echo "case: a -run pattern keeps its quoting"
-line="GODEBUG=checkfinalizers=1 go test -run '^(TestOne|TestTwo)\$' ./pkg"
+line="GO_TEST_RETRY=off go test -run '^(TestOne|TestTwo)\$' ./pkg"
 check "the text keeps the quotes the line wrote" \
   "$(is "$(text_of "$line")" "go test -run '^(TestOne|TestTwo)\$' ./pkg")"
 
-echo "case: gotestsum's CI form reads as its go test"
-gotestsum_jsonfile='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive.sh_unit-2.jsonl"'
-gotestsum_quiet="$gotestsum_jsonfile --format standard-quiet --raw-command --"
-line="$gotestsum_quiet go test -json -count=1 ./pkg"
-check "the prefix and its -json are dropped" "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
-check "the prefix is dropped after a variable assignment" \
-  "$(is "$(text_of "GODEBUG=checkfinalizers=1 $line")" "go test -count=1 ./pkg")"
-line="$gotestsum_jsonfile --format standard-verbose --raw-command -- go test -json -v -run '^(TestOne|TestTwo)\$' ./pkg"
-check "the verbose format keeps -v and the quoting of -run" \
-  "$(is "$(text_of "$line")" "go test -v -run '^(TestOne|TestTwo)\$' ./pkg")"
-
 echo "case: a harness pool start reads as the command it queues"
 pool=../../.github/scripts/harness-pool.sh
-line="GODEBUG=checkfinalizers=1 $pool start docs $gotestsum_quiet go test -json -count=1 ./pkg"
-check "a variable and the pool prefix are dropped before gotestsum is read" \
+line="GODEBUG=checkfinalizers=1 $pool start docs ../../.github/scripts/go-test.sh go test -count=1 ./pkg"
+check "a variable, the pool's start and its name and the wrapper are dropped" \
   "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
-check "the optional minutes and the quoted name are dropped" \
+check "the optional minutes and a quoted name are dropped" \
   "$(is "$(command_of "$pool start --minutes 15 'plain tests' go test ./pkg")" "go test ./pkg")"
-check "a queued non-go command is left for the caller to refuse" \
+check "a queued command that is no go command is what the line runs" \
   "$(is "$(command_of "$pool start check printf ok")" "printf ok")"
+check "a start with --minutes and no number is left whole" \
+  "$(is "$(command_of "$pool start --minutes plain go test ./pkg")" "$pool start --minutes plain go test ./pkg")"
 
 echo "case: a pooled step yields its go tests and passes over the wait"
-found=$(py 'pool, gotestsum = sys.argv[1:]
-script = (f"{pool} start plain go test ./pkg\n"
-          f"GODEBUG=checkfinalizers=1 {pool} start docs {gotestsum} go test -json -count=1 ./docs\n"
-          f"exec {pool} wait")
-step = ex.Step(workflow="fixture.yaml", job="pooled", name="Pooled tests",
-               workdir="packages/envoy", script=script)
-for test in ex.commands_of(step):
-    print(test.text)' "$pool" "$gotestsum_quiet")
-check "only the two queued go tests are read" \
-  "$(is "$found" $'go test ./pkg\ngo test -count=1 ./docs')"
-
-echo "case: legs pipe packages into gotestsum behind xargs -r"
-legs=$(py 'ex.shell = lambda script, cwd, what: "./pkg ./other"
-for env in ("", "env GODEBUG=checkfinalizers=1 "):
-    run = f"set -o pipefail\nprintf packages | xargs -r {env}{sys.argv[1]} go test -json -count=1"
-    step = {"run": run, "working-directory": "packages/envoy"}
-    steps = ex.steps_of({"fixture.yaml": {"jobs": {"legs": {"steps": [step]}}}})
-    for s in steps:
-        for test in ex.commands_of(s):
-            print(test.text, *test.packages)' "$gotestsum_quiet")
-check "the legs reader reads the same go test with and without env" \
-  "$(is "$legs" $'go test -count=1 ./pkg ./other\ngo test -count=1 ./pkg ./other')"
-
-echo "case: gotestsum near-misses are left for the caller to refuse"
-line="$gotestsum_jsonfile --format standard-quiet -- go test -json ./pkg"
-check "a missing --raw-command is not rewritten" "$(is "$(text_of "$line")" "$line")"
-line="${gotestsum_quiet/go-test-events/other-events} go test -json ./pkg"
-check "another jsonfile directory is not rewritten" "$(is "$(text_of "$line")" "$line")"
-line="$gotestsum_jsonfile --format standard-quiet --raw-command go test -json ./pkg"
-check "a missing -- is not rewritten" "$(is "$(text_of "$line")" "$line")"
+check "the two queued go tests are read, and the wait, with or without exec, runs no test" \
+  "$(is "$(steps_read "$pool start plain go test ./pkg/
+GODEBUG=checkfinalizers=1 $pool start docs ../../.github/scripts/go-test.sh go test -count=1 ./docs/
+$pool wait --allow-none
+exec $pool wait")" "./pkg/; ./docs/")"
 
 echo "case: what it leaves for the caller to refuse"
 check "a value needing the shell is left in place" \
@@ -141,21 +142,43 @@ check "a value needing the shell is left in place" \
 check "a wrapper GO_WRAPPERS does not name is left in place" \
   "$(is "$(command_of 'timeout 60 go test ./pkg')" "timeout 60 go test ./pkg")"
 check "a wrapper with no go command behind it is left in place" \
-  "$(is "$(command_of '../../.github/scripts/race_memory.py --help')" "../../.github/scripts/race_memory.py --help")"
+  "$(is "$(command_of '../../.github/scripts/go-test.sh --help')" "../../.github/scripts/go-test.sh --help")"
 check "a bare assignment is left in place" "$(is "$(command_of 'NAME=value')" "NAME=value")"
+
+# The test-reach search reads every step with go_test_steps.py's reader, and a `go test` that
+# reader passed over would be a test the search reads as run by no step, or as run where it is
+# not. A line whose command behind `| xargs` is no go test, and a line that chains a command that
+# could start one to a go command that runs no test, are each refused, by step and line; a go
+# command that chains only a command starting no go is passed over, as such a line alone is.
+echo "case: go_test_steps' reader refuses a go test it would otherwise pass over"
+check "a go test behind another command xargs runs is refused, by step and line" \
+  "$(is "$(steps_read 'go list ./... | xargs timeout 60 go test -count=1')" \
+    "(a test case)'s (a job) / (a step): \`timeout 60 go test -count=1\`, what \`go list ./... | xargs timeout 60 go test -count=1\` pipes into xargs, is no go test this reader reads")"
+check "a go command that runs no test behind xargs is refused" \
+  "$(is "$(steps_read 'go list ./... | xargs go vet')" \
+    "(a test case)'s (a job) / (a step): \`go vet\`, what \`go list ./... | xargs go vet\` pipes into xargs, is no go test this reader reads")"
+check "a go test chained to a go vet is refused, by step and line" \
+  "$(is "$(steps_read 'go vet ./... && go test ./internal/bus/')" \
+    "(a test case)'s (a job) / (a step): \`go vet ./... && go test ./internal/bus/\` chains to its \`go vet\` a command that may start a go test, which this reader does not read")"
+check "a go vet that chains only an echo is passed over, and the go test on the next line read" \
+  "$(is "$(steps_read $'go vet ./... && echo vetted\ngo test ./internal/bus/')" "./internal/bus/")"
+check "a go test behind xargs is read, with the packages its lister printed" \
+  "$(is "$(steps_read 'go list ./... | xargs go test -count=1')" "./pkg/")"
 
 echo "case: the step whose line this harness exists for is read as ci.yaml writes it"
 file=.github/workflows/ci-job-envoy-go-race-docs.yaml
-# Its go test is behind an xargs now: the step pipes go_legs.py's lines into `env NAME=value …
-# race_memory.py go test …`, so the reading is the xargs tail with the variables and the wrapper
-# dropped.
+# Its go test is behind an xargs: the step pipes go_legs.py's lines into `env NAME=value …
+# go-test.sh --race-memory go test …`, so the reading is the xargs command with the env, the
+# variables, the wrapper and its option dropped. Each run: of the file that pipes into xargs is
+# read whole, as the file writes it, with its lister answered with ./pkg/.
 found=$(py 'import pathlib, yaml
 document = yaml.safe_load(pathlib.Path(ex.ROOT / sys.argv[1]).read_text())
-lines = [line.strip() for job in document["jobs"].values() for step in job["steps"] if "run" in step
-         for line in step["run"].splitlines()]
-tails = [match.group("test") for line in lines for match in [ex.XARGS.match(line)] if match]
-print(sum(1 for tail in tails for words, _ in [ex.go_command(tail)]
-          if len(words) > 1 and words[0] == "go" and words[1] == "test"))' "$file")
+piped = [reader.Step(workflow=sys.argv[1], job=job, name=step.get("name", "(a step)"),
+                     workdir=ex.step_workdir(document, body, step), script=step["run"])
+         for job, body in document["jobs"].items() for step in body["steps"]
+         if any(reader.XARGS.match(line.strip()) for line in step.get("run", "").splitlines())]
+print(sum(command.text.startswith("go test ") for step in piped
+          for command in reader.commands_of(step, lambda _step, _text: "./pkg/")))' "$file")
 check "$file pipes into a go test line this reader reads, under its variables and its wrapper" "$(is "$found" "1")"
 
 # The one `-skip` line of this repository is daemon-go's race step, and the rule expands
@@ -170,12 +193,12 @@ check "$file pipes into a go test line this reader reads, under its variables an
 echo "case: a -skip is read rather than dropped, in either form a step may write it"
 pattern='^(TestTheShippedWordsNameTheWaitingLineBand)$'
 for form in "-skip '$pattern'" "-skip=$pattern"; do
-  read -r in_packages retained <<<"$(py 'step = ex.Step(workflow="(a test case)", job="(a job)",
+  read -r in_packages retained <<<"$(py 'step = reader.Step(workflow="(a test case)", job="(a job)",
                name="(a step)", workdir="packages/envoy", script="")
 text = f"go test -count=1 {sys.argv[1]} ./internal/textcheck/"
 try:
-    command = ex.parse_go_test(step, text, [])
-except ex.Refused:
+    command = reader.parse_go_test(step, text, [])
+except reader.Refused:
     # A refusal is no reading: it leaves the rule with nothing to say about the pattern, which is
     # the hole the two checks below are here to find. A refusal must therefore fail this case, so
     # print what neither check accepts rather than an answer one of them would take.
@@ -183,8 +206,7 @@ except ex.Refused:
 else:
     # `text` is the line itself and holds the pattern whatever the parse made of it, so the
     # question is whether any field the parse writes holds it.
-    parsed = {name: value for name, value in vars(command).items()
-              if name not in ("step", "text", "packages", "resolved")}
+    parsed = {name: value for name, value in vars(command).items() if name not in ("step", "text", "packages")}
     print("yes" if sys.argv[2] in command.packages else "no",
           "yes" if any(sys.argv[2] in str(value) for value in parsed.values()) else "no")' \
     "$form" "$pattern")"
@@ -213,7 +235,7 @@ else:
     print("none" if read is None else f"{read.workdir} {read.script}")' "$@"; }
 unit_listing=$(py 'import audited_scripts
 print("packages/envoy set -o pipefail\npython3 ../../.github/scripts/go_legs.py packages/envoy envoy-go "
-      "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -json -count=1 -skip " + audited_scripts.UNIT_SKIP + " -timeout 20m")')
+      "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -count=1 -skip " + audited_scripts.UNIT_SKIP + " -timeout 20m")')
 check "envoy-go's unit legs pipe go_legs.py's packages into the counter's go test, less the fixture's, the backend count's and the alone rows' tests" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go.yaml "Unit test envoy Go package" "")" "$unit_listing")"
 check "the unit legs' step with one more argument, which the entry's xargs does not list, is refused" \
@@ -221,7 +243,7 @@ check "the unit legs' step with one more argument, which the entry's xargs does 
 # The API's legs pipe their packages and their group's -run into the counter, through the same
 # entry's xargs argument lists, with the -race the counter spells `--race` handed to go_legs.py.
 api_listing=$(py 'print("packages/envoy set -o pipefail\npython3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-api "
-      "${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r go test -json -count=1 -race -timeout 70m")')
+      "${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r go test -count=1 -race -timeout 70m")')
 check "envoy-go-race-api's legs pipe go_legs.py's group and package into the counter's go test under -race" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go-race-api.yaml "Race-test the Dispatch API" "")" "$api_listing")"
 check "the API legs' step with one more argument, which the entry's xargs does not list, is refused" \
@@ -242,7 +264,7 @@ check "the step runs its five tests in its two packages, from packages/envoy" \
 if not found:
     print("not read")
 else:
-    command, = ex.commands_of(found[0])
+    command, = ex.commands_of(found[0], ex.answer)
     print(command.step.workdir, " ".join(command.packages), command.run)')" \
     "packages/envoy ./cmd/cipher/ ./internal/cipher/api/ ^(TestEverySecretFormNamesTheSourceItUses|TestNoSecretFormAsksTheBrokerForACredential|TestUseCommandOutsideASessionReachesTheMachineSource|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore)\$")"
 check "every unit leg skips all five, the four of cmd/cipher and the one of internal/cipher/api" \
@@ -250,11 +272,11 @@ check "every unit leg skips all five, the four of cmd/cipher and the one of inte
 ex.shell = lambda script, cwd, what: "(not-run)"
 steps = {step.row: step for step in ex.steps_of(ex.documents())
          if step.key == (".github/workflows/ci-job-envoy-go.yaml", "Unit test envoy Go package") and step.row}
-skipping = {name: {test for command in ex.commands_of(step) for test in ex.skip_names(command.skip) or ()}
+skipping = {name: {test for command in ex.commands_of(step, ex.answer) for test in ex.skip_names(command.skip) or ()}
             for name, step in steps.items()}
 print(len(steps), " ".join(test + ":" + str(sum(test in tests for tests in skipping.values()))
                            for test in audited_scripts.BACKEND_COUNT_TESTS))')" \
-    "5 TestEverySecretFormNamesTheSourceItUses:5 TestNoSecretFormAsksTheBrokerForACredential:5 TestUseCommandOutsideASessionReachesTheMachineSource:5 TestTheChainSkipsAbsenceAndStopsOnABrokenSource:5 TestSettingsNameTheGoogleExchangeAudienceOnEitherStore:5")"
+    "6 TestEverySecretFormNamesTheSourceItUses:6 TestNoSecretFormAsksTheBrokerForACredential:6 TestUseCommandOutsideASessionReachesTheMachineSource:6 TestTheChainSkipsAbsenceAndStopsOnABrokenSource:6 TestSettingsNameTheGoogleExchangeAudienceOnEitherStore:6")"
 
 # The script stops at exit 2 on the first step it cannot read, and it runs by hand, so nothing
 # told the pull request that made a step unreadable: #4319 moved the skips step behind
@@ -262,15 +284,17 @@ print(len(steps), " ".join(test + ":" + str(sum(test in tests for tests in skipp
 # ended with no verdict. This case reads every go test step of this head's ci.yaml and the
 # workflows its jobs call, as expansion() does, and fails naming each step the reader refuses and
 # why. It runs no command: `go`, which only the listings call, is replaced by a failure, and
-# `shell`, which runs a step's `go list … | xargs` lister and its go-tagged-tests.sh call, by a
-# stand-in word, since what those print is the go command's answer and not the step's text. Two
-# fixtures, each a step the reader must refuse, show the case can fail. The last case holds each
+# `shell`, which the script's answer runs a step's `go list … | xargs` lister and its
+# go-tagged-tests.sh call with, by a stand-in word, since what those print is the go command's
+# answer and not the step's text. Two fixtures, each a step the reader must refuse, show the case
+# can fail: the repository both the script and the reader read is the fixture's, the reader's
+# because it reads an audited script's digest under its own ROOT. The last case holds each
 # workflow the reader reads to this gate's declared reads, so the pull request that edits one
 # runs this case.
 echo "case: the step reader refuses no go test step of this head"
 # reader_refusals <root>: each refusal of the reader over the workflows under root, one per line.
 reader_refusals() { py 'import pathlib
-ex.ROOT = pathlib.Path(sys.argv[1])
+ex.ROOT = reader.ROOT = pathlib.Path(sys.argv[1])
 def no_go(args, cwd, what):
     raise AssertionError(f"{what}: the reader ran {args}")
 ex.go = no_go
@@ -284,7 +308,7 @@ if not steps:
     print("no go test step")
 for step in steps:
     try:
-        ex.commands_of(step)
+        ex.commands_of(step, ex.answer)
     except ex.Refused as refusal:
         print(refusal)' "$1"; }
 refusals=$(reader_refusals "$repo")
@@ -313,7 +337,7 @@ jobs:
         working-directory: packages/envoy
 EOF
 check "a line the reader cannot read is refused, by step and line" \
-  "$(is "$(reader_refusals "$fixture")" ".github/workflows/ci-job-envoy-go.yaml's envoy-go / Time-box the tests: this script cannot read \`timeout 60 go test ./internal/bus/\`")"
+  "$(is "$(reader_refusals "$fixture")" ".github/workflows/ci-job-envoy-go.yaml's envoy-go / Time-box the tests: this reader cannot read \`timeout 60 go test ./internal/bus/\`")"
 
 # AUDITED_SCRIPTS holds a person's reading of each script, pinned by its SHA-256, and the script
 # refuses a step whose script's text has moved on. The script runs by hand, so nothing else tells
@@ -366,8 +390,8 @@ keys = {s.key for s in ex.steps_of(ex.documents())}
 print(" ".join(sorted(f"{w}:{n}" for e in go_test_step_exceptions.EXCEPTIONS for (w, n) in e.steps if (w, n) not in keys)) or "none")')
 check "every EXCEPTIONS entry names steps the reader yields, so none is left unable to match" "$(is "$stale" "none")"
 
-# Two tools read what a step that is an audited script runs: this one (audited_step, which the
-# verdicts read every step through) and check-ci-filters.sh's TAG_RUNS rule (step_go_lines). Each
+# Two tools read what a step that is an audited script runs: this one (go_test_steps' audited_step,
+# which the verdicts read every step through) and check-ci-filters.sh's TAG_RUNS rule (step_go_lines). Each
 # asks audited_scripts.reading_of whether a run: is such a script, and #5812 found what happens when
 # they ask two different matchers instead: TAG_RUNS read a run from outside the script's module,
 # and every legs step's xargs form, as naming no script, so a tag step run that way passed it with

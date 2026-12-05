@@ -1,5 +1,7 @@
 package delivery_test
 
+//ci:reads packages/envoy/internal/dispatch/mergewindow/testdata/origin.sh TestWindowSnapshotConsumesSelectedLayer's mergewindowtest.NewHarness runs bash on ../mergewindow/testdata/origin.sh to build the fixture commit graph
+
 import (
 	"testing"
 

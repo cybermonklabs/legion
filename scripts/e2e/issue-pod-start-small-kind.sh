@@ -9,8 +9,8 @@
 # Run it from a checkout on an amd64 (x86_64) Linux host whose HEAD is pushed to
 # cybermonklabs/legion, as
 #   bash scripts/e2e/issue-pod-start-small-kind.sh
-# with what issue-pod-start-kind.sh needs. .github/e2e-scripts.json marks it dispatch_only, as that
-# script is: `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-small-kind`.
+# with what issue-pod-start-kind.sh needs, by hand, by a person or an agent, from a checkout of a
+# pushed commit whose worker image worker-image.yaml has published.
 # ISSUE_POD_START_SMALL_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps its
 # transcript and each arm's evidence.
 set -euo pipefail

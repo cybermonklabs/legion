@@ -43,11 +43,14 @@
 # that list must read it in its one shape and is the gate on that filter, a hand-written read that
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
-# dispatch_references filter matches, and a job of any workflow that runs the results action must
-# run go test only as a line of the report rule's list.
+# dispatch_references filter matches, a job of any workflow that runs the results action must
+# run go test only as a line of the report rule's list, a step of a legs job that runs a test must
+# name matrix.leg, and the steps of a legs job that set one variable to one runner.temp path must
+# have the same first step in every leg any of them runs in.
 # A script's go command is read under every step of each job
-# that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
-# under that caller alone and reads its other jobs under every caller whose filter is not
+# that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller,
+# and each other job whose if: admits one caller alone (a caller's legs), under that caller alone
+# and reads its other jobs under every caller whose filter is not
 # EXCLUDED, every gated step that names a declared script must have a Run that cites it in a gate
 # of each filter that gates the step, a run that changes a file of the tree, but those its mode
 # writes (the PUSH_WORKFLOWS workflows, generate's output and its .inputs file), fails naming each,
@@ -61,8 +64,9 @@
 # real script, its engine (ci_filter_coverage.py), the loader of the gates and the //ci: lines
 # (ci_filter_sources.py), the rules of ci.yaml it runs (ci_workflow_rules.py), the report rule
 # (ci_report_rule.py), the path model they
-# import (workflow_paths.py), the generation's fail-open wrapper (ci-filters-generate.sh) and the
-# fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
+# import (workflow_paths.py), the step reader the engine imports its reading of a step's lines and
+# directory from (go_test_steps.py), the generation's fail-open wrapper (ci-filters-generate.sh)
+# and the fetch it takes a base it lacks through (fetch-depth-if-shallow.sh) into it,
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.test.sh
@@ -105,7 +109,7 @@ def derived(root, lane):
     reads.ENVOY_RACE_LANE = (reads.RaceJob("a-race-job", "Race-test the packages", "30m", tuple(
         reads.RacePackage(p.removesuffix("/..."), tree=p.endswith("/...")) for p in lane.split())),)
     try:
-        return reads.race_impossible_script(reads.race_impossible_tests(root))
+        return reads.race_impossible_script(reads.ENVOY, reads.race_impossible_tests(root))
     except ValueError as refusal:
         return f"RAISED: {refusal}"
 
@@ -241,7 +245,7 @@ fixture() {
     "$root/mod/lib" "$root/mod/other" "$root/fixtures" "$root/docs" "$root/packages/widget"
   for linked in check-ci-filters.sh ci_filter_coverage.py ci_filter_sources.py ci_workflow_rules.py ci_report_rule.py \
     workflow_paths.py go_build_tags.py ci-filters-generate.sh fetch-depth-if-shallow.sh ci_ts_listing.py audited_scripts.py \
-    ci_ok_classes.py ci-ok-classes.jq; do
+    go_test_steps.py ci_ok_classes.py ci-ok-classes.jq; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
@@ -539,6 +543,47 @@ run_generate "$root"
 check "the generate mode exits 0" "$(is "$status" 0)"
 check "selects the library's directory, its test file excluded, and drops the test's read" \
   "$(is "$(filter_of app | tr '\n' ' ')" 'go.work .github/ci-gates/app.py .github/workflows/ci.yaml mod/* mod/cmd/** mod/lib/** !**/*_test.go ')"
+
+# A vet (or build) run whose sound file superset is already among the gate's declared reads skips
+# `go list -deps` and leaves the computed filter unchanged; leaving one file of the module out of
+# the declared reads runs the listing so that file still lands in the filter (control).
+echo "case: a vet run whose module files are all declared skips go list -deps, and leaving one file out runs it"
+root=$(fixture skip-declared-listing)
+: > "$root/mod/go.sum"
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("mod", ["./..."], at("app", "Test the app") + ": go vet ./...", step="Test the app",
+        text="go vet ./...", mode="vet"),
+], reads=[
+    Read(".github/workflows/ci.yaml", "a job reads its own definition"),
+    Read("go.work", "the workspace file"),
+    Read("mod/**", "the whole module is declared"),
+])
+PY
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go vet ./..."
+run_check "$root"
+check "exits 0 when the vet listing is skipped" "$(is "$status" 0)"
+check "the report names the skipped listing" \
+  "$(contains "$out" '^report: app: skipped go list -deps for .*: go vet \./\.\.\.: every file its listing can yield is among the gate'\''s declared reads$')"
+check "and prefetches no go command for it" \
+  "$(contains "$out" '^report: go commands: 0 answers prefetched for 0 commands,')"
+run_generate "$root"
+check "generate exits 0 when skipped" "$(is "$status" 0)"
+skipped_filter=$(filter_of app | tr '\n' ' ')
+check "and computes the gate's filter" \
+  "$(is "$skipped_filter" 'mod/** go.work .github/ci-gates/app.py .github/workflows/ci.yaml ')"
+
+replace "$root/.github/ci-gates/app.py" 'Read("mod/**", "the whole module is declared")' \
+  'Read("mod/**", "all of the module except lib.go", but=("mod/lib/lib.go",))'
+run_check "$root"
+check "control: exits 0 when one module file is left out of declared reads" "$(is "$status" 0)"
+check "control: does not skip the listing" "$(is "$(contains "$out" 'skipped go list -deps')" false)"
+check "control: prefetches the listing" \
+  "$(contains "$out" '^report: go commands: 2 answers prefetched for 1 commands,')"
+run_generate "$root"
+check "control: generate exits 0" "$(is "$status" 0)"
+check "control: the filter holds the omitted file" \
+  "$(is "$(filter_of app | tr '\n' ' ')" 'go.work .github/ci-gates/app.py .github/workflows/ci.yaml mod/** ')"
 
 echo "case: an annotation escapes an unsafe path in a message"
 root=$(fixture annotation-escape)
@@ -1832,6 +1877,895 @@ run_check "$root"
 check "fails once they leave nothing" \
   "$(contains "$out" 'whose `!` globs leave none of the files its glob matches')"
 
+# Rule 28: a job gated on a filter needs a gate file that names it. Deleting one of two gate
+# files that declare one filter (tool-fallback-arm.py beside tool-fallback.py) passed every other
+# rule, while nothing held what the job left behind reads.
+echo "case: a job gated on a filter that only another job's gate file declares"
+root=$(fixture gate-claim)
+second_job=$(cat <<'YAML'
+  app2:
+    needs: changes
+    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Lint the app
+        run: echo app
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          changes: ${{ toJSON(needs.changes) }}
+          job-status: ${{ job.status }}
+  lint:
+YAML
+)
+replace "$root/.github/workflows/ci.yaml" $'\n  lint:\n' $'\n'"$second_job"$'\n'
+replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, app2, image, lint]"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job no gate file claims, and the job the filter's gate names" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app2 is gated on filter app, but no file of .github/ci-gates declares a gate of app for job app2 (the gates of app name app)')"
+cat > "$root/.github/ci-gates/app2.py" <<'PY'
+GATE = gate("app", "app2", reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
+PY
+run_check "$root"
+check "passes once a gate file of the filter names the job" "$(is "$status" 0)"
+
+# Rule 29: a test that reads a file outside its Go module through `..` names it in a //ci: line
+# of its own file. A line taken out (one of roles_test.go's three) passed every other rule while
+# the read left the filter, and a change to the file then started no job that runs the test.
+echo "case: a test that reads outside its module and no //ci: line of its file names the path"
+root=$(fixture declared-read)
+run_check "$root"
+check "the fixture's declared read passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "fails once the line is taken out" "$(is "$status" 1)"
+check "names the test file, the path and the literal it read" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+root=$(fixture declared-read-join)
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" 'os.ReadFile("../../fixtures/data.json")' 'os.ReadFile(filepath.Join("..", "..", "fixtures", name()))'
+printf '\nfunc name() string { return "data.json" }\n' >> "$root/mod/lib/lib_test.go"
+run_check "$root"
+check "a filepath.Join the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line, naming the file the call of its package's function finishes the path with" \
+  "$(contains "$out" 'mod/lib/lib_test.go reads fixtures/data.json through filepath.Join("..", "..", "fixtures", name()), outside its module mod')"
+replace "$root/mod/lib/lib_test.go" 'func name() string { return "data.json" }' 'func name() string { return filepath.Base("data.json") }'
+run_check "$root"
+check "and, where the source does not name the function's value, the directory the path reaches" \
+  "$(contains "$out" 'mod/lib/lib_test.go reads fixtures through filepath.Join("..", "..", "fixtures", name()), outside its module mod')"
+root=$(fixture declared-read-made-up)
+cat > "$root/mod/lib/escape_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+// TestEscapeRefused names a path outside the module that no file holds, as a test of a refusal
+// does; a comment's "../../fixtures/data.json" is no read either.
+func TestEscapeRefused(t *testing.T) {
+	if _, err := os.ReadFile("../../nowhere/secret.txt"); err == nil {
+		t.Fatal("read a file that is not there")
+	}
+}
+GO
+run_check "$root"
+check "a path no file holds, and one in a comment, are no reads" "$(is "$status" 0)"
+# A read into a module nested in the test's own, as packages/envoy/infra is in packages/envoy, is
+# outside the test's module: go list of the test's packages reaches no file of the nested one.
+root=$(fixture declared-read-nested)
+mkdir -p "$root/mod/nested"
+printf 'module example.com/nested\n\ngo 1.21\n' > "$root/mod/nested/go.mod"
+echo 'nested' > "$root/mod/nested/README.md"
+cat > "$root/mod/lib/nested_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestNestedReadme(t *testing.T) {
+	if _, err := os.ReadFile("../nested/README.md"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read into a nested module that no //ci: line names fails" "$(is "$status" 1)"
+check "naming the test file and the path" \
+  "$(contains "$out" '::error file=mod/lib/nested_test.go::mod/lib/nested_test.go reads mod/nested/README.md through "../nested/README.md", outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/nested_test.go" $'package lib\n\nimport (' \
+  $'package lib\n\n//ci:reads mod/nested/README.md TestNestedReadme reads ../nested/README.md\n\nimport ('
+run_check "$root"
+check "and passes once a //ci:reads line names it" "$(is "$status" 0)"
+
+# Rule 29 reads a path a test builds on a root it computes from `..`: a name the test assigns a
+# `..` path, that path through filepath.Abs, and a function of the package that returns one, each
+# extended by a filepath.Join or a `+` of a `/...` string. A //ci:reads line of such a file taken
+# out passes every other rule, as one of a `"../..."` string does.
+echo "case: a test that reads a file it joins onto a root it assigns, and no //ci: line of its file names the path"
+root=$(fixture declared-read-root)
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" $'func TestData(t *testing.T) {\n\tif _, err := os.ReadFile("../../fixtures/data.json")' \
+  $'func TestData(t *testing.T) {\n\troot := filepath.Join("..", "..")\n\tif _, err := os.ReadFile(filepath.Join(root, "fixtures", "data.json"))'
+run_check "$root"
+check "a read on the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through filepath.Join(root, "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+
+echo "case: a test that reads a file it adds to a root it takes through filepath.Abs"
+root=$(fixture declared-read-root-abs)
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" $'func TestData(t *testing.T) {\n\tif _, err := os.ReadFile("../../fixtures/data.json")' \
+  $'func TestData(t *testing.T) {\n\troot, err := filepath.Abs(filepath.Join("..", ".."))\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.ReadFile(root + "/fixtures/data.json")'
+run_check "$root"
+check "a read on the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the concatenation" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through root + "/fixtures/data.json", outside its module mod, and no //ci:reads')"
+
+echo "case: a test that reads a file it joins onto the root a function of its package returns"
+root=$(fixture declared-read-root-helper)
+printf 'package lib\n\nimport "path/filepath"\n\nfunc Hello() {}\n\n// repoRoot is the root of the repository, two directories above this package.\nfunc repoRoot() string {\n\treturn filepath.Join("..", "..")\n}\n' > "$root/mod/lib/lib.go"
+replace "$root/mod/lib/lib_test.go" $'\t"os"\n' $'\t"os"\n\t"path/filepath"\n'
+replace "$root/mod/lib/lib_test.go" 'os.ReadFile("../../fixtures/data.json")' 'os.ReadFile(filepath.Join(repoRoot(), "fixtures", "data.json"))'
+run_check "$root"
+check "a read on the function's root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through filepath.Join(repoRoot(), "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+
+echo "case: a path a test builds on a root that names no file of the repository is no read"
+root=$(fixture declared-read-root-made-up)
+cat > "$root/mod/lib/missing_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestMissingRefused builds, on the repository's root, a path no file holds, as a test of a
+// refusal does.
+func TestMissingRefused(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if _, err := os.ReadFile(filepath.Join(root, "fixtures", "missing.json")); err == nil {
+		t.Fatal("read a file that is not there")
+	}
+}
+GO
+run_check "$root"
+check "passes with no line for it" "$(is "$status" 0)"
+
+# Where the test joins onto the root a value the source does not name - a field of each entry of
+# a list it ranges over - each string of the file that reads as a path under that root is a read
+# of it, but a string the code compares a value with, which is a name it matches. A path a `!` glob
+# of the file's own line leaves out is one that line says the test does not read.
+echo "case: a test that reads the paths of a list under a root, and no //ci: line of its file names one"
+root=$(fixture declared-read-root-list)
+mkdir -p "$root/docs/plans"
+echo 'a plan' > "$root/docs/plans/plan.md"
+cat > "$root/mod/lib/list_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestList reads each path of its list under ../..
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestList(t *testing.T) {
+	root := filepath.Join("..", "..")
+	for _, text := range []struct{ path string }{{path: "fixtures/data.json"}} {
+		if text.path == "docs/readme.md" {
+			continue
+		}
+		if _, err := os.ReadFile(filepath.Join(root, text.path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+GO
+run_check "$root"
+check "a list path the line covers passes, and a string the test compares is no read" "$(is "$status" 0)"
+replace "$root/mod/lib/list_test.go" $'//ci:reads fixtures/data.json TestList reads each path of its list under ../..\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the string under the root" \
+  "$(contains "$out" '::error file=mod/lib/list_test.go::mod/lib/list_test.go reads fixtures/data.json through "fixtures/data.json" under filepath.Join(root, text.path), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/list_test.go" $'package lib\n\n\nimport (' \
+  $'package lib\n\n//ci:reads docs/readme.md TestList reads the readme under ../..\n//ci:reads fixtures/data.json TestList reads each path of its list under ../..\n\nimport ('
+replace "$root/mod/lib/list_test.go" $'\troot := filepath.Join("..", "..")\n' \
+  $'\troot := filepath.Join("..", "..")\n\tplans := filepath.Join(root, "docs", "plans")\n\tt.Log("the plans are", plans)\n'
+run_check "$root"
+check "a directory it builds and no line names fails" "$(is "$status" 1)"
+check "naming that directory" \
+  "$(contains "$out" '::error file=mod/lib/list_test.go::mod/lib/list_test.go reads docs/plans through filepath.Join(root, "docs", "plans"), outside its module mod')"
+replace "$root/mod/lib/list_test.go" '//ci:reads docs/readme.md TestList reads the readme under ../..' \
+  '//ci:reads docs/** !docs/plans/** TestList reads the docs under ../.., but their plans'
+run_check "$root"
+check "and passes once a ! glob of the line leaves the directory out" "$(is "$status" 0)"
+
+# Rule 29 reads a path a function of another package builds for the test: what it returns, its
+# parameters standing for the arguments the test passes (fixture.Path("data.json")), and what it
+# joins onto those parameters (fixture.Read's filepath.Join(root, name)). A relative path it builds
+# names one under the test's directory, where go test runs it.
+echo "case: a test that reads a file a function of another package builds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-other-package)
+mkdir -p "$root/mod/fixture"
+cat > "$root/mod/fixture/fixture.go" <<'GO'
+package fixture
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// Path is the path of a fixture, from the directory of a package directly under the module.
+func Path(name string) string {
+	return filepath.Join("..", "..", "fixtures", name)
+}
+
+// Read reads the file at name under root.
+func Read(root, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, name))
+}
+GO
+cat > "$root/mod/lib/helper_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestHelper reads it through fixture.Path
+
+import (
+	"os"
+	"testing"
+
+	"example.com/m/fixture"
+)
+
+func TestHelper(t *testing.T) {
+	if _, err := os.ReadFile(fixture.Path("data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read through the other package's function that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/helper_test.go" $'//ci:reads fixtures/data.json TestHelper reads it through fixture.Path\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the call that returns it" \
+  "$(contains "$out" '::error file=mod/lib/helper_test.go::mod/lib/helper_test.go reads fixtures/data.json through fixture.Path("data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/helper_test.go" $'package lib\n\n\nimport (' \
+  $'package lib\n\n//ci:reads fixtures/data.json TestHelper reads it through fixture.Path\n\nimport ('
+replace "$root/mod/lib/helper_test.go" $'\t"os"\n\t"testing"\n' $'\t"os"\n\t"path/filepath"\n\t"testing"\n'
+replace "$root/mod/lib/helper_test.go" $'\t\tt.Fatal(err)\n\t}\n}' \
+  $'\t\tt.Fatal(err)\n\t}\n\tif _, err := fixture.Read(filepath.Join("..", ".."), "docs/readme.md"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}'
+run_check "$root"
+check "a path the other package's function joins onto a root the test passes fails without its line" \
+  "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/helper_test.go::mod/lib/helper_test.go reads docs/readme.md through fixture.Read'"'"'s filepath.Join(root, name), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/helper_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestHelper reads it through fixture.Read under ../..\n'
+run_check "$root"
+check "and passes with it" "$(is "$status" 0)"
+
+# A function of the test's own package that takes the root as a parameter and joins more onto it
+# reads what it joins, its parameters standing for the arguments the test passes.
+echo "case: a test that passes a root to a function of its package that joins a path onto it, and no //ci: line of its file names the path"
+root=$(fixture declared-read-root-parameter)
+cat > "$root/mod/lib/under_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestUnder reads it through readUnder under ../..
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestUnder(t *testing.T) {
+	for _, name := range []string{"fixtures/data.json"} {
+		if _, err := readUnder(filepath.Join("..", ".."), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// readUnder reads the file at name under root.
+func readUnder(root, name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(root, name))
+}
+GO
+run_check "$root"
+check "a path the function joins onto the root that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/under_test.go" $'//ci:reads fixtures/data.json TestUnder reads it through readUnder under ../..\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/under_test.go::mod/lib/under_test.go reads fixtures/data.json through readUnder'"'"'s filepath.Join(root, name), outside its module mod, and no //ci:reads')"
+
+# A root can be the test file's own directory, which runtime.Caller(0) names, or the first directory
+# above the test's that holds a marker, which a loop finds: `.git` at the repository's root, a
+# go.mod at its module's directory.
+echo "case: a test that reads a file under the directory of its own source or under the directory a climb to .git finds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-caller)
+cat > "$root/mod/lib/caller_test.go" <<'GO'
+package lib
+
+//ci:reads fixtures/data.json TestCaller reads it two directories above its own source
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestCaller(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("no path for this file")
+	}
+	if _, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "a read under the file's own directory that the line covers passes" "$(is "$status" 0)"
+replace "$root/mod/lib/caller_test.go" $'//ci:reads fixtures/data.json TestCaller reads it two directories above its own source\n' ""
+run_check "$root"
+check "and fails without the line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/caller_test.go::mod/lib/caller_test.go reads fixtures/data.json through filepath.Join(filepath.Dir(file), "..", "..", "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/caller_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads fixtures/data.json TestCaller reads it two directories above its own source\n'
+cat > "$root/mod/lib/climb_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestClimb(t *testing.T) {
+	if _, err := os.ReadFile(filepath.Join(repositoryRoot(t), "docs", "readme.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(above(t, "go.mod"), "..", "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// repositoryRoot is the first directory above the package's that holds .git.
+func repositoryRoot(t *testing.T) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no .git above the package")
+		}
+		dir = parent
+	}
+}
+
+// above is the first of the package's directory and the directories above it that holds marker.
+func above(t *testing.T, marker string) string {
+	dir, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+GO
+run_check "$root"
+check "a read under the directory a climb to .git finds fails without its line" "$(is "$status" 1)"
+check "naming the test file, the path and the join" \
+  "$(contains "$out" '::error file=mod/lib/climb_test.go::mod/lib/climb_test.go reads docs/readme.md through filepath.Join(repositoryRoot(t), "docs", "readme.md"), outside its module mod, and no //ci:reads')"
+check "and one beside the module's directory, which a climb to go.mod finds" \
+  "$(contains "$out" '::error file=mod/lib/climb_test.go::mod/lib/climb_test.go reads fixtures/data.json through filepath.Join(above(t, "go.mod"), "..", "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/climb_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestClimb reads it under the repository\'s root, the first directory above that holds .git\n//ci:reads fixtures/data.json TestClimb reads it beside the module\'s directory, the first directory above that holds go.mod\n\n'
+run_check "$root"
+check "and passes with it" "$(is "$status" 0)"
+
+# A climb can stat a name it binds to the marker's path in the loop, and keep that path, or the
+# directory, once the stat finds it. A function of another package that reads the path it keeps
+# reads the marker at the directory the climb finds, and so does a test that calls it through an
+# exported function of that package; a path joined onto the directory it keeps is under that
+# directory.
+echo "case: a test that reads the marker a climb in another package finds through a name bound to the marker's path, or a file under the directory it finds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-joined-climb)
+mkdir -p "$root/mod/fixture"
+cat > "$root/mod/fixture/climb.go" <<'GO'
+package fixture
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Readme is the text of the docs/readme.md of the repository the test runs in.
+func Readme(t testing.TB) string {
+	t.Helper()
+	data, err := readReadme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// readReadme reads the docs/readme.md of the first of the test's working directory and the
+// directories above it that holds one.
+func readReadme() ([]byte, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	var path string
+	for {
+		candidate := filepath.Join(dir, "docs", "readme.md")
+		if _, err := os.Stat(candidate); err == nil {
+			path = candidate
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil, errors.New("no docs/readme.md in the test's working directory or above it")
+		}
+		dir = parent
+	}
+	return os.ReadFile(path)
+}
+
+// Root is the first of the test's working directory and the directories above it that holds
+// fixtures/data.json.
+func Root(t testing.TB) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		candidate := filepath.Join(dir, "fixtures", "data.json")
+		if _, err := os.Stat(candidate); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no fixtures/data.json in the test's working directory or above it")
+		}
+		dir = parent
+	}
+}
+GO
+cat > "$root/mod/lib/joined_climb_test.go" <<'GO'
+package lib
+
+//ci:reads docs/readme.md TestJoinedClimb reads it through fixture.Readme, in the first directory above that holds it
+//ci:reads fixtures/data.json TestJoinedClimb reads it under fixture.Root, the first directory above that holds it
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"example.com/m/fixture"
+)
+
+func TestJoinedClimb(t *testing.T) {
+	t.Log(fixture.Readme(t))
+	if _, err := os.ReadFile(filepath.Join(fixture.Root(t), "fixtures", "data.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "the marker a joined climb keeps and a file under the directory it keeps, both covered, pass" "$(is "$status" 0)"
+replace "$root/mod/lib/joined_climb_test.go" \
+  $'//ci:reads docs/readme.md TestJoinedClimb reads it through fixture.Readme, in the first directory above that holds it\n' ""
+run_check "$root"
+check "and fail without the line for the marker" "$(is "$status" 1)"
+check "naming the test file, the path and the join the exported function reaches" \
+  "$(contains "$out" '::error file=mod/lib/joined_climb_test.go::mod/lib/joined_climb_test.go reads docs/readme.md through fixture.Readme'"'"'s readReadme'"'"'s filepath.Join(dir, "docs", "readme.md"), outside its module mod, and no //ci:reads')"
+replace "$root/mod/lib/joined_climb_test.go" $'package lib\n\n' \
+  $'package lib\n\n//ci:reads docs/readme.md TestJoinedClimb reads it through fixture.Readme, in the first directory above that holds it\n'
+replace "$root/mod/lib/joined_climb_test.go" \
+  $'//ci:reads fixtures/data.json TestJoinedClimb reads it under fixture.Root, the first directory above that holds it\n' ""
+run_check "$root"
+check "and without the line for the file under the directory" "$(is "$status" 1)"
+check "naming the test file, the path and the join onto the directory" \
+  "$(contains "$out" '::error file=mod/lib/joined_climb_test.go::mod/lib/joined_climb_test.go reads fixtures/data.json through filepath.Join(fixture.Root(t), "fixtures", "data.json"), outside its module mod, and no //ci:reads')"
+
+# A path runtime.Caller(0)'s directory reaches past the repository's root, and a climb that finds no
+# `.git` in the repository - one that starts above its root, or one for a marker no directory holds
+# -, name no path of the repository, though the rest of the path names one (fixtures/data.json,
+# docs/readme.md).
+echo "case: a path that climbs past the repository's root, and a climb that finds no .git, are no reads"
+root=$(fixture declared-read-past-root)
+cat > "$root/mod/lib/outside_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestOutside(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	if _, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "fixtures", "data.json")); err == nil {
+		t.Log("read a file above the checkout")
+	}
+	if _, err := os.ReadFile(filepath.Join(climb(t, filepath.Join(filepath.Dir(file), "..", "..", ".."), ".git"), "docs", "readme.md")); err == nil {
+		t.Log("read a file above the checkout")
+	}
+	here, _ := os.Getwd()
+	if _, err := os.ReadFile(filepath.Join(climb(t, here, ".hg"), "docs", "readme.md")); err == nil {
+		t.Log("read a file of a checkout no .git holds")
+	}
+}
+
+// climb is the first of dir and the directories above it that holds marker.
+func climb(t *testing.T, dir, marker string) string {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Skip("no directory above holds " + marker)
+		}
+		dir = parent
+	}
+}
+GO
+run_check "$root"
+check "passes with no line for either" "$(is "$status" 0)"
+check "and says nothing of the file" "$(is "$(contains "$out" 'outside_test.go')" false)"
+
+# A test that reads a file of its own module outside its package names it in a //ci: line too, when
+# no package the job builds holds the file: go list sees no such read, so a line taken out drops the
+# file from the filter, and a change to it starts no job that runs the test. At cab8a563 the check
+# passed with packages/envoy/internal/dispatch/api/delivery_test.go's line for
+# packages/envoy/internal/dispatch/delivery/testdata/dev-only-run-jobs.json taken out, and
+# envoy-go-race-api, which runs that test under -race, read 2737 files where it had read 2738.
+echo "case: a test that reads a file of its own module outside its package, which no package of the job holds, and no //ci: line of its file names the path"
+root=$(fixture declared-read-own-module)
+mkdir -p "$root/mod/assets"
+echo '{}' > "$root/mod/assets/data.json"
+cat > "$root/mod/lib/assets_test.go" <<'GO'
+package lib
+
+//ci:reads mod/assets/data.json TestAssets reads ../assets/data.json
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAssets(t *testing.T) {
+	if _, err := os.ReadFile("../assets/data.json"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+run_check "$root"
+check "the declared read of a file of its own module passes" "$(is "$status" 0)"
+run_generate "$root"
+check "and puts that file in the job's filter" "$(contains "$(filter_of app)" '^mod/assets/')"
+replace "$root/mod/lib/assets_test.go" $'//ci:reads mod/assets/data.json TestAssets reads ../assets/data.json\n' ""
+run_generate "$root"
+check "without the line the file leaves the job's filter" "$(is "$(contains "$(filter_of app)" '^mod/assets/')" false)"
+run_check "$root"
+check "so the check fails once the line is taken out" "$(is "$status" 1)"
+check "naming the test file and the path it reads" \
+  "$(contains "$out" '::error file=mod/lib/assets_test.go::mod/lib/assets_test.go reads mod/assets/data.json')"
+
+# The changes job's generate mode runs rule 28's and rule 29's read check
+# (ci_filter_coverage.check_declared_reads) only when the change creates a file the ci-filters
+# job's own filter does not match, where no run of that job this pull request starts would judge
+# it: an added file at a path an unchanged test already reads with no //ci: line goes unheld until
+# a later pull request starts the ci-filters job and fails on it. Otherwise it leaves the check to
+# the ci-filters job, since it judges only the //ci: lines and changes no filter. The created
+# files are the ones ci-filters-generate.sh diffs its base for (CI_FILTERS_BASE) and hands over
+# through CI_FILTERS_CREATED; with no base, an unreadable base, or a failed diff the mode falls
+# open and runs the check. The real ci-filters job's filter is ci_filters; these cases give the
+# fixture's app job that filter name.
+# with_ci_filters <root>: rename the app job's filter to ci_filters, the filter the ci-filters job
+# carries, keeping its output and its if: in step.
+with_ci_filters() {
+  replace "$1/.github/ci-gates/app.py" 'GATE = gate("app", "app"' 'GATE = gate("ci_filters", "app"'
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output app)" "$(every_job_output ci_filters)"
+  replace "$1/.github/workflows/ci.yaml" "needs.changes.outputs.app == 'true'" "needs.changes.outputs.ci_filters == 'true'"
+}
+# reads_undeclared <root>: a lib test that reads fixtures/data.json through .. with no //ci: line.
+reads_undeclared() {
+  cat > "$1/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestData(t *testing.T) {
+	if _, err := os.ReadFile("../../fixtures/data.json"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+}
+
+echo "case: the generate mode runs the read check when a created file outside the ci-filters filter is read undeclared"
+root=$(fixture declared-read-generate-runs)
+with_ci_filters "$root"
+# base: a lib test that reads nothing outside its package, and no fixtures/data.json yet.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import "testing"
+
+func TestData(t *testing.T) {}
+GO
+rm "$root/fixtures/data.json"
+base_commit=$(commit_all "$root" base)
+# head: the test reads a created file through .. with no //ci: line.
+reads_undeclared "$root"
+echo '{}' > "$root/fixtures/data.json"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode falls open on the undeclared read" \
+  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "says the read check ran because the created file is outside the filter" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: fixtures/data.json is created outside the ci_filters filter$')"
+check "naming the test file and the path it reads" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+# Control: the engine of cfb3f323, which always skips the read check in the generate mode.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if mode != "generate" or generate_runs_read_check(filters, quantifier):' 'if mode != "generate":'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "with the read check always skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
+check "and the filter holds the job's read set" "$(contains "$(filter_of ci_filters)" '^mod/lib/\*\*$')"
+
+echo "case: the generate mode leaves the read check to the ci-filters job when every created file is under its filter"
+root=$(fixture declared-read-generate-left)
+with_ci_filters "$root"
+base_commit=$(commit_all "$root" base)
+# head: create a Go source file under the module, which the ci_filters filter selects.
+printf 'package lib\n\nfunc Added() {}\n' > "$root/mod/lib/added.go"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "leaves the read check to the ci-filters job" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) are all under its filter$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+left=$(cat "$root.generated.yaml")
+# Control: an engine that always runs the read check in the generate mode; the line shows it ran,
+# and the filters it writes are byte for byte the same, since the check changes no filter.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if not matcher.covers(p)' 'if True'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the control runs the read check, the line showing it ran" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: ')"
+check "and writes the filters byte for byte the same as the skip" "$(is "$(cat "$root.generated.yaml")" "$left")"
+
+# The generate mode starts the Go test parse in a process forked before the go-command threads,
+# with a pool of parse_jobs() workers (CI_FILTERS_JOBS). On the fast path, where it leaves the
+# read check to the ci-filters job, it uses none of the parse's reads and drains the pool, so the
+# parse ends and nothing is left for interpreter exit to hang on; the filters are byte for byte
+# the no-pool run's.
+echo "case: the fast path drains the parse pool and writes the filters the no-pool run writes"
+root=$(fixture parse-pool-fast-path)
+with_ci_filters "$root"
+# A second test directory, so the parse has two tasks and forks a pool of two workers.
+printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$root/mod/other/other_test.go"
+base_commit=$(commit_all "$root" base)
+# head: create a Go source file under the module, which the ci_filters filter selects (fast path).
+printf 'package lib\n\nfunc Added() {}\n' > "$root/mod/lib/added.go"
+commit_all "$root" head >/dev/null
+# With no pool: the parse reads the two directories one after another.
+run_generate "$root" CI_FILTERS_BASE="$base_commit" CI_FILTERS_JOBS=1
+check "the serial parse run exits 0" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+serial=$(cat "$root.generated.yaml")
+# With a pool of two forked workers, under a bound: a teardown that deadlocked would outlast it.
+set +e
+out=$(env CI_FILTERS_BASE="$base_commit" CI_FILTERS_JOBS=2 timeout 120s \
+  "$root/.github/scripts/ci-filters-generate.sh" "$root.generated.yaml" 2>&1)
+status=$?
+set -e
+generated=$(cat "$root.generated.yaml" 2>/dev/null || true)
+check "the pooled generation ends before the 120s bound (exit $status)" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+check "leaves the read check to the ci-filters job" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job')"
+check "and writes the filters the no-pool run writes" "$(is "$(cat "$root.generated.yaml")" "$serial")"
+check "with no fork-with-threads deprecation warning in its output" \
+  "$(is "$(contains "$out" 'DeprecationWarning')" false)"
+# Control: the teardown that deadlocked before - a process whose result is never read, left for
+# interpreter exit. The parse's own machinery: a non-daemon process forked over a pipe that sends
+# a result larger than the pipe buffer, so it blocks until a reader drains it; the interpreter's
+# exit joins the non-daemon child, which never ends, and the bound kills the run. The drain above
+# reads the result, so the parse ends and this run does not.
+set +e
+timeout 15s python3 -c '
+import multiprocessing
+def worker(conn):
+    conn.send(b"x" * (1 << 26))
+    conn.close()
+ctx = multiprocessing.get_context("fork")
+parent, child = ctx.Pipe()
+p = ctx.Process(target=worker, args=(child,), daemon=False)
+p.start()
+child.close()
+' >/dev/null 2>&1
+control=$?
+set -e
+check "the control deadlocks at exit and the bound kills it (exit $control)" "$(is "$control" 124)"
+
+echo "case: the generate mode runs the read check when the base cannot be read"
+root=$(fixture declared-read-generate-unreadable-base)
+with_ci_filters "$root"
+# head reads a created file undeclared, so running the check falls open.
+reads_undeclared "$root"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
+check "the generate mode falls open" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "says the read check ran because the created files could not be determined" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: the files the change creates could not be determined (no base, an unreadable base, or a diff that failed)$')"
+check "naming the undeclared read" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+# Control: an engine that skips the read check when the created files are unknown; the generation
+# then writes its filters all the same.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'a diff that failed)")
+        return True' 'a diff that failed)")
+        return False'
+run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
+check "with the unknown created files skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
+
+# The generate mode can decide the fast path before the parse is handed any file, wherever a sound
+# early decision exists (ci_filter_coverage.generate_early_fast_path): the change creates no file,
+# or every created file matches a glob the ci-filters gate declares that the computed ci_filters
+# filter is certain to hold (ci_filters_certain_globs: the gate's wildcard reads, which
+# compute_filters carries into the filter as written) and no `!` pattern of that filter can cut.
+# Then the parse is never submitted and its process is ended at once, and the fast-path line says
+# it was decided before the go commands.
+echo "case: the generate mode decides the fast path early when every created file matches a certain pattern of the ci-filters gate"
+root=$(fixture early-decision-certain)
+with_ci_filters "$root"
+# A declared glob the gate reads, which the computed ci_filters filter holds as written: a created
+# file under it is certainly selected, so the fast path can be decided before the go commands.
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("docs/**", "the app reads the docs tree")]'
+base_commit=$(commit_all "$root" base)
+# head: create a changelog fragment under the declared docs tree.
+echo 'a new page' > "$root/docs/added.md"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+check "leaves the read check to the ci-filters job, decided before the go commands" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) all match a pattern the ci_filters filter is certain to hold, decided before the go commands$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+early=$(cat "$root.generated.yaml")
+# A run that decides at the end, the early rule disabled: the same change still takes the fast path
+# (docs/added.md is under the filter), so it writes the same filters, by the end line instead.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'early_fast = mode == "generate" and generate_early_fast_path(data, files)' 'early_fast = False'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the end decision exits 0" "$(is "$status" 0)"
+check "  decides the fast path at the end, by the end line" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) are all under its filter$')"
+check "  and not before the go commands" "$(is "$(contains "$out" 'decided before the go commands')" false)"
+check "and writes the filters the early decision writes" "$(is "$(cat "$root.generated.yaml")" "$early")"
+
+# The control the early decision must survive: a copy whose early rule also takes a pattern the
+# final filter does not hold decides the fast path early for a created file that falls outside the
+# filter, and so never runs the read check the correct engine runs - the assertions fail on it.
+echo "case: an early rule that takes a pattern the ci_filters filter does not hold misses a created file outside it"
+root=$(fixture early-decision-control)
+with_ci_filters "$root"
+# base: a lib test that reads nothing outside its package, and no docs/added.md yet. The gate
+# declares no docs read here, so the ci_filters filter does not hold docs/**.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import "testing"
+
+func TestData(t *testing.T) {}
+GO
+base_commit=$(commit_all "$root" base)
+# head: a created file outside the ci_filters filter, which a test reads through .. with no //ci:
+# line, so running the read check falls open on it.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestDocs(t *testing.T) {
+	if _, err := os.ReadFile("../../docs/added.md"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+echo 'a new page' > "$root/docs/added.md"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the correct engine runs the read check: the created file is outside the filter" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: docs/added.md is created outside the ci_filters filter$')"
+check "  and falls open on the undeclared read" \
+  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "  naming the test file and the path it reads" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads docs/added.md through "../../docs/added.md", outside its module mod, and no //ci:reads')"
+# Control: a copy whose certain patterns also take docs/**, a pattern the ci_filters filter does
+# not hold here, so it decides the fast path early for docs/added.md and never runs the read check.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'return [r for r in gate.reads if r.glob in verbatim]' \
+  'return [r for r in gate.reads if r.glob in verbatim] + [Read("docs/**", "a pattern the filter does not hold")]'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the control decides the fast path early and misses the file" \
+  "$(contains "$out" 'decided before the go commands')"
+check "  so it never runs the read check" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+check "  and writes its filters instead of falling open" "$(is "$status" 0)"
+
+echo "case: the generate mode decides the fast path early when the change creates no file"
+root=$(fixture early-decision-no-created)
+with_ci_filters "$root"
+base_commit=$(commit_all "$root" base)
+# head: modify an existing file, creating none.
+echo '{"changed":true}' > "$root/fixtures/data.json"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+check "leaves the read check to the ci-filters job, decided before the go commands" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the change creates no file, decided before the go commands$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+
 # Rule 22: a gate that reads a harness under .github/scripts reads every script that harness links
 # into its fixtures (through every `for linked in ...` loop of the harness, not the last one only),
 # runs or sources, every module it imports in any form, and what each script it reaches sources or
@@ -1968,6 +2902,11 @@ YAML
 replace "$root/.github/workflows/ci.yaml" "  lint:" \
   $'  called:\n    needs: changes\n    if: needs.changes.outputs.app == \'true\' && (github.event_name != \'merge_group\' || github.run_attempt == \'1\')\n    uses: ./.github/workflows/called.yaml\n    with:\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n  lint:'
 replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
+# Rule 28: the called job's gate file, which names it and reads its definition.
+cat > "$root/.github/ci-gates/called.py" <<'PY'
+GATE = gate("app", "called", reads=[Read(".github/workflows/called.yaml", "the job reads the definition of the steps it runs")],
+            workflow=".github/workflows/called.yaml")
+PY
 run_check "$root"
 check "passes while the called file starts no go command" "$(is "$status" 0)"
 replace "$root/.github/workflows/called.yaml" "        run: echo nothing to compile" "        run: go test ./lib"
@@ -2125,6 +3064,52 @@ check "passes" "$(is "$status" 0)"
 check "reads the one gate on app" \
   "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
 
+# called_second_job <root>: called_input_gate's gated step moved into a second job of called.yaml,
+# `second`, as ci-job-lint.yaml's notices step sits in its go-notices job beside its job lint. The
+# gate stays on ci.yaml's job called, which runs both jobs of the file, and its Run cites the step
+# in the job that holds it now.
+called_second_job() {
+  called_input_gate "$1"
+  replace "$1/.github/workflows/called.yaml" \
+    $'      - name: Test the library\n        if: inputs.app == \'true\'\n        run: go test ./lib\n        working-directory: mod\n' ""
+  cat >> "$1/.github/workflows/called.yaml" <<'YAML'
+  second:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test the library
+        if: inputs.app == 'true'
+        run: go test ./lib
+        working-directory: mod
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: called
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+YAML
+  replace "$1/.github/ci-gates/called.app.py" 'at("called", "Test the library", CALLED)' 'at("second", "Test the library", CALLED)'
+}
+
+echo "case: a called step gated in a second job of the file its caller runs"
+root=$(fixture called-second-job)
+called_second_job "$root"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "reads the step's if: as the gate on app, in the job that holds it" \
+  "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
+
+# The same name gated in both jobs answers to two steps, so the gate names neither of them.
+echo "case: a called step gated in a second job, and a step of its name gated in the first"
+root=$(fixture called-second-job-twice)
+called_second_job "$root"
+replace "$root/.github/workflows/called.yaml" $'  called:\n    runs-on: ubuntu-24.04\n    steps:\n' \
+  $'  called:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Test the library\n        if: inputs.app == \'true\'\n        run: go test ./lib\n        working-directory: mod\n'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "with the gate's refusal, naming both jobs that hold a step of the name" \
+  "$(contains "$out" 'gate app names step "Test the library" of called, but no single step of that name has an if: on needs.changes.outputs.app, nor one reading app out of needs.changes.outputs.matched_filters; the 2 steps of that name are in jobs called and second of .github/workflows/called.yaml')"
+
 # list_gate <root>: the called step reads its filter out of the changes job's one list of the
 # filters that matched, as the test job's harness steps do: ci.yaml's changes job hands on the
 # paths filter's own `changes` output as matched_filters, `all` on a run that selects every job
@@ -2164,6 +3149,11 @@ root=$(fixture list-gate-no-output)
 list_gate "$root"
 replace "$root/.github/ci-gates/called.app.py" 'GATE = gate("app", "called",' 'GATE = gate("library_test", "called",'
 replace "$root/.github/workflows/called.yaml" "'\"app\"'" "'\"library_test\"'"
+# Rule 28: the called job is still gated on app, so a gate of app names it.
+cat > "$root/.github/ci-gates/called.job.py" <<'PY'
+GATE = gate("app", "called", reads=[Read(".github/workflows/called.yaml", "the job reads the definition of the steps it runs")],
+            workflow=".github/workflows/called.yaml")
+PY
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "reads the one gate on library_test" \
@@ -3523,9 +4513,11 @@ check "exits 0" "$(is "$status" 0)"
 # A workflow two jobs of ci.yaml call holds a job named for each (ci-job-test.yaml holds test and
 # tooling-checks), and the check reads each such job as its own caller's alone, holding its go
 # commands, its env and its gated steps to that caller's filter. That reading holds only while the
-# job runs under that caller alone: each caller has a job of the file named for it, that job's
-# `if:` is exactly `inputs.job == '<its id>'`, and the caller passes `job: <its own id>`.
-# check_called_jobs holds all three, and each case below up to the report steps' one breaks one.
+# job runs under that caller alone: each caller has a job of the file that runs under it alone, one
+# named for it or one whose `if:` is `inputs.job == '<its id>'`; a job named for a caller carries
+# exactly that `if:`; and the caller passes
+# `job: <its own id>`. check_called_jobs holds all three, and each case below up to the report
+# steps' one breaks one.
 
 # shared_file <root> <slow> <fast>: jobs <slow> and <fast> of ci.yaml both call
 # .github/workflows/shared.yaml, as test and tooling-checks call ci-job-test.yaml, each passing its
@@ -3580,6 +4572,13 @@ YAML
   done
   replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
     "    needs: [changes, app, image, lint, $slow, $fast]"
+  # Rule 28: each caller's gate file, which names it on app and reads the steps it runs.
+  for job in "$slow" "$fast"; do
+    cat > "$root/.github/ci-gates/$job.py" <<PY
+GATE = gate("app", "$job", reads=[Read(".github/workflows/shared.yaml", "the job reads the definition of the steps it runs")],
+            workflow=".github/workflows/shared.yaml")
+PY
+  done
 }
 
 echo "case: a workflow two jobs call, each running the job of it named for itself"
@@ -3618,14 +4617,14 @@ check "names the caller and the id it must pass" \
 # A caller with no job of its own in the file runs none of the jobs named for the others, whose
 # `if:` admits only their own ids, so no step of the file is held to its gate: the check names
 # that caller rather than reading the file as if it ran something.
-echo "case: a workflow two jobs call that holds a job named for one of them and none for the other"
+echo "case: a workflow two jobs call that holds a job named for one of them and no job that runs under the other alone"
 root=$(fixture shared-file-none-named)
 shared_file "$root" test tooling-checks
-replace "$root/.github/workflows/shared.yaml" $'  tooling-checks:\n    if:' $'  tooling:\n    if:'
+replace "$root/.github/workflows/shared.yaml" $'  tooling-checks:\n    if: inputs.job == \'tooling-checks\'' $'  tooling:\n    if: inputs.job == \'test\''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the caller with no job of its own there, and the job it must have" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which holds jobs named for its other callers (test) and none named tooling-checks, so no job of it runs under tooling-checks that this check can hold to tooling-checks's gate; give the file a job named tooling-checks, or call another file")"
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which holds jobs named for its other callers (test) and no job that runs under tooling-checks alone, so no job of it runs under tooling-checks that this check can hold to tooling-checks's gate; give the file a job named tooling-checks or one with \`if: inputs.job == 'tooling-checks'\`, or call another file")"
 
 # GitHub reads `${{ inputs.job == 'x' }}` as the bare comparison, and `&& true` adds nothing, yet
 # the check proves the one form and refuses every other rather than reasoning about it: a term
@@ -3672,6 +4671,8 @@ split_callers() {
     $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.fast '
   replace "$root/.github/workflows/shared.yaml" "        run: echo tooling-checks" \
     $'        run: go test ./cmd/app ./lib\n        working-directory: mod'
+  # The fast caller's gate is fast.py now, not shared_file's gate of it on app.
+  rm "$root/.github/ci-gates/tooling-checks.py"
   cat > "$root/.github/ci-gates/fast.py" <<'PY'
 GATE = gate("fast", "tooling-checks", runs=[
     run("mod", ["./cmd/app", "./lib"],
@@ -3721,7 +4722,11 @@ run_check "$root"
 check "fails once only the slow caller passes the fast output" "$(is "$status" 1)"
 check "names the gate and the step" \
   "$(has "$out" "::error file=.github/workflows/shared.yaml::gate fast names step \"Run the tooling-checks steps\" of tooling-checks, but no single step of that name has an if: on needs.changes.outputs.fast")"
-check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
+# Rule 28 refuses the same step from the other side: read through its own caller's value it is
+# gated on app now, and no gate of app names tooling-checks, whose one gate is fast.py.
+check "and names the step that is now gated on a filter no gate of its job declares" \
+  "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks step \"Run the tooling-checks steps\" is gated on filter app, but no file of .github/ci-gates declares a gate of app for job tooling-checks's steps in .github/workflows/shared.yaml")"
+check "and those are its two problems" "$(contains "$out" '^::error::2 CI filter problem(s)$')"
 
 echo "case: a package added to a go command the table claims, outside the job's filter"
 root=$(fixture appended-package)
@@ -4597,33 +5602,6 @@ check "passes" "$(is "$status" 0)"
 check "and widens the command, naming the directory the step runs in" \
   "$(contains "$out" 'which this check does not reduce (its step runs in alt, the Run in mod)')"
 
-echo "case: a gotestsum step reduces to the closure of its go test"
-gotestsum_prefix='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/app.jsonl" --format standard-quiet --raw-command -- go test -json'
-reading=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$gotestsum_prefix" <<'PY'
-import sys
-from ci_filter_coverage import gotestsum_prefix, reduce_line, step_go_lines
-
-prefix = sys.argv[1]
-print(gotestsum_prefix("app"))
-args = " ./internal/integration/ -timeout 300s -count=1"
-bare = reduce_line("go test" + args)
-print(not bare[-1] and reduce_line(prefix + args) == bare)
-print(reduce_line(prefix.replace(" --raw-command", "") + args)[-1])
-step = {"run": prefix.replace("app.jsonl", "natslive.sh.jsonl") + " -tags live -run TestApp ./pkg"}
-print(*step_go_lines({}, {}, step))
-PY
-)
-check "the builder writes the prefix the step uses" "$(is "${reading%%$'\n'*}" "$gotestsum_prefix")"
-check "the reducer returns the same closure inputs and no refusal" "$(contains "$reading" '^True$')"
-check "a prefix without --raw-command stays unreduced" "$(contains "$reading" '^it has `"`$')"
-check "the tag and run reader sees the bare command's flags" \
-  "$(contains "$reading" '^go test -tags live -run TestApp ./pkg$')"
-root=$(fixture gotestsum-step)
-replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: $gotestsum_prefix ./cmd/app ./lib"
-run_check "$root"
-check "passes" "$(is "$status" 0)"
-check "counts the job's files" "$(contains "$out" '^report: app: 8 files (filter app)$')"
-
 # `go -C <directory>` names the directory the command runs in on the line the check already
 # reads, so it is held exactly as a step's working-directory is: joined with the step's own
 # directory, the result must be the Run's.
@@ -4652,7 +5630,7 @@ check "passes, the command reduced to the Run's closure" "$(is "$status" 0)"
 check "counts the job's files" "$(contains "$out" '^report: app: 8 files (filter app)$')"
 
 # GOCACHE names where go keeps what it compiled, keyed on the inputs, so a step that sets it in
-# its env - as envoy-go-build's darwin vet does, for a build cache of its own - still compiles
+# its env - as the darwin-vet job's vet does, for a build cache of its own - still compiles
 # what the bare command compiles.
 echo "case: a GOCACHE in a claimed simple go command's step env"
 root=$(fixture gocache-env)
@@ -4670,6 +5648,37 @@ run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "the report names the command, the name it sets and that the filter takes every Go file" \
   "$(contains "$out" "^report: app: [0-9]* files (filter app); every Go file and every file under a Go module's directory, since job app step \"Test the app\" runs \`GOOS=linux go test ./cmd/app ./lib\`, which this check does not reduce (it sets GOOS, which can change what go compiles)")"
+
+# .github/scripts/go-test.sh runs the go test command after it under gotestsum, compiling what the
+# bare command compiles, so the wrapper is read past as an ENV_ALLOWED assignment is; another
+# script in its place, and the wrapper before a go command that is not go test, are not.
+echo "case: a claimed simple go command under go-test.sh, with its option and its variables"
+root=$(fixture go-test-wrapper)
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" \
+  "run: GO_TEST_RETRY=off ../.github/scripts/go-test.sh --race-memory go test ./cmd/app ./lib"
+run_check "$root"
+check "passes, the command reduced to the Run's closure" "$(is "$status" 0)"
+check "counts the job's files, as the bare command's" "$(contains "$out" '^report: app: 8 files (filter app)$')"
+
+echo "case: another script in go-test.sh's place before a claimed simple go command"
+root=$(fixture go-test-other-wrapper)
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: ../.github/scripts/go-run.sh go test ./cmd/app ./lib"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "the report says the filter takes every Go file, the command starting with that script" \
+  "$(contains "$out" "this check does not reduce (it starts with \`../.github/scripts/go-run.sh\`, not go)")"
+
+# The gate's Run claims the vet the step now runs, so the claim holds and what is left to read is
+# the line itself, which the reducer does not reduce.
+echo "case: go-test.sh before a go command that is not go test"
+root=$(fixture go-test-wrapper-vet)
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: ../.github/scripts/go-test.sh go vet ./cmd/app ./lib"
+replace "$root/.github/ci-gates/app.py" ': go test ./cmd/app ./lib", step="Test the app",' ': go vet ./cmd/app ./lib", step="Test the app", mode="vet",'
+replace "$root/.github/ci-gates/app.py" 'text="go test ./cmd/app ./lib")' 'text="go vet ./cmd/app ./lib")'
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "the report says the filter takes every Go file, go-test.sh running go test alone" \
+  "$(contains "$out" "this check does not reduce (go-test.sh runs go test alone, not \`go vet\`)")"
 
 echo "case: an earlier step writes GOFLAGS to GITHUB_ENV before a claimed simple go command"
 root=$(fixture github-env-goflags)
@@ -4886,15 +5895,6 @@ check "names the file, the step, the gate and both lines" \
   "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app step "Test the app" is off the script and directory gate app.s exact entry pins it to: its line 2 reads `  go test -count=2 ".pkg"` where the pinned text.s reads `  go test -count=1 ".pkg"`; make the step run that text there again, or change the entry')"
 check "and still reads the step as its runs, not as everything" \
   "$(is "$(contains "$out" '::error file=mod/other/other.go::')" false)"
-
-echo "case: an exact pin still checks the gotestsum prefix"
-root=$(fixture exact-step-gotestsum-prefix)
-exact_step_table "$root"
-replace "$root/.github/workflows/ci.yaml" 'go test -count=1 "$pkg"' "$gotestsum_prefix"' -count=1 "$pkg"'
-run_check "$root"
-check "fails on the new prefix even though the underlying go test is the same" "$(is "$status" 1)"
-check "names the step and the line with the prefix" \
-  "$(contains "$out" 'step "Test the app" is off the script and directory .* its line 2 reads .*gotestsum')"
 
 echo "case: a step pinned whole that runs in another directory is refused, naming both"
 root=$(fixture exact-step-moved)
@@ -7488,17 +8488,17 @@ GO
 echo "case: the plain step's -run lists are what the lane's packages hold"
 root=$(race_tree)
 out=$(derived "$root" "lane/a/... lane/b")
-lane_a_run='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-lane-a.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -timeout 10m -run '^(ExampleGamma|FuzzBeta|TestAlpha|TestEpsilon)\$' ./lane/a"
-lane_a_sub_run='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-lane-a-sub.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -timeout 10m -run '^(TestTheta)\$' ./lane/a/sub"
-check "names every test of a !race file, sorted, TestMain aside, and the raceEnabled ones" \
-  "$(is "$out" "$(printf '%s\n%s' "$lane_a_run" "$lane_a_sub_run")")"
+check "names every test of a !race file, sorted, TestMain aside, and the raceEnabled ones, each under go-test.sh" \
+  "$(is "$out" "$(printf '%s\n%s' \
+    "../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(ExampleGamma|FuzzBeta|TestAlpha|TestEpsilon)\$' ./lane/a" \
+    "../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestTheta)\$' ./lane/a/sub")")"
 check "passes over the testdata package" "$(is "$(contains "$out" 'TestIgnored')" false)"
 check "and leaves out a package with no such test" "$(is "$(contains "$out" './lane/b')" false)"
 
 echo "case: a package the lane names alone does not reach the packages under it"
 out=$(derived "$root" "lane/a")
 check "names the package alone" \
-  "$(is "$out" "$lane_a_run")"
+  "$(is "$out" "../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(ExampleGamma|FuzzBeta|TestAlpha|TestEpsilon)\$' ./lane/a")"
 
 echo "case: a raceEnabled no top-level function encloses"
 root="$work/race-unattributable"
@@ -7679,6 +8679,53 @@ own_workspace_tree "$root" mod
 run_generate "$root"
 check "the generation computes the filter" "$(computed_app)"
 check "and so it does where the step runs in the module and its Run names another directory" "$(selects app tools/notes.txt)"
+
+# Rule 29 counts what a gate holds as gate_read_sets does: a go command this check does not reduce
+# holds every file under a Go module's directory but those of the modules it leaves out
+# (modules_left_out: the steps after the command's are not among what can move it), so a test of
+# an own-workspace module that another Run of the gate compiles
+# still names, in a //ci: line, a file of its module outside its package that no package of the
+# gate holds: the filter leaves that file out, and a change to it would start no job that runs
+# the test. Counted as every module's tree, the fallback would pass the read with no line.
+echo "case: rule 29 holds a read inside an own-workspace module that an unreduced command leaves out"
+root=$(fixture own-workspace-rule27)
+own_workspace_tree "$root" mod
+mkdir -p "$root/tools/lib" "$root/tools/assets"
+printf 'package lib\n' > "$root/tools/lib/lib.go"
+echo '{}' > "$root/tools/assets/data.json"
+cat > "$root/tools/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAssets(t *testing.T) {
+	if _, err := os.ReadFile("../assets/data.json"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("tools", ["./..."], at("app", "Test the tools") + ": go test ./...", step="Test the tools", text="go test ./..."),
+    run("mod", ["./..."], at("app", "Test the app") + ": go test ./...", step="Test the app", text="go test ./..."),
+], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
+PY
+replace "$root/.github/workflows/ci.yaml" $'      - name: Test the app\n        run: go test ./cmd/app ./lib\n        working-directory: mod' \
+  $'      - name: Test the app\n        run: go test ./... | tee out\n        working-directory: mod\n      - name: Test the tools\n        run: go test ./...\n        working-directory: tools'
+run_check "$root"
+check "a read the unreduced command's fallback leaves out, and no //ci: line names, fails" "$(is "$status" 1)"
+check "naming the test file and the path" \
+  "$(contains "$out" '::error file=tools/lib/lib_test.go::tools/lib/lib_test.go reads tools/assets/data.json through "../assets/data.json", outside its package tools/lib')"
+replace "$root/tools/lib/lib_test.go" $'package lib\n\nimport (' \
+  $'package lib\n\n//ci:reads tools/assets/data.json TestAssets reads ../assets/data.json\n\nimport ('
+run_check "$root"
+check "the check passes once a //ci:reads line names it" "$(is "$status" 0)"
+run_generate "$root"
+check "the generation computes the filter" "$(computed_app)"
+check "and the filter then selects the file" "$(selects app tools/assets/data.json)"
 
 echo "case: a hand glob whose but leaves out an own-workspace module stays as written"
 root=$(fixture own-workspace-hand-glob)
@@ -8212,6 +9259,358 @@ check "fails" "$(is "$status" 1)"
 check "says the reading was empty rather than passing over it" \
   "$(contains "$out" '^::error::this check could not read the files of the tree it checks (git lists none), so whether this run changed one is unknown')"
 
+# stall_legs <root>: the legs job of .github/workflows/ci-job-envoy-session-stall.yaml as it stood
+# once a merge of main had put the newer-subject delivery step into it with no leg condition, its
+# comment lines and its input's description left out. Leg 1 alone links natsd and the listener
+# into LEGION_ENVOY_STACK_BIN, and every other step that sets that path is limited to leg 1 but
+# that one, which queues its suite in both legs.
+stall_legs() {
+  cat > "$1/.github/workflows/ci-job-envoy-session-stall.yaml" <<'YAML'
+name: CI job envoy-session-stall
+
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+        required: true
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  envoy-session-stall-legs:
+    name: envoy-session-stall (leg ${{ matrix.leg }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2]
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      LEGION_E2E_ENVOY_STACK: "1"
+      LEGION_E2E_DISPATCH_STACK: "1"
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Build contracts for the stall suites
+        run: bun run build
+        working-directory: packages/contracts
+      - name: Build once the Go commands the suites below build
+        if: matrix.leg == 2
+        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        working-directory: packages/envoy
+      - name: Build natsd and the listener the Envoy stacks start
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
+        working-directory: packages/envoy
+      - name: Role takeover smoke
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: .github/scripts/harness-pool.sh start packages/pi-envoy/scripts/smoke-role-takeover.sh bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+      - name: Stall test of envoy-client's NATS connection options
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun run test:stall:nats
+        working-directory: packages/envoy-client
+      - name: Session state rig of a stalled session
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session
+        working-directory: packages/envoy-client
+      - name: Stall test of claude-envoy
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
+        working-directory: packages/claude-envoy
+      - name: A CI job's result through the real broker and a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-results.live.test.ts ../../.github/scripts/bun_test_run.py ci-results bun test src/__tests__/ci-results.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Broker credential tests on a hub behind the auth service
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-credential.test.ts ../../.github/scripts/bun_test_run.py nats-credential bun test src/__tests__/nats-credential.test.ts -t "a session's connection to a hub behind the auth service"
+        working-directory: packages/envoy-client
+      - name: The fixture CI job's results through ci-report, the real broker and a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-report.live.test.ts ../../.github/scripts/bun_test_run.py ci-report bun test --preload @legion/test-fixtures/row-deadline src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Delivery of a topic only a newer build's stream subject captures
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/newer-subject-delivery.test.ts ../../.github/scripts/bun_test_run.py newer-subject-delivery bun run test:newer-subject
+        working-directory: packages/envoy-client
+      - name: Stall test of pi-envoy
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 310000
+        working-directory: packages/pi-envoy
+      - name: Comment mention of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/comment-mention.live.test.ts ../../.github/scripts/bun_test_run.py comment-mention bun test src/__tests__/comment-mention.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Role topics across a relaunch
+        if: matrix.leg == 1
+        env:
+          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/role-topics.test.ts ../../.github/scripts/bun_test_run.py role-topics bun run test extensions/role-topics.test.ts
+        working-directory: packages/pi-envoy
+      - name: A CI job's refused result prints no workflow command
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts ../../.github/scripts/bun_test_run.py ci-result-refusal-log bun test src/__tests__/ci-result-refusal-log.live.test.ts
+        working-directory: packages/envoy-client
+      - name: Design-gate advice of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts ../../.github/scripts/bun_test_run.py design-gate-advice bun test src/__tests__/design-gate-advice.live.test.ts
+        working-directory: packages/envoy-client
+      - name: A refused keyed write resent under its key against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/dispatch-keyed-resend-live.test.ts ../../.github/scripts/bun_test_run.py dispatch-keyed-resend bun test src/__tests__/dispatch-keyed-resend-live.test.ts
+        working-directory: packages/envoy-client
+      - name: Moved-approval advice of the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/moved-approval-advice.live.test.ts ../../.github/scripts/bun_test_run.py moved-approval-advice bun test src/__tests__/moved-approval-advice.live.test.ts
+        working-directory: packages/envoy-client
+      - name: The role of a recorded result over the real CLI against a real Dispatch
+        if: matrix.leg == 2
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/result-role.live.test.ts ../../.github/scripts/bun_test_run.py result-role bun test src/__tests__/result-role.live.test.ts
+        working-directory: packages/envoy-client
+      - id: harness-wait
+        name: Wait for the script harnesses and judge them
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          args=()
+          if [[ $JOB_STATUS != success ]]; then args+=(--allow-none); fi
+          exec .github/scripts/harness-pool.sh wait "${args[@]}"
+      - name: Name the script harnesses a cancelled job left
+        if: cancelled() && steps.harness-wait.outcome == 'skipped'
+        run: .github/scripts/harness-pool.sh wait --allow-none --now
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Upload the harness case times
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/harness-times-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-session-stall
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+YAML
+}
+
+# The refusals of rule 30 the stall cases look for name the file and the job.
+legs_where='.github/workflows/ci-job-envoy-session-stall.yaml job envoy-session-stall-legs'
+delivery="Delivery of a topic only a newer build's stream subject captures"
+
+echo "case: a step of a legs job runs its test in one leg, and needs no path another leg makes"
+# Every leg runs the same steps, so a step that queues a suite with no leg condition queues it in
+# both legs, and in leg 2, which links no natsd and no listener into LEGION_ENVOY_STACK_BIN, the
+# suite finds the path empty: the first step to set the path there is the suite's own, where leg
+# 1's is the build. The first refusal names the step and both legs, the second the variable and
+# each leg's first step.
+root=$(fixture legs-stall)
+stall_legs "$root"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the step that runs its suite in both legs" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-envoy-session-stall.yaml::$legs_where step \"$delivery\" runs a test (harness-pool.sh start) in every leg (legs 1 and 2): neither its if: nor its run: names matrix.leg, so each leg runs it")"
+check "and the variable, with the first step to set it in each leg" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-envoy-session-stall.yaml::$legs_where sets LEGION_ENVOY_STACK_BIN to \`\${{ runner.temp }}/envoy-stack-bin\` in steps of which no one is the first to set it in every leg that sets it: step \"Build natsd and the listener the Envoy stacks start\" is the first to set it in leg 1, and step \"$delivery\" in leg 2. Each leg is a runner of its own")"
+check "and nothing else of the job" "$(is "$(grep -c "$legs_where" <<<"$out" || true)" 2)"
+# The control: the step as the head of that file has it, limited to leg 1 beside the other suites
+# that start an Envoy stack.
+replace "$root/.github/workflows/ci-job-envoy-session-stall.yaml" "      - name: $delivery"$'\n' \
+  "      - name: $delivery"$'\n'"        if: matrix.leg == 1"$'\n'
+run_check "$root"
+check "passes once the step runs in leg 1 alone" "$(is "$status" 0)"
+check "and says what it read" \
+  "$(contains "$out" '^report: legs jobs: 1, with 16 step(s) that run a test and 1 variable(s) set to one path under runner.temp by more than one step$')"
+
+echo "case: a Go legs job's test step hands its leg to the runner that splits its packages"
+# A Go legs job runs all its packages in one step, which names no leg in its if: and passes
+# ${{ matrix.leg }} to go_legs.py instead; a step limited by an || of legs, or by a leg and another
+# term, names it in its if:. Taken out of the step's run:, the leg is named nowhere, and the step
+# runs the whole module in every leg.
+root=$(fixture legs-go)
+cat > "$root/.github/workflows/go-legs.yaml" <<'YAML'
+name: Go legs
+on: [pull_request]
+jobs:
+  unit-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - name: Unit test the module
+        run: |
+          set -o pipefail
+          python3 ../.github/scripts/go_legs.py mod unit ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r ../.github/scripts/go-test.sh go test
+        working-directory: mod
+      - name: Test the race the unit legs leave out
+        if: matrix.leg == 1 || matrix.leg == 3
+        run: go -C mod test -race ./lib
+      - name: Test the tool
+        if: ${{ (matrix.leg == 2) && !cancelled() }}
+        run: scripts/tool.test.sh
+YAML
+run_check "$root"
+check "passes while each test step names the leg" "$(is "$status" 0)"
+check "counting the three test steps" \
+  "$(contains "$out" '^report: legs jobs: 1, with 3 step(s) that run a test and 0 variable(s)')"
+replace "$root/.github/workflows/go-legs.yaml" 'go_legs.py mod unit ${{ matrix.leg }}' 'go_legs.py mod unit 1'
+replace "$root/.github/workflows/go-legs.yaml" '        if: matrix.leg == 1 || matrix.leg == 3'$'\n' ''
+run_check "$root"
+check "fails once neither names it" "$(is "$status" 1)"
+check "naming the go_legs.py step and every leg" \
+  "$(has "$out" "::error file=.github/workflows/go-legs.yaml::.github/workflows/go-legs.yaml job unit-legs step \"Unit test the module\" runs a test (go_legs.py) in every leg (legs 1, 2 and 3)")"
+check "and the go test step" \
+  "$(has "$out" "::error file=.github/workflows/go-legs.yaml::.github/workflows/go-legs.yaml job unit-legs step \"Test the race the unit legs leave out\" runs a test (go test) in every leg (legs 1, 2 and 3)")"
+check "and not the step its if: limits" "$(is "$(has "$out" 'step "Test the tool" runs a test')" false)"
+
+echo "case: a runner.temp path is made in every leg that sets it by the same first step"
+# Two steps limited to legs 1 and 2 fill and read a path under runner.temp: the filler is the first
+# to set it in both, its if: an || whose second term is an &&, which binds first (read the other
+# way, it would limit the filler to leg 2, and the reader would be leg 1's first). A step that sets
+# the same variable to another path shares nothing. Once the reader runs in legs 2 and 3, it is the
+# first to set the path in leg 3, where no step fills it.
+root=$(fixture legs-path)
+cat > "$root/.github/workflows/path-legs.yaml" <<'YAML'
+name: Path legs
+on: [pull_request]
+jobs:
+  path-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - name: Fill the cache
+        if: matrix.leg == 1 || always() && matrix.leg == 2
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/fixtures
+        run: mkdir -p "$FIXTURE_DIR"
+      - name: Read the cache
+        if: matrix.leg == 1 || matrix.leg == 2
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/fixtures
+        run: ls "$FIXTURE_DIR"
+      - name: Read a cache of its own
+        env:
+          FIXTURE_DIR: ${{ runner.temp }}/own
+        run: ls "$FIXTURE_DIR"
+YAML
+run_check "$root"
+check "passes while one step is the first to set the path in each leg" "$(is "$status" 0)"
+replace "$root/.github/workflows/path-legs.yaml" '        if: matrix.leg == 1 || matrix.leg == 2' \
+  '        if: matrix.leg == 2 || matrix.leg == 3'
+run_check "$root"
+check "fails once another step is the first in a leg" "$(is "$status" 1)"
+check "naming the variable, its path, and each first step with its legs" \
+  "$(has "$out" "::error file=.github/workflows/path-legs.yaml::.github/workflows/path-legs.yaml job path-legs sets FIXTURE_DIR to \`\${{ runner.temp }}/fixtures\` in steps of which no one is the first to set it in every leg that sets it: step \"Fill the cache\" is the first to set it in legs 1 and 2, and step \"Read the cache\" in leg 3. Each leg is a runner of its own")"
+check "and not the path of its own" "$(is "$(has "$out" 'sets FIXTURE_DIR to `${{ runner.temp }}/own`')" false)"
+
+echo "case: a stack built in every leg serves each leg's suites, and one built in a leg serves no other"
+# A build no leg condition limits is the first to set its path in every leg, whichever leg each
+# suite after it runs in. Limited to leg 1, it leaves the two suites of leg 2 with no build, and the
+# first of them is leg 2's first to set the path.
+root=$(fixture legs-build)
+cat > "$root/.github/workflows/build-legs.yaml" <<'YAML'
+name: Build legs
+on: [pull_request]
+jobs:
+  suite-legs:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2]
+    steps:
+      - name: Build the stack
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: go build -o "$STACK_BIN/" ./cmd/app
+        working-directory: mod
+      - name: Suite one
+        if: matrix.leg == 1
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: .github/scripts/harness-pool.sh start suite-one.test.ts bun test suite-one.test.ts
+      - name: Suite two
+        if: matrix.leg == 2
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: .github/scripts/harness-pool.sh start suite-two.test.ts bun test suite-two.test.ts
+      - name: Suite three
+        if: matrix.leg == 2
+        env:
+          STACK_BIN: ${{ runner.temp }}/stack-bin
+        run: .github/scripts/harness-pool.sh start suite-three.test.ts bun test suite-three.test.ts
+YAML
+run_check "$root"
+check "passes while the build runs in every leg" "$(is "$status" 0)"
+replace "$root/.github/workflows/build-legs.yaml" '      - name: Build the stack'$'\n' \
+  '      - name: Build the stack'$'\n''        if: matrix.leg == 1'$'\n'
+run_check "$root"
+check "fails once it runs in leg 1 alone" "$(is "$status" 1)"
+check "naming the build as leg 1's first and the first suite of leg 2 as that leg's" \
+  "$(has "$out" "::error file=.github/workflows/build-legs.yaml::.github/workflows/build-legs.yaml job suite-legs sets STACK_BIN to \`\${{ runner.temp }}/stack-bin\` in steps of which no one is the first to set it in every leg that sets it: step \"Build the stack\" is the first to set it in leg 1, and step \"Suite two\" in leg 2. Each leg is a runner of its own")"
+
 # ci_job_reads.py's hold on .github/go-legs.yaml's entry for packages/daemon: go_legs.py, in each
 # leg, sees only its own job's legs, so a package filed under a job key no matrix job runs would be
 # in the file once, pass every leg, and run in no job. The import refuses that entry, and with it
@@ -8250,7 +9649,7 @@ echo "case: the repository's go-legs.yaml entry for envoy is held"
 check "passes" "$(is "$(envoy_legs_held "$real_envoy")" held)"
 
 echo "case: an envoy go-legs.yaml job key no matrix job runs"
-typo=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["envoy-go-typo"] = {"1": [e["envoy-go"]["5"].pop()]}; print(json.dumps(e))' "$real_envoy")
+typo=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); last = max(e["envoy-go"], key=int); e["envoy-go-typo"] = {"1": [e["envoy-go"][last].pop()]}; print(json.dumps(e))' "$real_envoy")
 out=$(envoy_legs_held "$typo")
 check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the key and the jobs whose legs run" \
@@ -8264,7 +9663,7 @@ check "names the missing key" "$(contains "$out" "a package under a missing key 
 check "and the plain job it must name" "$(contains "$out" "its unlisted is None, and the job whose last leg runs a package no place names is envoy-go")"
 
 echo "case: a race lane package moved into a plain leg"
-moved=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); next(v for v in e["envoy-go-race"].values() if "natscred" in v).remove("natscred"); e["envoy-go"]["5"].append("natscred"); print(json.dumps(e))' "$real_envoy")
+moved=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); next(v for v in e["envoy-go-race"].values() if "natscred" in v).remove("natscred"); e["envoy-go"][max(e["envoy-go"], key=int)].append("natscred"); print(json.dumps(e))' "$real_envoy")
 out=$(envoy_legs_held "$moved")
 check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the lane package no race leg runs" "$(contains "$out" "ENVOY_RACE_LANE's envoy-go-race names natscred, which no envoy-go-race leg runs")"
@@ -8333,7 +9732,7 @@ done
 # change to only an unlisted package's _test.go files starts the job that runs them, in a merge
 # group too. Each case takes one package out of the repository's own entry.
 echo "case: a package no line names is in the plain gate's Run (envoy-go)"
-unclock=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["envoy-go"]["5"].remove("internal/clock"); print(json.dumps(e))' "$real_envoy")
+unclock=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); next(v for v in e["envoy-go"].values() if "internal/clock" in v).remove("internal/clock"); print(json.dumps(e))' "$real_envoy")
 check "the Run names it" "$(contains " $(ask plain_run packages/envoy envoy-go "$unclock") " ' internal/clock ')"
 check "and the race job's does not" "$(is "$(contains " $(ask plain_run packages/envoy envoy-go-race "$unclock") " ' internal/clock ')" false)"
 echo "case: a package no line names is in the plain gate's Run (daemon-go)"

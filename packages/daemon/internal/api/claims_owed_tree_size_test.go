@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,14 +22,6 @@ import (
 // largeTree is the issue count of the large tree the owed route is asked about here: twice the 514
 // issues of INFRA's largest tree, read from the INFRA daemon's GET /legion/v1/state on 2026-11-23.
 const largeTree = 1024
-
-// owedTimedAsks is how many asks the timed reading counts after its warm-up: an odd count, so the
-// median is one ask's time.
-const owedTimedAsks = 21
-
-// owedTimingEnabled is the variable that turns the timed reading on; TestMain's guard keeps it
-// (guardKeep).
-const owedTimingEnabled = "LEGION_OWED_TIMING"
 
 // statementCount counts the statements a pool's connections send: each Exec, Query and QueryRow
 // (pgx.QueryTracer), a transaction's begin and commit among them, and each query of a batch
@@ -155,8 +145,8 @@ func milliseconds(d time.Duration) float64 {
 //
 // The suite holds the count and not a time. It runs on a pod that other work loads, where a
 // wall-clock bound fails on that load and not on the code, while a read per issue changes the
-// count on any machine. Each ask's time is logged, and TestClaimOwedTimingOnAChainOf1024Issues
-// reads the time on its own when it is asked to.
+// count on any machine. Each ask's time is logged, and BenchmarkClaimOwedTimingOnAChainOf1024Issues
+// (claims_owed_timing_test.go), a tool, reads the time on its own.
 func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 	h := newHarness(t)
 	counted := &statementCount{}
@@ -180,36 +170,5 @@ func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 	if sent[0] != sent[1] {
 		t.Fatalf("an ask on a chain of %d issues sent %d statements and one on a chain of %d sent %d, want as many: "+
 			"the owed route's reads grow with the tree", chains[0].size, sent[0], chains[1].size, sent[1])
-	}
-}
-
-// The time the owed route takes to answer on a chain of 1024 issues (owedChain), read only when
-// LEGION_OWED_TIMING=1 asks for it, since a wall-clock bound in the package's suite fails on the
-// load of the pod it runs on. One warm-up ask is not counted; of the owedTimedAsks after it, the
-// slowest, the median and the fastest answer are logged on one line. It fails only when the
-// slowest takes over 1 s, a third of the 3 s the worker's reminder waits for the answer.
-func TestClaimOwedTimingOnAChainOf1024Issues(t *testing.T) {
-	if os.Getenv(owedTimingEnabled) != "1" {
-		t.Skip("set LEGION_OWED_TIMING=1 to time the owed route on a chain of 1024 issues: a wall-clock bound in the " +
-			"package's suite fails on the load of the pod it runs on, so the suite holds the route's statement count instead")
-	}
-	h := newHarness(t)
-	serveOwedOver(h, h.store.Pool(), record.NewStore())
-	chain := seedOwedChain(t, h, 1000, largeTree)
-
-	chain.ask(t)
-	times := make([]time.Duration, owedTimedAsks)
-	for i := range times {
-		times[i] = chain.ask(t)
-	}
-	slices.Sort(times)
-	slowest, median, fastest := times[len(times)-1], times[len(times)/2], times[0]
-	t.Logf("owed on a chain of %d issues, %d asks: slowest %.1f ms, median %.1f ms, fastest %.1f ms",
-		chain.size, len(times), milliseconds(slowest), milliseconds(median), milliseconds(fastest))
-	if slowest > time.Second {
-		t.Fatalf("the slowest of %d asks took %.1f ms, over 1 s: a third of the 3 s the worker's reminder waits for the "+
-			"answer (OWED_READ_BOUND_MS, packages/pi-shared/src/phase-reminder.ts) before it nudges with \"could not read "+
-			"the record\", so on a pod under load a tree this size would nudge at every turn's end",
-			len(times), milliseconds(slowest))
 	}
 }

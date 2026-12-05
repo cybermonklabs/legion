@@ -1,5 +1,9 @@
 package api
 
+//ci:reads **/*.go TestEveryGateNameACommentNamesExists's declaredGateNames runs git ls-files *.go *.ts *.tsx in the repository root (repositoryRoot) and os.ReadFile every file it lists
+//ci:reads **/*.ts TestEveryGateNameACommentNamesExists's declaredGateNames runs git ls-files *.go *.ts *.tsx in the repository root (repositoryRoot) and os.ReadFile every file it lists
+//ci:reads **/*.tsx TestEveryGateNameACommentNamesExists's declaredGateNames runs git ls-files *.go *.ts *.tsx in the repository root (repositoryRoot) and os.ReadFile every file it lists
+
 import (
 	"os"
 	"os/exec"

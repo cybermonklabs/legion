@@ -27,8 +27,7 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
         (DAEMON, [f"./{SUPERVISE_TABLE_PACKAGE}/"],
          f"go test -run of the table's two pure pins in {SUPERVISE_TABLE_PACKAGE}", {}),
     ]),
-], reads=(setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + install_gotestsum(TEXT_CHECK_JOB)
-          + go_test_events(TEXT_CHECK_JOB)
+], reads=(setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + go_test_runner(TEXT_CHECK_JOB)
           + install_jj(TEXT_CHECK_JOB) + reads(
     (EDITED_MIGRATIONS_BASE, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)} runs it for the commit TestRegistryMoves reads as origin/main"),
     (".github/scripts/fetch-depth-if-shallow.sh",

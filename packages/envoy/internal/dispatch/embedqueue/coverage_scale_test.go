@@ -1,5 +1,8 @@
 package embedqueue
 
+//ci:reads docs/**/*.md repositoryProse, which TestCoverageStatementScale and openSmallCoverageCorpus's tests build their corpus from, walks docs/ under ../../../../.. and reads every .md file it finds
+//ci:reads skills/**/*.md repositoryProse, which TestCoverageStatementScale and openSmallCoverageCorpus's tests build their corpus from, walks skills/ under ../../../../.. and reads every .md file it finds
+
 import (
 	"cmp"
 	"context"

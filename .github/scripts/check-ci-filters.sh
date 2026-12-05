@@ -561,6 +561,93 @@
 #      of the job the check names, so such a check never gets a result; a spec file this rule
 #      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
 #      rules.
+#  28. a job of ci.yaml gated on a filter that no file of .github/ci-gates declares a gate of for
+#      that job, naming the job and the jobs the filter's gates do name, or a step gated on a
+#      filter no gate of which names the step's job, naming the step, that job and the workflow
+#      file the step is in. A filter no gate declares, which .github/ci-gates keeps by hand as
+#      EXCLUDED, is not this rule's. A filter is computed from the gates that declare it, each for
+#      one job, so a job gated on another job's filter runs on that job's reads while nothing holds
+#      its own: deleting tool-fallback-arm.py, whose filter tool_fallback tool-fallback.py declares
+#      too, passed every other rule. A step that readies a gated step (a cache restore, a sysctl, a
+#      fetch) shares its gate, so a gate of the filter on the step's job is enough.
+#  29. a Go test file, or a Go file that holds a //ci: line, that reads a path outside its package
+#      while no //ci:reads, //ci:reads-set or //ci:builds line of that file names the path, naming
+#      the file, the path and the source text. The paths are read from the source, comments aside,
+#      with the other Go files of the file's directory under its package clause
+#      (ci_filter_coverage.GoPackage): each filepath.Join and path.Join, each `+` of a name or a
+#      call and a string that opens with `/` (`root + "/a/b"`), and each `"../..."` string, read
+#      through a const or a var of the package, the last assignment of a name in the function it
+#      is used in, filepath.Abs, Dir, Clean, FromSlash and ToSlash, each element of a
+#      `[]string{...}` a range takes the name from, runtime.Caller(0), the file's own path, a loop
+#      that climbs to the first directory holding a marker (`.git` at the repository's root,
+#      `go.mod` at the module's), whether it stats the marker's path itself or a name it binds to
+#      that path and keeps, or keeps the directory of, once the stat finds it (`candidate :=
+#      filepath.Join(dir, ".github", "ci-tools.yaml")`, then the marker's path at the directory the
+#      climb finds), and a call of a function of the package or of another package of the
+#      repository, which stands for what it returns, so `root := filepath.Join("..", "..")`,
+#      `root, err := filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T)
+#      string` each give the root that `filepath.Join(root, "a", "b")` extends. Such a call, where
+#      its function's own text builds a path out of the directory or an argument is one, or where,
+#      in another package, it calls a function of its own package that does, through any number of
+#      such calls (fixturegit.PinnedJJ calls readJJPin), also reads what the function builds, its
+#      parameters standing for the arguments (`docnumbers.Check(t, root, ...)`), but for a function
+#      of another test file of the package: what that builds is its own file's read. Each is read
+#      as far as the source names its parts.
+#      Where a path goes on with a value the source does not name (a parameter, a field of a list,
+#      a call of another package), each string of the file that reads as a path below a directory
+#      is read under the directory the path reaches, where the file or a function that it calls
+#      builds it: a string of two elements or more where that directory is the module's or one
+#      around it, since there one name alone (`envoy`, `docs`) names a tree as often as a file the
+#      test reads; no string of the path itself; and no string the code compares a value with
+#      (`name == "testdata"`), which is a name it matches. Only a file of a directory some Go file
+#      of which holds a string opening with `..`, runtime.Caller(0), os.Getwd() or
+#      filepath.Abs("."), or calls a function of another package whose own text holds one or calls
+#      one of that package that does, is read, and only one of those files, or one that names a
+#      function, a const or a var of theirs whose own text holds one, is parsed. A path outside the
+#      file's Go module always needs the line; one inside it needs it where a gate one of whose test
+#      runs compiles the file builds no package that holds the path: no package directory of a
+#      `go list -deps` of that gate's go commands, no file they embed and no testdata of a package
+#      its test runs test holds it (for a gate with a go command this check does not reduce, every
+#      file under a Go module's directory does). A glob is held when the files it matches are, and a
+#      directory when the files directly in it are, their Go test files aside in both - a directory
+#      of a package the gate builds is held - and either, where that leaves no file, when every
+#      file it names is. go list sees no such read and the filters are computed from those lines,
+#      so a line taken out drops the read from that job's filter, and a change to the file starts
+#      no job that runs the test: taking out a //ci:reads line of
+#      packages/daemon/internal/prompts/roles_test.go passed every other rule, and so did taking
+#      out packages/envoy/internal/dispatch/api/delivery_test.go's line for the delivery package's
+#      testdata, which envoy-go-race-api then read no more. A line of another test's file is no
+#      answer for this one: taking that line out would leave the read in no filter again. A path a
+#      `!` glob of one of the file's //ci:reads lines leaves out is one that line says the test
+#      does not read (`//ci:reads ** !docs/plans/**`). A path is in the deepest module whose
+#      directory holds it, so a read into a module nested in the file's (packages/envoy/infra in
+#      packages/envoy) is outside the file's module. A path no file of the repository holds (an
+#      escape a test refuses, a fixture it writes) and a path in the file's own package directory
+#      are not this rule's, nor is a directory around the file's module, for a read outside it, or
+#      around its package, for one inside: the source finishes such a path with a value it
+#      computes, which the source cannot name.
+#  30. a step of a legs job that breaks the legs' layout (ci_workflow_rules.check_leg_steps). A
+#      legs job is a job of any workflow of .github/workflows whose strategy.matrix has a `leg`
+#      axis: each leg is a runner of its own that runs every step of the job its if: lets run, so
+#      each test is kept to exactly one leg, by its step's `if: matrix.leg == <n>` or by the
+#      `${{ matrix.leg }}` a Go legs job's step passes to go_legs.py. A step can break that in two
+#      ways. A step that runs a test - its text, read as rule 4's script half reads a step's text,
+#      shell comments aside, names `harness-pool.sh start`, go-test.sh, go_legs.py,
+#      bun_test_run.py, a `*.test.sh`, `bun test` or `go test` - and names matrix.leg in neither
+#      its if: nor an expression of its run: (or of a with: value, for a step that uses an action)
+#      runs that test in every leg; the failure names the file, the job, the step, what runs the
+#      test and the legs. And where steps of the job set one variable of their env: to one path
+#      under `${{ runner.temp }}`, the first of them in the job's order to run in a leg makes the
+#      path on that leg's runner, so it must be one step in every leg any of them runs in: a build
+#      no leg condition limits is every leg's first, while a suite queued in a leg its build skips
+#      is that leg's own first. A step runs in the legs its if: limits it to (`matrix.leg == <n>`,
+#      an `||` of such conditions, or an `&&` with one, `&&` binding first), else in every leg; the
+#      failure names the file, the job, the variable, the path and each first step with the legs it
+#      is first in. A step merged into a legs job with no leg condition once queued its suite in
+#      both legs, and failed in the one whose steps never built what the suite starts, while every
+#      other rule passed. A test started another way (a script of the step's own, a test binary),
+#      or a leg named in another shape, is the review's to catch, as rules 10 and 15 say for their
+#      own cases.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -728,11 +815,14 @@
 # remedy: it writes each PUSH_WORKFLOWS workflow's on.push.paths. `generate <path>` computes every
 # filter and writes them to <path>, running only what they are computed from - the table, the go
 # commands, the //ci: lines and the listed blocks, which need Bun and the workspace's node_modules
-# - and fails, writing nothing, on any problem of that work, since the filters would then be
-# unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A run of
-# any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
-# workflows for `write`, <path> and <path>.inputs for `generate` - fails as the header says above,
-# and a `generate` run that fails so removes what it wrote. Any other word fails naming the three.
+# - and beside them <path>.packages.json, what the computation attributes to each tested Go
+# package's tests (ci_filter_coverage.package_attribution), which the Go jobs hold their traced
+# reads to (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary); it fails, writing nothing,
+# on any problem of that work, since the filters would then be unknown; ci-filters-generate.sh
+# turns that failure into a file that selects every job. A run of any mode that changes a file of
+# the tree but those that mode writes - the PUSH_WORKFLOWS workflows for `write`, <path>,
+# <path>.inputs and <path>.packages.json for `generate` - fails as the header says above, and a
+# `generate` run that fails so removes what it wrote. Any other word fails naming the three.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.sh
 #                    .github/scripts/check-ci-filters.sh write
@@ -779,10 +869,10 @@ export CI_FILTERS_MODE="${1:-check}"
 
 # The engine (ci_filter_coverage.py), its data (ci_job_reads.py, which reads the files of
 # .github/ci-gates and the //ci: lines of the Go files through ci_filter_sources.py), the rules
-# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25 and
-# 27 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
-# itself, the merge-group one and the ci-results one reading .github/workflows itself, the
-# ci-results one .dispatch/spec too; ci_report_rule.py: rule 26, given
+# that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25, 27
+# and 30 above, the workspace one given that data's WORKSPACES by main() rather than importing the
+# data itself, the merge-group, the ci-results and the legs one reading .github/workflows itself,
+# the ci-results one .dispatch/spec too; ci_report_rule.py: rule 26, given
 # the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the
@@ -813,6 +903,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 
 
 def held(path, info):
@@ -870,14 +961,18 @@ def tree(first=None):
     return files or "git lists none"
 
 
+t0 = time.monotonic()
+_driver_phases = []  # (name, start, end); flushed to the engine once it is imported
+
+_s = time.monotonic()
 before = tree()
+_driver_phases.append(("the first reading of the tree", _s, time.monotonic()))
 
 opened = []
 sys.addaudithook(lambda event, args: opened.append(args[0]) if event == "open" and isinstance(args[0], str) else None)
 
 import contextlib
 import secrets
-import time
 import warnings
 
 token = secrets.token_hex(16)
@@ -888,13 +983,26 @@ mode = os.environ["CI_FILTERS_MODE"]
 with contextlib.ExitStack() as stop:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        _eng = time.monotonic()
         import ci_filter_coverage
         ci_filter_coverage.OPENED = opened
         ci_filter_coverage.TREE_FILES = list(before) if isinstance(before, dict) else None
+        ci_filter_coverage.PHASE_T0 = t0
+        for _p in _driver_phases:
+            ci_filter_coverage.record_phase(*_p)
+        # Fork the Go test parse before the go-command threads below start (ci_ts_listing.start,
+        # start_early), so its process forks from a thread-free parent; it begins at once, beside
+        # the table load, and main() hands it the files the read check scans once the table has
+        # loaded. stop_parse ends it on every way out, before the second reading of the tree, as
+        # stop_early ends the go pool.
+        ci_filter_coverage.start_parse()
+        stop.callback(ci_filter_coverage.stop_parse)
+        ci_filter_coverage.record_phase("the engine import and start_parse", _eng, time.monotonic())
         if mode == "generate":
             import ci_ts_listing
             ci_ts_listing.COMPILER = "tsgo"
             ci_ts_listing.start()
+        _early_started = time.monotonic()
         ci_filter_coverage.start_early()
         stop.callback(ci_filter_coverage.stop_early)
         started = time.monotonic()
@@ -905,6 +1013,13 @@ with contextlib.ExitStack() as stop:
             ci_filter_coverage.print_annotation(exc.annotation())
             sys.exit(1)
         loaded = time.monotonic() - started
+        ci_filter_coverage.record_phase("the table load (import ci_job_reads)", started, started + loaded)
+        import go_build_tags
+        _tbl_end = started + loaded
+        _tag_times = [(s, e) for s, e in go_build_tags.GO_TIMES if s < _tbl_end]
+        if _tag_times:
+            ci_filter_coverage.record_phase("the build-tag go commands go_build_tags runs at import",
+                                            min(s for s, _ in _tag_times), max(e for _, e in _tag_times))
         progress = ci_filter_coverage.early_progress()
         import ci_workflow_rules
         import ci_report_rule
@@ -917,14 +1032,19 @@ with contextlib.ExitStack() as stop:
     for import_warning in caught:
         ci_filter_coverage.print_import_warning(import_warning)
     status = ci_filter_coverage.main()
+_s = time.monotonic()
 after = tree(before if isinstance(before, dict) else None)
+ci_filter_coverage.record_phase("the second reading of the tree", _s, time.monotonic())
+_early = getattr(ci_filter_coverage, "EARLY", None)
+if _early is not None and _early.early_ends:
+    ci_filter_coverage.record_phase("the early go list -deps commands", _early_started, max(_early.early_ends))
 
 written = []
 if mode == "write":
     written = list(getattr(ci_job_reads, "PUSH_WORKFLOWS", {}).values())
 elif mode == "generate":
     out = os.environ["CI_FILTERS_OUT"]
-    written = [out, out + ".inputs"]
+    written = [out, out + ".inputs", out + ci_filter_coverage.PACKAGES_SUFFIX]
 writable = {os.path.relpath(path) for path in written}
 problems = []
 unread = next((side for side in (before, after) if isinstance(side, str)), None)
@@ -956,5 +1076,8 @@ if problems and mode == "generate":
             os.remove(path)
         except FileNotFoundError:
             pass
+if mode == "generate":
+    for _line in ci_filter_coverage.phase_lines():
+        print(_line, flush=True)
 sys.exit(1 if problems else status)
 '

@@ -36,4 +36,3 @@ Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, 
 
 The `interrupt` compatibility case in `tests/agent-stream-control.test.ts` drives the existing control handler.
 It verifies that the handler sends no answer to Stop and still answers a later replay with the conversation.
-The live Stop rig in `scripts/e2e/dispatch-live-stop.sh` checks the other older clients.

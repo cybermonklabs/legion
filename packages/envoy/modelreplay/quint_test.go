@@ -1,5 +1,7 @@
 package modelreplay
 
+//ci:reads .github/ci-tools.yaml TestFindQuintRefusesVersionNotPinnedInYAML reads the pins under repoRoot, the first directory above the package's that holds them (readQuintPins)
+
 import (
 	"fmt"
 	"math/big"

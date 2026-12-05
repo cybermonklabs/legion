@@ -1,5 +1,7 @@
 package refs
 
+//ci:reads packages/envoy/internal/dispatch/**/*.go !**/*_test.go TestEveryHeadCutOfDispatchTextIsListed walks .. (packages/envoy/internal/dispatch) and parses every non-test .go file that names a head-cutting call
+
 import (
 	"bytes"
 	"fmt"

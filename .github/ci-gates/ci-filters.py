@@ -33,14 +33,17 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                 "from the project it runs in"),
     (".github/actions/**", f"{at('ci-filters', ACTIONLINT_STEP)}: actionlint reads the action.yml of every "
                            "local action a step's `uses:` names, for the inputs it checks. Rule 10 of "
-                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml, and its rule 11 "
-                           "reads every action file under the directory"),
+                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml, its rule 7 "
+                           "every action, for the Postgres containers they start, and its rule 11 every "
+                           "action file under the directory"),
     (".github/scripts/ci_filter_coverage.py", "check-ci-filters.sh's engine"),
     (".github/scripts/ci_ok_classes.py", "`.github/scripts/ci_filter_coverage.py#import ci_ok_classes` reads ci-ok's "
                                          "classes through it for rule 7"),
     (".github/scripts/ci-ok-classes.jq", "`.github/scripts/ci_filter_coverage.py#CLASSES_PROGRAM` names the program "
                                          "rule 7 holds to ci.yaml's if:s"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
+    (".github/scripts/go_test_steps.py", "the step reader check-ci-filters.sh's engine imports its reading of a step's "
+                                         "lines, its directory, the workflows a job calls and the go test wrapper from"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
@@ -52,6 +55,11 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (BUILD_TAGS, "ci_job_reads.py runs it for each darwin vet's tag sets, and ci_filter_coverage.py imports "
                  "its directory walk, its constraint-name reader, is_tag, platforms and its go list "
                  "stream decoder"),
+    (GO_LEGS_SCRIPT, "ci_job_reads.py imports it at top level (import go_legs), and ci_filter_coverage.py "
+                     "imports ci_job_reads, so check-ci-filters.sh runs its go_packages listing of each "
+                     "module's packages"),
+    (GO_LEGS, f"ci_job_reads.py reads each module's entry from it at import ({GO_LEGS_SCRIPT}'s module_entry "
+              "for the daemon and envoy modules), which the legs jobs' runs and the problems it raises come from"),
     ("package.json", "ci_job_reads.py reads the workspace list from the root manifest"),
     ("tests/models/reads.txt", "ci_job_reads.py's model_validation_reads reads the generated input list"),
     (GO_TARGETS, "ci_job_reads.py expands the notices and pack runs over it"),

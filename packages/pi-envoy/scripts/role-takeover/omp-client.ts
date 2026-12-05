@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * omp-client.ts — one Oh My Pi Envoy extension instance in an OS process of its own, for
- * `scripts/smoke-role-takeover.sh` and `scripts/e2e/nats-callout-sessions.sh`.
+ * `scripts/smoke-role-takeover.sh` and `extensions/role-topics.test.ts`.
  *
  * It loads the real `extensions/envoy.ts` from this checkout and hands it the stand-in host the
  * package's own suite is driven against (`createStandInHost` in `test/stand-in-host.ts`, which
@@ -11,9 +11,9 @@
  * pass runs when the smoke asks for one (`{"op":"heartbeat"}`) and no tick of its own interleaves
  * with what the smoke drives. Nothing else is faked: the extension dials the driver's natsd, and
  * every listener call goes over HTTP to the listener `envoy.url` names in the `ENVOY_CONFIG_FILE`
- * the driver writes (`smoke-role-takeover.sh`'s recording proxy, the stack's own listener in
- * `nats-callout-sessions.sh`). One process is one client instance, which is what the listener's
- * rule turns on (R5, R6 of the role takeover's spec).
+ * the driver writes (`smoke-role-takeover.sh`'s recording proxy, the listener of the stack
+ * `@legion/envoy-client/test/envoy-stack` starts for `role-topics.test.ts`). One process is one
+ * client instance, which is what the listener's rule turns on (R5, R6 of the role takeover's spec).
  *
  * Its input ending is the host going away: the extension's `session_shutdown` runs (it deregisters
  * the session and drains NATS), bounded at 10 s, and the process exits, writing its notices.

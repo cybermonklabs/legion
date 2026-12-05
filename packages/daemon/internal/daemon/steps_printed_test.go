@@ -1,9 +1,8 @@
-// The reads the live proofs make of what `dispatch steps --issue <KEY>` prints (step-records.sh,
-// owner-steps.sh and experiment.sh run their drivers, built with -tags e2e), and the tests that
-// hold them against answers written as the command prints them. The file is untagged so `go test`
-// runs these tests on every run: CI builds the tagged drivers with `go vet -tags e2e` and runs no
-// test under that tag, so a read that breaks fails this package's tests here, not the live proof
-// the next time someone runs it by hand.
+// The reads the live proofs make of what `dispatch steps --issue <KEY>` prints
+// (step_records_live_test.go's TestStepRecordsLive, and step_models_live_test.go, built with
+// -tags e2e), and the tests that hold them against answers written as the command prints them.
+// They run in every `go test` of this package, so a read that breaks fails here, apart from the
+// live proofs that read with it.
 package daemon
 
 import (

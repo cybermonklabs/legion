@@ -1,16 +1,19 @@
-//go:build e2e
-
 // The live proof's driver for the record of each step of an issue: the whole daemon writes each
 // start and each end of a step onto the issue in Dispatch, and a person reads them back with the
-// real `dispatch steps` command. scripts/e2e/step-records.sh builds this driver with `-tags e2e`
-// and owns the nats-server and the PostgreSQL it runs against.
+// real `dispatch steps` command. It is an ordinary test of the package, which CI's daemon-live
+// job (.github/actions/daemon-live) runs by name, on the job's PostgreSQL and the package's test
+// NATS server (newLiveProof), with the job's bun and its frozen install for the `dispatch` CLI
+// (liveCLICheckout), and with the job's git and jj 0.38 or later, which the daemon's boot refuses
+// to start without. The daemon's and Dispatch's logs go to the test's directory under
+// LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch, as handoff-records.sh's driver starts it), on a database of its own on
-// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped and started again on the same database
-// and port for the outage. The daemon is the whole daemon (run, the function `legion start` calls,
-// through startDaemonLogging) with dispatch_url at that server, so every step record it writes goes
-// through its outbox and its Dispatch client to the real route. The issue walks as the package's
+// (startHandoffDispatch, as handoff_records_live_test.go starts it), on a database of its own on
+// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped for the outage and started again on
+// the same database and port before the merge, whose start reads Dispatch (outage). The daemon is
+// the whole daemon (run, the function `legion start` calls, through startDaemonLogging) with
+// dispatch_url at that server, so every step record it writes goes through its outbox and its
+// Dispatch client to the real route. The issue walks as the package's
 // whole-daemon tests walk it (stepRecordsRig, step_records_rig_test.go): each role over the worker
 // stream and the daemon's own routes, its handoff record written to Dispatch under its own
 // session, a person's review and the merge as GitHub's envelopes on the broker, and the
@@ -38,7 +41,6 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -60,14 +62,17 @@ type stepRecordsLive struct {
 // TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // one issue that walks planning to done with one failed review. The handoff of planning,
 // implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time. The second review, the acceptance and
-// the retro run with Dispatch stopped. Their ended records must appear within the outbox's
-// longest backoff and one lease after Dispatch restarts. The merge then takes the issue to
-// verifying, the read of its checks closes it, and the merge's ended record must appear within
-// the same bound after the merge.
+// once the issue is in reviewing for the second time. The second review runs with Dispatch stopped;
+// the architect's sign-off writes the acceptance in Dispatch before the daemon records it, so it
+// must be refused with 502 DISPATCH_FAILED while Dispatch is stopped and is taken once Dispatch
+// starts; Dispatch then stops again and the retro runs with Dispatch stopped. Their ended records
+// must appear within the outbox's longest backoff and one lease after Dispatch restarts. The merge
+// then takes the issue to verifying, the read of its checks closes it, and the merge's ended record
+// must appear within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
+	l := newStepRecordsLive(t, 1, "steps-reader")
 	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
 		l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
 	l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
@@ -77,15 +82,13 @@ func TestStepRecordsLive(t *testing.T) {
 }
 
 // newStepRecordsLive is the run a live driver of the walk makes around its steps: the broker the
-// script names (or a skip naming script), the checkout its script runs from and bun on PATH
+// package's other tests take (newLiveProof), the checkout the CLI runs from and bun on PATH
 // (liveCLICheckout), the walk's rig over issues issues on a Dispatch this checkout builds, the
 // person's CLI home, and a personal token named reader minted for the person, which every read of
-// the CLI carries. The broker comes first, as newHandoffRecordsLive takes it, so a run that names
-// none skips before it needs bun.
-func newStepRecordsLive(t *testing.T, script string, issues int, reader string) *stepRecordsLive {
+// the CLI carries.
+func newStepRecordsLive(t *testing.T, issues int, reader string) *stepRecordsLive {
 	t.Helper()
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, script)
+	proof := newLiveProof(t)
 	root := liveCLICheckout(t)
 	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
 	l.mintReader(reader)
@@ -121,22 +124,42 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage runs the second review, the architect's sign-off and the retro with Dispatch stopped.
-// While it is stopped, dispatch steps must fail naming the unreachable server and the outbox must
-// hold unfinished step records. Verify that the three ended records appear within the outbox's
-// longest backoff and one lease after Dispatch restarts on the same database. The merger's start
-// reads the design approval from Dispatch. Run the merge after verifying the outage records. The
-// merge closes nothing by itself: the issue waits in verifying for the read of its checks, which
-// closes it, since the project runs no production check and the issue has no check to wait for.
-// Then verify that the ended merge record appears within the same bound after the merge.
+// outage runs the second review and the retro with Dispatch stopped. The architect's sign-off
+// writes the acceptance in Dispatch before the daemon records it, so while Dispatch is stopped it
+// is refused with 502 DISPATCH_FAILED and leaves the issue in accepting; Dispatch starts for the
+// sign-off and stops again for the retro. While it is stopped, dispatch steps must fail naming the
+// unreachable server and the outbox must hold unfinished step records. Verify that the three ended
+// records appear within the outbox's longest backoff and one lease after Dispatch restarts on the
+// same database. The merger's start reads the design approval from Dispatch. Run the merge after
+// verifying the outage records. The merge closes nothing by itself: the issue waits in verifying
+// for the read of its checks, which closes it, since the project runs no production check and the
+// issue has no check to wait for. Then verify that the ended merge record appears within the same
+// bound after the merge.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
 	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
 	l.review("APPROVED", phase.Accepting)
-	l.accept()
+	architect := l.worker(claim.RoleArchitect)
+	architect.ownTurn()
+	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
+	}
+	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
+		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", l.key, got)
+	}
+	l.note("control: sign_off with Dispatch stopped refused %d DISPATCH_FAILED and left %s in accepting", status, l.key)
+	l.dispatch.start()
+	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect's sign-off of %s once Dispatch started = %d %s, want 200", l.key, status, body)
+	}
+	l.waitPhaseOf(l.key, phase.Retro)
+	l.dispatch.stop()
+	l.note("Dispatch restarted for sign_off and stopped again with %s in retro", l.key)
 	l.retro()
-	l.note("the review, the acceptance and the retro ran with Dispatch stopped")
+	l.note("the review and the retro ran with Dispatch stopped")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
@@ -166,8 +189,8 @@ func (l *stepRecordsLive) outage() {
 func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []stepWant) {
 	l.t.Helper()
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
+	// record.RetryBackoffMost from its last refusal, which came before Dispatch's start and so
+	// before this wait, and the sweep finds a lease that lapsed within one more lease.
 	within := record.RetryBackoffMost + outboxLease
 	deadline := since.Add(within)
 	var last error

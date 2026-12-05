@@ -14,7 +14,9 @@ import (
 var shared testdb.Template
 
 // Clone returns a separate database carrying every migration. Main migrates one initial
-// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
+// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup. Without
+// LEGION_TEST_PG_DSN the test skips, or fails on GitHub Actions naming ci.yaml's daemon-go job
+// (testdb.DSN).
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	return shared.Clone(t, prefix)

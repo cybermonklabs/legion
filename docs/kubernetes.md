@@ -178,8 +178,7 @@ It carries:
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
   A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
   Neither line refuses the push or counts as one of the three answers.
-  `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs.
-  `scripts/e2e/leak-guard-image-job.sh` drives all of this on a published digest, such a push included, as one Job of this section's own shape ([Running a workload in the cluster from a role](#running-a-workload-in-the-cluster-from-a-role));
+  `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path, which it clears before the guard runs;
 
 - `mise` at `/usr/local/bin/mise`, the binary the Dockerfile's `tools` stage checks against `ARG MISE_SHA256` (the build itself resolves no pin with it):
   two scripts a role runs, `scripts/e2e/lib/install-plugin-profile.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`), resolve the Oh My Pi pin with `mise where` and `mise x`.
@@ -221,7 +220,7 @@ It carries:
   The build fails unless the image's `tar` is that binary, by path and by SHA-256, the diversion holds, and the checks in `packages/daemon/docker/tar/` pass (the tar gate, which the Dockerfile's header describes).
   `tar-check.sh` runs the tar commands and link cases both where `openat2` answers and where it answers `ENOSYS`.
   `tar-options.sh` runs every tar option this repository calls where `openat2` answers `ENOSYS`.
-  `scripts/e2e/tar-pin.sh`, which `e2e.yaml` runs each night, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
+  `scripts/e2e/tar-pin.sh`, which `tar-pin.yaml` runs each day, fails when Ubuntu's security pocket holds a newer fix, printing the three `ARG` lines to paste, and when the stock tar of Debian 13 or of Ubuntu 26.04 no longer needs replacing;
 
 - `busybox` from Debian trixie's archive, `/usr/bin/busybox` alone:
   the `broker/` tests of example-org/deployment run their scripts under `busybox sh`, and without it they fail with "busybox is not on PATH".
@@ -10623,7 +10622,7 @@ The controller's pod has its own list of what the guard spares (below), its own 
 Where `runtime.kubernetes.sandbox.type` is `microvm` the controller's pod runs in a microVM, whose own kernel stops one process of the container rather than the whole container, and its launcher runs the guest watch in this guard's place ("In the controller's pod" in [Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
 **What gVisor measured.**
-Measured on 2026-11-18 in gVisor pods of 4 GiB and of 8 GiB, each with its memory request equal to its limit and a CPU limit of 1500m (and seven runs at 1 CPU, the controller pod's default), by `TestControllerPodMemoryGuardLiveSandbox` (`packages/daemon/internal/launcher/memoryguard_live_test.go`), whose binary was the container's PID 1 and ran the launcher's single-role form at the controller pod's defaults, with the test binary in the shim's place, run as `worker-shim`, and a copy of it in Oh My Pi's place, run as Oh My Pi is run (49 Jobs at `1c9d541d`, and INFRA-3531's tester's own latepool probe 7 times, dispatch://INFRA-3531/artifact/t17o-2026-11-18-tar-gz).
+Measured on 2026-11-18 in gVisor pods of 4 GiB and of 8 GiB, each with its memory request equal to its limit and a CPU limit of 1500m (and seven runs at 1 CPU, the controller pod's default), by `BenchmarkControllerPodMemoryGuardLiveSandbox` (`packages/daemon/internal/launcher/memoryguard_live_test.go`, a tool), whose binary was the container's PID 1 and ran the launcher's single-role form at the controller pod's defaults, with the test binary in the shim's place, run as `worker-shim`, and a copy of it in Oh My Pi's place, run as Oh My Pi is run (49 Jobs at `1c9d541d`, and INFRA-3531's tester's own latepool probe 7 times, dispatch://INFRA-3531/artifact/t17o-2026-11-18-tar-gz).
 A Python process that grew by 64 MiB every quarter of a second was ended alone at 85.17% of the 4 GiB limit and 85.05% of the 8 GiB limit, within 2 ms of the first reading at the mark, and the reading fell within 52 ms and 76 ms of the kill.
 Beside a parent holding a block of 3/8 of the limit and three forks that only slept, each reporting that block as its own, the same grower was the one process ended, although it was smaller than the block.
 Six such growers at once, about 1.5 GiB a second together, were ended one by one, and the pod lived, alone, beside an agent the guard spares holding 60% of the limit (7 of 7 runs at 4 GiB, 7 of 7 at 1 CPU, 3 of 3 at 8 GiB), beside sleeping forks of a shared block (7 of 7 and 3 of 3), and starting late beside sleeping forks that held the pod in the band (7 of 7 and 3 of 3, and the tester's probe 7 of 7), where the first kill ended a grower in every run, no kill ended a parent or a sleeping fork while a grower lived, and the highest reading of a 4 GiB run stayed 135 MiB or more below the point where the pod ends.

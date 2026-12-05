@@ -1,5 +1,3 @@
-//go:build e2e
-
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
 // one added for a test (a tool the worker image lacks is an image change,
@@ -11,7 +9,7 @@
 //
 // Everything below the pane is the real thing. An Oh My Pi worker runs the command a pane runs:
 // `legion worker-shim --connect unix://<the daemon's stream socket> --boot-token-file <file> --
-// <omp argv>`. It is built from this checkout's `legion` and the Oh My Pi the proof names. A
+// <omp argv>`. It is built from this checkout's `legion` and the Oh My Pi LEGION_TEST_OMP names. A
 // Claude Code worker runs the same shim prefix around the inner command of
 // `internal/runtime/tmux`'s own Claude Code launcher, under `sh -c` (agentCommand). A claim the
 // proof stands in for runs a placeholder process instead, and the proof plays its agent
@@ -53,6 +51,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -75,6 +74,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -178,13 +178,13 @@ type localRuntime struct {
 
 // newLocalRuntime builds the runtime and registers the cleanup that kills every process group it
 // ever started: a proof that fails part way leaves no Oh My Pi running. Each worker's own output
-// is written beside the daemon's log, in the directory the run's script keeps as its evidence
-// (liveDaemonLogEnv), since the state directory goes with the test.
+// is written beside the daemon's log, in the test's log directory (liveLogDir), since the state
+// directory goes with the test.
 func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) *localRuntime {
 	t.Helper()
 	logs := filepath.Join(stateDir, "panes")
-	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
-		logs = filepath.Join(filepath.Dir(daemonLog), "panes")
+	if dir := liveLogDir(t); dir != "" {
+		logs = filepath.Join(dir, "panes")
 	}
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		t.Fatalf("make the pane log directory %s: %v", logs, err)
@@ -902,6 +902,52 @@ func startTicks(pid int) (ticks uint64, running bool, err error) {
 		return 0, false, fmt.Errorf("malformed /proc/%d/stat starttime: %w", pid, err)
 	}
 	return ticks, true, nil
+}
+
+// endRoleProcesses kills every process that generation left under stateHome, each whose
+// environment names stateHome as its XDG_STATE_HOME and generation as its LEGION_GENERATION, which
+// every process a pane starts inherits, and waits up to 5 s for them to go: what the generation's
+// PID namespace's end takes with it in a pod (internal/launcher's role-init, Kill(-1, SIGKILL) at
+// the generation's end), which a process-group kill does not reach — Oh My Pi's worker-daemon
+// broker and the named services it runs, each in a session of its own. The state home is the
+// claim's, every generation the same one, so the generation keeps the sweep to the namespace that
+// ended: a later generation of the claim that runs beside an earlier one's process keeps its
+// processes, as its own namespace does in a pod. It runs once the pane's process group has ended,
+// before the pane is reported gone, so no next launch of the claim starts while they run. It
+// answers the pids it killed.
+func endRoleProcesses(stateHome string, generation uint64) []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	// Each variable as /proc/<pid>/environ holds it: NUL-terminated, and the first one or one after
+	// a NUL.
+	wanted := [][]byte{
+		[]byte("XDG_STATE_HOME=" + stateHome + "\x00"),
+		[]byte("LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + "\x00"),
+	}
+	holds := func(env, variable []byte) bool {
+		return bytes.HasPrefix(env, variable) || bytes.Contains(env, append([]byte{0}, variable...))
+	}
+	var killed []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		env, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil || !holds(env, wanted[0]) || !holds(env, wanted[1]) {
+			continue
+		}
+		if syscall.Kill(pid, syscall.SIGKILL) == nil {
+			killed = append(killed, pid)
+		}
+	}
+	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+		return !slices.ContainsFunc(killed, alive)
+	})
+	slices.Sort(killed)
+	return killed
 }
 
 // alive is whether pid names a process at all.

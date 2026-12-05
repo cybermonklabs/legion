@@ -2,7 +2,10 @@
 // LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
 // reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
 // reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). A test is skipped without that Postgres: there is nothing to run against.
+// (CancelAfterScan). A test is skipped without that Postgres, since there is nothing to run
+// against, and fails without it on GitHub Actions, where the ci.yaml job that runs the test gives
+// it: daemon-go for this module's tests (DSN), another job for a test that names its own
+// (DSNFor). CheckMissingDSN is the test each helper that reads the server through them takes.
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -15,7 +18,9 @@
 // and nothing added here may import another: migrating the template needs internal/store, so
 // internal/testpg imports it, and a test binary of internal/store that imported internal/testpg
 // back would be a cycle. Keeping the schema-free half apart is what lets internal/store's own
-// tests take the same fixture every other package's tests take.
+// tests take the same fixture every other package's tests take. Its imports outside the standard
+// library, pgx and internal/testwait are packages of the envoy module, github.com/sjawhar/envoy's
+// testpool and testprereq, which import no package of this one.
 //
 // DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
@@ -34,6 +39,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,20 +49,116 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/testpool"
+	"github.com/sjawhar/envoy/testprereq"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// SkipMessage is what a test is skipped with when there is no Postgres to run it against. It is
-// exported for the packages whose own skip says the same thing (internal/daemon's testDSN). It
-// names the pgvector image CI's Postgres services run (.github/ci-images.yaml, its pgvector row):
-// PostgreSQL 18, the major version CI's daemon Go jobs run (.github/workflows/ci-job-daemon-go.yaml)
-// and the version envoy-infra gives a new Cloud SQL instance, with the vector extension that
-// Dispatch's migrations need, which the daemon tests that boot a scratch Dispatch run
-// (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
+// SkipMessage is what DSN and DSNFor skip a test with when there is no Postgres to run it
+// against. It is exported for the tests whose own message says the same thing (internal/daemon's
+// state fixtures, internal/ompsessions' pin check). It names the pgvector image CI's Postgres
+// services run (.github/ci-images.yaml, its pgvector row): PostgreSQL 18, the major version CI's
+// daemon Go jobs run (.github/workflows/ci-job-daemon-go.yaml) and the version envoy-infra gives a
+// new Cloud SQL instance, with the vector extension that Dispatch's migrations need, which the
+// daemon tests that boot a scratch Dispatch run (docs/testing.md, "The server LEGION_TEST_PG_DSN
+// names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against. In a Legion pod, read skill://legion-worker/references/tools.md, \"The database your tests use\"; never the sessions database. Elsewhere, start one and set it:\n" +
 	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
+
+// DSN is DSNFor the daemon-go job, which runs this module's tests and gives them
+// LEGION_TEST_PG_DSN.
+func DSN(t testing.TB) string {
+	t.Helper()
+	return DSNFor(t, "daemon-go")
+}
+
+// DSNFor is the server LEGION_TEST_PG_DSN names. Without one the test skips, saying how to start
+// one (SkipMessage), except on GitHub Actions, where job, the ci.yaml job that runs the test, gives
+// it, and the test fails naming the variable and that job (testprereq.Require).
+func DSNFor(t testing.TB, job string) string {
+	t.Helper()
+	dsn := os.Getenv(dsnName)
+	testprereq.Require(t, dsn != "", job, "%s", SkipMessage)
+	return dsn
+}
+
+// CheckMissingDSN fails t unless fixture, a helper that reads LEGION_TEST_PG_DSN through DSN or
+// DSNFor, does with the variable unset what DSNFor does: under GITHUB_ACTIONS=true it fails the
+// test it is given, naming the variable and ci.yaml's job job, and where GITHUB_ACTIONS is unset
+// it skips it with SkipMessage. Each such helper's own test calls it (Database here,
+// internal/testpg's Clone, internal/daemon's and internal/store's testDSN), so a helper that read
+// the variable itself, and skipped on GitHub Actions, fails its test.
+//
+// It sets both variables with t.Setenv, so t runs alone, never under t.Parallel. Each is set to ""
+// rather than taken out of the environment: DSNFor compares LEGION_TEST_PG_DSN with "", and
+// testprereq.Enforced compares GITHUB_ACTIONS with "true", so to both an empty value is an unset
+// one.
+func CheckMissingDSN(t *testing.T, job string, fixture func(testing.TB)) {
+	t.Helper()
+	t.Setenv(dsnName, "")
+	t.Setenv("GITHUB_ACTIONS", "true")
+	if failed, skipped := EndedBy(t, fixture); !strings.Contains(failed, dsnName) || !strings.Contains(failed, "ci.yaml's "+job+" job") || skipped != "" {
+		t.Errorf("with %s unset under GITHUB_ACTIONS=true the helper failed the test with %q and skipped it with %q, want a failure naming %s and ci.yaml's %s job, and no skip",
+			dsnName, failed, skipped, dsnName, job)
+	}
+	t.Setenv("GITHUB_ACTIONS", "")
+	if failed, skipped := EndedBy(t, fixture); skipped != SkipMessage || failed != "" {
+		t.Errorf("with %s and GITHUB_ACTIONS unset the helper skipped the test with %q and failed it with %q, want the skip that says how to start a Postgres (SkipMessage) and no failure",
+			dsnName, skipped, failed)
+	}
+}
+
+// EndedBy runs fixture on a testing.TB that ends it where a real test's Fatal, FailNow, Skip or
+// SkipNow would end the test, and answers the message it ended with: failed for a Fatal or a
+// FailNow, skipped for a Skip or a SkipNow, "" for neither. Every other call goes to t, the test
+// running it, so the cleanups a fixture registers run when t ends. fixture runs on a goroutine of
+// its own, which an ending call ends with runtime.Goexit, as the testing package ends a test's,
+// so a fixture never carries on past the call that stops a real test: past a missing
+// LEGION_TEST_PG_DSN into preparing a template on no server, say.
+func EndedBy(t testing.TB, fixture func(testing.TB)) (failed, skipped string) {
+	t.Helper()
+	ending := &endingTB{TB: t}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fixture(ending)
+	}()
+	<-done
+	return ending.failed, ending.skipped
+}
+
+// endingTB is EndedBy's testing.TB: it keeps the message of the call that ends the fixture, as the
+// testing package prints it (fmt.Sprintln's spacing for Fatal and Skip), and ends the fixture's
+// goroutine there.
+type endingTB struct {
+	testing.TB
+	failed, skipped string
+}
+
+func (e *endingTB) Helper() {}
+
+func (e *endingTB) Fatal(args ...any) { e.fail(strings.TrimSuffix(fmt.Sprintln(args...), "\n")) }
+
+func (e *endingTB) Fatalf(format string, args ...any) { e.fail(fmt.Sprintf(format, args...)) }
+
+func (e *endingTB) FailNow() { e.fail("FailNow") }
+
+func (e *endingTB) Skip(args ...any) { e.skip(strings.TrimSuffix(fmt.Sprintln(args...), "\n")) }
+
+func (e *endingTB) Skipf(format string, args ...any) { e.skip(fmt.Sprintf(format, args...)) }
+
+func (e *endingTB) SkipNow() { e.skip("SkipNow") }
+
+func (e *endingTB) fail(message string) {
+	e.failed = message
+	runtime.Goexit()
+}
+
+func (e *endingTB) skip(message string) {
+	e.skipped = message
+	runtime.Goexit()
+}
 
 // Database is the URL of a new, empty database named <prefix>_<random>, dropped at the test's end,
 // for a pgx pool to open: store.Open, pgxpool, or a daemon's postgres_dsn. A pool opened on it
@@ -79,10 +181,7 @@ func Database(t testing.TB, prefix string) string {
 // pool reads (Database says which).
 func PlainDatabase(t testing.TB, prefix string) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := DSN(t)
 	database, drop, err := create(dsn, prefix)
 	if err != nil {
 		t.Fatal(err)

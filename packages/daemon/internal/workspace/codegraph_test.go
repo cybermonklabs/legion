@@ -18,6 +18,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/testprereq"
+
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
@@ -331,9 +333,8 @@ esac
 // generated `.gitignore`, with no database.
 func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("codegraph"); err != nil {
-		t.Skip("no codegraph CLI on PATH")
-	}
+	codegraphPath, err := exec.LookPath("codegraph")
+	testprereq.Require(t, err == nil, "daemon-go", "no codegraph CLI on PATH: %v", err)
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
 		t.Fatal(err)
@@ -347,10 +348,6 @@ func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRea
 
 	WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
 
-	codegraphPath, err := exec.LookPath("codegraph")
-	if err != nil {
-		t.Fatal(err)
-	}
 	status, err := runCodegraph(context.Background(), clock.Real(), procgroup.NoReaper, true, codegraphPath, dir, "status", "--json")
 	if err != nil {
 		t.Fatal(err)

@@ -27,12 +27,22 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     arguments, because main's step runs a branch's copy of the script, and a copy older than the
     variables refuses more arguments and ignores a variable.
 
+A composite action of .github/actions (every action.yml or action.yaml under it) that starts a
+Postgres container is held the same way, as a job starts its Postgres with one in place of a
+service (.github/actions/ci-postgres): a `docker run` in a step's `run:` whose words hold
+`postgres` or `pgvector` must end on that command line, as the server's command after the image,
+and name the container (`--name`), and a step of the same action must run
+.github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE counts, with that name as
+its first argument. That step names no revision: a local action is read from the job's checkout,
+so its server and the script's list are one revision.
+
 A service the check cannot tell is Postgres by its key or its image is not its business. If
 `.github/scripts/postgres-service-settings.sh --command` cannot be read, that failure is reported
 by name and each job is still held to its read-back step. Its tests are in
 check-workflow-files.test.sh.
 """
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -80,7 +90,14 @@ def reads_back(run: str, container: str, runs_any) -> bool:
     `${{ <container> }}` as the script's first argument, quoted or not and followed by a space or
     the line's end. The container's id elsewhere in the step (a comment, an echo, another command)
     is no read-back, and neither is the `--command` form."""
-    found = re.compile(re.escape(SETTINGS) + r"[\"']?\s+[\"']?" + braced(container) + r"[\"']?(?=\s|$)")
+    return runs_settings_on(run, braced(container), runs_any)
+
+
+def runs_settings_on(run: str, first: str, runs_any) -> bool:
+    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with an
+    argument the pattern `first` matches as the script's first argument, quoted or not and followed
+    by a space or the line's end."""
+    found = re.compile(re.escape(SETTINGS) + r"[\"']?\s+[\"']?" + first + r"[\"']?(?=\s|$)")
     return any(found.search(line) and runs_any(line, {SETTINGS}) for line in run.splitlines())
 
 
@@ -172,3 +189,115 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                     f"`job` context to a step's `env:` and not to theirs. Write {wanted}.",
                     line=at,
                 )
+
+
+def logical_lines(text: str) -> list[str]:
+    """A step's shell text as the shell reads its commands: backslash continuations joined, and a
+    comment, from a `#` that starts a word outside quotes, dropped."""
+    lines, pending = [], ""
+    for raw in text.splitlines():
+        if raw.endswith("\\") and not raw.endswith("\\\\"):
+            pending += raw[:-1] + " "
+            continue
+        lines.append(pending + raw)
+        pending = ""
+    if pending:
+        lines.append(pending)
+    uncommented = []
+    for line in lines:
+        quote = ""
+        for index, character in enumerate(line):
+            if quote:
+                quote = "" if character == quote else quote
+            elif character in "\"'":
+                quote = character
+            elif character == "#" and (index == 0 or line[index - 1].isspace()):
+                line = line[:index]
+                break
+        uncommented.append(line)
+    return uncommented
+
+
+def docker_runs(text: str) -> list[list[str]]:
+    """The words after `run` of each `docker run` in a step's shell text, as far as the shell's
+    next operator (`;`, `&&`, `|`, a `)` that closes a `$(`), split as the shell splits them (on
+    blanks where a line does not split so, an unclosed quote among them). `docker` may be a path;
+    its subcommand is the first word after it that is not an option, as
+    .github/scripts/check-ci-images.sh reads one."""
+    found = []
+    for line in logical_lines(text):
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        try:
+            words = list(lexer)
+        except ValueError:
+            words = line.split()
+        for index, word in enumerate(words):
+            if word != "docker" and not word.endswith("/docker"):
+                continue
+            rest = []
+            for after in words[index + 1:]:
+                if not after.strip(lexer.punctuation_chars):
+                    break
+                rest.append(after)
+            verb = next((at for at, after in enumerate(rest) if not after.startswith("-")), None)
+            if verb is not None and rest[verb] == "run":
+                found.append(rest[verb + 1:])
+    return found
+
+
+def container_name(words: list[str]) -> str | None:
+    """The `--name` of a `docker run`'s words, or None."""
+    for index, word in enumerate(words):
+        if word == "--name" and index + 1 < len(words):
+            return words[index + 1]
+        if word.startswith("--name="):
+            return word.split("=", 1)[1]
+    return None
+
+
+def check_postgres_actions(actions: Path, command: str | None, problem, runs_any) -> None:
+    """Rule 7 of the header for the composite actions: each Postgres container a step's `docker run`
+    starts ends on `command` and has a name, and a step of the same action reads its settings back
+    with SETTINGS and that name. An action that does not parse is actionlint's to refuse."""
+    for action in sorted(actions.glob("**/action.y*ml")):
+        try:
+            root = yaml.compose(action.read_text())
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+        steps = mapping_get(mapping_get(root, "runs"), "steps")
+        if not isinstance(steps, yaml.SequenceNode):
+            continue
+        runs = [scalar(mapping_get(step, "run")) or "" for step in steps.value]
+        for step, run in zip(steps.value, runs):
+            for words in docker_runs(run):
+                if not any(word in part.lower() for part in words for word in POSTGRES_WORDS):
+                    continue
+                line = step.start_mark.line + 1
+                name = container_name(words)
+                where = f"{action}:{line}: a step of this action starts " + (
+                    f"the Postgres container '{name}'" if name else "a Postgres container with no --name"
+                )
+                if command is not None and words[-len(command.split()):] != command.split():
+                    problem(
+                        action,
+                        f"{where} with a docker run whose words do not end on the line "
+                        f"`.github/scripts/{SETTINGS} --command` prints, so its server starts without the "
+                        f"settings the tests here are written for (crash safety off, the connections and "
+                        f"the prepared transactions they open; that script's header says what each buys). "
+                        f"End the docker run with `{command}`, after the image.",
+                        line=line,
+                    )
+                if name is None or not any(runs_settings_on(other, re.escape(name), runs_any) for other in runs):
+                    problem(
+                        action,
+                        f"{where} and no step of this action runs .github/scripts/{SETTINGS} with "
+                        + ("the container's name" if name is None else "that name")
+                        + f" as its first argument, so nothing reads its settings back from the running "
+                        f"server, and a command line docker did not pass would leave the tests on the "
+                        f"image's defaults with nothing that names the cause. Name the container and add "
+                        f"the step after it, as .github/actions/ci-postgres does: "
+                        f"`run: .github/scripts/{SETTINGS} postgres postgres` for `--name postgres`.",
+                        line=line,
+                    )

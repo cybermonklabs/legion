@@ -1,17 +1,16 @@
-//go:build e2e
-
 // The harness of this package's live proofs of one issue on an open pull request, whose roles the
 // fake runtime launches and the driver plays over the daemon's worker stream and HTTP routes:
-// behind_entry_fence_live_test.go, conflict_no_takeover_live_test.go,
-// conflict_merger_live_test.go, phase_entry_converge_live_test.go and parent_waits_live_test.go,
-// each built with `-tags e2e` by the script under scripts/e2e/ that bears its name. Each driver
-// embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed
-// and the daemon's boot over the fake runtime; the reads of a claim's token, its launch and the
-// issue's state; each role's agent, as the registered session it is over HTTP (liveSession) and as
-// the turns a step plays on the shim (liveClaimant); GitHub's REST API for the pull request at the
-// head the driver last pushed (liveGitHub); and a push to the issue's branch with GitHub's
-// synchronize, and a push onto the base. firstLine, the cut of a prompt a note prints, is here too,
-// for these drivers and the other e2e ones. What one proof alone drives stays in its driver.
+// conflict_no_takeover_live_test.go and conflict_merger_live_test.go. It carries no build tag, as
+// live_proof_test.go carries none, so it builds with the package's untagged tests and with those
+// still built with `-tags e2e`. Each driver embeds liveIssueProof, liveProof (live_proof_test.go)
+// grown for that one issue: the issue's seed and the daemon's boot over the fake runtime; the
+// reads of a claim's token, its launch and the issue's state; each role's agent, as the registered
+// session it is over HTTP (liveSession) and as the turns a step plays on the shim (liveClaimant);
+// GitHub's REST API for the pull request at the head the driver last pushed, which counts the
+// reads of it and answers a second issue's pull request beside it on the same daemon (liveGitHub,
+// serveBeside); and a push to the issue's branch with GitHub's synchronize, and a push onto the
+// base. firstLine, the cut of a prompt a note prints, is here too, for these drivers and the other
+// live ones. What one proof alone drives stays in its driver.
 package daemon
 
 import (
@@ -21,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,12 +66,12 @@ type liveIssueProof struct {
 	seq int64
 }
 
-// newLiveIssueProof readies a proof of one issue over the broker newLiveProof reads, skipping as
-// it does and naming script: the issue is the run's project's first, titled title, and its pull
-// request, on base, is numbered from the run's own suffix.
-func newLiveIssueProof(t *testing.T, script, base, title string) liveIssueProof {
+// newLiveIssueProof readies a proof of one issue over the broker newLiveProof takes: the issue is
+// the run's project's first, titled title, and its pull request, on base, is numbered from the
+// run's own suffix.
+func newLiveIssueProof(t *testing.T, base, title string) liveIssueProof {
 	t.Helper()
-	proof := newLiveProof(t, script)
+	proof := newLiveProof(t)
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -193,20 +193,14 @@ func (p *liveIssueProof) waitFor(what string, want func(api.Issue) bool) api.Iss
 	return last
 }
 
-// push is the implementer's push of to onto from, subject the pushed commit's: GitHub's own copy
-// of the pull request moves first, as it does on github.com, then the push and the synchronize
-// Envoy relays (publishPush, publishSynchronize), and it returns once the head the daemon's record
-// holds is the pushed one. The envelopes name no sender, as Envoy's did before it relayed one.
-func (p *liveIssueProof) push(from, to, subject string) {
-	p.t.Helper()
-	p.pushAs(from, to, subject, "")
-}
-
-// pushAs is push made by sender, the GitHub account that pushed: the push names it as its pusher
-// and its sender, and the synchronize names it as its sender with the head it moved from, as
-// Envoy's relay of the two webhooks names them (packages/envoy/internal/contracts/normalize.go).
-// The daemon takes the move's push by that sender (classify's arrivalPushes). An empty sender is
-// push's envelopes.
+// pushAs is the push of to onto from by sender, the GitHub account that pushed, subject the pushed
+// commit's: GitHub's own copy of the pull request moves first, as it does on github.com, then the
+// push and the synchronize Envoy relays (publishPush, publishSynchronize), and it returns once the
+// head the daemon's record holds is the pushed one. The push names sender as its pusher and its
+// sender, and the synchronize names it as its sender with the head it moved from, as Envoy's relay
+// of the two webhooks names them (packages/envoy/internal/contracts/normalize.go). The daemon takes
+// the move's push by that sender (classify's arrivalPushes). An empty sender names none, as Envoy's
+// envelopes did before it relayed one.
 func (p *liveIssueProof) pushAs(from, to, subject, sender string) {
 	p.t.Helper()
 	p.github.head(to)
@@ -407,7 +401,28 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
 	t := c.p.t
 	t.Helper()
-	prompt := c.sh.prompt()
+	var prompt shimwire.Prompt
+	for {
+		frame := c.sh.next()
+		switch f := frame.(type) {
+		case shimwire.NegotiateProtocol:
+			c.sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+		case shimwire.GetState:
+			streaming := false
+			data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
+			if err != nil {
+				t.Fatalf("encode the %s's state: %v", c.role, err)
+			}
+			c.sh.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
+		case shimwire.Prompt:
+			prompt = f
+		default:
+			t.Fatalf("the daemon sent %#v to %s, want a prompt", frame, c.role)
+		}
+		if prompt.ID != "" {
+			break
+		}
+	}
 	if !strings.Contains(prompt.Message, want) {
 		t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, prompt.Message, want)
 	}
@@ -450,26 +465,21 @@ func (c *liveClaimant) endTurn() {
 
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
 // pull request at the head the driver last pushed, with its base and the `mergeable` the driver
-// last set, true until it sets one (conflicts; readPullRequest), the `mergeable_state` a proof
-// sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
-// query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
-// spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
-// pull request. It also answers what a launch and a disarm read: any repository, with
-// the proof's base as its default branch. Anything else is answered 404 unless the proof's also
-// answers it, so a read the proof did not foresee fails the step that waited on it rather than
-// reaching github.com. A liveIssueProof starts it with serveGitHub; late_completion_live_test.go,
-// whose panes are real, starts one of its own.
+// last set, true until it sets one (conflicts; readPullRequest), and its reviews as none
+// (readReviews). Its GraphQL endpoint answers a batch's query of pull requests by number (the
+// daemon's chunkQuery) with each it serves, as GraphQL spells the same answer (liveBatchNode), null
+// for any other, and every other query as knowing no pull request. It also answers what a launch
+// and a disarm read: any repository, with the proof's base as its default branch. Anything else is
+// answered 404 unless the proof's also answers it, so a read the proof did not foresee fails the
+// step that waited on it rather than reaching github.com. A liveIssueProof starts it with
+// serveGitHub. A proof that drives a second issue on the same daemon has it answer that issue's
+// pull request too, as a liveGitHub of its own (serveBeside).
 type liveGitHub struct {
 	t      *testing.T
 	url    string
 	key    string
 	number int
 	base   string
-	// mergeState, when set, is the pull request's `mergeable_state`, which GitHub computes beside
-	// `mergeable` ("clean" for one it would merge); unset, the answer carries none.
-	mergeState string
-	// reportEmptyChecks makes the batch show its head with no check runs or commit statuses.
-	reportEmptyChecks bool
 	// also is what one proof's stand-in answers beyond that, each answer by its path under
 	// /repos/acme/widgets.
 	also map[string]any
@@ -480,6 +490,14 @@ type liveGitHub struct {
 	// moved past the head, which the daemon reads twice to confirm and then decides on in the phase
 	// the issue stands in (workflow's mergeability).
 	conflicting bool
+	// pullReads counts the reads of the pull request itself this stand-in has answered, a GET of
+	// it and each batch query that asks for it: the merge-state reads a push onto the base asks
+	// for among them, which a proof counts (reads).
+	pullReads int
+	// beside is each other issue's pull request this stand-in answers on the same server
+	// (serveBeside), each a liveGitHub whose head and `mergeable` the driver moves as it moves
+	// this one's, and whose reads it counts.
+	beside []*liveGitHub
 }
 
 // serveGitHub starts g as GitHub for this proof's pull request, at the head g's sha names and with
@@ -489,6 +507,18 @@ func (p *liveIssueProof) serveGitHub(g *liveGitHub) {
 	g.t, g.key, g.number, g.base = p.t, p.key, p.number, p.base
 	g.url = githubtest.Server(p.t, githubtest.Spec{Handle: g.ServeHTTP})
 	p.github = g
+}
+
+// serveBeside has the stand-in p serves answer other's pull request too, a second issue on the
+// daemon p boots, as g: the same server, with g's head, its `mergeable` and its count of reads its
+// own. g answers nothing beyond its pull request and its reviews, and is other's github.
+func (p *liveIssueProof) serveBeside(other *liveIssueProof, g *liveGitHub) {
+	p.t.Helper()
+	g.t, g.key, g.number, g.base, g.url = other.t, other.key, other.number, other.base, p.github.url
+	p.github.mu.Lock()
+	defer p.github.mu.Unlock()
+	p.github.beside = append(p.github.beside, g)
+	other.github = g
 }
 
 // head moves the pull request to sha, as a push does on GitHub.
@@ -506,12 +536,19 @@ func (g *liveGitHub) conflicts(yes bool) {
 	g.conflicting = yes
 }
 
+// reads is how many reads of the pull request itself the stand-in has answered so far.
+func (g *liveGitHub) reads() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pullReads
+}
+
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
 		if asked, batch := liveBatchQuery(req); batch {
-			_, _ = io.WriteString(w, liveBatchAnswer(g.t, asked, g.batchNodes()))
+			_, _ = io.WriteString(w, liveBatchAnswer(g.t, asked, g.batchNodes(asked)))
 			return
 		}
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
@@ -525,14 +562,15 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // batchNodes is every pull request the stand-in answers, by number, as the batch query spells
-// each (liveBatchNode): its own pull request, on its base, and each one a proof's also answers at
-// /pulls/<number> in GET /pulls/{number}'s shape.
-func (g *liveGitHub) batchNodes() map[int]map[string]any {
-	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
-	if g.reportEmptyChecks {
-		nodes[g.number]["commits"] = map[string]any{"nodes": []any{
-			map[string]any{"commit": map[string]any{"oid": g.sha, "statusCheckRollup": nil}},
-		}}
+// each (liveBatchNode): its own pull request, on its base, each beside it, and each one a proof's
+// also answers at /pulls/<number> in GET /pulls/{number}'s shape. asked is what the query asked
+// for, which counts a read of each of its own and beside it that it names.
+func (g *liveGitHub) batchNodes(asked []int) map[int]map[string]any {
+	nodes := map[int]map[string]any{g.number: g.batchNode(asked)}
+	for _, b := range g.beside {
+		b.mu.Lock()
+		nodes[b.number] = b.batchNode(asked)
+		b.mu.Unlock()
 	}
 	for path, answer := range g.also {
 		number, isPull := strings.CutPrefix(path, "/pulls/")
@@ -550,7 +588,17 @@ func (g *liveGitHub) batchNodes() map[int]map[string]any {
 	return nodes
 }
 
-// answer writes the stand-in's answer to a GET of path, and says whether it had one.
+// batchNode is g's own pull request as the batch query spells it, a read of it counted where
+// asked names it. The caller holds g's lock.
+func (g *liveGitHub) batchNode(asked []int) map[string]any {
+	if slices.Contains(asked, g.number) {
+		g.pullReads++
+	}
+	return liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, "")
+}
+
+// answer writes the stand-in's answer to a GET of path, and says whether it had one. A pull
+// request beside its own, or that pull request's reviews, is the beside's to answer.
 func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo)
 	if !ours {
@@ -568,16 +616,20 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	case rest == fmt.Sprintf("/pulls/%d/reviews", g.number):
 		g.write(w, []any{})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
-		pull := map[string]any{
+		g.pullReads++
+		g.write(w, map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,
 			"base": map[string]string{"ref": g.base},
 			"head": map[string]string{"ref": "legion/" + g.key, "sha": g.sha},
-		}
-		if g.mergeState != "" {
-			pull["mergeable_state"] = g.mergeState
-		}
-		g.write(w, pull)
+		})
 	default:
+		for _, b := range g.beside {
+			if rest == fmt.Sprintf("/pulls/%d", b.number) || rest == fmt.Sprintf("/pulls/%d/reviews", b.number) {
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				return b.answer(w, path)
+			}
+		}
 		answer, answered := g.also[rest]
 		if !answered {
 			return false

@@ -21,9 +21,7 @@ const cloneChildVariable = "LEGION_TESTPG_CLONE_CHILD"
 // is a second migration run, which is the regression this guards — a template rebuilt per test, or
 // per clone.
 func TestTwoClonesInOneProcessBuildOneTemplate(t *testing.T) {
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	testdb.DSN(t)
 	if os.Getenv(cloneChildVariable) != "" {
 		first, second := Clone(t, "legion_testpg_clone_test"), Clone(t, "legion_testpg_clone_test")
 		if first == second {
@@ -42,4 +40,11 @@ func TestTwoClonesInOneProcessBuildOneTemplate(t *testing.T) {
 	if builds := strings.Count(stderr.String(), "testdb: migrated template"); builds != 1 {
 		t.Fatalf("two clones in one process built %d templates, want 1; the run's stderr was:\n%s", builds, stderr.String())
 	}
+}
+
+// Without LEGION_TEST_PG_DSN, Clone fails the test on GitHub Actions naming the variable and
+// ci.yaml's daemon-go job, and skips it elsewhere with testdb.SkipMessage (testdb.DSN), before it
+// prepares any template; CloneStore and ClonePool take Clone's.
+func TestCloneWithoutADSNFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	testdb.CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { Clone(tb, "legion_testpg_missing") })
 }

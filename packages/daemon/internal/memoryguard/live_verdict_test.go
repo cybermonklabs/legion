@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestMemoryGuardLiveSandbox's built-in scenarios: its readers of
-// the guard's lines and its verdicts of v2 and v7, which run in a builds Job and not in CI. Each
+// The tests of the pure parts of BenchmarkMemoryGuardLiveSandbox's built-in scenarios: its readers
+// of the guard's lines and its verdicts of v2 and v7, which run in a builds Job and not in CI. Each
 // line here is written by the guard's own format (lines.go), so a reader that drifts from the
 // writer fails here. This file names what main's package lacks, and so stays out of the negative
 // controls, which copy live_test.go alone into main's package.

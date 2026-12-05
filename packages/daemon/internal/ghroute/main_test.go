@@ -16,8 +16,7 @@ import (
 
 // ghrouteTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel as its first statement but those that change
-// something the whole process shares, rewrite a fixture tests beside them read
-// (TestCaptureGhHelpWalk's saved help), or hold code to a wall-clock bound that tests beside them
+// something the whole process shares or hold code to a wall-clock bound that tests beside them
 // could use up (each says which in a `Not parallel:` comment on its first line); those run first,
 // one at a time. TestEveryTestCallsParallelOrSaysWhyNot fails a test that does neither. The tests
 // wait more than they compute — on the git and the stand-in gh scripts they start — so they run 8
@@ -34,7 +33,7 @@ const ghrouteTestParallelism = 8
 // code reads a working directory's remotes and configuration with git (ReadGitRemotes), and its
 // tests run that git in fixtures of their own, so in a Legion issue pod an unguarded run would read
 // the pod's live workspace through the GIT_DIR its environment carries. LEGION_GH_PATH is kept: it
-// names the real gh TestCaptureGhHelpWalk saves the help of, a binary and no credential, as
+// names the real gh BenchmarkCaptureGhHelpWalk saves the help of, a binary and no credential, as
 // cmd/legion's TestMain keeps it. TestMain then sets the package's default -parallel
 // (ghrouteTestParallelism).
 //

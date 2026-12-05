@@ -2,7 +2,6 @@ package testdb
 
 import (
 	"context"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -14,9 +13,7 @@ import (
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := DSN(t)
 	var fixture Template
 	migrations := 0
 	var databases []string
@@ -114,7 +111,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 		t.Errorf("two clones ran %d migrations, want 1", migrations)
 	}
 	databases = append(databases, fixture.template)
-	config, err := templateAdminConfig(os.Getenv("LEGION_TEST_PG_DSN"))
+	config, err := templateAdminConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,9 +133,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 // does not hold another Template's drops, which run on that other's pool.
 func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	DSN(t)
 	noSchema := func(context.Context, string) error { return nil }
 	var holder, other Template
 	slotsHeld, released, holderDone := make(chan struct{}), make(chan struct{}), make(chan int, 1)

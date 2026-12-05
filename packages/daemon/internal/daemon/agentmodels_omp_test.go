@@ -1,5 +1,8 @@
 package daemon
 
+//ci:reads packages/pi-legion/agents/** TestTheAgentModelCheckOnTheRealOhMyPi's shippedPromptPlugin copies the package's agents/ under ../../../.. into the plugin it lays out
+//ci:reads scripts/pi-plugin-prepack.sh TestTheAgentModelCheckOnTheRealOhMyPi's shippedPromptPlugin runs it under ../../../.. to stage each plugin's skills (stageSkills)
+
 import (
 	"bytes"
 	"context"

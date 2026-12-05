@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A claim that fails because the provider refused a turn with an error that cannot clear keeps its
+    pending task for whoever retries it also when the plugin reported that turn as one no prompt of
+    the daemon's ran and the report reached the daemon before the result of the prompt the turn was
+    taken for. Such a turn is a run that starts between Oh My Pi's acceptance of a prompt and its
+    input, which that prompt's result reports too. The daemon used to retire the task as finished,
+    and the retried worker had no task to work on.
+time: 2026-11-29T18:35:45Z
+custom:
+    Issue: INFRA-5797

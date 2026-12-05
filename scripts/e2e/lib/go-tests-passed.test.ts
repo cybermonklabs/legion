@@ -251,19 +251,26 @@ drive kept "$1" 'the driver'`,
 
 describe("dispatch-broker.sh", () => {
   const script = join(e2e, "dispatch-broker.sh");
-  const k2 = "TestTheDaemonWritesAsItselfOnlyInItsProject";
-  const k4 = "TestARoleWritesEveryKindWithItsOwnToken";
-  const k3 = "TestEveryClientRenewsAndStopsOnARefusal";
-  const c2 = "TestTheProxyServesAToolRunWithOneTradeForEachRenewal";
-  const controller = "TestBrokerDaemonPublishesProjectController";
-  const modeNames = ["LEGION_E2E_TOKEN_RENEWAL", "LEGION_E2E_PROXY", "LEGION_E2E_CONTROLLER"];
+  // Each check runs inside a benchmark of its own, under the name runRigCheck gives it, which is
+  // the name of its `--- PASS` line.
+  const k2 = "TheDaemonWritesAsItselfOnlyInItsProject";
+  const k4 = "ARoleWritesEveryKindWithItsOwnToken";
+  const c2 = "TheProxyServesAToolRunWithOneTradeForEachRenewal";
+  const controller = "BrokerDaemonPublishesProjectController";
+  // The names that pick the mode: a row sets each where it runs under it, and inherits none.
+  const modeNames = ["LEGION_E2E_PROXY", "LEGION_E2E_CONTROLLER"];
   const goTestNoneRan = [
     ...noTestsRan,
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.019s [no tests to run]",
   ];
-  /** What go test -v prints when each of TESTS passed. */
-  const goTestPassed = (...tests: string[]) => [
-    ...tests.flatMap((name) => [`=== RUN   ${name}`, `--- PASS: ${name} (0.01s)`]),
+  /** What go test -v -bench prints when each of CHECKS passed in its benchmark. */
+  const goTestPassed = (...checks: string[]) => [
+    ...checks.flatMap((name) => [
+      `Benchmark${name}`,
+      `=== RUN   ${name}`,
+      `--- PASS: ${name} (0.01s)`,
+      `Benchmark${name}-2   \t       1\t     86744 ns/op`,
+    ]),
     "PASS",
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.042s",
   ];
@@ -294,38 +301,45 @@ describe("dispatch-broker.sh", () => {
     return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString(), go };
   }
 
-  const modes: { mode: string; env: Record<string, string>; tests: string[] }[] = [
-    { mode: "the default mode", env: {}, tests: [k2, k4, controller] },
-    { mode: "LEGION_E2E_TOKEN_RENEWAL=1", env: { LEGION_E2E_TOKEN_RENEWAL: "1" }, tests: [k3] },
+  const modes: { mode: string; env: Record<string, string>; checks: string[]; bench: string }[] = [
     {
-      mode: "LEGION_E2E_PROXY=1, which wins over LEGION_E2E_TOKEN_RENEWAL=1",
-      env: { LEGION_E2E_TOKEN_RENEWAL: "1", LEGION_E2E_PROXY: "1" },
-      tests: [c2],
+      mode: "the default mode",
+      env: {},
+      checks: [k2, k4, controller],
+      bench: `^(Benchmark${k2}|Benchmark${k4}|Benchmark${controller})$`,
     },
     {
-      mode: "LEGION_E2E_CONTROLLER=1, which wins over the other selectors",
-      env: { LEGION_E2E_TOKEN_RENEWAL: "1", LEGION_E2E_PROXY: "1", LEGION_E2E_CONTROLLER: "1" },
-      tests: [controller],
+      mode: "LEGION_E2E_PROXY=1",
+      env: { LEGION_E2E_PROXY: "1" },
+      checks: [c2],
+      bench: `^Benchmark${c2}$`,
+    },
+    {
+      mode: "LEGION_E2E_CONTROLLER=1, which wins over LEGION_E2E_PROXY=1",
+      env: { LEGION_E2E_PROXY: "1", LEGION_E2E_CONTROLLER: "1" },
+      checks: [controller],
+      bench: `^Benchmark${controller}$`,
     },
   ];
 
-  for (const { mode, env, tests } of modes) {
-    test(`fails a go test that exits 0 with no PASS line in ${mode}, naming each test`, () => {
+  for (const { mode, env, checks, bench } of modes) {
+    test(`fails a go test that exits 0 with no PASS line in ${mode}, naming each check`, () => {
       const run = broker(goTestNoneRan, 0, env);
       expect(run.code).toBe(1);
       const failed = lineStarting(run.err, "FAIL tests: ");
-      for (const name of tests) expect(failed).toContain(name);
+      for (const name of checks) expect(failed).toContain(name);
     });
 
-    test(`passes a go test that prints each PASS line in ${mode}, running those tests alone`, () => {
-      const run = broker(goTestPassed(...tests), 0, env);
+    test(`passes a go test that prints each PASS line in ${mode}, running those benchmarks alone`, () => {
+      const run = broker(goTestPassed(...checks), 0, env);
       expect(run.code).toBe(0);
       expect(run.err).not.toContain("FAIL");
-      expect(argumentAfter(run.go.args(), "-run")).toBe(`^(${tests.join("|")})$`);
+      expect(argumentAfter(run.go.args(), "-run")).toBe("^$");
+      expect(argumentAfter(run.go.args(), "-bench")).toBe(bench);
     });
   }
 
-  test("fails a default run whose second test printed no PASS line, naming it alone", () => {
+  test("fails a default run whose second check printed no PASS line, naming it alone", () => {
     const run = broker(goTestPassed(k2, controller), 0);
     expect(run.code).toBe(1);
     const failed = lineStarting(run.err, "FAIL tests: ");

@@ -509,6 +509,9 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /** The models take a thinking level, which `/effort` and `set_thinking_level` set and each
+   * Messages request then carries; no thinking by default. */
+  readonly reasoning?: boolean;
   /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
    * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
    * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
@@ -556,7 +559,7 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, images, api }) => [
+      ...providers.flatMap(({ provider, models, images, reasoning, api }) => [
         `  ${provider}:`,
         `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
         "    auth: apiKey",
@@ -566,7 +569,7 @@ export async function writeStandinProfile(
         ...models.flatMap((id) => [
           `      - id: ${id}`,
           `        name: Stand-in ${id}`,
-          "        reasoning: false",
+          `        reasoning: ${reasoning === true}`,
           `        input: ${images === true ? "[text, image]" : "[text]"}`,
           "        contextWindow: 200000",
           "        maxTokens: 8000",

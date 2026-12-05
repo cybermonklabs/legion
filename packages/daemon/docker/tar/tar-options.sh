@@ -111,8 +111,8 @@ chmod 0755 src/bin/run
 ln -s a.txt src/link
 t -cf t.tar -C src . || { echo "tar-options: tar -cf t.tar -C src . exited $?" >&2; exit 1; }
 
-# -c -x -t -f -C, and an archive `-` on a pipe: scripts/e2e/lib/two-builds.sh
-# (`git archive … | tar -x -C`), packages/envoy/scripts/judge-check.sh (`tar -cf - … | tar -xf -`).
+# -c -x -t -f -C, and an archive `-` on a pipe: packages/envoy/scripts/judge-check.sh
+# (`tar -cf - … | tar -xf -`).
 option '-c'
 option '-x'
 option '-t'

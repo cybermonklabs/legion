@@ -12,15 +12,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// retroWakeOpening is how the task of a root architect woken while its tree takes a retro's wake
+// opens (retroArchitectWakeTask): its tree left the workflow, closed or stopped, and the daemon
+// stopped its session with it.
+const retroWakeOpening = "Your tree left the workflow, and the daemon stopped your session with it."
+
 // A finding the agent of a retro after a close publishes to the role topic of its tree's root
 // architect, while no live session holds that role, reaches the daemon as the Envoy listener's
 // role_message wake (P6). The tree's close suspended that architect's claim as the daemon's own
 // (suspended_by daemon), which a wake of a released pod never takes; while a retro after a close
 // of the tree is open the daemon wakes that claim all the same: one start of the root's architect,
 // marked as that wake (record.SuperviseRequest.RetroWake), of the wake's kind, naming no phase and
-// no run, whose task names the topic the message was published to. Once no retro of the tree is
-// open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
-// and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
+// no run, whose task opens with what stopped the architect's session (retroWakeOpening) and names
+// the topic the message was published to. Once no retro of the tree is open the same message
+// wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver and
+// TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
 // leaves the workflow and lingers as a close does but does not close, is woken the same way, and
 // the wake's task does not say that its tree closed.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
@@ -75,6 +81,9 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 				wake.Generation != 1 || !strings.Contains(wake.Task, token) {
 				t.Fatalf("the wake of the root architect = %+v, want its architect's start marked as a wake for an open retro, of kind %s, no phase and no run, its task naming %s",
 					wake, pods.WakeRoleMessage, token)
+			}
+			if !strings.HasPrefix(wake.Task, retroWakeOpening) {
+				t.Fatalf("the wake's task of the root architect opens %q, want %q", wake.Task, retroWakeOpening)
 			}
 			if tc.rootTo != "done" && strings.Contains(wake.Task, "tree closed") {
 				t.Fatalf("the wake's task of the root architect, its root moved to %s and not closed, says its tree closed: %s", tc.rootTo, wake.Task)

@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// The tests of the pure parts of TestIssuePodMemoryGuardLiveSandbox, which runs in a builds Job
-// and not in CI: the daemon end's acknowledgement, each role's start, and the verdict.
+// The tests of the pure parts of BenchmarkIssuePodMemoryGuardLiveSandbox, which runs in a builds
+// Job and not in CI: the daemon end's acknowledgement, each role's start, and the verdict.
 // This file names what main's package lacks, and so stays out of the negative control, which copies
 // memoryguard_live_test.go alone into main's package.
 

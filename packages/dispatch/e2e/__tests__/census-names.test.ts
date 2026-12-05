@@ -121,7 +121,7 @@ test(
   async () => {
     const tree = {
       ...clean,
-      "scripts/e2e/plan-pointer-drive.ts":
+      "scripts/agent-token.ts":
         'import { e2eAgentToken } from "@legion/dispatch-e2e/api";\nvoid e2eAgentToken;\n',
       "packages/dispatch/e2e/walk.ts": 'export { signIn } from "./users";\n',
       "packages/dispatch/web/src/features/sign-in.ts":

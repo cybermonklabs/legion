@@ -9,8 +9,8 @@
 # `exec -a` gives argv[0] any name, so a process is told by the program the kernel records it runs
 # (/proc/<pid>/exe).
 #
-# Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
+# Sourced, never run, by lib/rig.sh and lib/live-rig.sh, by lib/leftovers.sh when no script has
+# sourced it yet (for proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
 # It needs nothing of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
@@ -218,6 +218,16 @@ record_pid_file() {
   printf -v "$2" '%s' "$pid"
 }
 
+# own_session PIDFILE COMMAND… runs COMMAND in a session of its own (`setsid --fork`), and writes
+# its pid and its start time to PIDFILE through record_pid_sh before it execs COMMAND, so both are
+# COMMAND's own. The pid comes back through a file because `setsid --fork` returns at once and `$!`
+# is the pid of a process that has already gone.
+own_session() {
+  local pidfile=$1
+  shift
+  setsid --fork sh -c "$record_pid_sh" record-pid "$pidfile" "$@"
+}
+
 # stop_pid PID ends PID, which the proof recorded with record_start (start_process records each
 # service): SIGTERM, then up to 10 s for it to exit, then SIGKILL, each sent through freeze_if held to
 # the recorded start, so a pid whose process ended, was reaped and passed to another process since,
@@ -297,19 +307,6 @@ env_of() {
     case $entry in "$2="*) printf '%s\n' "${entry#*=}" ;; esac
   done
 }
-# env_has PID NAME succeeds when PID's environment names NAME, with any value or none, fails with 1
-# when it does not, and with 2 when it cannot be read (env_of). A check that a variable is absent
-# holds only on status 1.
-env_has() {
-  local - entry
-  local -a entries=()
-  set +x
-  process_environ "$1" entries || return 2
-  for entry in "${entries[@]}"; do
-    case $entry in "$2="*) return 0 ;; esac
-  done
-  return 1
-}
 # environ_laid_out PID succeeds once PID's environment holds a variable, and fails until then. Linux
 # names the program an exec starts (/proc/PID/exe) before it has laid out that program's arguments
 # and environment: in Linux 7.0, begin_new_exec sets the exe and installs the new memory
@@ -319,9 +316,9 @@ env_has() {
 # /proc/PID/environ reads nothing until that end is (fs/proc/base.c). On a devbox at load 1065, a
 # poll saw an exe naming the program and an empty environment in 91 of 200 starts of a copy of
 # sleep, for up to 62 ms. So a caller that found PID by the program it runs (launched, a wait on
-# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of and env_has
-# answer 2, an environment that could not be read, for a process that will run with a full one.
-# Read the exe first: before that exec, PID runs another program (env, a shell) with an
+# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of and
+# names_dir answer 2, an environment that could not be read, for a process that will run with
+# a full one. Read the exe first: before that exec, PID runs another program (env, a shell) with an
 # environment of its own. It fails, too, for a process that has gone, and for one started with an
 # empty environment, which no wait makes readable.
 environ_laid_out() {

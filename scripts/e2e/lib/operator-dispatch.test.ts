@@ -107,8 +107,8 @@ describe("operatorDispatch", () => {
 const startsBudget = (starts: number): number => starts * BUN_START_MS;
 
 // The bearer never reaches stdout, where an agent running the command would put it in its
-// transcript: it goes to a 0600 file whose path the caller passes, and lib/operator-dispatch.sh
-// reads it from there.
+// transcript: it goes to a 0600 file whose path the caller passes, and
+// scripts/e2e/forward-count.sh's collect step reads it from there.
 describe("bun lib/operator-dispatch.ts <bearer file>", () => {
   const cli = (args: readonly string[], env: Record<string, string>) =>
     Bun.spawnSync(["bun", join(import.meta.dir, "operator-dispatch.ts"), ...args], {
@@ -181,71 +181,4 @@ describe("bun lib/operator-dispatch.ts <bearer file>", () => {
     },
     startsBudget(1)
   );
-});
-
-describe("operator_dispatch", () => {
-  const script = `fail() { printf 'FAIL %s\\n' "$*"; exit 1; }
-. "$1"
-operator_dispatch
-printf '%s|%s|%s|%s\\n' "$operator_dispatch_file" "$operator_dispatch_url" "$operator_dispatch_token" "$operator_dispatch_notice"`;
-  const run = (
-    directory: string,
-    extra: Record<string, string> = {}
-  ): Bun.SyncSubprocess<"pipe", "pipe"> =>
-    Bun.spawnSync(["bash", "-c", script, "_", join(import.meta.dir, "operator-dispatch.sh")], {
-      cwd: directory,
-      env: { HOME: home, PATH: process.env.PATH ?? "", ...extra },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  // The three runs and the old checkout they read are made in a hook, not in this body: the
-  // directories they run in are made by the file's own `beforeAll`, which Bun runs first.
-  let on: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
-  let refused: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
-  let inOldCheckout: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
-  const oldCheckout = join(dir, "old-checkout");
-  const old = join(oldCheckout, ".opencode", "envoy.json");
-  beforeAll(() => {
-    on = run(cwd);
-    refused = run(cwd, { DISPATCH_URL: "https://other.internal.example" });
-    // A checkout holding only the OpenCode-era file, which names another server and bearer.
-    mkdirSync(join(oldCheckout, ".opencode"), { recursive: true });
-    writeFileSync(
-      old,
-      JSON.stringify({
-        dispatch: {
-          enabled: true,
-          serverUrl: "https://checkout.internal.example",
-          token: "checkout-3",
-        },
-      })
-    );
-    inOldCheckout = run(oldCheckout);
-  }, startsBudget(3));
-
-  test("sets the file, URL and bearer the client resolves", () => {
-    expect(on?.exitCode).toBe(0);
-    expect(on?.stdout.toString()).toBe(
-      `${join(home, ".config", "legion", "envoy.json")}|https://dispatch.internal.example|neutral-1|\n`
-    );
-  });
-
-  test("a refusal goes through the caller's fail, naming it and never the bearer", () => {
-    expect(refused?.exitCode).toBe(1);
-    const output = refused?.stdout.toString() ?? "";
-    expect(output).toStartWith(
-      "FAIL the operator's Dispatch: DISPATCH_URL names https://other.internal.example, but"
-    );
-    expect(output).not.toContain("neutral-1");
-  });
-
-  test("a checkout's .opencode/envoy.json is named on stderr with its rename, and the user file's server is used", () => {
-    expect(inOldCheckout?.exitCode).toBe(0);
-    expect(inOldCheckout?.stderr.toString()).toBe(
-      `dispatch: ${old} is not read: mkdir -p ${join(oldCheckout, ".envoy")} && mv ${old} ${join(oldCheckout, ".envoy", "envoy.json")}\n`
-    );
-    expect(inOldCheckout?.stdout.toString()).toBe(
-      `${join(home, ".config", "legion", "envoy.json")}|https://dispatch.internal.example|neutral-1|\n`
-    );
-  });
 });

@@ -13,22 +13,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// handoffLineExtract is the copy of task's Handoff: sentence that the skill-scenario rig and the
-// plan-pointer drive write their task lines from.
+// handoffLineExtract is the copy of task's Handoff: sentence that the skill-scenario rig
+// (packages/pi-legion/scripts/skill-scenarios/rig.sh) writes its task lines from.
 const handoffLineExtract = "handoff_line_extract.txt"
 
 // The product half of the handoff line's copy: handoff_line_extract.txt, with its three
 // placeholders filled, is the sentence task writes for a predecessor's handoff record. There is
-// no text half: the two scripts that hand an agent a task line read the copy itself, so this test
-// alone keeps what they write the daemon's. The daemon's own tests of the tasks it writes keep no
-// words of the line: they assert what the line names (assertNamesTheHandoff), or read the line
-// from this copy (handoffPartOf, its second reader, through handoffSentence as this test does).
+// no text half: the skill-scenario rig, the one script that hands an agent a task line, reads the
+// copy itself, so this test alone keeps what it writes the daemon's. The daemon's own tests of the
+// tasks it writes keep no words of the line: they assert what the line names
+// (assertNamesTheHandoff), or read the line from this copy (handoffPartOf, its second reader,
+// through handoffSentence as this test does).
 func TestTheHandoffLineExtractIsTheSentenceTheTaskWrites(t *testing.T) {
 	t.Parallel()
 	sentence := handoffSentence(t)
 	for _, placeholder := range []string{"{word}", "{version}", "{issue}"} {
 		if !strings.Contains(sentence, placeholder) {
-			t.Errorf("%s names no %s, which both scripts fill in", handoffLineExtract, placeholder)
+			t.Errorf("%s names no %s, which the skill-scenario rig fills in", handoffLineExtract, placeholder)
 		}
 	}
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Testing}

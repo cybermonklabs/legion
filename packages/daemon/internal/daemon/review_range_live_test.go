@@ -1,12 +1,13 @@
-//go:build e2e
-
 // The live proof's driver for the commit a later review round is told: the task the daemon prompts
 // the reviewer with in its second review round holds ` Last reviewed commit: <sha>.`, the head the
 // reviewer's own deciding review of the first round read, a review whose footer names the entry of
 // that round (record.PhaseRow.ReviewedHead, which workflow's review writes and workflow's
 // namingTheReviewRound names), and the task of the first round names `none` in that sentence.
-// scripts/e2e/review-range.sh builds this driver with `-tags e2e` and owns the nats-server and the
-// PostgreSQL it runs against.
+// It is an ordinary test of the package, which CI's daemon-live job (.github/actions/daemon-live)
+// runs by name, on the job's PostgreSQL and the package's test NATS server (newLiveProof), with
+// the job's bun and its frozen install for the `dispatch` CLI (liveCLICheckout), and with the
+// job's git and jj 0.38 or later, which the daemon's boot refuses to start without. The daemon's
+// and Dispatch's logs go to the test's directory under LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // The rig is the handoff records proof's (startOnDispatch, in handoff_records_live_test.go): the
 // real Dispatch server of the checkout on a database of its own, the whole daemon booted with
@@ -34,6 +35,18 @@
 // Each check reads the reviewer's task of its round, and first holds that it is that task: it says
 // `Phase: reviewing.` and names the tester's handoff of that round by its version. Without that, a
 // check of a task naming no commit would pass on a task of another round.
+//
+// The proof's controls, each a change to the daemon the test fails on: with the commit's sentence
+// taken out of Sentences (internal/reviewround/reviewround.go), round-1-names-no-commit fails,
+// since a first round's task carries that sentence too; with the write of phases.reviewed_head
+// taken out of workflow's review and the check before it left out, control-no-record-no-commit
+// fails before its clear, the column empty where it should hold the first head; with workflow's
+// review judging who decides a round by the session of the claim the reviewer's phases row names,
+// round-2-names-the-commit-of-round-1 times out waiting for implementing, since that row names no
+// claim before the reviewer's first completion; and with workflow's review comparing the review's
+// submission time with the moment the reviewer's row took its entry, in place of the footer's
+// entry, round-2-names-the-commit-of-round-1 fails naming no commit, since GitHub's submission time
+// is to the second and the review reads as submitted before the entry it decides.
 package daemon
 
 import (
@@ -49,7 +62,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -86,8 +98,8 @@ type reviewRangeIssue struct {
 
 // TestReviewRangeLive drives the proof's four checks against one booted daemon and one Dispatch.
 func TestReviewRangeLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-	fixtureenv.Live(t)
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newReviewRangeLive(t)
 	r.step("round-1-names-no-commit", r.roundOneNamesNoCommit)
 	r.step("round-2-names-the-commit-of-round-1", r.roundTwoNamesTheCommitOfRoundOne)
@@ -99,7 +111,7 @@ func TestReviewRangeLive(t *testing.T) {
 // pull requests, and boots the daemon at Dispatch with reviewRangeGitHub as GitHub.
 func newReviewRangeLive(t *testing.T) *reviewRangeLive {
 	t.Helper()
-	r := &reviewRangeLive{handoffRecordsLive: startOnDispatch(t, "scripts/e2e/review-range.sh", "RR", "Review range live proof")}
+	r := &reviewRangeLive{handoffRecordsLive: startOnDispatch(t, "RR", "Review range live proof")}
 	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +311,7 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	issue.reviewer = r.relaunchClaimant(issue.reviewer)
 	r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
 	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
-	r.note("round 2: the reviewer's shim was prompted: %q", issue.task)
+	r.note("round 2: the relaunched reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }
 

@@ -55,7 +55,15 @@
 #      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
 #      `${{ job.workflow_sha }}` in its own `env:`. The rule is
 #      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
-#      the revision is in the step's `env:`.
+#      the revision is in the step's `env:`. A composite action of .github/actions (every
+#      action.yml or action.yaml under it) that starts a Postgres container is held the same
+#      way, as a job starts its Postgres with one in place of a service
+#      (.github/actions/ci-postgres): a `docker run` in a step's `run:` whose words hold
+#      `postgres` or `pgvector` must end on that command line, as the server's command after the
+#      image, and name the container (`--name`), and a step of the same action must run
+#      .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE counts, with that
+#      name as its first argument. That step names no revision: a local action is read from the
+#      job's checkout, so its server and the script's list are one revision.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant
@@ -131,7 +139,7 @@
 # faults.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
-# and, for rule 11 alone, every action file under .github/actions. Any other file of those
+# and, for rules 7 and 11, every action file under .github/actions. Any other file of those
 # directories is passed over. Files are discovered by listing the directories, not by asking git,
 # so an unsnapshotted change cannot read green locally.
 #
@@ -161,7 +169,7 @@ from pathlib import Path
 
 import yaml
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
-from postgres_service_steps import SETTINGS, check_postgres_services, service_command
+from postgres_service_steps import SETTINGS, check_postgres_actions, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
                             one_line, repeated_keys, scalar)
 
@@ -555,8 +563,10 @@ COMMAND_PLACE = (
 )
 SOURCED = r"(?:^|[\s;&|\"'])(?:source|\.)\s+[\"']?(?:.*/)?"
 ASSIGNED = r"(?:^|[\s;&|])[A-Za-z_]\w*=.*/"
-# A local action, at the root of the checkout or of another checkout inside it (`./base/`).
-LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/([^/]+)/?$")
+# A local action, at the root of the checkout or of another checkout inside it (`./base/`), and
+# nested in .github/actions as deep as it lies: the group is its directory under .github/actions.
+LOCAL_ACTION = re.compile(r"^\./(?:[^/]+/)*\.github/actions/((?:[^/]+/)*[^/]+)/?$")
+ACTIONS = Path(".github/actions")
 
 
 def runs_any(text: str, names: set[str]) -> list[str]:
@@ -575,10 +585,10 @@ def runs_any(text: str, names: set[str]) -> list[str]:
 
 def helper_reachers() -> tuple[set[str], set[str]]:
     """The basenames of the scripts of .github/scripts that reach HELPER, HELPER itself among
-    them, and the names of the actions of .github/actions whose steps' `run:` reaches one: a
-    script reaches it when a line of it runs or sources HELPER or a script that does
-    (runs_any), followed until nothing more joins. Test files and their libraries run no step's
-    API call and are left out."""
+    them, and the directories under .github/actions (`agent-harness/install` for a nested one) of
+    the actions whose steps' `run:` reaches one: a script reaches it when a line of it runs or
+    sources HELPER or a script that does (runs_any), followed until nothing more joins. Test files
+    and their libraries run no step's API call and are left out."""
     texts: dict[str, str] = {}
     for script in Path(".github/scripts").glob("*.sh"):
         if script.name.endswith(".test.sh") or "test-lib" in script.name:
@@ -594,7 +604,7 @@ def helper_reachers() -> tuple[set[str], set[str]]:
             break
         scripts |= joined
     actions: set[str] = set()
-    for action in Path(".github/actions").glob("*/action.y*ml"):
+    for action in ACTIONS.glob("**/action.y*ml"):
         try:
             doc = yaml.safe_load(action.read_text(errors="replace"))
         except (OSError, yaml.YAMLError):
@@ -605,7 +615,7 @@ def helper_reachers() -> tuple[set[str], set[str]]:
             continue
         text = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
         if runs_any(text, scripts):
-            actions.add(action.parent.name)
+            actions.add(action.parent.relative_to(ACTIONS).as_posix())
     return scripts, actions
 
 
@@ -691,9 +701,8 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
                        f"its timeout-minutes is {scalar(own)} (line {own.start_mark.line + 1})")
 
 
-# Rule 11 of the header. The directory every action of this repository is under, the names the
-# runner reads an action's metadata from, and the start of an expression.
-ACTIONS = Path(".github/actions")
+# Rule 11 of the header. The names the runner reads an action's metadata from, under ACTIONS,
+# and the start of an expression.
 ACTION_NAMES = {"action.yml", "action.yaml"}
 EXPRESSION = "${{"
 
@@ -839,6 +848,9 @@ for path in targets:
         if set(map(str, events(document))) != {"workflow_call"}:
             check_check_posters(path, jobs)
 
+# Rule 7 for the composite actions, once: a job of any workflow may run one.
+check_postgres_actions(ACTIONS, COMMAND, problem, runs_any)
+
 for path in actions:
     check_action(path)
 
@@ -865,8 +877,9 @@ print(
     f"all {len(targets)} workflow files under {WORKFLOWS} are within {LIMIT:,} bytes and GitHub's "
     f"{GITHUB_CAP:,}-byte cap, parse as YAML, repeat no mapping key after upper-casing, call "
     f"at most {CALL_LIMIT} unique reusable workflows, set JOB_TIMEOUT_MINUTES and "
-    f"STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on "
-    f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
+    f"STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service, and "
+    f"each Postgres container an action of .github/actions starts, on {SETTINGS}'s command line "
+    f"with a step that reads it back, grant each workflow they call "
     f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )

@@ -1,11 +1,10 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
-# local-stack.sh — the loopback Envoy stack the smokes beside it each bring up: natsd
+# local-stack.sh — the loopback Envoy stack smoke-role-takeover.sh beside it brings up: natsd
 # (packages/envoy/internal/testnats/cmd/natsd) and the listener (packages/envoy/cmd/listener),
 # built from a checkout with `go build`, each on loopback ports the kernel chooses when the service
 # binds them, read back from what the service logs.
-# smoke-role-takeover.sh and smoke-registration-stall.sh (--local-stack) source it, so what those
-# two know about the stack is written once; packages/envoy-client/test/envoy-stack.ts is the same
-# stack for the TypeScript suite.
+# smoke-role-takeover.sh sources it, so what it knows about the stack is written in a file of its
+# own; packages/envoy-client/test/envoy-stack.ts is the same stack for the TypeScript suite.
 #
 # Sourced, never run: it defines functions, sets no trap, starts no process and writes no file.
 # Each caller keeps its own process bookkeeping — how it isolates the environment (`env -i`, bare

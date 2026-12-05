@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
@@ -350,10 +349,7 @@ func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
 // reaches every reader on the server it names: a plain URL carries no pool key, so pgx.Connect
 // connects with it, and a pool URL keeps the size the DSN set.
 func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := DSN(t)
 	sized, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("LEGION_TEST_PG_DSN: net/url refuses it")
@@ -420,6 +416,68 @@ func TestARewriteThatChangesAnyValuePgxReadsIsRefused(t *testing.T) {
 			}
 			if got := readingOf(to).moved(readingOf(from)); got != tc.moved {
 				t.Fatalf("the fields that moved from %s to %s = %q, want %q", tc.from, tc.to, got, tc.moved)
+			}
+		})
+	}
+}
+
+// Without LEGION_TEST_PG_DSN, DSNFor fails the test on GitHub Actions, naming the variable and the
+// ci.yaml job it was given, and skips it elsewhere with the command that starts a Postgres
+// (SkipMessage); DSN does the same naming daemon-go. With the variable set DSNFor does neither, on
+// GitHub Actions or off it, and answers the variable's value.
+func TestDSNForFailsOnGitHubActionsSkipsElsewhereAndAnswersTheServer(t *testing.T) {
+	const job = "the-job-that-runs-it"
+	CheckMissingDSN(t, job, func(tb testing.TB) { DSNFor(tb, job) })
+	CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { DSN(tb) })
+	const server = "postgres://legion_test@127.0.0.1:5433/legion?sslmode=disable"
+	for _, actions := range []string{"true", ""} {
+		t.Run("set, GITHUB_ACTIONS="+actions, func(t *testing.T) {
+			t.Setenv("GITHUB_ACTIONS", actions)
+			t.Setenv(dsnName, server)
+			var answer string
+			if failed, skipped := EndedBy(t, func(tb testing.TB) { answer = DSNFor(tb, job) }); answer != server || failed != "" || skipped != "" {
+				t.Errorf("DSNFor with %s set answered %q, failed with %q and skipped with %q, want %q and neither",
+					dsnName, answer, failed, skipped, server)
+			}
+		})
+	}
+}
+
+// Database and PlainDatabase read LEGION_TEST_PG_DSN through DSN: without it they fail the test on
+// GitHub Actions naming the variable and daemon-go, and skip it elsewhere with SkipMessage,
+// before they connect anywhere.
+func TestDatabaseWithoutADSNFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { Database(tb, "legion_testdb_missing") })
+	CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { PlainDatabase(tb, "legion_testdb_missing") })
+}
+
+// EndedBy ends a fixture where a real test's ending call would end the test, and keeps that call's
+// message: nothing after a Fatal or a Skip runs, and a fixture that returns ended neither way.
+func TestEndedByStopsAFixtureAtItsFatalOrSkip(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		end             func(testing.TB)
+		failed, skipped string
+	}{
+		{"Fatal", func(tb testing.TB) { tb.Fatal("no", "server") }, "no server", ""},
+		{"Fatalf", func(tb testing.TB) { tb.Fatalf("no %s", "server") }, "no server", ""},
+		{"FailNow", func(tb testing.TB) { tb.FailNow() }, "FailNow", ""},
+		{"Skip", func(tb testing.TB) { tb.Skip("no", "server") }, "", "no server"},
+		{"Skipf", func(tb testing.TB) { tb.Skipf("no %s", "server") }, "", "no server"},
+		{"SkipNow", func(tb testing.TB) { tb.SkipNow() }, "", "SkipNow"},
+		{"a return", func(testing.TB) {}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ran := false
+			failed, skipped := EndedBy(t, func(tb testing.TB) {
+				tc.end(tb)
+				ran = true
+			})
+			if failed != tc.failed || skipped != tc.skipped || ran != (tc.failed == "" && tc.skipped == "") {
+				t.Errorf("EndedBy over %s answered failed %q and skipped %q, and the fixture ran past it: %t; want failed %q, skipped %q, and a run past it only where neither",
+					tc.name, failed, skipped, ran, tc.failed, tc.skipped)
 			}
 		})
 	}

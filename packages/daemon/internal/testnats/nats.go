@@ -124,23 +124,28 @@ func init() {
 // Main runs the package's tests, then removes every NATS container a test started, ends the reaper
 // (container.go), and returns the exit code; a run on an external server (external) started none
 // and removes nothing. A package whose tests use URL or JetStream calls it from TestMain:
-// os.Exit(testnats.Main(m)).
+// os.Exit(testnats.Main(m)). A removal or an end that fails fails the run, with a line that starts
+// with `TestMain check failed: `, which keeps a merge group's retry (.github/scripts/go-test.sh)
+// from rerunning a failed test alone.
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()
+	failed := false
 	for _, s := range started {
 		if s.container == nil {
 			continue
 		}
 		if err := s.container.remove(); err != nil {
 			fmt.Fprintf(os.Stderr, "remove one of the package's NATS containers: %v\n", err)
-			if code == 0 {
-				code = 1
-			}
+			failed = true
 		}
 	}
 	if err := endReaper(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		failed = true
+	}
+	if failed {
+		fmt.Fprintln(os.Stderr, "TestMain check failed: testnats: the NATS containers' teardown failed")
 		if code == 0 {
 			code = 1
 		}

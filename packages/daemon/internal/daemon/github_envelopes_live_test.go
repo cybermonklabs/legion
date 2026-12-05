@@ -1,12 +1,10 @@
-//go:build e2e
-
-// The GitHub envelopes the whole-daemon live proofs publish alike, merge_wait_readable_live_test.go's,
-// review_range_live_test.go's and conflict_merger_live_test.go's among them: the review App's review
-// of a pull request, the implementer's push, GitHub's events of a pull request, its synchronize
-// among them, and CI's settlement of a head, each published on the ENVOY_NOTIFICATIONS stream as
-// Envoy relays it (liveProof's publish) and, where the proof reads what the daemon made of it next,
-// waited on until the daemon's intake has applied it (waitProcessed). It carries `//go:build e2e`
-// because no untagged test calls it.
+// The GitHub envelopes the whole-daemon live proofs publish alike, review_range_live_test.go's and
+// conflict_merger_live_test.go's among them: the review App's review of a pull request, the
+// implementer's push, GitHub's events of a pull request, its synchronize among them, and CI's
+// settlement of a head, each published on the ENVOY_NOTIFICATIONS stream as Envoy relays it
+// (liveProof's publish) and, where the proof reads what the daemon made of it next, waited on
+// until the daemon's intake has applied it (waitProcessed). It carries no build tag, since
+// review_range_live_test.go, which carries none, calls it.
 package daemon
 
 import (

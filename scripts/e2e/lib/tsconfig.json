@@ -1,12 +1,11 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "baseUrl": ".",
     "paths": {
-      "@legion/contracts": ["../../../packages/contracts/src/index.ts"],
-      "@playwright/test": ["../../../packages/dispatch/node_modules/@playwright/test"]
+      "@legion/contracts": ["../../../packages/contracts/src/index.ts"]
     },
     "strict": true,
     "noEmit": true,
