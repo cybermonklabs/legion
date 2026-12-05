@@ -5457,16 +5457,46 @@ func TestShutdownDrainsPendingUpdateBeforeSettling(t *testing.T) {
 	}
 }
 
+// Shutdown settles only the documents whose settlement this process armed. A cold document whose
+// record owes a settlement but holds no room and no timer, as a landed edit leaves it
+// (recordActor), is left to its next load: Shutdown arms no timer for it, and its
+// pending-settlement row still stands, rather than Shutdown loading the room and settling it.
 func TestShutdownSkipsColdDocumentSettlement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
+	settleCurrentGeneration(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	service.recordActor(t, artifactID, model.Actor{Kind: "user", ID: "alice"})
+	// Store reads take as long as the store and machine take, not a latency bound of this test.
+	ctx := testwait.Context(t)
+	// What Shutdown's scan of the records finds: this document's record, with no room and no
+	// timer. The record's unsettled edit source keeps it registered until a settlement runs.
+	value, kept := service.rooms.Load(artifactID)
+	if !kept {
+		t.Fatal("the cold document holds no record for Shutdown's scan to find")
+	}
+	state := value.(*roomState)
+	state.mu.Lock()
+	timer := state.settle
+	state.mu.Unlock()
+	if timer != nil {
+		t.Fatal("the cold document's record holds a settlement timer before shutdown")
+	}
+	if service.roomHeld(artifactID) {
+		t.Fatal("the document is not cold before shutdown")
+	}
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
+		t.Fatalf("cold document owes a settlement before shutdown = %t (%v), want true", owed, err)
+	}
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown cold document: %v", err)
 	}
-	state := service.room(artifactID)
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
+		t.Fatalf("cold document owes a settlement after shutdown = %t (%v), want it left to resume", owed, err)
+	}
+	state = service.room(artifactID)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.settle != nil {
@@ -5474,19 +5504,72 @@ func TestShutdownSkipsColdDocumentSettlement(t *testing.T) {
 	}
 }
 
+// A cold write arms its document's settlement with no room resident (publishLiveWrite), and an
+// eviction stops that timer and keeps the document's record, which still owes the settlement.
+// Shutdown leaves that settlement to the document's next load: the timer stays stopped, the
+// pending-settlement row stands and the cold write is not versioned. Shutdown loads such a room
+// only for a timer that is still armed when Shutdown stops it
+// (TestShutdownSettlesTheDocumentAColdWriteLeftOwing).
 func TestShutdownStopsTimerForEvictedRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
-	service.scheduleSettle(artifactID)
-	if err := service.Evict(context.Background(), artifactID); err != nil {
+	settleCurrentGeneration(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, alice, nil); err != nil {
+		t.Fatalf("apply the cold write: %v", err)
+	}
+	// Eviction and shutdown wait for completion, bounded by the test binary's deadline alone.
+	ctx := testwait.Context(t)
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
+		t.Fatalf("document owes a settlement before eviction = %t (%v), want true", owed, err)
+	}
+	value, kept := service.rooms.Load(artifactID)
+	if !kept {
+		t.Fatal("the cold write left the document no record")
+	}
+	state := value.(*roomState)
+	state.mu.Lock()
+	timer := state.settle
+	state.mu.Unlock()
+	if !service.isSettleTimerArmed(timer) {
+		t.Fatal("room has no armed settlement timer before eviction")
+	}
+	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatalf("evict scheduled room: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
+	// What Shutdown's scan of the records finds: the same record, with no room and its timer
+	// stopped. The cold write's unsettled edit source keeps it registered until a settlement runs.
+	if current, kept := service.rooms.Load(artifactID); !kept || current != state {
+		t.Fatal("the eviction did not keep the document's record for Shutdown's scan to find")
+	}
+	state.mu.Lock()
+	current := state.settle
+	state.mu.Unlock()
+	if current != timer || service.isSettleTimerArmed(timer) {
+		t.Fatal("the evicted room's record holds an armed settlement timer before shutdown")
+	}
+	if service.roomHeld(artifactID) {
+		t.Fatal("evicted document is not cold before shutdown")
+	}
+	number, markdown, _ := latestDocumentVersion(t, service.store, artifactID)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown after eviction: %v", err)
+	}
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
+		t.Fatalf("evicted document owes a settlement after shutdown = %t (%v), want it left to resume", owed, err)
+	}
+	if settledNumber, settledMarkdown, _ := latestDocumentVersion(t, service.store, artifactID); settledNumber != number || settledMarkdown != markdown {
+		t.Fatalf("the document's latest version is %d holding %q after shutdown, want %d holding %q: shutdown versioned the cold write",
+			settledNumber, settledMarkdown, number, markdown)
+	}
+	if service.isSettleTimerArmed(timer) {
+		t.Fatal("shutdown left the evicted room's settlement timer armed")
+	}
+	if service.roomHeld(artifactID) {
+		t.Fatal("shutdown left the evicted document resident")
 	}
 }
 

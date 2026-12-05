@@ -99,26 +99,32 @@
 # read finds no such attempt: the check's `TestMain check failed: ` line, which --as-go reads
 # (above), is what stops the rerun.
 #
+# go takes a command-line -exec over GOFLAGS' -exec (goflags_exec). For this repository's
+# go-cpu-exec.py recorder alone, this script keeps both: it appends GOFLAGS' value to the command's
+# -exec value, whether tracing is on or off. The cleanup detector therefore runs as env, then
+# go-cpu-exec.py, then the test binary: GODEBUG reaches only the test side, and the recorder sees
+# the .test binary, not env, so its CPU row remains class `test` (docs/testing.md, "The CPU time of
+# each test binary"). Other inherited executors keep go's command-line override rule: arbitrary
+# executors, such as a simulator or a remote runner, need not compose.
+#
 # Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs in a cgroup of its own, keyed to
 # one bpftrace this script starts for the whole run before gotestsum (go-test-trace.bt), through go
-# test's -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
-# -exec program already, that program behind the wrapper in the same value, at its place. go takes a
-# command-line -exec over the one GOFLAGS gives it, so where the command names none and GOFLAGS does,
-# FLAGS get one -exec whose value is the wrapper and then GOFLAGS' value (goflags_exec): envoy-go's
-# jobs set GOFLAGS to `-exec=<workspace>/.github/scripts/go-cpu-exec.py`, and the wrapper starts
-# go-cpu-exec.py, which starts the test binary and writes the binary's CPU row, a row of the class
-# `test` (docs/testing.md, "The CPU time of each test binary"). The wrapper records what the binary
-# and every process under it read of the repository in the `reads` directory beside the jsonfile
-# (GO_TEST_READS_DIR), which the job's artifact uploads and .github/actions/go-test-events-upload
-# holds to the filters (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
+# test's -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or that wrapper before the
+# command's existing -exec value, at its place. With no explicit -exec, the wrapper precedes
+# GOFLAGS' value where one exists. With both the cleanup detector and the CPU recorder, the order
+# is tracer, env, go-cpu-exec.py, test binary. The wrapper records what the binary and every process
+# under it read of the repository in the `reads` directory beside the jsonfile (GO_TEST_READS_DIR),
+# which the job's artifact uploads and .github/actions/go-test-events-upload holds to the filters
+# (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
 # process, so the binary's status, signals, timeouts and timing are as they are untraced, and
 # gotestsum, the retry and the jsonfile read the run as before. Before it starts the tracer, this
 # script runs `go-test-trace.sh --preflight`, which fails the step naming sudo, cgroup v2, the pinned
 # bpftrace or BTF where one is missing, so a runner without them runs no test untraced; after
 # gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run
-# passes on a partial trace. GO_TEST_TRACE=off turns the trace off and GO_TEST_TRACE=on turns it on,
-# on any machine: a harness whose fixture repository is no checkout of this one, as go-test.test.sh's,
-# sets off.
+# passes on a partial trace. GO_TEST_TRACE=off turns the trace off and nothing else: go-cpu-exec.py
+# still goes behind the command's -exec program, as above. GO_TEST_TRACE=on turns the trace on. Either
+# holds on any machine: a harness whose fixture repository is no checkout of this one, as
+# go-test.test.sh's, sets off.
 #
 # It exits with the status of what it ran - gotestsum's, or under --race-memory race_memory.py's,
 # which is gotestsum's where that failed, 2 where RACE_MEM_LIMIT_KB is no number of kB, else 1
@@ -356,6 +362,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "${#packages[@]}" -gt 0 ] || usage "the go test command names no package"
+
+# Compose only this repository's CPU recorder; other executors keep go's override rule.
+if [ -n "$exec_at" ] && inherited=$(goflags_exec); then
+  case "$inherited" in
+    "$here/go-cpu-exec.py" | "'$here/go-cpu-exec.py'" | "\"$here/go-cpu-exec.py\"")
+      flags[exec_at]+=" $inherited"
+      ;;
+  esac
+fi
 
 retry=false
 case "${GO_TEST_RETRY:-}" in

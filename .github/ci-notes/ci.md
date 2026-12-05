@@ -276,8 +276,9 @@ and hands go test `-exec go-test-trace.sh`,
 which runs the test binary in a cgroup of its own, keyed to that tracer, stopping no process,
 and records each tracked file the binary or any process under it opened, stat-ed, checked with access, read the link of or executed, and the writes that make a path its own output,
 but for the reads that are not the test's (below).
-Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary:
-envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, so each of their test binaries runs under the trace and writes its CPU row
+Where the step's command or GOFLAGS names an -exec program, that program runs behind the wrapper and starts the binary.
+envoy-go's jobs name `.github/scripts/go-cpu-exec.py` in GOFLAGS, and go-test.sh preserves that recorder behind an explicit -exec too:
+with the cleanup detector, the trace wrapper starts `env GODEBUG=checkfinalizers=1`, then the CPU recorder, then the test binary, so the CPU row names the test binary, not env
 ([below](#the-cpu-time-of-each-envoy-go-test-binary)).
 The record is `reads/<package directory>/<n>.json` beside the run's jsonfile,
 one per attempt, in the job's `go-test-events-<check run id>` artifact.
@@ -4361,11 +4362,18 @@ exits as the binary did; its header says what it passes on and what a row holds.
 On a runner a go test that `.github/scripts/go-test.sh` runs also runs its binaries under the trace
 ([the trace of each Go test binary](#the-trace-of-each-go-test-binary)), whose `-exec` goes on the
 command line, and go takes a command-line `-exec` over the one GOFLAGS gives it. So go-test.sh puts
-GOFLAGS' program behind its trace's wrapper, in the one `-exec` value it hands go test: go runs
-`go-test-trace.sh`, which runs `go-cpu-exec.py` in the binary's cgroup, which runs the test binary. The
-row is the test binary's, of the class `test` (docs/testing.md, "The CPU time of each test
-binary"), as it is untraced; its `go_pid` is the wrapper (go-test-trace.sh) rather than go.
-`.github/scripts/go-test.test.sh` holds go-test.sh to that, with a copy that drops GOFLAGS' program.
+GOFLAGS' program behind its trace's wrapper, in the one `-exec` value it hands go test.
+Where the command also names an executor, go-test.sh preserves this repository's `go-cpu-exec.py`
+recorder after the explicit value: with the cleanup detector, the trace wrapper starts
+`env GODEBUG=checkfinalizers=1`, then the CPU recorder, then the test binary.
+The recorder sees the `.test` binary rather than env, so the row is class `test`
+(docs/testing.md, "The CPU time of each test binary"); its `go_pid` is the trace wrapper rather than go.
+`GO_TEST_TRACE=off` removes only the tracer: env still starts the recorder, which starts the binary.
+This composition applies only when GOFLAGS names the recorder beside go-test.sh, as a bare path
+or a single- or double-quoted path, with no arguments; other inherited executors keep go's
+command-line override rule.
+`.github/scripts/go-test.test.sh` covers both executors with tracing off and, where the real
+tracer is available, on, with controls that drop the recorder or put it before env.
 `database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
 (control 1's loop over four packages runs two of them four times each, and the loop over the two
 variables, each unset and then empty, runs one four times), each replacing the job's, so it puts

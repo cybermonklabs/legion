@@ -102,7 +102,13 @@
 #   9. runs: a tool (a source file a package script runs as `bun <file>`) that a workflow step
 #      reaches through `bun run`, whose source names in a string a script of that package.json
 #      that no `legion: runs - <script> [<argument>…]` line of its first 15 lines names: what a
-#      tool runs is read through those lines.
+#      tool runs is read through those lines. A string in either of two places reads a key and
+#      names no script: the whole left operand of `in` (`"typecheck" in scripts`), and the whole
+#      key of a computed member access (`scripts["typecheck"]`, `scripts?.["typecheck"]`,
+#      `scripts!["typecheck"]`, `x.of["typecheck"]`). Every other string still names one: a
+#      value, a run's argument, a string in an array (`["bun", "run", "typecheck"]`,
+#      `of ["typecheck"]`, `!["typecheck"]`), and a string inside a longer operand of `in`
+#      (`x + "typecheck" in scripts`).
 #
 # A shell step that runs no test command - a release step that checks a version it stamped, a
 # scheduled step that reads the runner's disk - is not read.
@@ -4753,18 +4759,59 @@ def release_findings(entries: list[ReleaseCheck]) -> list[Finding]:
 
 
 # -------------------------------------------------------------------- rule 9: a tool's runs lines
+# The keyword `in` after a string, and the text before the string that makes it the whole left
+# operand of that `in`: the text's start, `(`, `[`, `{`, `,`, `;`, `:`, `?`, `&`, `|`, `^`, an `=`
+# that is no `<=` or `>=`, `=>`, or one of the keywords return, yield, case, throw, else and do.
+# Other prefixes remain findings: arithmetic and unary operators can make the string only part
+# of the operand (`x + "typecheck" in y`, `!"typecheck" in y`, `typeof "typecheck" in y`).
+TS_IN_AFTER = re.compile(r"\s*in(?![\w$])")
+TS_OPERAND_BEFORE = re.compile(r"(?:\A|[(\[{,;:?&|^]|(?:(?<![<>])|(?<=<<)|(?<=>>))=|(?<==)>"
+                               r"|(?<![\w$.])(?:return|yield|case|throw|else|do))\s*\Z")
+# The text before a string that makes it the whole key of a computed member access, and the `]`
+# after that key: the `[` follows a name, a property (`x.of`), a `)` or a `]`, each with any
+# TypeScript non-null `!` after it on the same line (`scripts!`), or `?.`.
+TS_MEMBER_BEFORE = re.compile(r"(?:(?P<property>(?<!\.)\.\s*)?(?<![\w$])(?P<name>[A-Za-z_$][\w$]*)|[)\]]|\?\.)"
+                              r"(?:[ \t]*!)*\s*\[\s*\Z")
+TS_KEY_END = re.compile(r"\s*\]")
+# The keywords after which a `[` opens an array or a tuple type, not a member access, where no `.`
+# before them makes them a property: `return ["typecheck"]`, `for (const lane of ["typecheck"])`.
+TS_ARRAY_AFTER = frozenset({"as", "await", "case", "default", "delete", "do", "else", "extends", "in", "instanceof",
+                            "keyof", "new", "of", "readonly", "return", "satisfies", "throw", "typeof", "void",
+                            "yield"})
+
+
+def reads_key(blank: str, start: int, end: int) -> bool:
+    """Whether the string at blank[start:end] (comments stripped, strings blanked) reads a key and
+    runs nothing: it is the whole left operand of `in` (`"typecheck" in scripts`), or the whole
+    key of a computed member access (`scripts["typecheck"]`, `scripts?.["typecheck"]`,
+    `scripts!["typecheck"]`, `x.of["typecheck"]`). A `[` after a keyword of TS_ARRAY_AFTER, or
+    after any other text, opens an array (`["bun", "run", "typecheck"]`, `of ["typecheck"]`,
+    `!["typecheck"]`, `...["typecheck"]`), and text that binds tighter than `in` makes the string
+    a part of a longer operand (`x + "typecheck" in y`)."""
+    if TS_IN_AFTER.match(blank, end):
+        return TS_OPERAND_BEFORE.search(blank, 0, start) is not None
+    if not TS_KEY_END.match(blank, end):
+        return False
+    before = TS_MEMBER_BEFORE.search(blank, 0, start)
+    return before is not None and (before.group("property") is not None
+                                   or before.group("name") not in TS_ARRAY_AFTER)
+
+
 def runs_findings(reader: BunReader) -> list[Finding]:
     """Each tool a workflow step reaches through `bun run` whose source names, in a string, a
     script of its package.json that no `legion: runs - ` line of its first 15 lines names: what
-    it runs is read through those lines alone."""
+    it runs is read through those lines alone. A string that reads a key (reads_key) names no
+    script."""
     found = []
     for tool, cwd in sorted(reader.tools.items()):
         scripts = reader.scripts(cwd)
         named = {script for script, _, _ in runs_lines(tool)}
         text = strip_comments(read_text(tool))
+        blank = blank_strings(text)
         for match in TS_STRING.finditer(text):
             value = match.group()[1:-1]
-            if value in scripts and value not in named and "${" not in value:
+            if (value in scripts and value not in named and "${" not in value
+                    and not reads_key(blank, match.start(), match.end())):
                 found.append(Finding("runs", tool, text.count("\n", 0, match.start()) + 1, value,
                                      f"the tool names the package script {value} of {join(cwd, 'package.json')} in "
                                      "a string, and no `legion: runs - ` line of its first 15 lines names it"))

@@ -13,7 +13,8 @@
 # fails twice, a data race, a -timeout panic, 11 failures, a build failure, a line on go test's
 # own standard error (and the compiler's -gcflags=-m output, which is none), the cleanup
 # detector's GODEBUG on the test binary alone (-exec 'env GODEBUG=…', which prints none) against
-# on the go command (which prints many), three ordered subtests rerun whole, a test
+# on the go command (which prints many), both -exec forms beside GOFLAGS' CPU recorder with the
+# trace off, three ordered subtests rerun whole, a test
 # database-skips.sh runs and one backend-count.sh runs that each fail once, a TestMain that fails
 # a rerun that runs no test, a TestMain check that fails after its tests and prints the
 # `TestMain check failed: ` line beside a test that fails once (and a TestMain that prints a line
@@ -26,10 +27,10 @@
 # that directory, and what the script refuses.
 # Then the trace (GO_TEST_TRACE=on; every other case runs with it off, as a harness whose fixture
 # repository is no checkout of this one does): the test that fails once, the step's own -exec
-# program, GOFLAGS' -exec program (go-cpu-exec.py, as envoy-go's jobs name it there) and the
-# -timeout panic, each run under go-test-trace.sh, read by gotestsum, the retry and the jsonfile as
-# they read it untraced, each attempt leaving a finished record of its own. Beside GOFLAGS' case, a
-# copy of go-test.sh that hands go test the wrapper alone runs it and must fail it.
+# program, GOFLAGS' -exec program (go-cpu-exec.py, as envoy-go's jobs name it there), both together,
+# and the -timeout panic, each run under go-test-trace.sh, read by gotestsum, the retry and the
+# jsonfile as they read it untraced, each attempt leaving a finished record of its own.
+# Copies that drop the CPU recorder or put it before env show the missing or misclassified rows.
 # The fixture repository is a git repository for these, since the wrapper's reader lists its
 # tracked files, and holds go-test-trace.sh, go-cpu-exec.py and the engine module whose
 # reads-parse mode reads the trace.
@@ -115,6 +116,15 @@ attempts() { cat "$work/state/$1/$2" 2>/dev/null || echo 0; }
 
 # report <case> <file>: a file go-test.sh left in the case's events directory, or nothing.
 report() { cat "$work/reports/$1/$2" 2>/dev/null || true; }
+
+cpu_exec="$repo/.github/scripts/go-cpu-exec.py"
+# cpu_rows <case> <jq filter>: the filter over the case's CPU rows, read into one array ([] where
+# no row was written).
+cpu_rows() {
+  local rows=("$work/cpu/$1"/*.json)
+  [ -e "${rows[0]}" ] || rows=()
+  jq -s -c "$2" "${rows[@]}" </dev/null 2>/dev/null || echo "no row read"
+}
 
 # variant <name> <script> <sed program> <what the copy lacks>: a copy of go-test.sh, go-test.jq and
 # race_memory.py under $work/variants/<name>, with the sed program applied to <script> there. It
@@ -344,6 +354,73 @@ check "the section holds the go tool's own checkfinalizers lines" \
 check "says the errors aborted the rerun" "$(contains "$out" 'rerun aborted because previous run had errors')"
 check "ran the test that fails once only once" "$(is "$(attempts exec-whole once)" 1)"
 
+echo "case: the cleanup detector keeps GOFLAGS' CPU recorder with tracing off"
+run_case exec-goflags merge_group env -u GO_CPU_PARENT GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/exec-goflags" GITHUB_WORKSPACE="$repo" "$go_test" \
+  go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "passes after the test that fails once runs twice" "$(is "$status:$(attempts exec-goflags once)" 0:2)"
+check "neither traces nor puts the detector on the go command" \
+  "$(is "$(contains "$out" 'each test binary runs under\|^=== Errors\|checkfinalizers:')" false)"
+# These fields establish class test: no parent, cwd inside the workspace, no listing flag and a
+# .test binary. Two rows, not env's row or a duplicate recorder, preserve the two fixture exits.
+check "records exactly one test-class row per attempt, in the package cwd, with exits 1 then 0" \
+  "$(is "$(cpu_rows exec-goflags 'sort_by(.start) | map([.binary, .cwd, .parent, any(.args[]; startswith("-test.list")), .exit, .signal])')" \
+    '[["once.test","packages/envoy/once",null,false,1,null],["once.test","packages/envoy/once",null,false,0,null]]')"
+
+echo "case: quoted executors and -exec=VALUE keep the same order"
+run_case exec-goflags-equals pull_request env -u GO_CPU_PARENT GOFLAGS="${GOFLAGS:+$GOFLAGS }\"-exec='$cpu_exec'\"" \
+  GO_CPU_DIR="$work/cpu/exec-goflags-equals" GITHUB_WORKSPACE="$repo" "$go_test" \
+  go test -count=1 -run TestPassesEveryTime "-exec=env 'GODEBUG=checkfinalizers=1'" ./once/
+check "passes and runs the selected test" "$(is "$status:$(contains "$out" '^--- PASS: TestPassesEveryTime ')" 0:true)"
+check "records the .test binary, not env, with exit 0" \
+  "$(is "$(cpu_rows exec-goflags-equals 'map([.binary, .cwd, .parent, .exit])')" \
+    '[["once.test","packages/envoy/once",null,0]]')"
+
+echo "case: both executors preserve a failed fixture's exit without a retry"
+run_case exec-goflags-fail pull_request env -u GO_CPU_PARENT GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/exec-goflags-fail" GITHUB_WORKSPACE="$repo" "$go_test" \
+  go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "exits 1 after one attempt" "$(is "$status:$(attempts exec-goflags-fail once)" 1:1)"
+check "the recorder preserves the binary's failed exit" \
+  "$(is "$(cpu_rows exec-goflags-fail 'map([.binary, .exit, .signal])')" '[["once.test",1,null]]')"
+
+echo "case: both executors preserve the TestMain-red guard"
+run_case exec-goflags-leaks merge_group env -u GO_CPU_PARENT GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/exec-goflags-leaks" GITHUB_WORKSPACE="$repo" "$go_test" \
+  go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' ./leaks/
+check "fails after one attempt, rather than passing a retry without the leaking test" \
+  "$([ "$status" -ne 0 ] && [ "$(attempts exec-goflags-leaks flaky)" = 1 ] && echo true || echo false)"
+check "the original TestMain-red guard still names its failure" \
+  "$(contains "$out" "$fixture/leaks failed a test and printed \"TestMain check failed: TestLeaks left its service alive\"")"
+check "records one failed test binary" \
+  "$(is "$(cpu_rows exec-goflags-leaks 'map([.binary, .exit])')" '[["leaks.test",1]]')"
+
+# Keep the controls beside go-test.sh: its recorder match names that directory's real script.
+sed -E 's/^      flags\[exec_at\]\+=" \$inherited"$/      : # CPU recorder omitted/' "$go_test" >"$repo/.github/scripts/go-test-no-cpu.sh"
+chmod +x "$repo/.github/scripts/go-test-no-cpu.sh"
+check "the copy that drops the inherited recorder differs from go-test.sh" \
+  "$(cmp -s "$repo/.github/scripts/go-test-no-cpu.sh" "$go_test" && echo false || echo true)"
+run_case exec-goflags-no-cpu pull_request env GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/exec-goflags-no-cpu" GITHUB_WORKSPACE="$repo" "$repo/.github/scripts/go-test-no-cpu.sh" \
+  go test -count=1 -run TestPassesEveryTime -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "the copy passes but writes no CPU row" \
+  "$(is "$status:$(cpu_rows exec-goflags-no-cpu 'length')" 0:0)"
+sed -E 's/^      flags\[exec_at\]\+=" \$inherited"$/      flags[exec_at]="$inherited ${flags[$exec_at]}"/' "$go_test" >"$repo/.github/scripts/go-test-cpu-first.sh"
+chmod +x "$repo/.github/scripts/go-test-cpu-first.sh"
+check "the copy that puts the recorder before env differs from go-test.sh" \
+  "$(cmp -s "$repo/.github/scripts/go-test-cpu-first.sh" "$go_test" && echo false || echo true)"
+run_case exec-goflags-cpu-first pull_request env -u GO_CPU_PARENT GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
+  GO_CPU_DIR="$work/cpu/exec-goflags-cpu-first" GITHUB_WORKSPACE="$repo" "$repo/.github/scripts/go-test-cpu-first.sh" \
+  go test -count=1 -run TestPassesEveryTime -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "the reversed order passes but records env, which is class run rather than test" \
+  "$(is "$status:$(cpu_rows exec-goflags-cpu-first 'map([.binary, .cwd, .exit])')" \
+    '0:[["env","packages/envoy/once",0]]')"
+
+echo "case: an explicit executor still replaces an unrelated inherited executor"
+run_case exec-override pull_request env GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=/no/such/inherited-executor" \
+  "$go_test" go test -count=1 -run TestPassesEveryTime -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "passes without trying to compose the unrelated executor" "$(is "$status" 0)"
+
 echo "case: three ordered subtests whose second fails once pass on a rerun of the root test"
 run_case ordered merge_group "$go_test" go test -count=1 ./ordered/
 check "exits 0" "$(is "$status" 0)"
@@ -516,14 +593,6 @@ echo "case: GOFLAGS' -exec program runs behind the wrapper, and writes the test 
 # program. The wrapper starts go-cpu-exec.py, which starts the test binary and writes its row: no
 # parent, its directory inside the workspace, no -test.list and a binary ending in .test, so a
 # row of the class test, which a job's and a package's CPU seconds count (docs/testing.md).
-cpu_exec="$repo/.github/scripts/go-cpu-exec.py"
-# cpu_rows <case> <jq filter>: the filter over the case's CPU rows, read into one array ([] where
-# no row was written).
-cpu_rows() {
-  local rows=("$work/cpu/$1"/*.json)
-  [ -e "${rows[0]}" ] || rows=()
-  jq -s -c "$2" "${rows[@]}" </dev/null 2>/dev/null || echo "no row read"
-}
 run_case goflags-trace pull_request env GO_TEST_TRACE=on GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" \
   GO_CPU_DIR="$work/cpu/goflags-trace" GITHUB_WORKSPACE="$repo" "$go_test" go test -count=1 -run TestPassesEveryTime ./once/
 check "passes its step" "$(is "$status" 0)"
@@ -549,6 +618,23 @@ check "and hands go test the wrapper alone, which go takes over GOFLAGS' -exec" 
 check "its record names the test binary, which the wrapper ran itself" \
   "$(is "$(record goflags-alone once 1 | jq -r '.command[0]')" once.test)"
 check "and go-cpu-exec.py wrote no row" "$(is "$(cpu_rows goflags-alone 'length')" 0)"
+
+echo "case: the real trace, explicit cleanup detector and inherited CPU recorder all run"
+run_case exec-goflags-trace merge_group env -u GO_CPU_PARENT GO_TEST_TRACE=on \
+  GOFLAGS="${GOFLAGS:+$GOFLAGS }-exec=$cpu_exec" GO_CPU_DIR="$work/cpu/exec-goflags-trace" \
+  GITHUB_WORKSPACE="$repo" "$go_test" go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' ./once/
+check "passes after the fixture's retry" "$(is "$status:$(attempts exec-goflags-trace once)" 0:2)"
+check "does not put the cleanup detector on the go command" "$(is "$(contains "$out" '^=== Errors\|checkfinalizers:')" false)"
+check "the first record is complete, names env and preserves exit 1" \
+  "$(is "$(record exec-goflags-trace once 1 | jq -c '[.complete, .command[0], .end]')" '[true,"env","exited 1"]')"
+check "the retried record is complete and preserves exit 0" \
+  "$(is "$(record exec-goflags-trace once 2 | jq -c '[.complete, .attempt, .end]')" '[true,2,"exited 0"]')"
+check "the trace identifies the recorder as an executor rather than a test read" \
+  "$(is "$(record exec-goflags-trace once 1 | jq -c '[(.reads | has(".github/scripts/go-cpu-exec.py")), .left_out.exec_programs, .through]')" \
+    '[false,1,[".github/scripts/go-cpu-exec.py"]]')"
+check "both attempts record exactly one test-class row with the binary cwd and exit" \
+  "$(is "$(cpu_rows exec-goflags-trace 'sort_by(.start) | map([.binary, .cwd, .parent, any(.args[]; startswith("-test.list")), .exit, .signal])')" \
+    '[["once.test","packages/envoy/once",null,false,1,null],["once.test","packages/envoy/once",null,false,0,null]]')"
 
 echo "case: a traced test that passes its -timeout still panics, and is not run again"
 before=$FAIL
