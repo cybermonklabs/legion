@@ -971,7 +971,7 @@ function journalWalk(records: readonly JournalRecord[], pageBreaks: readonly str
       trace.push(`request ${target} [${before}]`);
       const upper = beforeIndex.get(before);
       const stop = before === "tail" ? end : (upper ?? run.fail(`unknown cursor ${before}`));
-      const start = pageStarts.findLast((cut) => cut < stop) ?? 0;
+      const start = pageStarts.reduce((previous, cut) => (cut < stop ? cut : previous), 0);
       actual = startRead({ actual, link: "live" }, read, run);
       // A page can be selected before the live frame that positions the pending gap.
       whileInFlight?.();
