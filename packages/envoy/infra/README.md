@@ -94,10 +94,13 @@ needs nothing stopped.
   hub), as the deployment settles it (the break-glass create below creates only a missing bucket,
   with no listener stopped, and runs as a listener's user, so it needs that grant), and `nats
   stream info KV_envoy_known_sessions` reads every copy.
-  Once the grant covers an existing bucket, the listener opens it without a restart: within
-  the shared ten-minute no-grant backoff, or at once after a NATS reconnect.
+  Once the grant covers an existing bucket, the listener opens it without a restart, when the
+  shared ten-minute no-grant backoff that the server's refusal started has passed.
+  A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read
+  within ten minutes.
   When the grant covers the bucket but the bucket is missing, the store starts retrying after
-  1 s and backs off to five minutes.
+  1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
+  An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
 Until the auth service's cutover gives the operator an identity the auth service admits, no
