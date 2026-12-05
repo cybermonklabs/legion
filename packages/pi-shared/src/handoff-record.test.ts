@@ -123,18 +123,18 @@ test("a resumed agent reads its delivered step and skips another task that waits
     ],
   };
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
-  const resumedToken = "legion-legion-legion-208-k";
-  expect(stepCopy(pane, record, resumedToken)).toEqual({
+  const resumedClaim = "legion-legion-legion-208-k";
+  expect(stepCopy(pane, record, resumedClaim)).toEqual({
     workspace: `${workspace}.d`, bookmark: "legion/LEGION-208.d", phase: "reviewing",
   });
   // An older plugin is served no tasks; this is also the fallback for a daemon with no plan rows.
-  expect(stepCopy(pane, { phase: record.phase }, resumedToken)).toEqual({
+  expect(stepCopy(pane, { phase: record.phase }, resumedClaim)).toEqual({
     workspace, bookmark: "legion/LEGION-208", phase: "implementing",
   });
   expect(stepCopy(pane, {
     phase: "implementing",
     tasks: [{ agent: "k", state: "running", phase: "implementing", branch: "legion/LEGION-208" }],
-  }, resumedToken)).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
+  }, resumedClaim)).toEqual({ workspace, bookmark: "legion/LEGION-208", phase: "implementing" });
 });
 
 test("every file-backed role reports the head its phase's record names", async () => {
