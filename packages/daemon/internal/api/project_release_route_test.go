@@ -24,6 +24,7 @@ import (
 type fakeProjectRelease struct {
 	mu      sync.Mutex
 	noPod   bool
+	noFlow  bool
 	paused  error
 	started *ProjectReleaseResponse
 	starts  []time.Duration
@@ -47,6 +48,9 @@ func (f *fakeProjectRelease) Start(_ context.Context, bound time.Duration, dryRu
 	defer f.mu.Unlock()
 	if f.noPod {
 		return ProjectReleaseResponse{}, false, ErrProjectReleaseRunsNoPod
+	}
+	if f.noFlow {
+		return ProjectReleaseResponse{}, false, ErrProjectReleaseRunsNoWorkflow
 	}
 	if f.paused != nil {
 		return ProjectReleaseResponse{}, false, f.paused
@@ -216,6 +220,21 @@ func TestProjectReleaseRouteRefusesOnTheTmuxRuntime(t *testing.T) {
 		decodeInto(t, recorder, &failure)
 		if failure.Code != projectReleaseNoPod || failure.Error != ProjectReleaseRunsNoPod {
 			t.Fatalf("POST %+v on tmux answered %+v, want %s and %q", body, failure, projectReleaseNoPod, ProjectReleaseRunsNoPod)
+		}
+	}
+}
+
+func TestProjectReleaseRouteRefusesADaemonThatRunsNoWorkflow(t *testing.T) {
+	h := projectReleaseRouteHarness(t, &fakeProjectRelease{noFlow: true})
+	for _, body := range []ProjectReleaseRequest{{}, {DryRun: true}} {
+		recorder := h.operator(http.MethodPost, ProjectReleaseRoute, body)
+		if recorder.Code != http.StatusConflict {
+			t.Fatalf("POST %+v with no workflow = %d, want 409; body %s", body, recorder.Code, recorder.Body)
+		}
+		var failure Failure
+		decodeInto(t, recorder, &failure)
+		if failure.Code != projectReleaseNoWorkflow || failure.Error != ProjectReleaseRunsNoWorkflow {
+			t.Fatalf("POST %+v with no workflow answered %+v, want %s and %q", body, failure, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
 		}
 	}
 }

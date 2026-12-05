@@ -321,6 +321,7 @@ func TestPauseCommands(t *testing.T) {
 type scriptedRelease struct {
 	mu         sync.Mutex
 	noPod      bool
+	noWorkflow bool
 	paused     error
 	ran        bool
 	views      []api.ProjectReleaseResponse
@@ -348,6 +349,8 @@ func (r *scriptedRelease) Start(ctx context.Context, bound time.Duration, dryRun
 	switch {
 	case r.noPod:
 		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
+	case r.noWorkflow:
+		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoWorkflow
 	case r.paused != nil:
 		return api.ProjectReleaseResponse{}, false, r.paused
 	case r.ran:
@@ -667,11 +670,19 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 
 func TestProjectReleaseExitsOneWhenTheDaemonRefuses(t *testing.T) {
 	t.Parallel()
-	release := &scriptedRelease{noPod: true}
-	d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
-	code, _, errb := d.projectRelease(d.reach()...)
-	if code != 1 || !strings.Contains(errb, "409") || !strings.Contains(errb, api.ProjectReleaseRunsNoPod) {
-		t.Fatalf("legion project release on tmux = %d, stderr %q; want 1 with the daemon's 409 and its sentence", code, errb)
+	for _, tc := range []struct {
+		name     string
+		release  *scriptedRelease
+		sentence string
+	}{
+		{"on tmux", &scriptedRelease{noPod: true}, api.ProjectReleaseRunsNoPod},
+		{"with no workflow", &scriptedRelease{noWorkflow: true}, api.ProjectReleaseRunsNoWorkflow},
+	} {
+		d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = tc.release })
+		code, _, errb := d.projectRelease(d.reach()...)
+		if code != 1 || !strings.Contains(errb, "409") || !strings.Contains(errb, tc.sentence) {
+			t.Fatalf("legion project release %s = %d, stderr %q; want 1 with the daemon's 409 and its sentence", tc.name, code, errb)
+		}
 	}
 }
 

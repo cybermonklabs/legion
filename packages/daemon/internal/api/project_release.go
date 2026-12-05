@@ -30,6 +30,18 @@ var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
+// ProjectReleaseRunsNoWorkflow is the sentence a daemon that runs no workflow refuses a project
+// release with: the release asks a pod's roles through the workflow's outbox, and the workflow's
+// boot is what starts the claims a release stops.
+const ProjectReleaseRunsNoWorkflow = "this daemon cannot release its project: it runs no workflow (legion.yaml names no dispatch_url), " +
+	"so it has no outbox to ask a pod's roles to push their work through and no boot step that starts the claims a release stops; nothing changed"
+
+// ErrProjectReleaseRunsNoWorkflow is ProjectRelease.Start's answer on a daemon that runs no
+// workflow, which the route answers 409 with ProjectReleaseRunsNoWorkflow.
+var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
+
+const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
+
 // ProjectRelease is the daemon's project release as the routes reach it (internal/daemon's
 // projectReleaser): one release per process, its record in the daemon's database, and the answers
 // of the roles it asked.
@@ -39,9 +51,10 @@ type ProjectRelease interface {
 	// it starts nothing and answers that release with started false, a dry run's included, whether
 	// or not a pause holds the project: no pause commits while that release runs. Otherwise a dry
 	// run answers its report with started false. A runtime that runs no pod answers
-	// ErrProjectReleaseRunsNoPod. A pause that holds the project — the project paused, or a pod a
-	// pause stopped still held — answers every other start a *store.ProjectPausedError, a dry run's
-	// included, before anything of the release acts.
+	// ErrProjectReleaseRunsNoPod, and a daemon that runs no workflow ErrProjectReleaseRunsNoWorkflow.
+	// A pause that holds the project — the project paused, or a pod a pause stopped still held —
+	// answers every other start a *store.ProjectPausedError, a dry run's included, before anything
+	// of the release acts.
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	// Read is the newest release of the project as its record holds it, and whether one ran.
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
@@ -309,6 +322,9 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ErrProjectReleaseRunsNoPod):
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoPod, ProjectReleaseRunsNoPod)
+		return
+	case errors.Is(err, ErrProjectReleaseRunsNoWorkflow):
+		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
 		return
 	case errors.As(err, &paused):
 		held := make([]string, len(paused.Held))

@@ -205,14 +205,18 @@ type projectReleaser struct {
 	// pods is the runtime's part a release needs, nil on a runtime that runs no pod (tmux),
 	// which refuses the release (api.ErrProjectReleaseRunsNoPod).
 	pods runtime.ProjectPods
+	// noWorkflow is a daemon that runs no workflow (its configuration names no dispatch_url), which
+	// refuses the release (api.ErrProjectReleaseRunsNoWorkflow): it has no outbox to ask a pod's
+	// roles through, and no boot step that starts the claims a release stops.
+	noWorkflow bool
 	// enqueue writes the release's asks as outbox rows (plan.enqueue), and answers whether
 	// it wrote them: it writes none for an issue of another project, whose rows only that project's
-	// daemon runs. Nil in a deployment with no outbox, where no role is asked.
+	// daemon runs. Nil on a releaser a test builds with no outbox, where no role is asked.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// armBackstops arms the backstop an idle release this release took over would have armed at
 	// its teardown (outbox.armBackstops), and bootLeaves reads which claims of the stop set the
-	// next boot leaves stopped (outbox.bootLeaves); both nil with no workflow, which arms none and
-	// reads each claim's line from the claim alone.
+	// next boot leaves stopped (outbox.bootLeaves); both nil on a releaser a test builds with no
+	// outbox, which arms none and reads each claim's line from the claim alone.
 	armBackstops func(ctx context.Context, issue string) error
 	bootLeaves   func(ctx context.Context, stop []store.ProjectReleaseClaim) (map[claim.Token]bool, error)
 	// defaultBound is pod_update_grace_minutes, the bound of a release that names none, and
@@ -236,10 +240,12 @@ type projectReleaser struct {
 
 // newProjectReleaser is the release of the daemon serve builds: over supervision's machines and
 // runtime, the store, and the workflow's outbox where the daemon runs one. A runtime that runs no
-// pod (tmux) gives it no pods, and every start it is asked is refused (api.ErrProjectReleaseRunsNoPod).
+// pod (tmux) gives it no pods, and every start it is asked is refused (api.ErrProjectReleaseRunsNoPod),
+// as is every start of a daemon that runs no workflow (api.ErrProjectReleaseRunsNoWorkflow).
 func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *projectReleaser {
 	r := &projectReleaser{
 		ctx: s.supervisor.ctx, project: s.plan.project, dispatchProject: s.cfg.Project, mark: s.plan.release, store: releasingStore{st}, machines: s.supervisor,
+		noWorkflow: w == nil,
 		// run fills the plan's enqueue beside repository before supervision opens, which the boot does
 		// before it serves.
 		enqueue:      s.plan.enqueue,
@@ -341,6 +347,9 @@ type releaseRead struct {
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
 	if r.pods == nil {
 		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
+	}
+	if r.noWorkflow {
+		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoWorkflow
 	}
 	if bound <= 0 {
 		bound = r.defaultBound

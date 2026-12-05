@@ -23,7 +23,8 @@ import (
 // daemon reads that refusal as a workspace unread. The operator's routes gain `POST
 // /legion/v1/operator/project/release` (body `bound`, a Go duration, and `dryRun`; 202 with the
 // release's record, 200 with a dry run's report, and 200 with this process's release once one ran,
-// which starts nothing; 409 `PROJECT_RELEASE_NO_POD` on the tmux runtime) and `GET` on the same
+// which starts nothing; 409 `PROJECT_RELEASE_NO_POD` on the tmux runtime, and 409
+// `PROJECT_RELEASE_NO_WORKFLOW` on a daemon that runs no workflow) and `GET` on the same
 // path (200 with the newest release, 404 when none ran), whose body is api.ProjectReleaseResponse:
 // `id`, `dryRun`, `startedAt`, `boundAt`, `bound`, `finishedAt`, `endedAt`, `endedBy` and `result`,
 // the result one line per Sandbox of the project (`name`, `kind`, `issue`, `outcome`, `reason`,
