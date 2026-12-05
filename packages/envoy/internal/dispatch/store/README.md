@@ -71,7 +71,8 @@ For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
 Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.
 The census reads each statement's backend from a connection of its own, by the backend's pid (`internal/txsample`), and sends nothing on the statement's connection, so a test's own `statement_timeout` meets no statement of the census's.
 It holds one such connection to each database it observes, and a pool's `Close` closes it and waits for its backend to end, since Postgres neither copies nor drops a database a session is connected to.
-Under the census a batch runs its items one at a time, in the transaction its pipeline would run them in, so each sample falls between two items.
+That connection cannot read a relation the observed transaction created and has not committed, so a lock on one is marked unresolved, with its OID in the lock's identity, and `classcorpus` labels a statement that holds such a `RowExclusiveLock` Write.
+Under the census a batch runs its items one at a time, in the transaction its pipeline would run them in, so each sample falls between two items; as in the pipeline, an item's failure stops the items after it, and a callback's or a scan's error stops only the reads.
 Each sample runs without the statement's cancellation; a sample that fails names its statement on stderr and fails the test binary.
 From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
 The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.

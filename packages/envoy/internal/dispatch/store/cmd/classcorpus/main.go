@@ -145,6 +145,11 @@ func evidence(obs txrecord.Observation) sqlclass.Class {
 	var bookkeeping, locked bool
 	for _, lock := range obs.Locks {
 		switch {
+		case lock.Type == "relation" && lock.Mode == "RowExclusiveLock" && lock.Unresolved:
+			// A relation the statement's own transaction created and has not committed, so the
+			// census could not read its name or kind: it may be any table a write names, and Write
+			// is the one class that cannot understate the statement.
+			return sqlclass.Write
 		case lock.Type == "relation" && (lock.RelKind == "r" || lock.RelKind == "p") && lock.Mode == "RowExclusiveLock":
 			if !sqlclass.IsBookkeepingTable(lock.Relation) {
 				return sqlclass.Write

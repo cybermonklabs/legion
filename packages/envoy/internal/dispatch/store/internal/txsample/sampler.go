@@ -19,14 +19,17 @@ import (
 // once it holds the granted ExclusiveLock on a transactionid that a backend takes on its own
 // transaction ID (a lock it holds on another transaction's ID, taken to wait for that transaction,
 // is a ShareLock), and its granted relation, tuple and advisory locks. The relation names are this
-// connection's database's, which is the observed backend's.
+// connection's database's, which is the observed backend's. A relation the observed transaction
+// created and has not committed is in no pg_class this connection reads: its lock comes back
+// unresolved, with no name or kind, and its OID in the identity.
 const sampleSQL = txrecord.CensusComment + `
 	select exists (
 	           select from pg_catalog.pg_locks x
 	           where x.pid = $1 and x.granted and x.locktype = 'transactionid' and x.mode = 'ExclusiveLock'),
 	       coalesce(l.locktype, ''), coalesce(l.mode, ''),
 	       coalesce(c.relname::text, ''), coalesce(c.relkind::text, ''),
-	       concat_ws('/', l.database, l.relation, l.page, l.tuple, l.classid, l.objid, l.objsubid)
+	       concat_ws('/', l.database, l.relation, l.page, l.tuple, l.classid, l.objid, l.objsubid),
+	       l.relation is not null and c.oid is null
 	from (select 1) as present
 	left join pg_catalog.pg_locks l on l.pid = $1 and l.granted and l.locktype in ('relation', 'tuple', 'advisory')
 	left join pg_catalog.pg_class c on c.oid = l.relation
@@ -126,7 +129,7 @@ func (c *sampleConn) sample(ctx context.Context, config *pgx.ConnConfig, pid int
 	var locks []txrecord.Lock
 	for rows.Next() {
 		var lock txrecord.Lock
-		if err := rows.Scan(&xid, &lock.Type, &lock.Mode, &lock.Relation, &lock.RelKind, &lock.Identity); err != nil {
+		if err := rows.Scan(&xid, &lock.Type, &lock.Mode, &lock.Relation, &lock.RelKind, &lock.Identity, &lock.Unresolved); err != nil {
 			return false, nil, err
 		}
 		if lock.Type != "" {

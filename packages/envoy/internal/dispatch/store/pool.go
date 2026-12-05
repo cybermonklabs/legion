@@ -983,7 +983,7 @@ func (p *Pool) Close() {
 	if health != nil {
 		health.Close()
 	}
-	releaseCensus(p.pool.Config().ConnConfig)
+	releaseCensus(p.pool)
 }
 
 // Config returns a copy of the pool's configuration.

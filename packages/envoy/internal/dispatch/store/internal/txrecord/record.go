@@ -22,6 +22,10 @@ type Lock struct {
 	Relation string `json:"relation,omitempty"`
 	RelKind  string `json:"relkind,omitempty"`
 	Identity string `json:"identity,omitempty"`
+	// Unresolved marks a lock on a relation that the census's own connection cannot find in
+	// pg_class: one the observed transaction created and has not committed. Its name and kind are
+	// unknown, and Identity still carries its database's and its own OID.
+	Unresolved bool `json:"unresolved,omitempty"`
 }
 
 // Observation holds a statement's command tag, row count, XID status, and newly held locks.

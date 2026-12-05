@@ -97,3 +97,45 @@ func TestTheCensusIsReadFromTheWholeTreeAndAnEmptyOneIsRefused(t *testing.T) {
 		t.Errorf("diff stderr = %q, want it to start %q", stderr.String(), want)
 	}
 }
+
+// A relation the observed transaction created is in no pg_class the census's own connection reads,
+// so its RowExclusiveLock comes back unresolved, with no name or kind. A zero-row INSERT into it
+// then holds that lock alone, and the label is Write, the class a write into any table would take.
+// The same lock read with an empty kind and no mark, as the sample read it before the mark, labels
+// the INSERT a Lock: the mark is what keeps the census from understating the write.
+func TestAWriteIntoARelationTheTransactionCreatedIsLabelledWrite(t *testing.T) {
+	t.Parallel()
+	const insert = "insert into fresh select 1 where false"
+	label := func(t *testing.T, lock string) string {
+		t.Helper()
+		dir := t.TempDir()
+		line := `"` + insert + `"` + "\t" + `[{"command":"INSERT 0 0","rows":0,"xid":true,"locks":[` + lock + `]}]` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "census.txt"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, "labeled.tsv")
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"label", "--texts", dir, "--out", out}, &stdout, &stderr); err != nil {
+			t.Fatalf("label: %v", err)
+		}
+		labeled, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := strings.Split(strings.TrimSpace(string(labeled)), "\n")
+		if len(rows) != 2 {
+			t.Fatalf("labeled %q, want a header and one row", labeled)
+		}
+		fields := strings.Split(rows[1], "\t")
+		if len(fields) < 4 || fields[0] != insert {
+			t.Fatalf("labeled row %q, want the insert's", rows[1])
+		}
+		return fields[3]
+	}
+	if got := label(t, `{"type":"relation","mode":"RowExclusiveLock","identity":"16384/90210","unresolved":true}`); got != "Write" {
+		t.Errorf("the insert with an unresolved RowExclusiveLock is observed %q, want Write", got)
+	}
+	if got := label(t, `{"type":"relation","mode":"RowExclusiveLock","identity":"16384/90210"}`); got != "Lock" {
+		t.Errorf("the control, the same lock with no mark, is observed %q, want Lock: the mark alone makes the difference", got)
+	}
+}

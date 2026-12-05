@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
@@ -30,11 +31,11 @@ func recordClassedText(s RanStatement) {
 
 func observingCensus() bool { return classCensus != nil && classCensus.Sample != nil }
 
-// releaseCensus has the census close its own connection to the database config names, so a pool's
-// close leaves the database with no session of the census's either.
-func releaseCensus(config *pgx.ConnConfig) {
+// releaseCensus has the census close its own connection to pool's database, so a pool's close
+// leaves the database with no session of the census's either.
+func releaseCensus(pool *pgxpool.Pool) {
 	if observingCensus() && classCensus.Release != nil {
-		classCensus.Release(config)
+		classCensus.Release(pool.Config().ConnConfig)
 	}
 }
 

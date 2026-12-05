@@ -148,8 +148,11 @@ func TestACensusOfATransactionThatSetsItsOwnStatementTimeoutChangesNothingInIt(t
 
 // The sampler reads the observed backend from a connection of its own: a read takes no lock, the
 // advisory lock a statement takes is that statement's, and a statement that takes a transaction ID
-// leaves the transaction holding one. Release returns once the server has ended the sampler's
-// connection, so a copy or a drop of the database that follows finds no session of the census's.
+// leaves the transaction holding one. A table the observed transaction created is in no pg_class
+// the sampler's connection reads, so a write into it, even one of no row, holds a RowExclusiveLock
+// marked unresolved, which classcorpus labels Write. Release returns once the server has ended the
+// sampler's connection, so a copy or a drop of the database that follows finds no session of the
+// census's.
 func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	// A database of its own, so no other test's sampler opens or closes a census session there
@@ -165,8 +168,8 @@ func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testi
 	defer tx.Rollback(context.Background())
 	conn := InnerConnForTest(tx)
 	lock := fmt.Sprintf("select pg_advisory_xact_lock(%d)", rand.Int64())
-	statements := []string{"select 1", lock, "select txid_current()"}
-	if answers := runObserved(ctx, log.census(sampler.Sample), conn, statements...); !slices.Equal(answers, []string{"", "", ""}) || len(log.failures) != 0 {
+	statements := []string{"select 1", lock, "select txid_current()", "create table fresh (id integer)", "insert into fresh select 1 where false"}
+	if answers := runObserved(ctx, log.census(sampler.Sample), conn, statements...); !slices.Equal(answers, []string{"", "", "", "", ""}) || len(log.failures) != 0 {
 		t.Fatalf("the statements answered %q and the samples failed %v, want each to succeed", answers, log.failures)
 	}
 	if len(log.records) != len(statements) {
@@ -181,6 +184,12 @@ func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testi
 	}
 	if !assigned.XID || len(assigned.Locks) != 0 {
 		t.Errorf("select txid_current() observed %+v, want a transaction ID and no new lock", *assigned)
+	}
+	wrote := log.records[4].observation
+	if wrote.Command != "INSERT 0 0" || !slices.ContainsFunc(wrote.Locks, func(lock txrecord.Lock) bool {
+		return lock.Type == "relation" && lock.Mode == "RowExclusiveLock" && lock.Unresolved && lock.Relation == "" && lock.Identity != ""
+	}) {
+		t.Errorf("the insert into the transaction's own table observed %+v, want INSERT 0 0 and an unresolved RowExclusiveLock that keeps its identity", *wrote)
 	}
 
 	beside := connectBeside(t, database)
@@ -205,8 +214,10 @@ func TestTheCensusSamplerReadsTheObservedBackendFromAConnectionOfItsOwn(t *testi
 // in, and the census charges each item the locks that item took: in a pipeline the server can run
 // item i+1 while the client reads item i, so a sample from outside it could charge one item's locks
 // to another. A bare batch runs in one transaction under census as its pipeline does: an item that
-// fails leaves nothing of the items before it. A self-contained batch answers its begin and commit
-// as its pipeline does, and its commit ends the transaction its items ran in.
+// fails leaves nothing of the items before it, and a client's error (a callback's, or a scan's that
+// the callback swallowed) stops the reads and callbacks but not the items, which commit. A
+// self-contained batch answers its begin and commit as its pipeline does, through Exec, Query and
+// QueryRow alike, and its commit ends the transaction its items ran in.
 func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
@@ -286,29 +297,103 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 	t.Run("self-contained", func(t *testing.T) {
 		statements := []string{"begin", "set local synchronous_commit = off", "select pg_advisory_xact_lock(7305)", "commit"}
 		beside := connectBeside(t, database)
-		answers := func(results pgx.BatchResults) []string {
-			tags := make([]string, len(statements))
-			for i := range statements {
+		read := map[string]func(pgx.BatchResults) string{
+			"Exec": func(results pgx.BatchResults) string {
 				tag, err := results.Exec()
-				tags[i] = tag.String() + answerOf(err)
-			}
-			if err := results.Close(); err != nil {
-				t.Fatalf("close: %v", err)
-			}
-			var held int
-			if err := beside.QueryRow(ctx, "select count(*) from pg_locks where locktype = 'advisory' and objid = 7305").Scan(&held); err != nil || held != 0 {
-				t.Fatalf("%d sessions hold the batch's advisory lock after its commit (%v), want none", held, err)
-			}
-			return tags
+				return tag.String() + " " + answerOf(err)
+			},
+			"Query": func(results pgx.BatchResults) string {
+				rows, err := results.Query()
+				if err != nil {
+					return "query " + answerOf(err)
+				}
+				var count int
+				for rows.Next() {
+					count++
+				}
+				rows.Close()
+				return fmt.Sprintf("%s %d rows %s", rows.CommandTag(), count, answerOf(rows.Err()))
+			},
+			"QueryRow": func(results pgx.BatchResults) string {
+				return answerOf(results.QueryRow().Scan())
+			},
 		}
-		want := answers(database.Pool.pool.SendBatch(ctx, queue(statements...)))
+		for _, reads := range [][]string{{"Exec", "Exec", "Exec", "Exec"}, {"Query", "Exec", "Query", "QueryRow"}} {
+			answers := func(results pgx.BatchResults) []string {
+				got := make([]string, len(statements))
+				for i := range statements {
+					got[i] = reads[i] + ": " + read[reads[i]](results)
+				}
+				if err := results.Close(); err != nil {
+					t.Fatalf("close: %v", err)
+				}
+				var held int
+				if err := beside.QueryRow(ctx, "select count(*) from pg_locks where locktype = 'advisory' and objid = 7305").Scan(&held); err != nil || held != 0 {
+					t.Fatalf("%d sessions hold the batch's advisory lock after its commit (%v), want none", held, err)
+				}
+				return got
+			}
+			want := answers(database.Pool.pool.SendBatch(ctx, queue(statements...)))
+			var log censusLog
+			if got := answers(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), queue(statements...))); !slices.Equal(got, want) {
+				t.Errorf("under census the batch read through %q answered %q, want %q, as its pipeline", reads, got, want)
+			}
+			if len(log.failures) != 0 || len(log.records) != 2 || log.records[0].sql != statements[1] || log.records[1].sql != statements[2] ||
+				len(log.records[1].observation.Locks) != 1 || log.records[1].observation.Locks[0].Type != "advisory" {
+				t.Errorf("the census recorded %v with failures %v, want the set and the advisory lock observed, and neither begin nor commit", log.records, log.failures)
+			}
+		}
+	})
+
+	// differs runs the batch build makes on the pipeline and under census, each with ids no other
+	// run uses, and answers what each closed with and how many of its rows committed.
+	runs := 0
+	differs := func(t *testing.T, build func(base int) *pgx.Batch) (pipelined, census string) {
+		t.Helper()
+		outcome := func(results pgx.BatchResults, base int) string {
+			answer := answerOf(results.Close())
+			var count int
+			if err := database.Pool.pool.QueryRow(ctx, "select count(*) from census_batch where id > $1 and id <= $1 + 10", base).Scan(&count); err != nil {
+				t.Fatalf("count: %v", err)
+			}
+			return fmt.Sprintf("closed %q with %d rows committed", answer, count)
+		}
+		runs++
+		pipelined = outcome(database.Pool.pool.SendBatch(ctx, build(1000*runs)), 1000*runs)
 		var log censusLog
-		if got := answers(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), queue(statements...))); !slices.Equal(got, want) {
-			t.Errorf("under census the batch answered %q, want %q, as its pipeline", got, want)
+		census = outcome(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), build(1000*runs+500)), 1000*runs+500)
+		if len(log.failures) != 0 {
+			t.Errorf("the census's samples failed: %v", log.failures)
 		}
-		if len(log.failures) != 0 || len(log.records) != 2 || log.records[0].sql != statements[1] || log.records[1].sql != statements[2] ||
-			len(log.records[1].observation.Locks) != 1 || log.records[1].observation.Locks[0].Type != "advisory" {
-			t.Errorf("the census recorded %v with failures %v, want the set and the advisory lock observed, and neither begin nor commit", log.records, log.failures)
+		return pipelined, census
+	}
+
+	t.Run("a callback's error", func(t *testing.T) {
+		refused := errors.New("the callback refused its result")
+		pipelined, census := differs(t, func(base int) *pgx.Batch {
+			var batch pgx.Batch
+			batch.Queue("insert into census_batch values ($1)", base+1).Exec(func(pgconn.CommandTag) error { return refused })
+			batch.Queue("insert into census_batch values ($1)", base+2)
+			return &batch
+		})
+		if want := fmt.Sprintf("closed %q with 2 rows committed", refused.Error()); pipelined != want || census != pipelined {
+			t.Errorf("the pipeline %s and the census %s, want each to have %s", pipelined, census, want)
+		}
+	})
+
+	t.Run("a scan's error the callback swallowed", func(t *testing.T) {
+		pipelined, census := differs(t, func(base int) *pgx.Batch {
+			var batch pgx.Batch
+			batch.Queue("select 'not a number'").QueryRow(func(row pgx.Row) error {
+				var n int
+				_ = row.Scan(&n)
+				return nil
+			})
+			batch.Queue("insert into census_batch values ($1)", base+1)
+			return &batch
+		})
+		if !strings.HasSuffix(pipelined, "with 1 rows committed") || pipelined == `closed "" with 1 rows committed` || census != pipelined {
+			t.Errorf("the pipeline %s and the census %s, want each to close with the scan's error and its insert committed", pipelined, census)
 		}
 	})
 }

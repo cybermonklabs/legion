@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
@@ -16,10 +17,6 @@ import (
 var censusTransaction = pgx.TxOptions{
 	BeginQuery: txrecord.CensusComment + " begin", CommitQuery: txrecord.CensusComment + " commit",
 }
-
-// errControlQueried refuses a read of a self-contained batch's begin or commit through Query under
-// the census, which runs neither as a statement of the batch (sampleBareBatch).
-var errControlQueried = errors.New("store: under the class census a self-contained batch's begin and commit are the transaction the census runs its items in; read their results with Exec")
 
 // sampleBareBatch runs a bare batch under the census. A pipeline runs its items in one transaction:
 // the implicit one its one Sync ends, or, in a self-contained batch, the one the batch's own begin
@@ -55,11 +52,17 @@ func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, bat
 // conflict the attempt's fault put in an item's place. In a pipeline the server can be running item
 // i+1 when the client reads item i's result, so no sample taken from outside the pipeline could
 // tell their locks apart; one item to a round trip, each sample falls between two items, while the
-// server runs neither. The items run in the transaction the pipeline would have run them in, so the
-// census changes no item's outcome. The batch answers as pgx's does: each result in order, and,
-// from the first item that fails on, that item's error. Close runs the items not read yet, with the
-// callback each was queued with, and then end, when not nil and not run by a self-contained
-// batch's commit, ends tx with the batch's error, or commits it.
+// server runs neither.
+//
+// The items run in the transaction the pipeline would have run them in, and the batch answers as
+// pgx's pipeline does. Each result comes in order. From the first error on, a read answers that
+// error. That error can be an item's own, which the database refused, or a client's (a callback's,
+// or a scan's). The two differ in what the server runs. After an item fails, the server skips the
+// items after it and the transaction rolls back. After a client's error, the server runs every item
+// and commits. So Close runs the items not read yet: with the callback each was queued with until
+// the first error, and then, unless an item failed, the rest with no callback. end, when not nil
+// and not already run by a self-contained batch's commit, then ends tx: it rolls back after an
+// item's failure and commits otherwise.
 func sampleBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch, tx pgx.Tx, contained bool, end func(error) error) pgx.BatchResults {
 	sampled := make([]bool, batch.Len())
 	for i, item := range batch.QueuedQueries {
@@ -79,83 +82,121 @@ type sampledBatch struct {
 	sampled   []bool
 	next      int
 	pending   pgx.Rows
-	err       error
-	closed    bool
+	// err is the first error, which each later read answers.
+	err error
+	// failed is whether an item failed in the database, so that no later item runs.
+	failed bool
+	closed bool
+}
+
+func (b *sampledBatch) answer(err error) {
+	if b.err == nil {
+		b.err = err
+	}
+}
+
+// itemFailed records err, an item's own failure, which ends the items after it.
+func (b *sampledBatch) itemFailed(err error) {
+	if err != nil {
+		b.answer(err)
+		b.failed = true
+	}
+}
+
+// fromTheItem reports whether err, read from an item's rows, is the item's own failure rather than
+// a client's: the database's refusal, or a connection that is gone. A scan's error is the client's.
+func (b *sampledBatch) fromTheItem(err error) bool {
+	var refusal *pgconn.PgError
+	return errors.As(err, &refusal) || b.tx.Conn().IsClosed()
 }
 
 func (b *sampledBatch) closeRows() {
 	if b.pending != nil {
 		b.pending.Close()
-		if err := b.pending.Err(); b.err == nil {
-			b.err = err
+		if err := b.pending.Err(); err != nil {
+			if b.fromTheItem(err) {
+				b.itemFailed(err)
+			} else {
+				b.answer(err)
+			}
 		}
 		b.pending = nil
 	}
 }
 
-// startItem takes the next item, and samples the backend before it when the item is sampled.
-func (b *sampledBatch) startItem() (int, *statementObservation, error) {
+// take takes the next item for a read, which answers the batch's first error, once there is one.
+func (b *sampledBatch) take() (int, error) {
 	b.closeRows()
 	if b.err != nil {
-		return 0, nil, b.err
+		return 0, b.err
 	}
 	if b.closed || b.next == len(b.items) {
-		return 0, nil, errors.New("no more results in batch")
+		return 0, errors.New("no more results in batch")
 	}
-	i := b.next
 	b.next++
+	return b.next - 1, nil
+}
+
+func (b *sampledBatch) observe(i int) *statementObservation {
 	if !b.sampled[i] {
-		return i, nil, nil
+		return nil
 	}
-	return i, observeStatement(b.census, b.ctx, b.tx, RanStatement{SQL: b.items[i].SQL}), nil
+	return observeStatement(b.census, b.ctx, b.tx, RanStatement{SQL: b.items[i].SQL})
 }
 
-// isControl reports whether item i is a self-contained batch's begin or commit.
-func (b *sampledBatch) isControl(i int) bool {
-	return b.contained && (i == 0 || i == len(b.items)-1)
+// control answers item i when it is a self-contained batch's begin or commit, which the census's
+// transaction stands for: the begin sends nothing, and the commit ends that transaction.
+func (b *sampledBatch) control(i int) (pgconn.CommandTag, error, bool) {
+	switch {
+	case !b.contained || 0 < i && i < len(b.items)-1:
+		return pgconn.CommandTag{}, nil, false
+	case i == 0:
+		return pgconn.NewCommandTag("BEGIN"), nil, true
+	default:
+		end := b.end
+		b.end = nil
+		if end == nil {
+			return pgconn.NewCommandTag("COMMIT"), nil, true
+		}
+		return pgconn.NewCommandTag("COMMIT"), end(nil), true
+	}
 }
 
-// endTransaction runs end once, with err, and answers what it answers.
-func (b *sampledBatch) endTransaction(err error) error {
-	end := b.end
-	b.end = nil
-	if end == nil {
-		return err
+func (b *sampledBatch) exec(i int) (pgconn.CommandTag, error) {
+	if tag, err, ok := b.control(i); ok {
+		b.itemFailed(err)
+		return tag, err
 	}
-	return end(err)
+	obs := b.observe(i)
+	tag, err := b.tx.Exec(b.ctx, b.items[i].SQL, b.items[i].Arguments...)
+	err = obs.finish(tag, err)
+	b.itemFailed(err)
+	return tag, err
 }
 
 func (b *sampledBatch) Exec() (pgconn.CommandTag, error) {
-	i, obs, err := b.startItem()
+	i, err := b.take()
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	var tag pgconn.CommandTag
-	switch {
-	case b.isControl(i) && i == 0:
-		tag = pgconn.NewCommandTag("BEGIN")
-	case b.isControl(i):
-		tag, err = pgconn.NewCommandTag("COMMIT"), b.endTransaction(nil)
-	default:
-		tag, err = b.tx.Exec(b.ctx, b.items[i].SQL, b.items[i].Arguments...)
-	}
-	b.err = obs.finish(tag, err)
-	return tag, b.err
+	return b.exec(i)
 }
 
 func (b *sampledBatch) Query() (pgx.Rows, error) {
-	i, obs, err := b.startItem()
+	i, err := b.take()
 	if err != nil {
 		return failedRows(err), err
 	}
-	if b.isControl(i) {
-		b.err = errControlQueried
-		return failedRows(b.err), b.err
+	if tag, err, ok := b.control(i); ok {
+		b.itemFailed(err)
+		return &controlRows{tag: tag, err: err, typeMap: b.tx.Conn().TypeMap()}, nil
 	}
+	obs := b.observe(i)
 	rows, err := b.tx.Query(b.ctx, b.items[i].SQL, b.items[i].Arguments...)
 	if err != nil {
-		b.err = obs.finish(pgconn.CommandTag{}, err)
-		return failedRows(b.err), b.err
+		err = obs.finish(pgconn.CommandTag{}, err)
+		b.itemFailed(err)
+		return failedRows(err), err
 	}
 	b.pending = protectRows(rows, nil, nil, obs)
 	return b.pending, nil
@@ -173,17 +214,53 @@ func (b *sampledBatch) Close() error {
 	b.closeRows()
 	for b.err == nil && b.next < len(b.items) {
 		if fn := b.items[b.next].Fn; fn != nil {
-			b.err = fn(b)
+			if err := fn(b); err != nil {
+				b.answer(err)
+			}
 		} else {
 			_, _ = b.Exec()
 		}
 		b.closeRows()
 	}
+	// A client's error ends the reads and the callbacks, not the items: the server runs each one.
+	for !b.failed && b.next < len(b.items) {
+		b.next++
+		_, _ = b.exec(b.next - 1)
+	}
 	b.closed = true
-	b.err = b.endTransaction(b.err)
+	if b.end != nil {
+		var failure error
+		if b.failed {
+			failure = b.err
+		}
+		end := b.end
+		b.end = nil
+		b.answer(end(failure))
+	}
 	return b.err
 }
 
 // Tx is nil, as the store's other batch results answer: none of its callers begins a transaction
 // with pgx.Batch.BeginTx.
 func (b *sampledBatch) Tx() pgx.Tx { return nil }
+
+// controlRows is the result of a self-contained batch's begin or commit read through Query, which
+// pgx answers with no row and the statement's command tag.
+type controlRows struct {
+	tag     pgconn.CommandTag
+	typeMap *pgtype.Map
+	err     error
+}
+
+func (r *controlRows) Close()                                       {}
+func (r *controlRows) Err() error                                   { return r.err }
+func (r *controlRows) CommandTag() pgconn.CommandTag                { return r.tag }
+func (r *controlRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *controlRows) Next() bool                                   { return false }
+func (r *controlRows) Scan(...any) error                            { return errControlRow }
+func (r *controlRows) Values() ([]any, error)                       { return nil, errControlRow }
+func (r *controlRows) RawValues() [][]byte                          { return nil }
+func (r *controlRows) Conn() *pgx.Conn                              { return nil }
+func (r *controlRows) TypeMap() *pgtype.Map                         { return r.typeMap }
+
+var errControlRow = errors.New("store: a begin or a commit has no row to read")
