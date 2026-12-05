@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -192,5 +195,84 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 				t.Fatalf("the reviewer's phase task carries %+v, want version 5 handed %t: a fresh agent starts from what the tester took", items, want)
 			}
 		})
+	}
+}
+
+// On a multi-task plan where task a runs in implementing (so the issue's own phase is implementing)
+// and task b runs on its own branch in reviewing, settleNews queues a news-only start for b's
+// reviewer naming b's phase, plan task, and task branch rather than failing nameStartBranch with
+// the issue's phase.
+func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	r.member(reconcileRoot, "", phase.Implementing)
+
+	implToken := r.stepToken(claim.RoleImplementer)
+	revToken := r.stepToken(claim.RoleReviewer)
+	const taskBBranch = "legion/" + reconcileRoot + ".b"
+	r.inTx(func(tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		tasks := []record.PlanTask{
+			{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work task b.", State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",
+				Agent: claim.Agent(claim.RoleImplementer)},
+			{Issue: reconcileRoot, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleReviewer), Type: "review",
+				Agent: claim.Agent(claim.RoleReviewer)},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := r.records.AssignTaskBranch(r.ctx, tx, reconcileRoot, 1, "a"); err != nil {
+			return err
+		}
+		if branch, err := r.records.AssignTaskBranch(r.ctx, tx, reconcileRoot, 1, "b"); err != nil {
+			return err
+		} else if branch != taskBBranch {
+			return fmt.Errorf("task b branch = %q, want %q", branch, taskBBranch)
+		}
+		for _, holder := range []struct {
+			role  claim.Role
+			token claim.Token
+		}{
+			{claim.RoleImplementer, implToken},
+			{claim.RoleReviewer, revToken},
+		} {
+			if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+				serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
+				values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+				string(holder.token), reconcileRoot, string(holder.role), "ses-"+string(holder.role)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	r.runStep("a", 1, claim.RoleImplementer, implToken, 1)
+	r.runStep("b", 1, claim.RoleReviewer, revToken, 1)
+	if issue := readIssue(t, r.pool, reconcileRoot); issue.Phase != phase.Implementing {
+		t.Fatalf("the issue stands in %s, want %s: the test's own premise", issue.Phase, phase.Implementing)
+	}
+	r.told(reconcileRoot, record.AudienceHolder, 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleImplementer), 4)
+	r.toldAgent(reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleReviewer), 4)
+	r.record(reconcilePair, "")
+
+	if err := r.reconcile(0); err != nil {
+		t.Fatalf("reconcile the tree's news: %v", err)
+	}
+	starts := r.newsStarts()
+	want := []record.SuperviseRequest{
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, PlanTask: "a", News: true},
+		{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, PlanTask: "b", Branch: taskBBranch, News: true},
+	}
+	got := make([]record.SuperviseRequest, len(starts))
+	for i, start := range starts {
+		got[i] = start.request
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the news-only starts = %+v,\nwant %+v", got, want)
 	}
 }

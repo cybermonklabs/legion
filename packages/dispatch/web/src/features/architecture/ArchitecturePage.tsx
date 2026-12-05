@@ -9,6 +9,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { Chip } from "../../components/Chip";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -393,16 +394,16 @@ function ArchitectureTreeView({
           {tree.totals.retired_links === 0 ? null : (
             <>
               <span aria-hidden="true">·</span>
-              <button
-                aria-pressed={view === "retired"}
-                className={`inline-flex min-h-11 items-center rounded-full px-2 text-xs font-medium md:min-h-6 ${badgeHigh.bg} ${badgeHigh.text}`}
+              <Chip
                 onClick={() => update({ view: view === "retired" ? null : "retired" })}
-                type="button"
+                selected={view === "retired"}
+                size="compact"
+                tone="high"
               >
                 {tree.totals.retired_links}{" "}
                 {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
                 components
-              </button>
+              </Chip>
             </>
           )}
         </p>

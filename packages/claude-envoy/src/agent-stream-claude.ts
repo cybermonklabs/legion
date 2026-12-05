@@ -113,7 +113,6 @@ interface ObservedEffort {
 }
 
 export interface ClaudeAgentStreamDeps {
-  /** The receiver's clock for mods that do not stamp their events. */
   readonly now: () => number
   /** Hold projected frames during an active journal read without delaying the mod observer. */
   readonly record: (
@@ -326,7 +325,6 @@ function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): bo
  *  (`packages/daemon/internal/claudebridge/bridge.go:210-213`), which names the pane. */
 const PANE_SEEDED_COMMAND = "/rename"
 
-/** Whether a line is the command a pane is seeded with, with or without the title it names. */
 function isPaneSeededRename(line: string): boolean {
   return line === PANE_SEEDED_COMMAND || line.startsWith(`${PANE_SEEDED_COMMAND} `)
 }
@@ -358,8 +356,6 @@ function callArguments(args: string): unknown {
 function listedModels(rows: readonly ModConfigRow[]): string[] {
   const row = rows.find((candidate) => candidate.key === "model")
   const options = row?.options ?? []
-  // A nameless option is no reference a pick could send back, and `modelReference` is the rule
-  // for what a `provider/id` is.
   return options.flatMap((option) => modelReference(CLAUDE_PROVIDER, option) ?? [])
 }
 
@@ -675,8 +671,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
                 ? null
                 : { level: String(observed.effort), levels: CLAUDE_EFFORT_LEVELS }
               : { level: null, levels: CLAUDE_EFFORT_LEVELS },
-        // Absent when the session has no model selected, which is `modelReference`'s own answer
-        // for a name that is empty (`AgentStreamSettingsReported.model`).
         ...(reference === undefined ? {} : { model: reference }),
       }
     },
