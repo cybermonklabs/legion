@@ -9,16 +9,32 @@ const key = new PluginKey<DecorationSet>("code-highlighting");
 const tokens = new WeakMap<ProseMirrorNode, CodeToken[]>();
 const loading = new WeakMap<ProseMirrorNode, Promise<void>>();
 
-function decorations(doc: ProseMirrorNode): DecorationSet {
+function decorations(doc: ProseMirrorNode, mapped: DecorationSet): DecorationSet {
   const spans: Decoration[] = [];
   doc.descendants((node, position) => {
     if (node.type.name !== "code_block") return;
-    for (const token of tokens.get(node) ?? []) {
+    const cached = tokens.get(node);
+    if (cached === undefined) {
+      if (codeLanguage(node.attrs.language) !== undefined) {
+        const from = position + 1;
+        const to = from + node.content.size;
+        for (const span of mapped.find(from, to)) {
+          if (span.from >= from && span.to <= to) spans.push(span);
+        }
+      }
+      return false;
+    }
+    for (const token of cached) {
       spans.push(
-        Decoration.inline(position + 1 + token.from, position + 1 + token.to, {
-          class: "proof-code-token",
-          style: codeTokenStyle(token),
-        })
+        Decoration.inline(
+          position + 1 + token.from,
+          position + 1 + token.to,
+          {
+            class: "proof-code-token",
+            style: codeTokenStyle(token),
+          },
+          { inclusiveStart: true, inclusiveEnd: true }
+        )
       );
     }
     return false;
@@ -62,7 +78,7 @@ export const codeHighlightingPlugin = $prose(
         init: () => DecorationSet.empty,
         apply(transaction, previous) {
           return transaction.docChanged || transaction.getMeta(key)
-            ? decorations(transaction.doc)
+            ? decorations(transaction.doc, previous.map(transaction.mapping, transaction.doc))
             : previous;
         },
       },

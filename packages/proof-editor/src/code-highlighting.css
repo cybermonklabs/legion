@@ -1,17 +1,16 @@
-/* Loaded with the highlighter client, including pages that open no document editor. */
-:is(.milkdown, .dispatch-markdown) pre:has(.proof-code-token) {
-  background: #f6f8fa;
-  color: #24292e;
-}
+/* Both themes keep their existing dark block surface. */
 .proof-code-token {
-  color: var(--code-light);
+  color: var(--code-dark);
+  background-color: var(--code-dark-background, transparent);
 }
-@media (prefers-color-scheme: dark) {
-  :is(.milkdown, .dispatch-markdown) pre:has(.proof-code-token) {
-    background: #0d1117;
-    color: #e1e4e8;
+/* Compact fenced previews keep their existing inline-code surface. */
+@media (prefers-color-scheme: light) {
+  .dispatch-markdown code[data-language] .proof-code-token {
+    color: var(--code-light);
+    background-color: var(--code-light-background, transparent);
   }
-  .proof-code-token {
-    color: var(--code-dark);
-  }
+}
+.dispatch-markdown mark[data-search-highlight] .proof-code-token {
+  color: inherit;
+  background-color: transparent;
 }

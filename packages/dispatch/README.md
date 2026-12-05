@@ -45,8 +45,11 @@ Inline code keeps its formatting in every paragraph.
 The shared client in `packages/proof-editor/src/code-highlighting.ts` loads a worker only for a known language.
 The worker uses Shiki and loads each grammar on demand.
 The first draw does not wait for the worker.
-Both colour themes use the same token ranges.
-The editor applies those ranges as ProseMirror decorations, which write no document text or collaboration updates.
+Blocks use one dark token palette in both themes, without changing their backgrounds.
+Compact previews keep their inline-code surface and use a light or dark token palette to match it.
+The editor applies token ranges as ProseMirror decorations, which write no document text or collaboration updates.
+Existing editor colours stay mapped through edits until fresh tokens arrive.
+Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
 
 ## Development
 

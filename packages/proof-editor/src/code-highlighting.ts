@@ -7,6 +7,8 @@ export interface CodeToken {
   to: number;
   light: string;
   dark: string;
+  lightBackground?: string;
+  darkBackground?: string;
 }
 
 const languages: Readonly<Record<string, CodeLanguage>> = {
@@ -91,7 +93,51 @@ export function highlightCode(text: string, language: CodeLanguage): Promise<Cod
 }
 
 export function codeTokenStyle(token: CodeToken): string {
-  return `--code-light:${token.light};--code-dark:${token.dark}`;
+  return `--code-light:${token.light};--code-dark:${token.dark}${token.lightBackground === undefined ? "" : `;--code-light-background:${token.lightBackground}`}${token.darkBackground === undefined ? "" : `;--code-dark-background:${token.darkBackground}`}`;
+}
+
+const codeSources = new WeakMap<Node, HTMLElement>();
+
+/** The authored code, before presentation spans, for the reader's DOM reconciliation. */
+export function drawnCodeSource(node: Node): HTMLElement | undefined {
+  return codeSources.get(node);
+}
+
+/** Wrap text leaves, not their authored parents: search marks stay around their words. */
+function colorCode(code: HTMLElement, tokens: readonly CodeToken[]): void {
+  const walker = code.ownerDocument.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode() as Text | null;
+  let offset = 0;
+  let tokenIndex = 0;
+  while (node !== null) {
+    const next = walker.nextNode() as Text | null;
+    const text = node.data;
+    const end = offset + text.length;
+    while (tokenIndex < tokens.length && tokens[tokenIndex].to <= offset) tokenIndex += 1;
+    if (tokenIndex < tokens.length && tokens[tokenIndex].from < end) {
+      const fragment = code.ownerDocument.createDocumentFragment();
+      let at = 0;
+      while (tokenIndex < tokens.length) {
+        const token = tokens[tokenIndex];
+        if (token.from >= end) break;
+        const from = Math.max(at, token.from - offset);
+        const to = Math.min(text.length, token.to - offset);
+        if (from > at) fragment.append(text.slice(at, from));
+        const span = code.ownerDocument.createElement("span");
+        span.className = "proof-code-token";
+        span.style.cssText = codeTokenStyle(token);
+        span.textContent = text.slice(from, to);
+        fragment.append(span);
+        at = to;
+        if (token.to > end) break;
+        tokenIndex += 1;
+      }
+      if (at < text.length) fragment.append(text.slice(at));
+      node.replaceWith(fragment);
+    }
+    offset = end;
+    node = next;
+  }
 }
 
 /** Never use this on editable DOM. ProseMirror receives the same tokens as decorations. */
@@ -100,25 +146,19 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
   for (const code of root.querySelectorAll<HTMLElement>(
     "pre[data-language] > code, code[data-language]"
   )) {
-    const language = codeLanguage(code.dataset.language ?? code.parentElement?.dataset.language);
-    if (language === undefined || code.querySelector(".proof-code-token") !== null) continue;
+    const source = code.parentElement?.tagName === "PRE" ? code.parentElement : code;
+    const language = codeLanguage(code.dataset.language ?? source.dataset.language);
+    if (language === undefined || codeSources.has(source)) continue;
     const text = code.textContent ?? "";
     void highlightCode(text, language)
       .then((tokens) => {
-        if (cancelled || code.textContent !== text || !root.contains(code)) return;
-        const fragment = code.ownerDocument.createDocumentFragment();
-        let offset = 0;
-        for (const token of tokens) {
-          if (token.from > offset) fragment.append(text.slice(offset, token.from));
-          const span = code.ownerDocument.createElement("span");
-          span.className = "proof-code-token";
-          span.style.cssText = codeTokenStyle(token);
-          span.textContent = text.slice(token.from, token.to);
-          fragment.append(span);
-          offset = token.to;
-        }
-        if (offset < text.length) fragment.append(text.slice(offset));
-        code.replaceChildren(fragment);
+        if (cancelled || code.textContent !== text || !root.contains(source) || tokens.length === 0)
+          return;
+        const colored = source.cloneNode(true) as HTMLElement;
+        // Proof's block serializer draws pre with one code child; previews draw code alone.
+        colorCode(source === code ? colored : (colored.firstElementChild as HTMLElement), tokens);
+        codeSources.set(colored, source);
+        source.replaceWith(colored);
       })
       .catch((error: unknown) => console.error("Drawing code highlighting", error));
   }

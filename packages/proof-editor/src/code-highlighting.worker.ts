@@ -27,7 +27,10 @@ export type CodeLanguage = keyof typeof grammars;
 const highlighter = createHighlighterCore({
   engine: createOnigurumaEngine(import("shiki/wasm")),
   langs: [],
-  themes: [import("shiki/themes/github-light.mjs"), import("shiki/themes/github-dark.mjs")],
+  themes: [
+    import("shiki/themes/github-light-high-contrast.mjs"),
+    import("shiki/themes/github-dark-default.mjs"),
+  ],
 });
 const loading = new Map<CodeLanguage, Promise<void>>();
 
@@ -43,18 +46,23 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
     await ready;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,
-      themes: { light: "github-light", dark: "github-dark" },
+      themes: { light: "github-light-high-contrast", dark: "github-dark-default" },
     });
     const tokens: CodeToken[] = [];
     for (const line of lines) {
       for (const token of line) {
         if (token.content.length === 0) continue;
-        tokens.push({
+        const drawn: CodeToken = {
           from: token.offset,
           to: token.offset + token.content.length,
-          light: token.variants.light.color ?? "#24292e",
-          dark: token.variants.dark.color ?? "#e1e4e8",
-        });
+          light: token.variants.light.color ?? "#0e1116",
+          dark: token.variants.dark.color ?? "#e6edf3",
+        };
+        if (token.variants.light.bgColor !== undefined)
+          drawn.lightBackground = token.variants.light.bgColor;
+        if (token.variants.dark.bgColor !== undefined)
+          drawn.darkBackground = token.variants.dark.bgColor;
+        tokens.push(drawn);
       }
     }
     self.postMessage({ id: data.id, tokens } satisfies HighlightAnswer);

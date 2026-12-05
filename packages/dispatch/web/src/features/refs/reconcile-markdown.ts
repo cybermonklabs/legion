@@ -1,3 +1,4 @@
+import { drawnCodeSource } from "@legion/proof-editor/code-highlighting";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnMermaidSource } from "./mermaid-diagrams";
@@ -48,7 +49,7 @@ function* identify(
   ignoreGeneratedBlockIds: boolean,
   prepareElement?: (source: Element, node: Node) => void
 ): Generator<SliceYield, number> {
-  const source = drawnMermaidSource(node) ?? node;
+  const source = drawnMermaidSource(node) ?? drawnCodeSource(node) ?? node;
   const outlet = outletOf(source, outlets);
   let children: number[] | undefined;
   const ownsChildren = outlet?.opaque === true;
@@ -505,11 +506,12 @@ export function* reconcileMarkdown(
 
   function* remove(node: ChildNode): Generator<SliceYield> {
     let size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
-    // Never take apart a portal or a drawn figure, even when the whole thing is being removed.
+    // Never take apart a portal or a generated drawing, even when removing the whole thing.
     if (
       size > batchLimit &&
       outletOf(node, previous)?.opaque !== true &&
-      drawnMermaidSource(node) === undefined
+      drawnMermaidSource(node) === undefined &&
+      drawnCodeSource(node) === undefined
     ) {
       while (node.firstChild !== null) yield* remove(node.firstChild);
       size = 1;
@@ -538,9 +540,10 @@ export function* reconcileMarkdown(
 
   function* patch(parent: Node, live: ChildNode, fresh: ChildNode): Generator<SliceYield> {
     const diagram = drawnMermaidSource(live);
+    const code = drawnCodeSource(live);
     const equal = ids.get(live) === ids.get(fresh);
     if (diagram !== undefined && equal && fresh !== openMermaid) return;
-    if (diagram !== undefined) {
+    if (diagram !== undefined || (code !== undefined && !equal)) {
       const following = live.nextSibling;
       yield* remove(live);
       yield* attach(parent, fresh, following);
@@ -586,6 +589,7 @@ export function* reconcileMarkdown(
         }
       }
       if (writes > 0) yield* spent(writes);
+      if (code !== undefined && equal) return;
       if (
         outlet?.opaque !== true &&
         (!equal || hasTiming || next.size > 0 || openMermaid !== undefined)

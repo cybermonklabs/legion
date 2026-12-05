@@ -1,3 +1,5 @@
+/** These rows read real code colours and clipboard text, document-room updates, indexed
+ * search hits and streamed agent turns. A stub cannot prove these browser/process effects. */
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -218,6 +220,7 @@ async function watchPlainWrites(root: Locator, selector: string): Promise<void> 
 }
 
 async function plainWrites(page: Page): Promise<CodeWatch> {
+  // The watch is installed before edits; absence means missing instrumentation, not unsettled UI.
   const watched = await page.evaluate(() => window.codeWatch);
   if (watched === undefined) throw new Error("no write watch was started on this page");
   return watched;
