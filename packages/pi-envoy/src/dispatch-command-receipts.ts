@@ -15,7 +15,6 @@ const address = z.object({
 });
 const markedReceipt = address.extend({
   // Older receipts lack acceptance metadata and remain safe to settle, never to execute.
-  mode: z.enum(["aside", "steer"]).optional(),
   command_outcome: z.enum(["not_sent", "refused"]).optional(),
   state: z.enum([
     "refuse",

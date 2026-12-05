@@ -587,7 +587,7 @@ for (const [mode, name] of [
           () => undefined,
           () => undefined,
         )
-        expect(write).toMatchObject({ acceptedKind: "command", acceptedMode: mode })
+        expect(write?.acceptedKind).toBe("command")
         expect(mod.calls).toEqual([])
         expect(session.replies).toEqual([])
         await write?.handoff()
@@ -632,7 +632,6 @@ for (const [name, mode] of [
         () => undefined,
       )
       expect(write?.acceptedKind).toBe("command")
-      expect(write).toHaveProperty("acceptedMode", mode)
       expect(mod.madeOf("command.run")).toEqual([])
       expect(session.replies).toEqual([])
 

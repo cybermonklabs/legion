@@ -2267,7 +2267,6 @@ describe("envoy OMP extension", () => {
           "Pi to record the confirmed refusal before the session returns",
           { boundMs }
         );
-        expect(readLateCommandReceipt(process.env, address)?.mode).toBe("steer");
 
         jest.advanceTimersByTime(1);
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -2367,6 +2366,7 @@ describe("envoy OMP extension", () => {
     ["an older moved command", "refuse", undefined, undefined],
     ["an older shell refusal", "shell-refused", undefined, undefined],
     ["an older expired command", "shell-too-late", undefined, undefined],
+    ["an older mode-only receipt", "refuse", "aside", undefined],
   ] as const) {
     test(`replays the stored refusal of ${name} without trusting the frame's mode or running it`, async () => {
       const slug = `stored-command-refusal-${name.replaceAll(" ", "-")}`;
@@ -2415,7 +2415,7 @@ describe("envoy OMP extension", () => {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: report,
-          ...(mode !== undefined && outcome !== undefined && { command_outcome: outcome }),
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
         },
       ]);
       expect(accepts).toEqual([]);
@@ -2821,7 +2821,6 @@ describe("envoy OMP extension", () => {
         message_id: DIRECT_MESSAGE_ID,
         attempt: 1,
         state: "refuse",
-        mode: "steer",
         command_outcome: "not_sent",
       });
 
@@ -2969,6 +2968,18 @@ describe("envoy OMP extension", () => {
           await until("the recipient check to return the original frame", () =>
             answers(inbox).includes("nak")
           );
+          expect(
+            readLateCommandReceipt(process.env, {
+              session_id: "ses_delivery",
+              message_id: DIRECT_MESSAGE_ID,
+              attempt: 1,
+            })
+          ).toEqual({
+            session_id: "ses_delivery",
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "refuse",
+          });
           await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(host));
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -16622,6 +16633,34 @@ console.log(JSON.stringify(args));
           "refused",
         ],
         [
+          "a model switch that fails for another reason",
+          "/model openai/gpt-5.5",
+          { handled: "command", output: "Failed to set model: provider unavailable" },
+          "Failed to set model: provider unavailable",
+          "refused",
+        ],
+        [
+          "a successful model switch",
+          "/model example/test",
+          { handled: "command", output: "Model set to example/test." },
+          "Model set to example/test.",
+          "ran",
+        ],
+        [
+          "an unrecognized model result",
+          "/model example/test",
+          { handled: "command", output: "Model selection is pending." },
+          "Model selection is pending.",
+          undefined,
+        ],
+        [
+          "a model menu without a selection",
+          "/model",
+          { handled: "command", output: "Available models: example/test." },
+          "Available models: example/test.",
+          undefined,
+        ],
+        [
           "an unknown model",
           "/model missing",
           { handled: "command", output: "Unknown model: missing" },
@@ -16634,6 +16673,48 @@ console.log(JSON.stringify(args));
           { handled: "command", output: "Unknown thinking level: missing" },
           "Unknown thinking level: missing",
           "refused",
+        ],
+        [
+          "a model without adjustable thinking",
+          "/effort high",
+          { handled: "command", output: "Model example/test has no adjustable thinking level." },
+          "Model example/test has no adjustable thinking level.",
+          "refused",
+        ],
+        [
+          "a successful thinking level switch",
+          "/effort low",
+          { handled: "command", output: "Thinking set to low." },
+          "Thinking set to low.",
+          "ran",
+        ],
+        [
+          "an unrecognized thinking result",
+          "/effort low",
+          { handled: "command", output: "Thinking selection is pending." },
+          "Thinking selection is pending.",
+          undefined,
+        ],
+        [
+          "thinking refusal words from a model command",
+          "/model example/test",
+          { handled: "command", output: "Model example/test has no adjustable thinking level." },
+          "Model example/test has no adjustable thinking level.",
+          undefined,
+        ],
+        [
+          "a model turn handled as a prompt",
+          "/model example/test",
+          { handled: "prompt", output: "Model selection is pending." },
+          "Model selection is pending.",
+          undefined,
+        ],
+        [
+          "an effort turn handled as a skill",
+          "/effort low",
+          { handled: "skill", output: "Thinking selection is pending." },
+          "Thinking selection is pending.",
+          undefined,
         ],
         [
           "another command that prints words like a model refusal",
@@ -17548,7 +17629,6 @@ console.log(JSON.stringify(args));
             data: expect.objectContaining({
               message_id: NEXT_MESSAGE_ID,
               state: "shell-refused",
-              mode: "steer",
               command_outcome: "refused",
             }),
           })

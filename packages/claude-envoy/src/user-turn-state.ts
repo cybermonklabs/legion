@@ -42,8 +42,6 @@ const DELIVERED_ROWS_MAX = 1_000
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
-const CommandModeSchema = z.enum(["aside", "steer"])
-type CommandMode = z.infer<typeof CommandModeSchema>
 
 /**
  * A session's file. The lists are oldest first, and a reader of a file written by another
@@ -52,8 +50,6 @@ type CommandMode = z.infer<typeof CommandModeSchema>
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
-  // Keep the existing command tuples readable by releases that do not report outcomes.
-  command_modes: z.array(z.tuple([z.string(), CommandModeSchema])).optional(),
   rows: z.array(DeliveredRowSchema).default([]),
 })
 
@@ -90,10 +86,8 @@ export interface UserTurnState {
   handle(key: string): Promise<void>
   /** The Dispatch-confirmed command this attempt names, if any. */
   command(key: string): CommandReceipt | undefined
-  /** The accepted mode; undefined for receipts written before their modes were recorded. */
-  commandMode(key: string): CommandMode | undefined
   /** Records a confirmed command before the channel releases the next accept. */
-  queueCommand(key: string, mode?: CommandMode): Promise<void>
+  queueCommand(key: string): Promise<void>
   /** Checks the relay, records the start, and invokes the handoff in one synchronous step. */
   startCommand(key: string, checkRecipient: () => void, handoff: () => void): Promise<void>
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
@@ -108,17 +102,14 @@ export interface UserTurnState {
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
   const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
-  const commandModes = new Map((restored.command_modes ?? []).filter(([key]) => commands.has(key)))
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
 
   const snapshot = (): string => {
-    const command_modes = [...commandModes].filter(([key]) => commands.has(key))
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       commands: [...commands],
-      ...(command_modes.length === 0 ? {} : { command_modes }),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
     return `${JSON.stringify(state)}\n`
@@ -138,10 +129,8 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return write()
     },
     command: (key) => commands.get(key),
-    commandMode: (key) => (commands.has(key) ? commandModes.get(key) : undefined),
-    queueCommand(key, mode) {
+    queueCommand(key) {
       rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
-      if (mode !== undefined) rememberBoundedEntry(commandModes, key, mode, HANDLED_ATTEMPTS_MAX)
       return write()
     },
     startCommand(key, checkRecipient, handoff) {

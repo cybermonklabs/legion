@@ -771,17 +771,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
     }
   })
 
-  for (const [body, mode, suffix] of [
-    ["/compact", "steer", ""],
-    ["/compact", "aside", " accepted as an Aside"],
-    ["/", "steer", " for a bare slash"],
-    ["/", "aside", " for a bare slash accepted as an Aside"],
-    ["/ reply with one word", "steer", " for words after a nameless slash"],
-    ["/ reply with one word", "aside", " for words after a nameless slash accepted as an Aside"],
-    ["/ ", "steer", " for a space-only slash suffix"],
-    ["/ ", "aside", " for a space-only slash suffix accepted as an Aside"],
-    ["/ \t\r\n\u00a0", "steer", " for a whitespace-only slash suffix"],
-    ["/ \t\r\n\u00a0", "aside", " for a whitespace-only slash suffix accepted as an Aside"],
+  for (const [mode, suffix] of [
+    ["steer", ""],
+    ["aside", " accepted as an Aside"],
   ] as const) {
     test(`a closed ${host} relay refuses an accepted slash command before settling it${suffix}`, async () => {
       const reply = Promise.withResolvers<void>()
@@ -799,7 +791,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         writes,
       } = await paneSendHarness({
         host,
-        acceptedBody: body,
+        acceptedBody: "/compact",
         acceptedMode: mode,
         replyGate: reply.promise,
       })
@@ -810,7 +802,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const command = listenerSend("command", {
         messageId: FIRST_SEND,
         recipient,
-        body: body === "/compact" ? "Run the migration" : "/compact",
+        body: "Run the migration",
       })
       try {
         relayed(nats, 1, deliveryRaw)
@@ -865,32 +857,11 @@ for (const host of ["Claude Code", "Codex"] as const) {
     })
   }
 
-  for (const [status, mode, suffix, body] of [
-    ["queued", "steer", "", "/compact"],
-    ["started", "steer", "", "/compact"],
-    ["queued", "aside", " accepted as an Aside", "/compact"],
-    ["queued", undefined, " from an older receipt", "/compact"],
-    ["queued", "steer", " for a bare slash", "/"],
-    ["queued", "aside", " for a bare slash accepted as an Aside", "/"],
-    ["queued", "steer", " for words after a nameless slash", "/ reply with one word"],
-    [
-      "queued",
-      "aside",
-      " for words after a nameless slash accepted as an Aside",
-      "/ reply with one word",
-    ],
-    ["queued", "steer", " for a space-only slash suffix", "/ "],
-    ["queued", "aside", " for a space-only slash suffix accepted as an Aside", "/ "],
-    ["queued", "steer", " for a whitespace-only slash suffix", "/ \t\r\n\u00a0"],
-    [
-      "queued",
-      "aside",
-      " for a whitespace-only slash suffix accepted as an Aside",
-      "/ \t\r\n\u00a0",
-    ],
-    ["queued", undefined, " from an older bare-slash receipt", "/"],
-    ["queued", undefined, " from an older space-only slash receipt", "/ "],
-    ["queued", undefined, " from an older whitespace-only slash receipt", "/ \t\r\n\u00a0"],
+  for (const [status, mode, suffix] of [
+    ["queued", "steer", ""],
+    ["started", "steer", ""],
+    ["queued", "aside", " accepted as an Aside"],
+    ["queued", undefined, " from an older receipt"],
   ] as const) {
     test(`a ${host} restart settles a ${status} slash command without running or showing it${suffix}`, async () => {
       const recipient = "ses_claude"
@@ -904,12 +875,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const replay = listenerSend("command-restart", {
         messageId: FIRST_SEND,
         recipient,
-        body: body === "/compact" ? "/" : "/compact",
+        body: "/",
         mode: mode === "steer" ? "aside" : "steer",
       })
       const live = await paneSendHarness({
         host,
-        acceptedBody: body,
+        acceptedBody: "/compact",
         acceptedMode: mode ?? "steer",
       })
       const stateDirectory = scratchState()
@@ -939,18 +910,15 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(snapshot).toEqual({
           handled: [key],
           commands: [[key, status]],
-          command_modes: [[key, mode ?? "steer"]],
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
-        // An older release keeps the command tuple but has no accepted-mode record.
-        if (mode === undefined) delete snapshot.command_modes
         await writeFile(restoredFile, JSON.stringify(snapshot))
       } finally {
         await live.stop()
       }
 
-      const resumed = await paneSendHarness({ host, stateDirectory, acceptedBody: body })
+      const resumed = await paneSendHarness({ host, stateDirectory, acceptedBody: "/compact" })
       try {
         relayed(resumed.nats, 1, replay, recipient, 2)
         expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
@@ -962,14 +930,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(resumed.writes).toEqual([])
         expect(resumed.replies).toEqual(
           status === "queued"
-            ? [
-                movedSendReply(
-                  FIRST_SEND,
-                  recipient,
-                  MOVED_COMMAND_REFUSAL,
-                  mode === undefined ? undefined : "not_sent",
-                ),
-              ]
+            ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent")]
             : [],
         )
         expect((await readUserTurnState(restoredFile)).commands).toEqual([
@@ -1009,7 +970,9 @@ test("a held slash command replay refusal does not delay the next Claude Code ho
 
     reply.resolve()
     expect(await nats.settled("_INBOX.1")).toBe("done")
-    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL)])
+    expect(replies).toEqual([
+      movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent"),
+    ])
     expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
   } finally {
     reply.resolve()

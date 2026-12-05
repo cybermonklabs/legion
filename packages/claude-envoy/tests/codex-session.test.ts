@@ -2,7 +2,11 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type {
+  DeliveryReplyArgs,
+  DispatchDelivery,
+  RenderInboundResult,
+} from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -532,13 +536,15 @@ describe("the Codex router of a person's messages", () => {
        *  then thrown (`REPLY_LANDED`). */
       readonly repliesLand?: boolean
       readonly acceptedMode?: "aside" | "steer"
+      readonly sessionId?: () => string
       /** What the accept throws instead of answering with `body`. */
       readonly acceptThrows?: Error
     } = {},
   ) {
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
     const delivered: CodexInboxItem[] = []
-    const replies: { body?: string; error?: string }[] = []
+    const replies: DeliveryReplyArgs[] = []
+    const replySessions: (string | undefined)[] = []
     const expected: string[] = []
     const asked: string[] = []
     const warnings: string[] = []
@@ -560,11 +566,12 @@ describe("the Codex router of a person's messages", () => {
           },
         }) as unknown as DispatchClient,
       expect: (text, id) => expected.push(`${id}:${text}`),
-      reply: async (_delivery, result) => {
+      reply: async (_delivery, result, acceptingSessionId) => {
         replies.push(result)
+        replySessions.push(acceptingSessionId)
         if (options.repliesLand) throw REPLY_LANDED
       },
-      sessionId: () => "s1",
+      sessionId: options.sessionId ?? (() => "s1"),
       state: userTurnState(stateFile, await readUserTurnState(stateFile)),
       warn: (text) => {
         warnings.push(text)
@@ -576,6 +583,7 @@ describe("the Codex router of a person's messages", () => {
       delivered,
       expected,
       replies,
+      replySessions,
       router: {
         prepare: router.prepare,
         async route(rendered: RenderInboundResult) {
@@ -628,17 +636,25 @@ describe("the Codex router of a person's messages", () => {
       ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
     ] as const) {
       test(`a / message is answered that it was not run${suffix}${bodySuffix}`, async () => {
-        const { delivered, replies, router } = await harness(body, { acceptedMode: mode })
+        let live = "s1"
+        const { delivered, replies, replySessions, router } = await harness(body, {
+          acceptedMode: mode,
+          sessionId: () => live,
+        })
         const write = await router.prepare(
           frame("steer", "/model gpt-y"),
           () => undefined,
           () => undefined,
         )
-        expect(write).toMatchObject({ acceptedKind: "command", acceptedMode: mode })
+        expect(write?.acceptedKind).toBe("command")
         expect(replies).toEqual([])
+        live = "s2"
         await write?.handoff()
         await waitFor(async () => replies.length === 1, "the Codex command refusal")
-        expect(replies).toEqual([{ body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}` }])
+        expect(replies).toEqual([
+          { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+        ])
+        expect(replySessions).toEqual(["s1"])
         expect(delivered).toEqual([])
       })
     }
@@ -663,7 +679,9 @@ describe("the Codex router of a person's messages", () => {
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
     await warned
-    expect(replies).toEqual([{ body: `/model was not run: ${CODEX_COMMAND_REFUSAL}` }])
+    expect(replies).toEqual([
+      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+    ])
     expect(warnings).toEqual([
       `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
     ])

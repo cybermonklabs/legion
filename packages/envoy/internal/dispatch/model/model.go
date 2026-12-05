@@ -3338,7 +3338,7 @@ type SessionAnswer struct {
 	Owner         *OpenAskOwner     `json:"owner"`
 	Ref           *string           `json:"ref"`
 	Href          string            `json:"href"`
-	// CommandOutcome marks a person's direct / or ! Send as command history, not a request.
+	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
 }
 

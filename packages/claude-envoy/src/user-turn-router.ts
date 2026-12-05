@@ -228,7 +228,6 @@ export interface UserTurnRouterOptions {
 export type PreparedUserTurn =
   | {
       readonly acceptedKind: "command"
-      readonly acceptedMode: AcceptedUserTurn["mode"]
       readonly handoff: () => void
     }
   | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
@@ -472,10 +471,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    */
   const runTyped = async (
     delivery: DispatchDelivery,
-    turn: AcceptedUserTurn,
+    body: string,
     acceptingSessionId: string,
   ): Promise<void> => {
-    const { body } = turn
     const typed = /^\/(\S+)/.exec(body)
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
@@ -572,9 +570,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // The command starts in order but does not hold the queue until its reply.
         return {
           acceptedKind: "command",
-          acceptedMode: turn.mode,
           handoff: () => {
-            void runTyped(delivery, turn, acceptingSessionId).catch((error: unknown) => {
+            void runTyped(delivery, turn.body, acceptingSessionId).catch((error: unknown) => {
               warn(`a command from Dispatch failed — ${messageFor(error)}`)
             })
           },

@@ -417,7 +417,7 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("reads a session's answers with since and max_chars, and the caller's signal aborts it", async () => {
+  test("reads a session's answers with optional command outcomes, since, max_chars and an abort signal", async () => {
     const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
     const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
     const client = new DispatchClient(
@@ -431,6 +431,7 @@ describe("DispatchClient", () => {
       client.sessionAnswers("session-1", {
         since: "2026-10-24T00:00:00Z",
         maxChars: 8000,
+        commandOutcomes: true,
         signal: controller.signal,
       })
     ).resolves.toEqual(body);
@@ -439,7 +440,7 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/agents/session-1/answers?since=2026-10-24T00%3A00%3A00Z&max_chars=8000",
+      "/api/v1/agents/session-1/answers?since=2026-10-24T00%3A00%3A00Z&max_chars=8000&command_outcomes=true",
       "/api/v1/agents/session-1/answers",
     ]);
     const signal = requests[0]?.init.signal;

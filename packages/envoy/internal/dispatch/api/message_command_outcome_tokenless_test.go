@@ -6,18 +6,11 @@ import (
 	"testing"
 )
 
-// claudeTokenlessRefusal is the reply Claude Code's session stores, at 32d2d9d4 and at main, for a
-// Send that starts with "/" and names no command: its router takes every body that starts with
-// "/" as a command and never hands it to the model (`prepare` and `runTyped` in
-// packages/claude-envoy/src/user-turn-router.ts). Measured on the local stack with Claude Code
-// 2.1.310 for "/ T2503-TOKENLESS-CC: reply with the single word banana." and for "/".
+// claudeTokenlessRefusal is specific to command.run rejecting a nameless slash command.
+// A generic prompt refusal cannot prove a command outcome.
 const claudeTokenlessRefusal = "This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
 
-// R1 covers every / or ! line a person sends, including a / line with no command name
-// (dispatch://LINUX-2503/comment/bf68abac-1347-454d-ae39-5be9d15edc04). Claude Code refuses it as
-// a command and states refused with its reply; Oh My Pi 18.18.6 takes it as a user turn with no
-// outcome, so the list marks it not_known. At 32d2d9d4 the reply route rejects command_outcome on
-// these Sends with 403 REPLY_FORBIDDEN and the list prints all of them as plain direct messages.
+// A nameless slash is command history even when the host records no outcome.
 func TestATokenlessSlashSendIsListedAsACommand(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {

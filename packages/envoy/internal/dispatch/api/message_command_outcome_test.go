@@ -100,7 +100,7 @@ func requireCommandAnswer(t *testing.T, items []model.SessionAnswer, message mod
 
 func (f commandReplyFixture) answers() []model.SessionAnswer {
 	f.t.Helper()
-	response := dispatchRequest(f.t, f.handler, http.MethodGet, fmt.Sprintf("/api/v%d/agents/s1/answers", f.version), nil, "alice")
+	response := dispatchRequest(f.t, f.handler, http.MethodGet, fmt.Sprintf("/api/v%d/agents/s1/answers?command_outcomes=true", f.version), nil, "alice")
 	if response.Code != http.StatusOK {
 		f.t.Fatalf("answers: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -246,11 +246,88 @@ func TestCommandReplyOutcomeAppearsAtItsSettlementCut(t *testing.T) {
 		{before, "not_known", "not_known"},
 		{after, "ran", "not_sent"},
 	} {
-		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour))
+		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), true)
 		if err != nil {
 			t.Fatalf("answers at %s: %v", tc.at, err)
 		}
 		requireCommandAnswer(t, items, deferred, tc.deferred)
 		requireCommandAnswer(t, items, stopped, tc.stopped)
+		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), false)
+		if err != nil {
+			t.Fatalf("legacy answers at %s: %v", tc.at, err)
+		}
+		requireCommandAnswer(t, legacy, deferred, tc.deferred)
+		if tc.stopped == "not_known" {
+			requireCommandAnswer(t, legacy, stopped, tc.stopped)
+		} else {
+			for _, item := range legacy {
+				if item.ID == stopped.ID {
+					t.Fatalf("legacy answers at %s include a failed-only command: %+v", tc.at, item)
+				}
+			}
+		}
+	}
+}
+
+func TestCommandAnswersRequireCapabilityForFailedReceipts(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			f := newCommandReplyFixture(t, version)
+			ordinary := f.send("Please wait.", "steer", true)
+			sent := f.send("/cost", "aside", true)
+			failed := f.send("/new", "aside", true)
+			f.fail(failed.ID, "Canceled before handoff.", "not_sent")
+			stopped := f.send("/compact", "steer", true)
+			if response := f.reply(stopped.ID, 1, "s1", false, map[string]any{
+				"error": "The message was not sent: this session closed before the command ran.",
+			}); response.Code != http.StatusOK {
+				t.Fatalf("stopped command: status=%d body=%s", response.Code, response.Body.String())
+			}
+			read := func(query string) model.SessionAnswersResponse {
+				t.Helper()
+				response := dispatchRequest(t, f.handler, http.MethodGet,
+					fmt.Sprintf("/api/v%d/agents/s1/answers%s", version, query), nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("answers %s: status=%d body=%s", query, response.Code, response.Body.String())
+				}
+				return decodeBody[model.SessionAnswersResponse](t, response)
+			}
+			for _, query := range []string{"", "?command_outcomes=false"} {
+				legacy := read(query)
+				if legacy.Total != 2 || len(legacy.Items) != 2 {
+					t.Fatalf("legacy answers %s = %+v, want only the two taken messages", query, legacy)
+				}
+				requireCommandAnswer(t, legacy.Items, ordinary, "")
+				requireCommandAnswer(t, legacy.Items, sent, "not_known")
+			}
+			capable := read("?command_outcomes=true")
+			if capable.Total != 4 || len(capable.Items) != 4 {
+				t.Fatalf("capable answers = %+v, want all four messages", capable)
+			}
+			requireCommandAnswer(t, capable.Items, ordinary, "")
+			requireCommandAnswer(t, capable.Items, sent, "not_known")
+			requireCommandAnswer(t, capable.Items, failed, "not_sent")
+			requireCommandAnswer(t, capable.Items, stopped, "not_sent")
+			capped := read("?command_outcomes=true&max_chars=1")
+			if capped.Total != capable.Total || len(capped.Items) != 1 || capped.Items[0].ID != capable.Items[0].ID {
+				t.Fatalf("capped answers = %+v, want the newest item and total %d", capped, capable.Total)
+			}
+			if version == 2 {
+				paged := read("?command_outcomes=true&limit=1&offset=1")
+				if paged.Total != capable.Total || len(paged.Items) != 1 || paged.Items[0].ID != capable.Items[1].ID {
+					t.Fatalf("paged answers = %+v, want the second item and total %d", paged, capable.Total)
+				}
+			}
+			for _, query := range []string{
+				"?command_outcomes=", "?command_outcomes=yes", "?command_outcomes=true&command_outcomes=false",
+			} {
+				response := dispatchRequest(t, f.handler, http.MethodGet,
+					fmt.Sprintf("/api/v%d/agents/s1/answers%s", version, query), nil, "alice")
+				if response.Code != http.StatusBadRequest || responseCode(t, response) != "INVALID_QUERY" {
+					t.Fatalf("invalid capability %s: status=%d body=%s", query, response.Code, response.Body.String())
+				}
+			}
+		})
 	}
 }

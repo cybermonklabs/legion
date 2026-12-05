@@ -3,8 +3,9 @@ body: |-
   When the Claude Code session that accepted a slash Send or Aside replies, it tells Dispatch whether the command ran, was refused, or was not sent.
   Claude Code refuses a nameless slash line, and its existing reply reports that refusal.
   Queued commands report that they were not sent if their relay closes before execution.
-  Resumed commands keep their recorded accepted mode; older receipts without it still omit outcome metadata.
+  Restored queued receipts, including older receipts, report that the command was not sent without changing the stored command tuple format.
   A still-running notice does not report an outcome.
+  Codex reports refusal for every accepted slash line, including a nameless slash, as the session that accepted it.
 time: 2026-12-03T22:43:56Z
 custom:
     Issue: pr6972

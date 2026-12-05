@@ -12,7 +12,6 @@ import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   pruneStaleSessionTurns,
   readUserTurnState,
-  UserTurnStateSchema,
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
@@ -52,7 +51,6 @@ test("a returned slash command retries a queued refusal but not an answered one 
   expect(restored).toEqual({ handled: [key], commands: [], rows })
   const state = userTurnState(file, restored)
   expect(state.command(key)).toBeUndefined()
-  expect(state.commandMode(key)).toBeUndefined()
   await state.queueCommand(key)
   expect(
     await state.settleCommand(key, async () => {
@@ -63,7 +61,6 @@ test("a returned slash command retries a queued refusal but not an answered one 
 
   const queued = userTurnState(file, await readUserTurnState(file))
   expect(queued.command(key)).toBe("queued")
-  expect(queued.commandMode(key)).toBeUndefined()
   expect(await queued.settleCommand(key, async () => true)).toBe(true)
   expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
 
@@ -76,36 +73,6 @@ test("a returned slash command retries a queued refusal but not an answered one 
     }),
   ).toBe(true)
 })
-
-for (const mode of ["steer", "aside"] as const) {
-  test(`the accepted ${mode} mode survives a failed slash refusal and restore without changing old command tuples`, async () => {
-    const file = userTurnStateFile(commandState(), "ses_a")
-    const key = "m1#1"
-    const state = userTurnState(file, await readUserTurnState(file))
-    await state.handle(key)
-    await state.queueCommand(key, mode)
-    expect(await state.settleCommand(key, async () => false)).toBe(false)
-
-    const stored = await readUserTurnState(file)
-    expect(stored.command_modes).toEqual([[key, mode]])
-    expect(UserTurnStateSchema.omit({ command_modes: true }).parse(stored)).toEqual({
-      handled: [key],
-      commands: [[key, "queued"]],
-      rows: [],
-    })
-    const resumed = userTurnState(file, stored)
-    expect(resumed.commandMode(key)).toBe(mode)
-    expect(
-      await resumed.settleCommand(key, async () => {
-        expect(resumed.commandMode(key)).toBe(mode)
-        return true
-      }),
-    ).toBe(true)
-    const answered = userTurnState(file, await readUserTurnState(file))
-    expect(answered.commandMode(key)).toBe(mode)
-    expect(await answered.settleCommand(key, async () => false)).toBe(true)
-  })
-}
 
 test("a relay that closes before a slash command can start refuses it without handoff", async () => {
   const file = userTurnStateFile(commandState(), "ses_a")

@@ -49,7 +49,7 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
-			items, err := List(ctx, database.Pool, "reader-"+state, time.Now().Add(-time.Hour))
+			items, err := List(ctx, database.Pool, "reader-"+state, time.Now().Add(-time.Hour), false)
 			if err != nil {
 				t.Fatalf("list what reached the session: %v", err)
 			}
@@ -116,10 +116,24 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "Claude model pick", line: "/model dummy", reply: "The session's model is now anthropic/dummy.", want: "ran"},
 		{name: "Oh My Pi model pick failed", line: "/model openai/model-c",
 			reply: "Failed to set model: No API key for openai/model-c", want: "refused"},
+		{name: "Oh My Pi model pick failed for another reason", line: "/model openai/model-c",
+			reply: "Failed to set model: provider unavailable", want: "refused"},
+		{name: "Oh My Pi model output is unknown", line: "/model openai/model-c",
+			reply: "Model selection is pending.", want: "not_known"},
+		{name: "Oh My Pi model menu is not a pick", line: "/model",
+			reply: "Available models: test/dummy.", want: "not_known"},
 		{name: "Oh My Pi model unknown", line: "/model probe/missing-model",
 			reply: "Unknown model: probe/missing-model. Use ACP to see models.", want: "refused"},
 		{name: "Oh My Pi thinking level unknown", line: "/effort not-an-effort",
 			reply: "Unknown thinking level: not-an-effort. Available: off, auto, minimal, low, medium, high, xhigh", want: "refused"},
+		{name: "Oh My Pi model has no adjustable thinking level", line: "/effort high",
+			reply: "Model test/dummy has no adjustable thinking level.", want: "refused"},
+		{name: "Oh My Pi thinking level pick", line: "/effort low",
+			reply: "Thinking set to low.", want: "ran"},
+		{name: "Oh My Pi thinking output is unknown", line: "/effort low",
+			reply: "Thinking selection is pending.", want: "not_known"},
+		{name: "thinking refusal words for a model command are not evidence", line: "/model test/dummy",
+			reply: "Model test/dummy has no adjustable thinking level.", want: "not_known"},
 		{name: "model refusal words for another command are not evidence", line: "/cost",
 			reply: "Failed to set model: No API key for openai/model-c", want: "not_known"},
 		{name: "Dispatch refused the output, not the run", line: "/cost",
@@ -230,7 +244,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		}
 	}
 	f.send()
-	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour))
+	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +306,7 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, answersReader, tc.at.Add(-72*time.Hour))
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, answersReader, tc.at.Add(-72*time.Hour), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -371,7 +385,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 				statement.name, index, scans, explaintest.Outline(t, plan))
 		}
 	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, session, since)
+	items, err := List(asof.WithCut(ctx, cut), database.Pool, session, since, true)
 	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
 		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
 	}
@@ -383,7 +397,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	`, since, topic); err != nil {
 		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
 	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, session, since)
+	items, err = List(asof.WithCut(ctx, cut), database.Pool, session, since, true)
 	if err != nil || items == nil || len(items) != 0 {
 		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
 	}
@@ -475,6 +489,7 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	since := time.Now().Add(-72 * time.Hour)
 	const session, topic = "session-1", "notifications.agent.session-1"
 	requireMessageDeliveryPlan(t, explain(query, session, since, topic), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -497,6 +512,11 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	}
 	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
 		"generic plan")
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text) as "+commandQuery); err != nil {
+		t.Fatalf("prepare the capable read: %v", err)
+	}
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+		"capable generic plan")
 }
 
 // requireMessageDeliveryPlan permits only the source's one index-only scan of the window

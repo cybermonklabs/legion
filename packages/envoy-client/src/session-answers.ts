@@ -77,6 +77,8 @@ export function isNoAnswersRoute(error: unknown): boolean {
  * question, cut to 200 characters, on an answer, on a decline and on a reply in an ask's thread;
  * on an answer, `Selected:` with the options chosen or `none`; on a decline, `Dispatch's words:`
  * with the sentences Dispatch wrote for the asking agent; then the person's words in full.
+ * A command instead shows its outcome and the indented command line. `not_known` explicitly
+ * says that the session recorded no outcome.
  *
  * The person's own words and Dispatch's stand on lines of their own, the label naming whose
  * each is, so nobody reads Dispatch's instruction as something the person wrote. The words print
@@ -91,8 +93,12 @@ function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined
   if (item.command_outcome !== undefined) {
     return [
       `${item.at} · ${actorActText(`user ${item.author.id}`, item.author.act)} · sent a command`,
-      `Command history ${item.id}, on no issue · outcome: ${item.command_outcome.replaceAll("_", " ")}`,
-      "Command (not a request to you):",
+      `Command history ${item.id}, on no issue · outcome: ${
+        item.command_outcome === "not_known"
+          ? "not known (the session recorded no outcome)"
+          : item.command_outcome.replaceAll("_", " ")
+      }`,
+      "Command line:",
       item.text.replace(/^/gm, "    "),
     ].join("\n");
   }
@@ -707,6 +713,7 @@ export async function readSessionAnswers(
         {
           ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
           maxChars: SESSION_ANSWERS_MAX_CHARS,
+          commandOutcomes: true,
         },
         cut
       );

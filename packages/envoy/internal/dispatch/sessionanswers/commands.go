@@ -30,10 +30,10 @@ const legacyReplyOutcome = `case
 		or (starts_with(r.body, cmd.head || ' was not run: ') and r.body <> cmd.head || ' was not run: ') then ` + refused + `
 	when r.body = cmd.head || ' ran in this session and printed nothing.' then ` + ran + `
 	when cmd.head = '/model' then case
-		when r.body like 'Failed to set model: _%' or r.body like 'Unknown model: _%' then ` + refused + `
+		when starts_with(r.body, 'Failed to set model: ') or starts_with(r.body, 'Unknown model: ') then ` + refused + `
 		when r.body like 'The session''s model is now _%.' or r.body like 'Model set to _%.' then ` + ran + ` end
 	when cmd.head = '/effort' then case
-		when r.body like 'Unknown thinking level: _%' then ` + refused + `
+		when starts_with(r.body, 'Unknown thinking level: ') or r.body like '_% has no adjustable thinking level.' then ` + refused + `
 		when r.body like 'The session''s thinking level is now _%.' or r.body like 'Thinking set to _%.' then ` + ran + ` end
 	when cmd.head = '/session' and split_part(r.body, E'\n', 1) = 'Session: ' || $1 then ` + ran + `
 	when cmd.head = '/compact' and starts_with(r.body, 'Compaction complete') then ` + ran + `

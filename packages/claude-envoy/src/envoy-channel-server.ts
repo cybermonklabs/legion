@@ -802,7 +802,7 @@ export function createChannelDelivery(input: {
           target,
           {
             body: MOVED_COMMAND_REFUSAL,
-            ...(state.commandMode(key) !== undefined && { command_outcome: "not_sent" }),
+            command_outcome: "not_sent",
           },
           recipient,
         ),
@@ -899,7 +899,7 @@ export function createChannelDelivery(input: {
               const turn = routing.router.prepare(rendered, checkRecipient, startHandoff)
               const recorded = turn.then(async (write) => {
                 if (write?.acceptedKind !== "command") return write
-                await state.queueCommand(key, write.acceptedMode)
+                await state.queueCommand(key)
                 return {
                   handoff: () =>
                     state.startCommand(key, checkRecipient, () => {

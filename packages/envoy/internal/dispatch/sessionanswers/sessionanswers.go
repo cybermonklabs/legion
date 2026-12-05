@@ -118,9 +118,9 @@ func destinationPredicate(since, topic string) string {
 //     prove it, and over two states it keeps the arm's own state test, which the carried column
 //     answers from the index. message_id is the one column the arm returns, so a cached generic
 //     plan chooses it over message_deliveries_session (0051, session_id alone) too.
-//     The failed_receipt_ids arm reads session-authored failures in the window through
-//     events_session_failed_message_deliveries. The message arm lists one only for a command
-//     with explicit metadata or the exact legacy stopped receipt.
+//     Capable readers also list failed accepted commands with explicit metadata or the exact
+//     legacy stopped receipt. Their failed_receipt_ids arm reads session-authored failures in
+//     the window through events_session_failed_message_deliveries; legacy reads skip that arm.
 //   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
 //     (comment_deliveries_session, 0146), by the same two states.
 //
@@ -160,7 +160,12 @@ func destinationPredicate(since, topic string) string {
 var query = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, false) + itemRows + itemOrder
+
+var commandQuery = `
+	with reached_by_destination as (
+		` + destinationColumns + destinationPredicate("$2", "$3") + `
+	), ` + itemSources(presentAnswerEvents, true) + itemRows + itemOrder
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
 // destination arm, created since $1 with the session's topic $2 in its published_destinations,
@@ -194,7 +199,13 @@ var cutQuery = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, false) + itemRows + itemOrder
+
+var commandCutQuery = `
+	with reached_by_destination as (
+		` + destinationColumns + destinationPredicate("$2", "$3") + `
+		  and e.published_at <= $4::timestamptz
+	), ` + itemSources(cutAnswerEvents, true) + itemRows + itemOrder
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, read by their type and their payload id
@@ -211,7 +222,16 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 
 // itemSources lists the items of each source of query and cutQuery, answerEvents being the from
 // item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
-func itemSources(answerEvents string) string {
+// Only readers that can mark commands include failed receipts.
+func itemSources(answerEvents string, commandOutcomes bool) string {
+	failedReceipts := `select null::text as id where false`
+	if commandOutcomes {
+		failedReceipts = `select distinct e.payload->>'message_id' as id
+		from events e
+		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
+		  and e.created_at >= $2 - interval '1 hour'
+		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+	}
 	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
@@ -249,11 +269,7 @@ func itemSources(answerEvents string) string {
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'
 	), failed_receipt_ids as (
-		select distinct e.payload->>'message_id' as id
-		from events e
-		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= $2 - interval '1 hour'
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'
+		` + failedReceipts + `
 	)`
 }
 
@@ -316,7 +332,7 @@ var itemRows = `
 	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       false,
-	       case when accepted.delivery in ('steer', 'aside') and accepted.session_id = $1 then
+	       case when accepted.session_id = $1 then
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
@@ -335,7 +351,7 @@ var itemRows = `
 	) cmd
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
-		select d.delivery, d.session_id, d.state, d.reply_id, d.command_outcome,
+		select d.session_id, d.state, d.reply_id, d.command_outcome,
 		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
@@ -358,7 +374,7 @@ var itemRows = `
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in
 	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
-	left join messages reply on accepted.delivery in ('steer', 'aside') and accepted.session_id = $1
+	left join messages reply on accepted.session_id = $1
 		and accepted.command_outcome is null and accepted.stopped is not true
 		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
 		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
@@ -380,7 +396,7 @@ var itemRows = `
 		order by r.created_at desc, r.id desc limit 1
 	) legacy on true
 	where m.author->>'kind' = 'user' and m.created_at >= $2
-	  and (x.id is not null or (accepted.delivery in ('steer', 'aside') and accepted.session_id = $1
+	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
@@ -414,6 +430,8 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
 // At a cut it first reads cutPublicationQuery. Where that answers true, List answers
 // ErrPublicationAtCutUnknown and reads no item; else it reads cutQuery.
+// Readers that declare commandOutcomes also receive failed accepted command attempts; other
+// readers keep the item set served before command marking.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -428,7 +446,7 @@ var ErrPublicationAtCutUnknown = errors.New("session answers publication at the 
 // words, for any other session. The follower route delivers an ask's answer, decline and replies
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
-func List(ctx context.Context, pool *store.Pool, session string, since time.Time) ([]model.SessionAnswer, error) {
+func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
 	var rows pgx.Rows
 	var err error
@@ -441,9 +459,17 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 		if unknown {
 			return nil, fmt.Errorf("read session %q answers: %w", session, ErrPublicationAtCutUnknown)
 		}
-		rows, err = pool.Query(ctx, cutQuery, session, since, topic, cut.Time())
+		statement := cutQuery
+		if commandOutcomes {
+			statement = commandCutQuery
+		}
+		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time())
 	} else {
-		rows, err = pool.Query(ctx, query, session, since, topic)
+		statement := query
+		if commandOutcomes {
+			statement = commandQuery
+		}
+		rows, err = pool.Query(ctx, statement, session, since, topic)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
