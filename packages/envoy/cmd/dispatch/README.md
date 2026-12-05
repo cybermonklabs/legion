@@ -5970,6 +5970,32 @@ Each item below names a field of the line, then what it holds.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
 
+- `upload_source`
+
+  `file-picker` on a signed-in person's successful `201` from `POST /api/v1/agents/{session_id}/artifacts`.
+  The multipart body must contain exactly one `upload_source` value equal to `file-picker`.
+  No other upload route logs this source.
+  A replay logs it only if Dispatch kept the upload metadata and writes the kept response without error.
+
+- `artifact_id`
+
+  The committed artifact's ID, present with `upload_source`.
+
+- `artifact_version`
+
+  The number of the committed version, present with `upload_source`.
+  A replay names the original version, even if a newer version exists.
+
+- `dispatch_message_id`
+
+  The stored message ID on a signed-in person's successful `201` from a direct session send on v1 or v2.
+  A replay names the same message ID.
+
+- `message_source`
+
+  `live-view` on a direct send's line if the request carries exactly one `Dispatch-Message-Source` value equal to `live-view`.
+  A replay logs it only if both the original request and the retry carry that value.
+
 - `aborted`
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
