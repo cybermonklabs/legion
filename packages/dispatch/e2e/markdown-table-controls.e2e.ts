@@ -1981,7 +1981,7 @@ test("copy visible rows in their drawn order", async ({ context, page }) => {
   await mouseDrag(
     page,
     specTable,
-    specTable.locator("th [data-markdown-table-header-text]").first(),
+    headerText(specTable, 0),
     specTable.locator("tbody[data-markdown-table-projected] > tr").last().locator("td").first()
   );
   await page.keyboard.press("ControlOrMeta+C");

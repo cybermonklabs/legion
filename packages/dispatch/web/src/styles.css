@@ -873,12 +873,10 @@ html:has([data-issue-page])
 }
 
 /* Below `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, the
-   44 px floor above (the `(width < 80rem) and (any-pointer: coarse)` rule that gives each
-   `button` a minimum of 44 by 44 px) makes the sort control 44 by 44 px, so the slot takes that
-   minimum in the same query, and a header there is as wide and as tall before its controls come
-   as once they have. The sort control is all the slot holds: the edge a drag moves
-   (`TableResizeEdge`) is a `span` in a slot of its own, out of the flow, which the floor does
-   not match. */
+   empty slot reserves the 44 px button floor before the controls mount, so a header keeps its
+   size when they come. Opening Search and filter mounts its column filters there only once the
+   controls are present. The resize edge (`TableResizeEdge`) is a separate out-of-flow `span` that
+   takes no button floor. */
 @media (width < 80rem) and (any-pointer: coarse) {
   :is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls {
     min-width: 44px;

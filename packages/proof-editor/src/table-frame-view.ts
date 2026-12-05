@@ -173,17 +173,6 @@ function changesTable(tr: Transaction, doc: ProseMirrorNode, pos: number): boole
   return after === null || end.pos - start.pos !== before.nodeSize || !after.eq(before);
 }
 
-/** Whether `tr` sets a cell selection in the table that stands at `pos` of the document it starts
- *  from. A cell selection lies in one table, so its anchor cell's table is the one. */
-function selectsCells(tr: Transaction, pos: number): boolean {
-  const { selection } = tr;
-  return (
-    tr.selectionSet &&
-    selection instanceof CellSelection &&
-    selection.$anchorCell.before(-1) === tr.mapping.map(pos)
-  );
-}
-
 /** The members of prosemirror-view's `EditorView` that `keepPageSelection` uses. `EditorView`
  *  keeps them in fields its declarations leave out, and prosemirror-view exports no type for
  *  either, so they are read through a cast: the DOM observer, ProseMirror's own reader of the
@@ -352,8 +341,9 @@ class TableFrames {
     for (const table of this.frozen) {
       if (inside(table.projected, event.target)) projected = table.projected;
     }
-    const document = this.view?.dom.ownerDocument;
-    if (projected === undefined || document === undefined) return;
+    const view = this.view;
+    if (projected === undefined || view === undefined) return;
+    const document = view.dom.ownerDocument;
     const caret = caretAt(document, event.clientX, event.clientY);
     if (caret === null || !projected.contains(caret.node)) return;
     const selection = document.getSelection();
@@ -361,7 +351,7 @@ class TableFrames {
     event.preventDefault();
     selection.extend(caret.node, caret.offset);
     // On release, keep the range before ProseMirror's mouseup listener can schedule its redraw.
-    if (released && this.view !== undefined) keepPageSelection(this.view);
+    if (released) keepPageSelection(view);
   }
 
   /**
@@ -392,13 +382,15 @@ class TableFrames {
    */
   accepts(tr: Transaction, state: EditorState): boolean {
     if (this.frozen.size === 0) return true;
-    const cells = tr.selectionSet && tr.selection instanceof CellSelection;
+    const cells = tr.selectionSet && tr.selection instanceof CellSelection ? tr.selection : null;
     const edits = tr.docChanged && !tr.steps.every(isRecordMarkStep);
-    if (!edits && !cells) return true;
+    if (!edits && cells === null) return true;
     // y-prosemirror's sync (a peer's edit, the binding's render, the progressive build's batches)
     // is already in Yjs and must never be refused; host whole loads carry HOST_LOAD.
     const sync = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
     if (sync?.isChangeOrigin === true || tr.getMeta(HOST_LOAD) === true) return true;
+    // A cell selection lies in one table, so its anchor cell's table is the one it selects in.
+    const cellTable = cells?.$anchorCell.before(-1);
     const view = this.view;
     if (view === undefined) return true;
     let toState: Mapping | undefined;
@@ -416,7 +408,7 @@ class TableFrames {
       const pos = mapped?.pos ?? at;
       if (state.doc.nodeAt(pos)?.type !== table.node.type) continue;
       if (edits && changesTable(tr, state.doc, pos)) return false;
-      if (cells && selectsCells(tr, pos)) return false;
+      if (cellTable !== undefined && cellTable === tr.mapping.map(pos)) return false;
     }
     return true;
   }

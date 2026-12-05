@@ -10,7 +10,14 @@ import type { DocumentJSON } from "../src/document-json";
 import { type EditorTableFrame, type MarkAction, tableFrameNodeViews } from "../src/lib";
 import { findRecordMark, removeRecordMark, retypeMark } from "../src/record-mark-retype";
 import { withMarksEditor } from "./marks-editor";
-import { cellPositions, pastePlainText, placeCaret, selectCells, withDomGlobals } from "./paste";
+import {
+  cellPositions,
+  pastePlainText,
+  placeCaret,
+  selectCells,
+  withDomGlobals,
+  withHTMLElementGlobal,
+} from "./paste";
 
 const TWO_ROW_TABLE = "| Name | Count |\n| :--- | ---: |\n| b | 2 |\n| a | 1 |\n";
 
@@ -1188,7 +1195,7 @@ test("a copy, a cut, a paste and a drop with the page's selection in a frozen ta
           cancelable: true,
           clipboardData: data,
         });
-        withDomGlobals(["HTMLElement"], () => target.dispatchEvent(event));
+        withHTMLElementGlobal(() => target.dispatchEvent(event));
         return { data, event };
       };
       // From a copied row back up to the header's words, which start the range.
@@ -1214,10 +1221,9 @@ test("a copy, a cut, a paste and a drop with the page's selection in a frozen ta
       dropped.setData("text/plain", "dropped");
       const drop = new win.Event("drop", { bubbles: true, cancelable: true });
       Object.defineProperty(drop, "dataTransfer", { value: dropped });
-      withDomGlobals(["HTMLElement"], () => header.dispatchEvent(drop));
-      // The drop indicator (`@milkdown/plugin-cursor`) hides itself 30 ms after a drop unless a
-      // dragover follows, and by then this editor is gone: a dragover follows, as one does while
-      // a drag goes on.
+      withHTMLElementGlobal(() => header.dispatchEvent(drop));
+      // The drop indicator (`@milkdown/plugin-cursor`) hides itself 30 ms after a drop, by when
+      // this editor is torn down; a synthetic dragover cancels that delayed hide first.
       view.dom.dispatchEvent(new win.Event("dragover", { bubbles: true, cancelable: true }));
       expect(drop.defaultPrevented).toBe(true);
       expect(view.state.doc.eq(frozenDoc), "drop").toBe(true);
@@ -1291,8 +1297,6 @@ test("a drag begun in the words before a frozen table ends where the pointer is 
       expect(end()).toEqual([true, 1]);
       expect(selection.anchorNode).toBe(words);
 
-      // Once the button is let go, a move carries nothing, and neither does a drag begun on the
-      // bar, which is the host's.
       mouse("mouseup", copiedCell, { button: 0 });
       selection.collapse(words, 0);
       // A fast drag can have just one move: that move remains the browser's, then the release
@@ -1303,6 +1307,8 @@ test("a drag begun in the words before a frozen table ends where the pointer is 
       expect(mouse("mouseup", copiedCell, { button: 0 }).defaultPrevented).toBe(true);
       expect(end()).toEqual([true, 1]);
       selection.collapse(words, 0);
+      // Once the button is let go, a move carries nothing, and neither does a drag begun on the
+      // bar, which is the host's.
       expect(mouse("mousemove", copiedCell, { buttons: 1 }).defaultPrevented).toBe(false);
       mouse("mousedown", table.bar, { button: 0, buttons: 1 });
       mouse("mousemove", copiedCell, { buttons: 1 });
