@@ -1071,38 +1071,46 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		if work, err = e.resumeTaskFrom(ctx, tx, s, workers); err != nil {
 			return err
 		}
-		// The reviewer's resume task names its round from row, as the queue would name it from a
-		// read of its own (queuedRow, ReviewerTask). Where claims go by task it is named at the
-		// phase the copy of s's task stands in, read on the issue as the record holds it (scopeOn,
-		// the copy startTaskScope reads for a start that names its plan task, and taskReviewer's
-		// phase), since the issue stands at the phase of whichever running task comes first in
-		// today's order; row is the reviewer's row of s's task, which every caller reads on that
-		// task's step and whose entry the start carries. Otherwise it is named at the phase the
-		// issue stands in. Each caller hands s's issue at the phase its step runs as (IssueAtStep),
-		// so the issue as the record holds it is read here.
+		// The reviewer's resume task names its round from row, the reviewer's row of s's task,
+		// which every caller reads on that task's step and whose entry the start carries, at the
+		// phase roundPhaseOf reads.
 		if role == claim.RoleReviewer {
-			standing, err := e.store.Issue(ctx, tx, s.issue.Key)
+			at, err := e.roundPhaseOf(ctx, tx, s)
 			if err != nil {
 				return err
-			}
-			var at phase.Phase
-			if standing != nil {
-				at = standing.Phase
-				if record.ClaimsByTask(s.plan) {
-					own, ok, err := scopeOn(*standing, s.plan, s.Task())
-					if err != nil {
-						return err
-					}
-					if ok {
-						at = own.issue.Phase
-					}
-				}
 			}
 			work, marks.roundNamed = namingTheReviewRound(work, role, at, row), true
 		}
 	}
 	marks.workers = workers
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
+}
+
+// roundPhaseOf is the phase the resume task sendOwedEntry gives the reviewer of s's task names its
+// round at, as the queue would name it from a read of its own (queuedRow, ReviewerTask). Where
+// claims go by task it is the phase the copy of s's task stands in, read on the issue as the
+// record holds it (scopeOn, the copy startTaskScope reads for a start that names its plan task, and
+// taskReviewer's phase), since the issue stands at the phase of whichever running task comes first
+// in today's order. Otherwise, and where the plan holds no such task, it is the phase the issue
+// stands in, and none for an issue the record does not hold. Each caller of sendOwedEntry hands
+// s's issue at the phase its step runs as (IssueAtStep), so the issue as the record holds it is
+// read here.
+func (e *Engine) roundPhaseOf(ctx context.Context, tx pgx.Tx, s TaskScope) (phase.Phase, error) {
+	standing, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil || standing == nil {
+		return "", err
+	}
+	if !record.ClaimsByTask(s.plan) {
+		return standing.Phase, nil
+	}
+	own, ok, err := scopeOn(*standing, s.plan, s.Task())
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return standing.Phase, nil
+	}
+	return own.issue.Phase, nil
 }
 
 // entryWork is the task the worker of row's entry was given for it, as it was composed, before the
