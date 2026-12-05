@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  `legion project release --operator-token-file <file> [--bound <duration>] [--wait <duration>]
-  [--dry-run] [--json]` releases every pod of the daemon's project, the first step of moving the
+  `legion project release --operator-token-file <file> [--config <legion.yaml>] [--port <port>]
+  [--bound <duration>] [--wait <duration>] [--dry-run] [--json]` releases every pod of the daemon's project, the first step of moving the
   project's pods to another Kubernetes cluster. The daemon reads each issue pod's workspace for
   the issue's commits no remote holds: those under a working copy or a local bookmark, those with a
   change and no description, and, until the issue's pull request merges, those whose
@@ -25,7 +25,10 @@ body: |-
   the release and starts each claim the release stopped, once, on the session it had (the
   controller's in a fresh session where the controller keeper replaces its session, as for one
   older than `controller_session_max_age_hours`), in the cluster the daemon's configuration then
-  names, and charges it no launch failure and no death.
+  names, and charges it no launch failure and no death. A claim on the step of a task an architect
+  stopped (`stop_task`, before the boot or during the release) or the boot stopped for a role the
+  deployment no longer defines is not started then: it waits for its task to start again, which
+  sends it its work, and no delivery for it waits on the boot.
   Those starts reach each new issue pod's start gate as starts no request raised: the first starts
   at once, and of those that wait behind its load the role working the issue's phase loads its
   session first.

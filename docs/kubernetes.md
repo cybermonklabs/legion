@@ -12303,7 +12303,7 @@ When the controller's pod is left, the release holds the controller's claim as a
 Move nothing while such a pod stands, and recover it in this order:
 
 1. Restart the daemon on the configuration of the cluster that holds the pod.
-   The boot ends the release and starts each claim it stopped again in that cluster, and the left pod's claims stay held.
+   The boot ends the release and starts each claim it stopped again in that cluster, except a claim on the step of a stopped task, which waits for its task to start again, and the left pod's claims stay held.
    If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
 
 2. For each claim of that pod an operator or the project's controller suspended (`legion claims list` prints it `suspended` or `suspended:controller`), run `legion claims resume --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk, so it can push, or `legion claims stop --operator-token-file <file> --claim <token>`, which gives its unpushed work up.
@@ -12381,7 +12381,7 @@ Then move the pods in this order:
 
 3. Restart the daemon on that configuration.
    The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](#one-daemon-of-a-project-on-a-database)).
-   Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session).
+   Its boot ends the release and starts each claim the release stopped in the other cluster, each on its own session (the controller's in a fresh session where the controller keeper replaces its session), except a claim on the step of a stopped task, which waits for its task to start again.
    Each claim starts in a new pod, which builds its workspace from the issue's pushed branch and restores no copy of the old pod's workspace.
 
 No role of the project runs between the release and the restart.
