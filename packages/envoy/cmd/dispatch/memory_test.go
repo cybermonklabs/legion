@@ -918,7 +918,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 					break
 				}
 				writer.stop(t)
-				h.drainOwed(t, writer.base)
+				h.drainAfterSnapshotBuild(t, writer.base)
 				return taken
 			})
 			textDB, taken := margin.open(t)

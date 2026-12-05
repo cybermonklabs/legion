@@ -451,8 +451,20 @@ func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-// drainOwed does the work a start would drain. Snapshot builds call it after the writer stops so
-// their clones start with nothing owed.
+// drainAfterSnapshotBuild runs drainOwed for a snapshot build whose writer has stopped, so every
+// clone of the snapshot starts with nothing owed, and logs one line, whatever the drain did, with
+// what it indexed and its wall time. The line exists for the time report of a memory run, which
+// counts these drains and their time from it.
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
+	t.Helper()
+	began := time.Now()
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
+	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
+		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
+}
+
+// drainOwed does the work a start would drain: drainBeforeStart calls it before a server starts,
+// and drainAfterSnapshotBuild after a snapshot build's writer stops.
 func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)

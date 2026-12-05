@@ -39,7 +39,7 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 			t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
 		}
 		writer.stop(t)
-		h.drainOwed(t, writer.base)
+		h.drainAfterSnapshotBuild(t, writer.base)
 		onBuilt(storedReading{uploadResult: upload, peak: peak})
 		return upload.artifactID
 	})
