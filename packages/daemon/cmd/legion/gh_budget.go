@@ -12,13 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
-var errGhBudgetState = errors.New("the session REST budget state could not be read or safely written; refusing the request rather than assuming free allowance (" + ghconfig.SessionRESTBudgetVariable + ")")
+var errGhBudgetState = errors.New("the session REST budget state could not be read or safely written. No free allowance can be assumed (" + ghconfig.SessionRESTBudgetVariable + ")")
 
 // ghBudget shares one allowance between relay and direct curl requests. The clock is immutable
 // once requests start; tests inject it to exercise hour boundaries without waiting.
@@ -81,8 +80,16 @@ func ghBudgetCounts(request *http.Request) bool {
 		(request.Method != http.MethodGet || request.URL.Path != "/rate_limit")
 }
 
+func ghBudgetRefused(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var spent *ghBudgetSpent
+	return errors.As(err, &spent) || errors.Is(err, errGhBudgetState)
+}
+
 func (b *ghBudget) report(err error) {
-	if b != nil && err != nil && b.stderr != nil {
+	if b != nil && ghBudgetRefused(err) && b.stderr != nil {
 		b.told.Do(func() { fmt.Fprintln(b.stderr, "legion gh: "+err.Error()) })
 	}
 }
@@ -92,6 +99,9 @@ func (b *ghBudget) report(err error) {
 func (b *ghBudget) reserve(request *http.Request) (*ghBudgetReservation, error) {
 	if b == nil || !ghBudgetCounts(request) {
 		return nil, nil
+	}
+	if err := request.Context().Err(); err != nil {
+		return nil, err
 	}
 	var hour time.Time
 	err := b.withLock(request.Context(), func() error {
@@ -136,7 +146,10 @@ func (r *ghBudgetReservation) finish(status int) {
 		// Never retry a possibly persisted refund, or refund a newer hour's reservation.
 		err := b.withLock(r.ctx, func() error {
 			state, exists, err := b.read()
-			if err != nil || !exists {
+			if err != nil {
+				return err
+			}
+			if !exists {
 				return errGhBudgetState
 			}
 			if !state.Hour.Equal(r.hour) {
@@ -148,39 +161,19 @@ func (r *ghBudgetReservation) finish(status int) {
 			state.Count--
 			return b.store(state)
 		})
-		b.report(err)
+		if err != nil && b.stderr != nil {
+			fmt.Fprintln(b.stderr, "legion gh: could not refund the session REST reservation, keeping its charge: "+err.Error())
+		}
 	})
 }
 
-// The directory-wide lock has a stable inode, independent of the atomically replaced JSON.
-// Cleanup holds this same lock, so it cannot remove a session another process is updating.
-// Like the cache, both opens check the descriptor against Lstat, including under gVisor.
+// Wrap real storage failures, not a request's cancellation or the spent allowance.
 func (b *ghBudget) withLock(ctx context.Context, work func() error) error {
-	if b.dir == "" || !ghStateDir(b.dir, b.uid) {
-		return errGhBudgetState
+	err := ghWithDirLock(ctx, b.dir, b.uid, work)
+	if err == nil || ghBudgetRefused(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
-	path := filepath.Join(b.dir, ".lock")
-	created, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
-	if err == nil {
-		if err := created.Close(); err != nil {
-			return errGhBudgetState
-		}
-	} else if !os.IsExist(err) {
-		return errGhBudgetState
-	}
-	lock, ok := ghOpenPrivate(b.dir, ".lock", b.uid)
-	if !ok {
-		return errGhBudgetState
-	}
-	defer lock.Close()
-	if err := ghFlockContext(ctx, lock); err != nil {
-		return errors.Join(errGhBudgetState, err)
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
-	if !ghOpenedAs(lock, path, 0, b.uid) {
-		return errGhBudgetState
-	}
-	return work()
+	return errors.Join(errGhBudgetState, err)
 }
 
 func (b *ghBudget) read() (ghBudgetState, bool, error) {
@@ -200,9 +193,13 @@ func (b *ghBudget) read() (ghBudgetState, bool, error) {
 		Hour  *time.Time `json:"hour"`
 		Count *int       `json:"count"`
 	}
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &stored) != nil || stored.Hour == nil || stored.Count == nil ||
-		stored.Hour.IsZero() || !stored.Hour.Equal(stored.Hour.UTC().Truncate(time.Hour)) || *stored.Count < 0 {
+	if err != nil {
 		return ghBudgetState{}, false, errGhBudgetState
+	}
+	if len(data) > 4096 || json.Unmarshal(data, &stored) != nil || stored.Hour == nil || stored.Count == nil ||
+		stored.Hour.IsZero() || !stored.Hour.Equal(stored.Hour.UTC().Truncate(time.Hour)) || *stored.Count < 0 {
+		return ghBudgetState{}, false, fmt.Errorf("%w: malformed JSON state in %q. Stop this session's requests. After the next UTC hour begins, remove only this owned private regular file, then retry",
+			errGhBudgetState, filepath.Join(b.dir, name))
 	}
 	return ghBudgetState{Hour: stored.Hour.UTC(), Count: *stored.Count}, true, nil
 }

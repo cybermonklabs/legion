@@ -321,8 +321,12 @@ Eligible REST GET answers from `api.github.com` are kept under `os.UserCacheDir(
 In a pod this is `/legion/scratch/cache/legion-gh`, on the issue volume and shared by its sessions.
 In tmux it is under the runtime's XDG cache directory, even where there is no issue volume.
 Each key separates the exact Authorization value's SHA-256, HTTP method, authority, request path and query, Accept, Accept-Encoding and X-GitHub-Api-Version.
-Each entry is sealed with AES-256-GCM under a token-derived key; it holds no token or unsealed answer.
-A changed entry is removed and treated as a miss.
+Each entry is sealed with AES-256-GCM under a token-derived key and holds no token or unsealed answer.
+Authenticated data includes the clear version, storage time and nonce, followed by the complete 64-character entry key.
+A changed entry, including one renamed to another URL or content-encoding key, is removed and treated as a miss.
+The version-2 envelope keeps the same 37-byte overhead and rejects older entries as nonfatal misses.
+Mixed versions can discard each other's cache entries.
+The new reader never falls back to the older, unbound format.
 
 The cache stores only 200 answers with an ETag or Last-Modified validator.
 It does not store GraphQL, GET /rate_limit, writes, responses with Set-Cookie, requests with Cookie or X-GitHub-OTP, ambiguous Authorization headers, or requests or responses with Cache-Control: no-store.
@@ -334,6 +338,8 @@ Entries expire 60 minutes after storage, regardless of later use.
 A complete cached answer is at most 8 MiB, including its body, serialized headers and trailers, and metadata framing; only its fixed 37-byte authenticated envelope is outside that bound.
 The body stays compressed where GitHub sends compressed bytes, and metadata has a separate 1 MiB limit within the answer bound.
 Stored entries together are limited to 256 MiB, with least-recently-used entries removed first when a store exceeds that limit.
+Trimming skips foreign, non-private and non-regular entries without removing them.
+Those files do not count toward the owned cache entries' byte limit or prevent unrelated stores.
 A larger answer still streams to gh in full and is not stored.
 A marker records that a cache write is in progress.
 After an interrupted write, the next store sees the marker, removes abandoned temporary files and recounts stored bytes under the cache lock.
@@ -347,9 +353,17 @@ Cache read or write errors do not fail the GitHub call.
 Before a counted REST request, the process reserves one call under a directory-wide file lock.
 It keeps each session's hour and count in `$XDG_STATE_HOME/legion-gh/budget/<session>.json`, or under `$HOME/.local/state` when XDG_STATE_HOME is unset.
 Unreadable or unwritable budget state refuses the request rather than assuming free allowance.
+Malformed JSON returns HTTP 503 and names the configured state file with recovery instructions.
+Stop all requests for that session before recovery.
+After the next UTC hour begins, remove only that owned private regular file, then retry.
+Waiting prevents recovery from restoring allowance already spent in the old hour.
+Do not remove or replace an unsafe or foreign file as budget recovery.
 On a known 304 or no answer, the process refunds the reservation, even after cancellation if the lock is free.
 Budget lock waits end with the request's context.
-If a refund cannot take a contended lock before cancellation or the request's deadline, the process conservatively keeps the reservation and writes a diagnostic.
+Cancellation before reservation or during that wait is not a budget refusal and sends no synthetic budget response.
+It adds no `refused` count and does not consume the once-only refusal diagnostic.
+If a refund cannot take a contended lock before cancellation or the request's deadline, the process conservatively keeps the reservation.
+A separate refund-failure diagnostic does not count a refusal or suppress a later real refusal.
 GET /rate_limit, GraphQL and other hosts do not reserve one.
 Reservations and refunds use the UTC clock hour, and a late refund does not change the new hour's count.
 At the budget, no further REST request is sent, including a conditional read or a write.

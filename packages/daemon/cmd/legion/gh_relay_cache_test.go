@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestTheCacheTable(t *testing.T) {
@@ -335,6 +338,147 @@ func TestAnEntryChangedOnDiskIsAMissAndIsRemoved(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("corrupt entry remains: %s: %v", path, err)
 		}
+	}
+}
+
+func TestAnEntryMovedToAnotherKeyIsAMissAndIsRemoved(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []string{"URL", "content encoding"} {
+		for _, validator := range []string{"ETag", "Last-Modified"} {
+			t.Run(variant+"/"+validator, func(t *testing.T) {
+				t.Parallel()
+				cache := ghCacheBoundary(t)
+				source := ghCacheBoundaryRequest(t, "/original")
+				source.Header.Set("Accept-Encoding", "gzip")
+				read := cache.request(source, nil)
+				header := http.Header{}
+				header.Set(validator, "original-validator")
+				_, capture := read.response(&http.Response{StatusCode: http.StatusOK, Header: header,
+					ContentLength: int64(len(ghRelayBody)), Body: http.NoBody})
+				if capture == nil {
+					t.Fatal("eligible source has no capture")
+				}
+				_, _ = capture.Write([]byte(ghRelayBody))
+				capture.store()
+				target := ghCacheBoundaryRequest(t, "/original")
+				target.Header.Set("Accept-Encoding", "gzip")
+				if variant == "URL" {
+					target.URL.Path = "/other"
+				} else {
+					target.Header.Set("Accept-Encoding", "identity")
+				}
+				path := filepath.Join(cache.dir, ghCacheKey(target))
+				if err := os.Rename(filepath.Join(cache.dir, read.name), path); err != nil {
+					t.Fatal(err)
+				}
+				var cacheErrors int
+				miss := cache.request(target, func() { cacheErrors++ })
+				if miss == nil || miss.entry != nil || cacheErrors == 0 ||
+					target.Header.Get("If-None-Match") != "" || target.Header.Get("If-Modified-Since") != "" {
+					t.Fatalf("renamed entry supplied another key's validator: headers=%v errors=%d", target.Header, cacheErrors)
+				}
+				fresh := &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+					Body: io.NopCloser(strings.NewReader("fresh answer"))}
+				response, capture := miss.response(fresh)
+				body, err := io.ReadAll(response.Body)
+				_ = response.Body.Close()
+				if response != fresh || capture != nil || err != nil || string(body) != "fresh answer" {
+					t.Fatalf("renamed entry changed the caller's answer: body=%q error=%v", body, err)
+				}
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("renamed entry remains: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestUnsafeCacheEntriesDoNotStopStoresOrTrimming(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"non-private", "foreign", "link", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			cache := ghCacheBoundary(t)
+			now := cache.now()
+			cache.now = func() time.Time { return now }
+			if !ghStateDir(cache.dir, cache.uid) {
+				t.Fatal("cache directory")
+			}
+			path := filepath.Join(cache.dir, strings.Repeat("f", 64))
+			outside := filepath.Join(t.TempDir(), "outside")
+			const untouched = "not a cache entry"
+			if err := os.WriteFile(outside, []byte(untouched), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "link":
+				if err := os.Symlink(outside, path); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(path, []byte(untouched), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if kind == "foreign" {
+					if os.Geteuid() != 0 {
+						t.Skip("changing a file's owner needs root")
+					}
+					if err := os.Chown(path, cache.uid+1, -1); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unsafe, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := strings.Repeat("x", 1024)
+			first := ghCacheBoundaryStore(t, cache, "/first", body)
+			info, err := os.Stat(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cache.totalBound = 2 * info.Size()
+			ghCacheBoundaryHit(t, cache, "/first", body)
+			now = now.Add(time.Minute)
+			second := ghCacheBoundaryStore(t, cache, "/second", body)
+			now = now.Add(time.Minute)
+			third := ghCacheBoundaryStore(t, cache, "/third", body)
+			if _, err := os.Stat(first); !os.IsNotExist(err) {
+				t.Errorf("unsafe entry prevented least-recently-used eviction: %v", err)
+			}
+			ghCacheBoundaryHit(t, cache, "/second", body)
+			ghCacheBoundaryHit(t, cache, "/third", body)
+			now = now.Add(time.Hour)
+			ghCacheBoundaryStore(t, cache, "/fresh", body)
+			ghCacheBoundaryHit(t, cache, "/fresh", body)
+			for _, expired := range []string{second, third} {
+				if _, err := os.Stat(expired); !os.IsNotExist(err) {
+					t.Errorf("unsafe entry prevented expiry: %v", err)
+				}
+			}
+			if total, known, err := cache.total(); err != nil || !known || total > cache.totalBound {
+				t.Errorf("owned entries exceed their total bound: total=%d known=%t error=%v", total, known, err)
+			}
+			after, err := os.Lstat(path)
+			if err != nil || !os.SameFile(unsafe, after) || unsafe.Mode() != after.Mode() || !ghOwnedBy(after, int(unsafe.Sys().(*syscall.Stat_t).Uid)) {
+				t.Errorf("store changed an unsafe entry: %v", err)
+			}
+			if data, err := os.ReadFile(outside); err != nil || string(data) != untouched {
+				t.Errorf("store followed an unsafe link: %q, %v", data, err)
+			}
+			if kind == "non-private" || kind == "foreign" {
+				if data, err := os.ReadFile(path); err != nil || string(data) != untouched {
+					t.Errorf("store changed an unowned or non-private file: %q, %v", data, err)
+				}
+			}
+		})
 	}
 }
 

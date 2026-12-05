@@ -14,14 +14,12 @@ import (
 	"errors"
 	"hash"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -33,9 +31,13 @@ const (
 	ghCacheMetadataBound = http.DefaultMaxHeaderBytes
 	// Let concurrent pod writers finish, but cap a completed answer's wait on a stuck lock.
 	ghCacheFinalizeBound = 5 * time.Second
-	// Version, stored Unix seconds and a GCM nonce. All are authenticated additional data.
-	ghCacheHeaderSize = 1 + 8 + 12
-	ghCacheTagSize    = 16
+	// The clear header and complete entry name are authenticated additional data.
+	ghCacheVersionOffset = 0
+	ghCacheTimeOffset    = ghCacheVersionOffset + 1
+	ghCacheNonceOffset   = ghCacheTimeOffset + 8
+	ghCacheHeaderSize    = ghCacheNonceOffset + 12
+	ghCacheVersion       = 2
+	ghCacheTagSize       = 16
 )
 
 var errGhCachePrivate = errors.New("the gh cache is not a private regular store")
@@ -60,16 +62,6 @@ func newGhRelayCache() *ghRelayCache {
 	}
 	return &ghRelayCache{dir: dir, uid: os.Getuid(), now: time.Now,
 		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, finalizeContext: context.WithTimeout}
-}
-
-// bodyBound reserves metadata and its length before subtracting from the complete answer bound.
-// A negative result means even an empty body cannot be cached.
-func (c *ghRelayCache) bodyBound(metadataSize int) int64 {
-	if metadataSize < 0 || metadataSize > ghCacheMetadataBound ||
-		c.answerBound < 4 || int64(metadataSize) > c.answerBound-4 {
-		return -1
-	}
-	return c.answerBound - 4 - int64(metadataSize)
 }
 
 type ghCacheAnswer struct {
@@ -143,6 +135,23 @@ func ghCacheNoStore(header http.Header) bool {
 		}
 	}
 	return false
+}
+
+func ghCacheStorable(answer ghCacheAnswer) bool {
+	return answer.Status == http.StatusOK && (answer.Header.Get("ETag") != "" || answer.Header.Get("Last-Modified") != "") &&
+		!ghCacheHasHeader(answer.Header, "Set-Cookie") && !ghCacheNoStore(answer.Header)
+}
+
+func (c *ghRelayCache) expired(header []byte) bool {
+	stored := int64(binary.BigEndian.Uint64(header[ghCacheTimeOffset:ghCacheNonceOffset]))
+	return c.now().Sub(time.Unix(stored, 0)) >= ghCacheLifetime
+}
+
+func (r *ghCacheRead) authenticatedData(header []byte) []byte {
+	var data [ghCacheHeaderSize + sha256.Size*2]byte
+	copy(data[:], header)
+	copy(data[ghCacheHeaderSize:], r.name)
+	return data[:]
 }
 
 // Length prefixes distinguish field and repeated-header boundaries without building a second
@@ -237,23 +246,23 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		return nil
 	}
 	size := info.Size()
-	if size < ghCacheHeaderSize+ghCacheTagSize+4 || size > math.MaxInt ||
-		size-ghCacheHeaderSize-ghCacheTagSize > c.answerBound {
+	if size < ghCacheHeaderSize+ghCacheTagSize+4 ||
+		size-ghCacheHeaderSize-ghCacheTagSize > min(c.answerBound, int64(ghCacheAnswerBound)) {
 		return bad(errGhCachePrivate)
 	}
 	data := make([]byte, int(size))
 	if _, err := io.ReadFull(file, data); err != nil {
 		return bad(err)
 	}
-	if data[0] != 1 {
+	if data[ghCacheVersionOffset] != ghCacheVersion {
 		return bad(errGhCachePrivate)
 	}
-	plain, err := r.seal.Open(data[ghCacheHeaderSize:ghCacheHeaderSize], data[9:ghCacheHeaderSize], data[ghCacheHeaderSize:], data[:ghCacheHeaderSize])
+	plain, err := r.seal.Open(data[ghCacheHeaderSize:ghCacheHeaderSize], data[ghCacheNonceOffset:ghCacheHeaderSize],
+		data[ghCacheHeaderSize:], r.authenticatedData(data[:ghCacheHeaderSize]))
 	if err != nil {
 		return bad(err)
 	}
-	stored := int64(binary.BigEndian.Uint64(data[1:9]))
-	if c.now().Sub(time.Unix(stored, 0)) >= ghCacheLifetime {
+	if c.expired(data[:ghCacheHeaderSize]) {
 		return bad(nil)
 	}
 	metadataSize := binary.BigEndian.Uint32(plain[len(plain)-4:])
@@ -268,8 +277,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	if err := gob.NewDecoder(bytes.NewReader(plain[bodySize : len(plain)-4])).Decode(&answer); err != nil {
 		return bad(err)
 	}
-	if answer.Status != http.StatusOK || (answer.Header.Get("ETag") == "" && answer.Header.Get("Last-Modified") == "") ||
-		ghCacheHasHeader(answer.Header, "Set-Cookie") || ghCacheNoStore(answer.Header) {
+	if !ghCacheStorable(answer) {
 		return bad(errGhCachePrivate)
 	}
 	return &ghCacheEntry{answer: answer, body: plain[:bodySize], info: info}
@@ -294,11 +302,11 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 		r.failed(r.cache.remove(r.ctx, r.name, entry.info))
 		r.entry = nil
 	}
-	if response.StatusCode != http.StatusOK || (response.Header.Get("ETag") == "" && response.Header.Get("Last-Modified") == "") ||
-		ghCacheHasHeader(response.Header, "Set-Cookie") || ghCacheNoStore(response.Header) || response.ContentLength > r.cache.answerBound {
+	answer := ghCacheAnswer{Status: response.StatusCode, Header: response.Header, Trailer: response.Trailer}
+	answerBound := min(r.cache.answerBound, int64(ghCacheAnswerBound))
+	if !ghCacheStorable(answer) || answerBound < 4 || response.ContentLength > answerBound {
 		return response, nil
 	}
-	answer := ghCacheAnswer{Status: response.StatusCode, Header: response.Header, Trailer: response.Trailer}
 	metadata, err := ghCacheEncodeAnswer(answer)
 	if err != nil {
 		r.failed(err)
@@ -307,21 +315,17 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	if metadata == nil {
 		return response, nil
 	}
-	bodyBound := r.cache.bodyBound(len(metadata))
-	if bodyBound < 0 || response.ContentLength > bodyBound {
+	bodyBound := int(answerBound) - len(metadata) - 4
+	if bodyBound < 0 || response.ContentLength > int64(bodyBound) {
 		return response, nil
 	}
 	capacity := response.ContentLength
 	if capacity < 0 {
-		capacity = min(32<<10, bodyBound)
+		capacity = int64(min(32<<10, bodyBound))
 	}
-	// Metadata is bounded above, and the body capacity must leave room for all framing
-	// before converting the untrusted Content-Length to the native allocation size.
 	overhead := ghCacheHeaderSize + len(metadata) + 4 + ghCacheTagSize
-	if capacity > int64(math.MaxInt-overhead) {
-		return response, nil
-	}
 	return response, &ghCacheCapture{read: r, answer: answer, metadata: metadata,
+		bodyLimit: bodyBound, limit: int(answerBound) + ghCacheHeaderSize + ghCacheTagSize,
 		data: make([]byte, ghCacheHeaderSize, int(capacity)+overhead)}
 }
 
@@ -333,13 +337,14 @@ type ghCacheCapture struct {
 	read           *ghCacheRead
 	answer         ghCacheAnswer
 	metadata, data []byte
+	bodyLimit      int
+	limit          int
 }
 
 func (s *ghCacheCapture) Write(data []byte) (int, error) {
 	if s.data != nil {
-		bodyBound := s.read.cache.bodyBound(len(s.metadata))
-		bodySize := int64(len(s.data) - ghCacheHeaderSize)
-		if bodySize < 0 || bodySize > bodyBound || int64(len(data)) > bodyBound-bodySize || !s.grow(len(data)) {
+		bodySize := len(s.data) - ghCacheHeaderSize
+		if len(data) > s.bodyLimit-bodySize || !s.grow(len(data)+len(s.metadata)+4+ghCacheTagSize) {
 			s.data = nil
 		} else {
 			s.data = append(s.data, data...)
@@ -348,26 +353,19 @@ func (s *ghCacheCapture) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-// grow checks its own bound before adding sizes or doubling capacity. Failure abandons only
-// the cache capture; callers must not append after it returns false.
+// grow reserves room within the capture's fixed byte limit, including its seal envelope.
+// Choose the smallest half-limit capacity that fits. Allocation sizes derive only from
+// the bounded limit, never a sum or product of lengths supplied by the stream.
 func (s *ghCacheCapture) grow(extra int) bool {
-	bound := min(s.read.cache.answerBound, int64(math.MaxInt-ghCacheHeaderSize-ghCacheTagSize))
-	if bound < 0 {
-		s.data = nil
+	if extra > s.limit-len(s.data) {
 		return false
 	}
-	limit := int(bound) + ghCacheHeaderSize + ghCacheTagSize
-	if extra < 0 || len(s.data) > limit || extra > limit-len(s.data) {
-		s.data = nil
-		return false
-	}
-	required := len(s.data) + extra
-	if required <= cap(s.data) {
+	if extra <= cap(s.data)-len(s.data) {
 		return true
 	}
-	capacity := limit
-	if cap(s.data) <= limit/2 {
-		capacity = max(2*cap(s.data), required)
+	capacity := s.limit
+	for extra <= capacity/2-len(s.data) {
+		capacity /= 2
 	}
 	data := make([]byte, len(s.data), capacity)
 	copy(data, s.data)
@@ -396,62 +394,32 @@ func (s *ghCacheCapture) store() {
 			return
 		}
 	}
-	bodyBound := s.read.cache.bodyBound(len(s.metadata))
-	bodySize := int64(len(s.data) - ghCacheHeaderSize)
-	if bodySize < 0 || bodySize > bodyBound || !s.grow(len(s.metadata)+4+ghCacheTagSize) {
+	bodySize := len(s.data) - ghCacheHeaderSize
+	bodyBound := s.limit - ghCacheHeaderSize - ghCacheTagSize - len(s.metadata) - 4
+	if bodySize > bodyBound || !s.grow(len(s.metadata)+4+ghCacheTagSize) {
 		s.data = nil
 		return
 	}
 	s.data = append(s.data, s.metadata...)
 	s.data = binary.BigEndian.AppendUint32(s.data, uint32(len(s.metadata)))
-	s.data[0] = 1
-	binary.BigEndian.PutUint64(s.data[1:9], uint64(s.read.cache.now().Unix()))
-	if _, err := rand.Read(s.data[9:ghCacheHeaderSize]); err != nil {
+	s.data[ghCacheVersionOffset] = ghCacheVersion
+	binary.BigEndian.PutUint64(s.data[ghCacheTimeOffset:ghCacheNonceOffset], uint64(s.read.cache.now().Unix()))
+	if _, err := rand.Read(s.data[ghCacheNonceOffset:ghCacheHeaderSize]); err != nil {
 		s.read.failed(err)
 		return
 	}
-	s.data = s.read.seal.Seal(s.data[:ghCacheHeaderSize], s.data[9:ghCacheHeaderSize], s.data[ghCacheHeaderSize:], s.data[:ghCacheHeaderSize])
+	s.data = s.read.seal.Seal(s.data[:ghCacheHeaderSize], s.data[ghCacheNonceOffset:ghCacheHeaderSize],
+		s.data[ghCacheHeaderSize:], s.read.authenticatedData(s.data[:ghCacheHeaderSize]))
 	s.read.failed(s.read.cache.store(ctx, s.read.name, s.data))
-}
-
-// withLock serializes stores, the recorded total and eviction across processes. Open the
-// existing lock with the same descriptor/Lstat checks as the other gh stores, including on
-// kernels where O_NOFOLLOW alone follows links. Never replace the lock inode ourselves.
-func (c *ghRelayCache) withLock(ctx context.Context, work func() error) error {
-	if !ghStateDir(c.dir, c.uid) {
-		return errGhCachePrivate
-	}
-	path := filepath.Join(c.dir, ".lock")
-	created, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
-	if err == nil {
-		if err := created.Close(); err != nil {
-			return err
-		}
-	} else if !os.IsExist(err) {
-		return err
-	}
-	lock, ok := ghOpenPrivate(c.dir, ".lock", c.uid)
-	if !ok {
-		return errGhCachePrivate
-	}
-	defer lock.Close()
-	if err := ghFlockContext(ctx, lock); err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
-	if !ghOpenedAs(lock, path, 0, c.uid) {
-		return errGhCachePrivate
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return work()
 }
 
 // A reader must not remove or touch the new inode another writer put under the same key.
 // Missing files, including a trimmer's deletion, are ordinary misses rather than cache errors.
 func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo) error {
-	return c.withLock(ctx, func() error {
+	return ghWithDirLock(ctx, c.dir, c.uid, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path := filepath.Join(c.dir, name)
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) || (err == nil && old != nil && !os.SameFile(old, info)) {
@@ -459,6 +427,9 @@ func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo)
 		}
 		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() || !ghPrivate(info, c.uid) {
+			return nil
 		}
 		err = os.Remove(path)
 		if os.IsNotExist(err) {
@@ -470,7 +441,10 @@ func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo)
 }
 
 func (c *ghRelayCache) touch(ctx context.Context, name string, old os.FileInfo) error {
-	return c.withLock(ctx, func() error {
+	return ghWithDirLock(ctx, c.dir, c.uid, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path := filepath.Join(c.dir, name)
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) || (err == nil && !os.SameFile(old, info)) {
@@ -478,6 +452,9 @@ func (c *ghRelayCache) touch(ctx context.Context, name string, old os.FileInfo) 
 		}
 		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() || !ghPrivate(info, c.uid) {
+			return nil
 		}
 		now := c.now()
 		err = os.Chtimes(path, now, now)
@@ -511,7 +488,10 @@ func (c *ghRelayCache) total() (int64, bool, error) {
 
 func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) error {
 	var sizeError error
-	err := c.withLock(ctx, func() error {
+	err := ghWithDirLock(ctx, c.dir, c.uid, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		total, known, readError := c.total()
 		sizeError = readError
 		// A store marks itself before creating any temporary. A killed writer leaves this
@@ -550,6 +530,9 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		var oldSize int64
 		path := filepath.Join(c.dir, name)
 		if info, err := os.Lstat(path); err == nil {
+			if !info.Mode().IsRegular() || !ghPrivate(info, c.uid) {
+				return errGhCachePrivate
+			}
 			oldSize = info.Size()
 		} else if !os.IsNotExist(err) {
 			return err
@@ -637,10 +620,7 @@ func (c *ghRelayCache) trim() (int64, error) {
 			}
 			file, ok := ghOpenPrivate(c.dir, name, c.uid)
 			if !ok {
-				if _, err := os.Lstat(filepath.Join(c.dir, name)); os.IsNotExist(err) {
-					continue
-				}
-				return 0, errGhCachePrivate
+				continue
 			}
 			info, statErr := file.Stat()
 			var header [ghCacheHeaderSize]byte
@@ -649,7 +629,7 @@ func (c *ghRelayCache) trim() (int64, error) {
 			if statErr != nil {
 				return 0, statErr
 			}
-			if readErr != nil || header[0] != 1 || c.now().Sub(time.Unix(int64(binary.BigEndian.Uint64(header[1:9])), 0)) >= ghCacheLifetime {
+			if readErr != nil || header[ghCacheVersionOffset] != ghCacheVersion || c.expired(header[:]) {
 				if err := os.Remove(filepath.Join(c.dir, name)); err != nil && !os.IsNotExist(err) {
 					return 0, err
 				}

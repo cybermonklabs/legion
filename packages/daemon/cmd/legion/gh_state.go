@@ -89,6 +89,37 @@ func ghOpenedAs(file *os.File, path string, kind fs.FileMode, uid int) bool {
 	return err == nil && found.Mode().Type() == kind && os.SameFile(opened, found)
 }
 
+// ghWithDirLock serializes a store on a stable, private lock inode. Check both descriptors
+// against their paths, including on kernels that follow links despite O_NOFOLLOW.
+// Work that must not start after cancellation checks ctx.Err inside work. Refunds may proceed.
+func ghWithDirLock(ctx context.Context, dir string, uid int, work func() error) error {
+	if dir == "" || !ghStateDir(dir, uid) {
+		return fs.ErrPermission
+	}
+	path := filepath.Join(dir, ".lock")
+	created, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
+	if err == nil {
+		if err := created.Close(); err != nil {
+			return err
+		}
+	} else if !os.IsExist(err) {
+		return err
+	}
+	lock, ok := ghOpenPrivate(dir, ".lock", uid)
+	if !ok {
+		return fs.ErrPermission
+	}
+	defer lock.Close()
+	if err := ghFlockContext(ctx, lock); err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	if !ghOpenedAs(lock, path, 0, uid) {
+		return fs.ErrPermission
+	}
+	return work()
+}
+
 // ghFlockContext follows workspace.CloneLocker.LockContext's nonblocking flock and ticker
 // pattern. Try once even after cancellation: an uncontended refund can still return its charge.
 // Callers that must not start canceled work check ctx.Err after taking the lock.

@@ -225,6 +225,9 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	ghRelayStripHopHeaders(upstream.Header)
 	reservation, err := r.owner.call.budget.reserve(upstream)
 	if err != nil {
+		if !ghBudgetRefused(err) {
+			panic(http.ErrAbortHandler)
+		}
 		r.owner.call.refuse(upstream)
 		ghBudgetResponse(w, err)
 		return

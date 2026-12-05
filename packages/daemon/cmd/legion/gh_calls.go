@@ -320,7 +320,9 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (
 			}
 			reservation, err = c.budget.reserve(request)
 			if err != nil {
-				c.refuse(request)
+				if ghBudgetRefused(err) {
+					c.refuse(request)
+				}
 				return nil, err
 			}
 		}

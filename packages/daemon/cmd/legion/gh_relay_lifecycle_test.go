@@ -202,7 +202,7 @@ func TestTheBudgetRefundStopsWaitingWhenItsRequestEnds(t *testing.T) {
 	for _, status := range []int{0, http.StatusNotModified} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			t.Parallel()
-			budget, now, _ := ghBudgetRig(t, 2)
+			budget, now, stderr := ghBudgetRig(t, 2)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			tracked := &ghLockWaitContext{Context: ctx, waiting: make(chan struct{})}
@@ -223,6 +223,10 @@ func TestTheBudgetRefundStopsWaitingWhenItsRequestEnds(t *testing.T) {
 			cancel()
 			testwait.Receive(t, "the canceled request to stop its refund wait", finished)
 			held.requireHeld(t)
+			if strings.Count(stderr.String(), "legion gh: could not refund ") != 1 ||
+				strings.Contains(stderr.String(), "refus") {
+				t.Errorf("canceled refund was mislabeled as a refusal: %q", stderr.String())
+			}
 			held.release()
 			reservation.finish(status)
 			if state := ghBudgetStored(t, budget); state.Count != 2 {
@@ -230,6 +234,9 @@ func TestTheBudgetRefundStopsWaitingWhenItsRequestEnds(t *testing.T) {
 			}
 			if _, err := budget.reserve(request); err == nil {
 				t.Fatal("an interrupted refund invented allowance")
+			}
+			if strings.Count(stderr.String(), "legion gh: this session's budget") != 1 {
+				t.Errorf("refund failure consumed the real refusal diagnostic: %q", stderr.String())
 			}
 			*now = now.Add(time.Second)
 			if _, err := budget.reserve(request); err != nil {
@@ -311,7 +318,7 @@ func TestCurlRequestHookStopsAtItsDeadlineWhileTheBudgetLockIsHeld(t *testing.T)
 				if _, err := os.Stat(started); !os.IsNotExist(err) {
 					t.Fatalf("expired curl hook started a child: %v", err)
 				}
-				ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 1)
+				ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 0)
 			} else {
 				// Negative control: releasing the same lock starts curl and charges its 200.
 				held.release()
@@ -325,6 +332,142 @@ func TestCurlRequestHookStopsAtItsDeadlineWhileTheBudgetLockIsHeld(t *testing.T)
 					t.Errorf("curl's answer has no reservation: %+v", state)
 				}
 				ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 1, 0, 0)
+			}
+		})
+	}
+}
+
+func TestCanceledRequestsDoNotConsumeTheBudgetRefusalDiagnostic(t *testing.T) {
+	t.Parallel()
+	for _, hook := range []string{"relay", "curl"} {
+		for _, end := range []string{"cancellation", "deadline"} {
+			for _, when := range []string{"before reservation", "during lock wait"} {
+				for _, refusal := range []string{"spent", "unsafe state"} {
+					t.Run(hook+"/"+end+"/"+when+"/"+refusal, func(t *testing.T) {
+						t.Parallel()
+						budget, _, stderr := ghBudgetRig(t, 1)
+						request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
+						if _, err := budget.reserve(request); err != nil {
+							t.Fatal(err)
+						}
+						call := ghCallForTest(t, nil)
+						call.budget = budget
+						relay := &ghRelay{owner: &ghRelays{call: call}}
+						attempt := func(ctx context.Context) (status int, err error) {
+							if hook == "curl" {
+								finish, err := call.curlRead(ghKindGuardRead)(ctx, "repos/acme/widgets")
+								if finish != nil {
+									t.Error("a canceled or refused curl read received a completion")
+								}
+								return 0, err
+							}
+							response := httptest.NewRecorder()
+							response.Code = 0
+							defer func() {
+								status = response.Code
+								if cause := recover(); cause != nil {
+									if cause != http.ErrAbortHandler {
+										panic(cause)
+									}
+									err = ctx.Err()
+								}
+							}()
+							relay.ServeHTTP(response, request.WithContext(ctx))
+							return response.Code, nil
+						}
+						ctx, cancel := context.WithCancel(testwait.Context(t))
+						defer cancel()
+						var ended context.Context = ctx
+						stop, wantError := cancel, context.Canceled
+						if end == "deadline" {
+							deadline, pass, cleanup := testwait.StandInDeadline(ctx)
+							defer cleanup()
+							ended = deadline
+							stop = func() { pass(context.DeadlineExceeded) }
+							wantError = context.DeadlineExceeded
+						}
+						tracked := &ghLockWaitContext{Context: ended, waiting: make(chan struct{})}
+						var held ghHeldRelayLock
+						if when == "before reservation" {
+							stop()
+						} else {
+							held = ghHoldRelayLock(t, budget.dir)
+						}
+						type result struct {
+							status int
+							err    error
+						}
+						answered := make(chan result, 1)
+						go func() {
+							status, err := attempt(tracked)
+							answered <- result{status, err}
+						}()
+						if when == "during lock wait" {
+							testwait.Receive(t, "the request to wait for the budget lock", tracked.waiting)
+							stop()
+						}
+						got := testwait.Receive(t, "the canceled request to end without a refusal", answered)
+						if got.status != 0 || !errors.Is(got.err, wantError) || errors.Is(got.err, errGhBudgetState) {
+							t.Fatalf("cancellation became an HTTP or state refusal: %+v", got)
+						}
+						if when == "during lock wait" {
+							held.requireHeld(t)
+							held.release()
+						}
+						ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 0)
+						if stderr.Len() != 0 {
+							t.Fatalf("canceled request printed a budget refusal: %q", stderr.String())
+						}
+						wantStatus, diagnostic := http.StatusTooManyRequests, "this session's budget"
+						if refusal == "unsafe state" {
+							path := filepath.Join(budget.dir, budget.session+".json")
+							if err := os.Remove(path); err != nil {
+								t.Fatal(err)
+							}
+							if err := os.Mkdir(path, 0o700); err != nil {
+								t.Fatal(err)
+							}
+							wantStatus, diagnostic = http.StatusServiceUnavailable, "the session REST budget state"
+						}
+						status, err := attempt(testwait.Context(t))
+						if hook == "relay" {
+							if status != wantStatus || err != nil {
+								t.Errorf("real relay refusal = %d, %v", status, err)
+							}
+						} else if !ghBudgetRefused(err) {
+							t.Errorf("real curl refusal was not returned: %v", err)
+						}
+						ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 1)
+						if strings.Count(stderr.String(), "legion gh: "+diagnostic) != 1 {
+							t.Errorf("cancellation consumed the real refusal's diagnostic: %q", stderr.String())
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestJoinedCancellationIsNotABudgetRefusal(t *testing.T) {
+	t.Parallel()
+	for _, cancellation := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cancellation.Error(), func(t *testing.T) {
+			t.Parallel()
+			budget, _, stderr := ghBudgetRig(t, 1)
+			err := errors.Join(errGhBudgetState, cancellation)
+			budget.report(err)
+			if ghBudgetRefused(err) || stderr.Len() != 0 {
+				t.Fatalf("joined cancellation consumed a refusal: refused=%t stderr=%q", ghBudgetRefused(err), stderr.String())
+			}
+			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
+			if _, err := budget.reserve(request); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := budget.reserve(request); !ghBudgetRefused(err) {
+				t.Fatalf("spent budget was not refused: %v", err)
+			}
+			if strings.Count(stderr.String(), "legion gh: this session's budget") != 1 {
+				t.Errorf("joined cancellation consumed the real refusal diagnostic: %q", stderr.String())
 			}
 		})
 	}

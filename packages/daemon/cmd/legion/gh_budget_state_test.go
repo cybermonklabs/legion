@@ -174,7 +174,7 @@ func TestABudgetWriteClearsOnlySessionFilesUntouchedFor24Hours(t *testing.T) {
 
 func TestABudgetWithInterruptedOrUnreadableStateNeverInventsAllowance(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"interrupted request", "truncated JSON", "missing count", "negative count", "future hour", "linked state", "linked lock", "linked directory"} {
+	for _, kind := range []string{"interrupted request", "truncated JSON", "missing count", "negative count", "future hour", "linked state", "linked lock", "linked directory", "non-private state", "foreign state"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			budget, now, _ := ghBudgetRig(t, 1)
@@ -185,6 +185,17 @@ func TestABudgetWithInterruptedOrUnreadableStateNeverInventsAllowance(t *testing
 			// No finish simulates termination after persisting a reservation.
 			path := filepath.Join(budget.dir, budget.session+".json")
 			switch kind {
+			case "non-private state":
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "foreign state":
+				if os.Geteuid() != 0 {
+					t.Skip("changing a file's owner needs root")
+				}
+				if err := os.Chown(path, budget.uid+1, -1); err != nil {
+					t.Fatal(err)
+				}
 			case "truncated JSON", "missing count", "negative count", "future hour":
 				data := map[string]string{
 					"truncated JSON": `{"hour":`, "missing count": `{"hour":"2026-01-02T12:00:00Z"}`,
@@ -224,6 +235,56 @@ func TestABudgetWithInterruptedOrUnreadableStateNeverInventsAllowance(t *testing
 				}
 			}
 		})
+	}
+}
+
+func TestAMalformedBudgetNamesItsFileAndRecoversWithoutFreeAllowance(t *testing.T) {
+	t.Parallel()
+	budget, now, stderr := ghBudgetRig(t, 1)
+	request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
+	if _, err := budget.reserve(request); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(budget.dir, budget.session+".json")
+	const malformed = `{"hour":`
+	if err := os.WriteFile(path, []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reservation, err := budget.reserve(request); reservation != nil || !errors.Is(err, errGhBudgetState) {
+		t.Fatalf("malformed budget admitted a request: reservation=%v error=%v", reservation, err)
+	} else {
+		response := httptest.NewRecorder()
+		ghBudgetResponse(response, err)
+		for _, text := range []string{path, "Stop this session's requests", "After the next UTC hour begins", "owned private regular file"} {
+			if !strings.Contains(err.Error(), text) || !strings.Contains(stderr.String(), text) ||
+				!strings.Contains(response.Body.String(), text) {
+				t.Errorf("state refusal has no usable recovery instruction %q: error=%v stderr=%q body=%q", text, err, stderr.String(), response.Body.String())
+			}
+		}
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("X-RateLimit-Resource") != "" {
+			t.Errorf("malformed state did not remain a state-error refusal: status=%d headers=%v", response.Code, response.Header())
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != malformed {
+		t.Fatalf("state refusal changed malformed state: %q, %v", data, err)
+	}
+	// Follow the diagnostic with all session requests stopped until the next UTC hour.
+	*now = now.UTC().Truncate(time.Hour).Add(time.Hour)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || !ghPrivate(info, budget.uid) {
+		t.Fatalf("recovery requires an owned private regular file: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if reservation, err := budget.reserve(request); err != nil || reservation == nil {
+		t.Fatalf("documented recovery did not resume reservations: %v", err)
+	}
+	if state := ghBudgetStored(t, budget); state.Count != 1 || !state.Hour.Equal(*now) {
+		t.Errorf("recovery did not charge the new hour: %+v", state)
+	}
+	if _, err := budget.reserve(request); !ghBudgetRefused(err) {
+		t.Errorf("recovery restored extra allowance: %v", err)
 	}
 }
 
@@ -441,8 +502,9 @@ func TestABudgetRefundPreservesUnreadableState(t *testing.T) {
 			if _, err := budget.reserve(request); err == nil {
 				t.Error("unreadable state admitted a request after a failed refund")
 			}
-			if strings.Count(stderr.String(), "legion gh: ") != 1 {
-				t.Errorf("state failure was not reported once: %q", stderr.String())
+			if strings.Count(stderr.String(), "legion gh: could not refund ") != 1 ||
+				strings.Count(stderr.String(), "legion gh: the session REST budget state ") != 1 {
+				t.Errorf("refund failure consumed or repeated the refusal diagnostic: %q", stderr.String())
 			}
 		})
 	}
