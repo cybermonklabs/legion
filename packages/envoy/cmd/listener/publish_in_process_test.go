@@ -801,7 +801,12 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`
 // (packages/envoy/infra/aws/rendering/metricfilters.go). The first row freezes the members'
 // routes and thaws them once the leader holds both publishes. Under one message id the stream
-// would refuse the second publish while the first is in process.
+// would refuse the second publish while the first is in process. The first row's two publishes go
+// through a client of the row's own, connected to the leader as the rig's is, whose publish bound
+// and acknowledgement wait are held (heldClient, bus.WithPublishAcknowledgementClock): each waits
+// for the stream's acknowledgement after the thaw, however long a loaded machine takes to bring the
+// leader both publishes, where on the machine's clock either bound could end a publish the stream
+// stores before the thaw.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -844,13 +849,20 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				return
 			}
 			rig.requireLeader(t)
+			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
+				heldClient(t, bus.WithReplicas(3), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
+			if err != nil {
+				t.Fatalf("connect the row's listener to the stream's leader: %v", err)
+			}
+			t.Cleanup(client.Close)
+			cfg.client = client
 			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 			defer cancel()
 			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 			other := make(chan error, 1)
-			go func() { other <- publishDeliveryException(rig.d.client, item, reason, recipient) }()
+			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
