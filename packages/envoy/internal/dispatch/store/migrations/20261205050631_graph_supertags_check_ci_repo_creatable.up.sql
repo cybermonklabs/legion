@@ -52,12 +52,13 @@
 -- either is pending, the census therefore refuses this migration where graph_nodes or graph_tuples
 -- is above its limit, so this migration's release note requires legion-envoy-v35.119.0, the first
 -- release that holds 20261201081635 and a release that holds both, to be applied first. A store
--- that release migrated can still meet, pending beside this one, the migrations that sort below it
--- and that a later release first holds: 20261203072649 to 20261204150510. Each of those holds only
--- statements of kinds on the keep-on list (`create table`, `alter table` of a table with no
--- CASCADE, `create index`, `create function` in plpgsql of a name pg_catalog does not hold,
--- `create trigger`, `insert`, `update` and `delete`), names no relation of pg_catalog and calls no
--- set_config, so none of them takes this migration's exemptions. The rows are stated here
+-- that release migrated can still meet, pending beside this one, the ten migrations that sort below
+-- it and that a later release first holds: 20261203072649, 20261203134531, 20261204071104,
+-- 20261204071105, 20261204124950, 20261204124951, 20261204124952, 20261204124953, 20261204124954
+-- and 20261204150510. None of them takes this migration's exemptions:
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema takes the census over every
+-- migration pending after 20261202010918 together with this one, and fails where one does. The
+-- rows are stated here
 -- rather than read from the file, since a migration states what the database held at one version
 -- and must not change when the file does; TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt
 -- holds what it leaves to the file. cmd/dispatch's
