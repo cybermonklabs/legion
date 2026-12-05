@@ -3577,20 +3577,27 @@ which holds every other step and says why each is there, and its ci-ok report. T
 step is .github/actions/ci-postgres, which starts the job's Postgres and reads its settings back as
 check-workflow-files.sh asks of every Postgres a job starts.
 
-What the tests need, each of which a test that lacks it fails on GitHub Actions naming this job
-(testprereq.Require, and testdb.DSNFor for the store) and skips elsewhere: the job's Postgres,
-the pgvector copy daemon-go's legs run, at LEGION_TEST_PG_DSN, the store of every daemon
-the tests boot and the server each Dispatch they start makes a database of its own on; the NATS
-image of internal/testnats, pulled first; git and gh, the runner image's, and jj 0.38 or later
-(.github/actions/install-jj), which the daemon resolves at boot and refuses to start without; Bun
-and the frozen install, for the dispatch CLI five of them run and for
-scripts/e2e/completion-head.ts. No tmux, no Oh My Pi and no uv: the package's fake runtime
-launches every claim, so no agent and no pane runs. The step itself needs two more, which no test
-names: gotestsum, which .github/scripts/go-test.sh runs the go test under, and the pinned
-bpftrace (.github/actions/install-bpftrace), which it runs each test binary under for the trace of
-its reads (#the-trace-of-each-go-test-binary). A runner without gotestsum, or without bpftrace
-where go-test.sh traces (on GitHub Actions, or under GO_TEST_TRACE=on), fails the whole step
-before any test runs.
+What the tests need, and what a test without each does. The job's Postgres, the pgvector copy
+daemon-go's legs run, at LEGION_TEST_PG_DSN, is the store of every daemon the tests boot and the
+server each Dispatch they start makes a database of its own on, and each test checks for it
+through testdb.DSNFor; Bun and the frozen install, which five of them check for through
+internal/daemon's liveCLICheckout, are for the dispatch CLI those five run and for
+scripts/e2e/completion-head.ts. A test that lacks one of those fails on GitHub Actions naming this
+job, and skips elsewhere (testprereq.Require). No test checks for the rest. The daemon resolves
+git, the runner image's, and jj 0.38 or later (.github/actions/install-jj) at boot and refuses to
+start without either (internal/daemon's resolveTools), so a test without one fails at that boot,
+naming no job; the gh it resolves beside them is the test binary itself, which the package's
+TestMain names as LEGION_GH_PATH. The package's test broker starts internal/testnats's NATS image
+with the runner image's Docker, and the job pulls that image first for the reason
+.github/actions/pull-test-images gives. No tmux, no Oh My Pi and no uv: the package's fake runtime
+launches every claim, so no agent and no pane runs. The tests and the step need the Go of the
+setup-go step: the step runs its go test with it, and a test that starts a Dispatch or a listener
+builds it with it (internal/testbuild). The step itself needs two more, which no test names:
+gotestsum, which .github/scripts/go-test.sh runs the go test under, and the pinned bpftrace
+(.github/actions/install-bpftrace), which it runs each test binary under for the trace of its
+reads (#the-trace-of-each-go-test-binary). A runner without gotestsum, or without bpftrace where
+go-test.sh traces (on GitHub Actions with GO_TEST_TRACE unset, or under GO_TEST_TRACE=on), fails
+the whole step before any test runs.
 
 Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
 Dispatch server and the Envoy listener internal/testbuild builds among them, and what the ten
@@ -3656,24 +3663,30 @@ it read, and a leg whose install failed runs none of them.
   `legion` and packs both Oh My Pi plugins from this checkout. The daemon-go race step, which
   runs their package, skips them by name, its `-skip` built from the same list, and
   ci_job_reads.py refuses at import a name the package no longer declares and a second test in one
-  of their files (hold_live_tests). The leg needs the NATS image of
-  internal/testnats, pulled first, jj, which the daemon refuses to start without, Oh My Pi, Bun
-  and the frozen install, and gotestsum.
+  of their files (hold_live_tests). The tests need the NATS image of internal/testnats, pulled
+  first; git, the runner image's, and jj, which the daemon resolves at boot and refuses to start
+  without; Oh My Pi; and Bun and the frozen install, which the plugin packs run on. Their step
+  needs two more, which no test names and go-test.sh checks before any test runs, as #daemon-live
+  says: gotestsum and the pinned bpftrace (.github/actions/install-bpftrace).
 - tmux-scripts runs scripts/e2e/clean-session-stop-tmux.sh: a role whose agent is killed under
   its worker shim reads gone to the listener within ten seconds, in the panes of the daemon's own
-  tmux server. It needs tmux, psql, jj, Oh My Pi and Bun.
+  tmux server. It needs tmux, psql, Oh My Pi and Bun. The leg installs jj too, which that daemon
+  does not resolve: its configuration names no `projects:`, and boot resolves git and jj only for
+  a configuration that names its project there (internal/daemon's readTmux).
 - session-scripts runs scripts/e2e/envoy-session-delivery.sh, every Envoy event reaching an Oh My
   Pi and a Claude Code session once across a fault of each part of the stack, and then its two
   forms against the base of the change, the commit .github/scripts/fetch-compared-base.sh resolves
   and fetches: --plugins-from, this checkout's hub with the base's plugins, and
   --resume-plugins-from with --disruptions a, sessions that start on the base's plugins and resume
   on this checkout's. Each runs whether or not the one before it failed. It needs socat, whose
-  ACCEPT-FD the script's NATS proxies serve on, psql, Oh My Pi, Claude Code and Bun.
+  ACCEPT-FD the script's NATS proxies serve on, psql, Oh My Pi, Claude Code, and Bun and the
+  frozen install.
 - nats-callout-sessions runs scripts/e2e/nats-callout-sessions.sh: an Oh My Pi, a Claude Code and
   two Codex CLI sessions, each the pinned host with this checkout's plugin, join their own
   channels on packages/envoy/scripts/dev-stack.sh --callout with their own broker tokens, and a
   probe run in one session's environment is refused another's channel. It needs tmux, psql, Oh My
-  Pi, Claude Code, the Codex CLI at .codex-pin (.github/actions/install-codex) and Bun.
+  Pi, Claude Code, the Codex CLI at .codex-pin (.github/actions/install-codex), and Bun and the
+  frozen install.
 - live-rig-smoke runs scripts/e2e/live-rig-smoke.sh: the rig the
   daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md) boots and its parts work
   together, one step each of its driver, TestTheRigBootsAndItsPartsWorkTogetherLive, which the
@@ -3684,16 +3697,18 @@ it read, and a leg whose install failed runs none of them.
   every pane's turns go to the driver's own stand-in. The script installs nats-server at its pin
   with `go install`, and fetches the two commits packages/daemon/internal/testenvoy/pinned.go pins
   from the public repository with no credential, since the checkout is one commit deep. It needs
-  jj, Oh My Pi, Bun and the frozen install, and no apt package. In two dispatched runs on a
+  jj, which the rig's daemon resolves at boot beside the runner image's git and refuses to start
+  without, Oh My Pi, Bun and the frozen install, and no apt package. In two dispatched runs on a
   GitHub-hosted ubuntu-24.04 runner, before this leg existed, its whole job took 458 s (run
   46823520122) and 386 s (run 46806803358).
 
 Each test and script refuses on GitHub Actions without a host it runs (testprereq.Require in the
 Go tests, each script's prerequisites check), and each host comes from its pin: .omp-pin,
 .claude-code-pin and .codex-pin. Every leg runs on its own Postgres, the pgvector image
-daemon-go's legs run, at LEGION_TEST_PG_DSN. No test or script reads a model key, and none reaches
-GitHub but live-rig-smoke.sh's two fetches of public commits; session-scripts' fetch of the base
-is a step of its own before the two forms that read it.
+daemon-go's legs run, at LEGION_TEST_PG_DSN, and builds what it runs with the Go of its setup-go
+step. No test or script reads a model key, and none reaches GitHub but live-rig-smoke.sh's two
+fetches of public commits; session-scripts' fetch of the base is a step of its own before the two
+forms that read it.
 
 There are five legs, not fewer. The source branch (cybermonklabs/legion#4397) measured the pane
 drivers' tests at 2.90, 1.83 and 2.38 minutes, envoy-session-delivery.sh at 4.03 minutes, which

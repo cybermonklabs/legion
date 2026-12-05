@@ -1601,15 +1601,15 @@ DAEMON_LIVE_SOURCE = f"{DAEMON}/{DAEMON_LIVE_PACKAGE}"
 
 # Called below, once AGENT_HARNESS_PANE_TESTS is written, for this list and that one, over one read
 # of the package's files that serves both.
-def hold_live_tests(files, list_name, tests, source, job, renamed, lacks):
+def hold_live_tests(files, list_name, tests, source, job, lacks):
     """Refuse a list of tests of the package at `source` that the job `job` runs by name and the
     daemon-go race step skips by name (DAEMON_LIVE_TESTS, AGENT_HARNESS_PANE_TESTS), named
     `list_name`, that is no longer the truth about the package's tests: a name the list holds that
     no compiled file of the package declares, and a test the list does not hold in a file that
     declares one it holds. Held to nothing, a rename passes every other check green: the race
     step's -skip stops naming the renamed test, so the daemon-go race step runs it, on a runner
-    that `lacks` says what of the job's tests' needs it does not install; `renamed` says what the
-    rename costs, in the first refusal's words. The second rule keeps each of these files the job's
+    that does not install what `lacks` names. Both refusals say so in `lacks`'s words, which hold
+    for any test of these files, listed or not. The second rule keeps each of these files the job's
     whole: a second test in one of them would run in the race step beside the rig and the reads
     its file shares with the test the list names. A test is what hold_plugin_pack_tests() reads one as
     (declared_tests), and only in a file the race step's runner (ubuntu-24.04, amd64) compiles
@@ -1622,8 +1622,10 @@ def hold_live_tests(files, list_name, tests, source, job, renamed, lacks):
     if gone:
         raise ValueError(f"{list_name} names {gone}, which no file of {source} that the runner's "
                          f"linux/amd64 build compiles declares as a test `go test` runs (a top-level `func Test…`, "
-                         f"`func Fuzz…` or `func Example…`, TestMain apart): {renamed}. Follow the rename, or take "
-                         f"the name out of this list and the test out of the {job} job")
+                         f"`func Fuzz…` or `func Example…`, TestMain apart): the {job} job's -run matches nothing "
+                         f"of that name, and the race step's -skip skips nothing, so a test renamed out of this "
+                         f"list runs in the daemon-go race step, which {lacks}. Follow the rename, or take the "
+                         f"name out of this list and the test out of the {job} job")
     for path, names in sorted(files.items()):
         unnamed = ", ".join(name for name in sorted(names) if name not in tests)
         if unnamed and any(name in tests for name in names):
@@ -1674,15 +1676,14 @@ AGENT_HARNESS_PANE_SOURCE = f"{DAEMON}/{AGENT_HARNESS_PANE_PACKAGE}"
 LIVE_TEST_FILES = declared_tests(DAEMON, sorted({DAEMON_LIVE_SOURCE, AGENT_HARNESS_PANE_SOURCE}),
                                  DAEMON_LIVE_TESTS + AGENT_HARNESS_PANE_TESTS, (AMD64,))
 hold_live_tests(LIVE_TEST_FILES, "DAEMON_LIVE_TESTS", DAEMON_LIVE_TESTS, DAEMON_LIVE_SOURCE, "daemon-live",
-                "the daemon-live step's -run matches nothing of that name, and the race step's -skip skips "
-                "nothing, so a test renamed out of this list runs in the daemon-go race step, which installs no Bun "
-                "and no frozen install for the dispatch CLI, and fails there naming the daemon-live job",
-                "installs no Bun and no frozen install, which the dispatch CLI the daemon-live tests run needs")
+                "installs no Bun and no frozen install: a test that runs the dispatch CLI fails there at "
+                "liveCLICheckout, naming the daemon-live job, and one that runs none runs there under -race, in "
+                "the wrong job")
 hold_live_tests(LIVE_TEST_FILES, "AGENT_HARNESS_PANE_TESTS", AGENT_HARNESS_PANE_TESTS, AGENT_HARNESS_PANE_SOURCE,
-                "agent-harness", "the race step's -skip skips nothing of that name, so a test renamed out of this "
-                "list runs in the daemon-go race step, which installs no Bun and no frozen install, so the "
-                "drivers cannot pack the two plugins they load",
-                "installs no Bun and no frozen install, from which the pane drivers pack the two plugins they load")
+                "agent-harness", "installs the pinned Oh My Pi (.github/actions/install-omp) but no Bun and no "
+                "frozen install: a test that packs the two plugins through installProofPlugins, as all three pane "
+                "drivers do, fails there at the pack, naming no job, and one that packs none runs there under "
+                "-race, in the wrong job")
 
 # ci.yaml's agent-harness job, whose steps are composite actions: the installs, which write the
 # job's environment (AGENT_HARNESS_INSTALL), and every other step of each leg (AGENT_HARNESS_ACTION).

@@ -16,19 +16,22 @@ description: >-
   daemon-go, a change to the lockfile or to the CLI's sources would run the daemon's whole Go
   suite.
 
-  Everything here is what those tests need: LEGION_TEST_PG_DSN at the job's pgvector Postgres
-  (.github/actions/ci-postgres), the store every daemon the tests boot migrates and runs on and
-  the server each Dispatch they start (internal/daemon's startScratchDispatchOn) makes a database
-  of its own on; the NATS image the package's test broker starts (internal/testnats's Image),
-  pulled first for the reason .github/actions/pull-test-images gives; git and jj 0.38 or later,
-  which the daemon resolves at
-  boot and refuses to start without (git and gh are the runner image's own, and install-jj gives
-  the jj the worker image ships); Bun and a frozen install, for the CLI and the completion-head
-  driver; setup-go and the go-daemon cache restore; gotestsum, which .github/scripts/go-test.sh
-  runs the go test under; and the pinned bpftrace (.github/actions/install-bpftrace), which
-  go-test.sh runs each test binary under for the trace of its reads. No tmux, no Oh My Pi and no
-  uv: every claim of these tests is launched by the package's fake runtime, so no agent and no
-  pane runs.
+  Every step here before the go test but the go-daemon cache restore, which only saves its
+  builds time, gives the tests or that step what they need. The tests: LEGION_TEST_PG_DSN at the
+  job's pgvector Postgres (.github/actions/ci-postgres), the store every daemon the tests boot
+  migrates and runs on and the server each Dispatch they start (internal/daemon's
+  startScratchDispatchOn) makes a database of its own on; the NATS image the package's test broker
+  starts (internal/testnats's Image), pulled first for the reason .github/actions/pull-test-images
+  gives; git and jj 0.38 or later, which the daemon resolves at boot and refuses to start without
+  (git is the runner image's own, install-jj gives the jj the worker image ships, and the gh the
+  daemon resolves beside them is the test binary, which the package's TestMain names as
+  LEGION_GH_PATH); Bun and a frozen install, for the CLI and the completion-head driver; and the
+  Go of setup-go, which runs the go test and builds the Dispatch server and the listener the tests
+  start. The step: gotestsum, which .github/scripts/go-test.sh runs the go test under, and the
+  pinned bpftrace (.github/actions/install-bpftrace), which go-test.sh runs each test binary under
+  for the trace of its reads; no test names either, and go-test.sh checks both before any test
+  runs. No tmux, no Oh My Pi and no uv: every claim of these tests is launched by the package's
+  fake runtime, so no agent and no pane runs.
 
   A failed test leaves its logs: each test writes the daemon's own log at debug, and Dispatch's and
   the listener's where it starts them, to a directory named for it under LEGION_TEST_DAEMON_LOG_DIR
