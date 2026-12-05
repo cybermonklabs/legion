@@ -752,7 +752,8 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 // phase (PhaseAt): the task's own phase and hold (TaskStanding), with four readings of the issue's
 // own standing kept over it. It reads task's state (PlanTask.State), place (PlanTask.Place), hold
 // reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), whether line holds the merge
-// (phase.Merging), and of the other tasks of stored their state alone.
+// (phase.Merging), of the other tasks of stored their state alone, and, where more than one task
+// of stored merges, which of them the issue's merge snapshot names (StoredPlan.MergedTask).
 //   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
 //     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
 //     alone beside its running task, which RunningOf reads as that step held; and in
@@ -768,19 +769,21 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 //     waits while another task has run, done among them, stands at admitted, so no step of it
 //     stands before its start: no run of it is opened (workflow's OpenUncountedRuns) or ended
 //     before its first step.
-//   - A done task whose line holds the merge stands in verifying, with no hold, while its issue
-//     stands in verifying. Line adds the retro and the merge only to the line of the task that
-//     merges (plan.Line), so this case reads that task alone. Verifying is the wait of that task's
-//     merge for its close (workflow's enterVerifying and derivedStanding). Its readers read the
-//     copy of that task: the merger's completion owed in verifying (workflow's leftItsPhase, api's
-//     handoffPosition) and a pull request opened from its branch after the merge (workflow's
-//     pullRequestOpened).
+//   - The done task whose merge moved its issue into verifying stands there, with no hold, while
+//     its issue stands in verifying: a done task whose line holds the merge, which Line adds with
+//     the retro to the line of each task that merges (plan.Line), and, of a plan of which more than
+//     one task merges, the one whose pull request the issue's merge snapshot names, the last merge
+//     (StoredPlan.MergedTask), so every other done task that merges stands in done. Verifying is
+//     the wait of that merge for its close (workflow's enterVerifying and derivedStanding). Its
+//     readers read the copy of that task: the merger's completion owed in verifying (workflow's
+//     leftItsPhase, and api's handoffPosition where one task of the plan's several merges), and
+//     every reader of the step the issue stands in that names no task (workflow's standingScope).
 //
 // A held or stopped task stands in its own hold (TaskStanding), whatever the issue's. A left task
-// stands in done. A done task stands in done too, except the done task whose line holds the merge
-// while its issue stands in verifying. It is the one rule of where a task stands: the workflow's
-// copy of an issue read for one task (workflow's scopeStanding) and the completion route's
-// position of a task of a plan of several (api's handoffPosition) each read it.
+// stands in done. A done task stands in done too, except the done task whose merge its issue
+// verifies, while it does. It is the one rule of where a task stands: the workflow's copy of an
+// issue read for one task (workflow's scopeStanding) and the completion route's position of a task
+// of a plan of several (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
 	switch {
@@ -790,7 +793,7 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 		return issue.Phase, issue.Hold
 	case task.State == TaskWaiting && task.Place.Kind == "" && !otherTaskStarted(stored, task.Task):
 		return issue.Phase, issue.Hold
-	case task.State == TaskDone && issue.Phase == phase.Verifying && slices.Contains(line, phase.Merging):
+	case task.State == TaskDone && issue.Phase == phase.Verifying && slices.Contains(line, phase.Merging) && stored.mergedLast(task.Task):
 		return issue.Phase, nil
 	}
 	return at, hold
@@ -4043,9 +4046,10 @@ type Store interface {
 	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
-	// Plan is the plan of issue at generation: its highest version, every task and every step.
-	// nil where the generation has no plan rows: an issue that ran before plans, and a generation
-	// no plan reached yet.
+	// Plan is the plan of issue at generation: its highest version, every task and every step,
+	// and, of a plan of which more than one task merges, the task whose pull request the issue's
+	// merge snapshot names (StoredPlan.MergedTask). nil where the generation has no plan rows: an
+	// issue that ran before plans, and a generation no plan reached yet.
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
 	// PlanStepsOf is every plan_steps row of issue, of every generation, each with the name of its
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's

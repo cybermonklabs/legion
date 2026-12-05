@@ -245,7 +245,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 				must(t, records.PutPullRequest(ctx, tx, *pr))
 			}
 			if got := LetsImplementationMove(pr); got != tc.moves {
-				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, tc.pr, got, tc.moves)
+				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, pr, got, tc.moves)
 			}
 			if !tc.moves {
 				listed = append(listed, issue.Key)

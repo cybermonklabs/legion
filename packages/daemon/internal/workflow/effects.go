@@ -1149,8 +1149,10 @@ type startMarks struct {
 // leaves unmarked.
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
-// (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. A start of an issue on a next change, on the issue's own working copy,
+// (record.SuperviseRequest.StartAt, startAtOf), which the builder of every such start writes
+// (startRequest), so every start names it alike whichever door it came through, the ready's
+// resume of a claim level with its entry (readyWorkerTask), which comes through no door of this
+// function, among them. A start of an issue on a next change, on the issue's own working copy,
 // names the issue's branch, which the change's merge moved (nextChangeStartAt), until the issue's
 // mark says the start at that branch has run in the issue's generation
 // (record.Issue.BranchStartedGeneration), and names none from then on.
@@ -1180,9 +1182,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	start := startRequest(s, role, task, entry, marks)
-	start.StartAt = startAtOf(s)
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, start, e.now(), move, s.plan)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move, s.plan)
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
@@ -1190,13 +1190,18 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // on a next change whose start there has not run in its generation
 // (record.Issue.BranchStartedGeneration), and none otherwise. The branch is legion/<KEY>, the
 // issue's own, and the merge is the issue's recorded merge, which its merge snapshot names
-// (record.Issue.Merge, written by merged's rememberMerge for a task's own merge, never for a merge
-// into another issue's branch). So only a start on the issue's own working copy names it: a run
-// with no plan rows, which every next change is until a plan of its generation is registered, and
-// a task of a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of
-// its own starts that branch from its needs' work (record.TaskBranch), in a working copy of its
-// own, and names none, so the start at the branch, the mark it raises and the head it fills
+// (record.Issue.Merge). So only a start on the issue's own working copy names it: a run with no
+// plan rows, which every next change is until a plan of its generation is registered, and a task
+// of a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
+// starts that branch from its needs' work (record.TaskBranch), in a working copy of its own, and
+// names none, so the start at the branch, the mark it raises and the head it fills
 // (record.Store.FillMergeHead) are the issue's working copy's alone.
+//
+// Each writer of the merge snapshot leaves out a merge into another issue's branch: rememberMerge,
+// which merged calls for the merge of a task that merges and closeMerged for the merge it takes;
+// record.Store.PutPullRequest, which saves the merge of the merged row a pull request of another
+// number replaces on its branch; and the clear of the issue's pull requests (record's
+// clearPullRequests), which saves the merge of one merged row it deletes (clearedMerge).
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
 	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
@@ -1211,13 +1216,15 @@ func startAtOf(s TaskScope) *record.StartAt {
 // whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
 // and none for a run with none (the task pullRequestTask answers), which is what
 // Store.EnqueueStart matches a pending start by, and the generation its start serves
-// (record.Issue.GenerationOf), as every writer of a start reads it.
+// (record.Issue.GenerationOf), as every writer of a start reads it, and where its working copy
+// begins (startAtOf, started's rule), so the ready's resume, which goes through no door of
+// started, names the issue's branch on a next change as every other start does.
 func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession}
+		FreshSession: marks.freshSession, StartAt: startAtOf(s)}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks

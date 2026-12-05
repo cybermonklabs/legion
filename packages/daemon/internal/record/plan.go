@@ -352,6 +352,23 @@ type StoredPlan struct {
 	Version PlanVersion
 	Tasks   []PlanTask
 	Steps   map[string][]PlanStep
+	// MergedTask is, of a plan of which more than one task merges (Merging), the task whose pull
+	// request the issue's merge snapshot names (Issue.Merge: a pull request of that number on the
+	// task's branch, TaskOfBranch), read with the plan of the issue's own generation (Store.Plan):
+	// in verifying, the task whose merge, the last, moved the issue there. It is "" where the
+	// snapshot names no pull request of a task of the plan, and for a plan of which one task merges
+	// or none, whose one task that merges needs no read to be told apart (mergedLast).
+	MergedTask string
+}
+
+// mergedLast says whether task, a task of p whose line holds the merge, is the task whose merge
+// the issue's merge snapshot names, the one its verifying waits on (StandingOfTask): MergedTask
+// where more than one task of p merges, and the one task that merges otherwise.
+func (p *StoredPlan) mergedLast(task string) bool {
+	if p.MergedTask != "" {
+		return task == p.MergedTask
+	}
+	return len(p.Tasks) <= 1 || len(p.Merging()) <= 1
 }
 
 // Task is the plan's one task, the task its run is on whatever that task's state: this release's
@@ -726,7 +743,11 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	return tag.RowsAffected() > 0, nil
 }
 
-// Plan is the plan of issue at generation, or nil where that generation has no plan rows.
+// Plan is the plan of issue at generation, or nil where that generation has no plan rows. Of a plan
+// of which more than one task merges, it reads the task whose pull request the issue's merge
+// snapshot names too (StoredPlan.MergedTask), at the issue's own generation alone, whose pull
+// request rows the record holds (a clear deletes the rows of the generation it leaves); a plan of
+// which one task merges or none reads nothing more.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
 	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+` from issue_plans
@@ -761,6 +782,20 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	}
 	if err := steps.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	if len(plan.Tasks) > 1 && len(plan.Merging()) > 1 {
+		var branch string
+		err := tx.QueryRow(ctx, `select p.branch from issues i join pull_requests p on p.issue = i.key and p.number = i.merge_number
+			where i.key = $1 and i.generation = $2 and p.state = 'merged' and not p.merged_into_issue_base
+				and (i.merge_repo is null or lower(p.repo) = lower(i.merge_repo))
+			order by p.branch limit 1`, issue, int64(generation)).Scan(&branch)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return nil, fmt.Errorf("%s: read the task of the issue's merge: %w", describe, err)
+		default:
+			plan.MergedTask, _ = plan.TaskOfBranch(issue, branch)
+		}
 	}
 	return plan, nil
 }

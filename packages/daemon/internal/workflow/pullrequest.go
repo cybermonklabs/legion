@@ -494,9 +494,11 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // merged records the task's pull request and merge commit, whatever phase it stands in.
 // A merge into another issue's branch sets MergedIntoIssueBase and tells the issue's architect
 // once (PRMergedIntoBaseNotice). It writes no issue merge snapshot, moves no task or phase,
-// and settles no review round. Otherwise, when the pull request names a task, the issue
-// records the pull request number, final head, merge commit, base, repository and GitHub merge
-// time (rememberMerge). A task at or held from merging finishes on that merge (closeMerged).
+// and settles no review round. Otherwise, when the pull request is of a task that merges
+// (Walk.Merges), the issue records the pull request number, final head, merge commit, base,
+// repository and GitHub merge time (rememberMerge); the merged pull request of a task whose work
+// merges only through another task's records none. A task at or held from merging finishes on that
+// merge (closeMerged).
 // If the task is not waiting at its merge, pr-merged tells the architect instead. A task that
 // reaches merging later then takes the recorded merge (transition). Only the last task can
 // move the issue into verifying.
@@ -589,8 +591,24 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		e.logUnheldPullRequest(ctx, *issue, pr.Branch, pr.Number)
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	if err := e.rememberMerge(ctx, tx, issue, pr); err != nil {
-		return intake.Result{}, err
+	// The issue's merge is the pull request of a task that merges (Walk.Merges: the task of a run
+	// with no plan rows, and each task of a plan whose work merges by itself, record.StoredPlan.Merging:
+	// one whose block says it merges and each top-level task no task needs), which the scope reads
+	// (pullRequestScope). This handler writes the issue's merge snapshot only for the merge of such
+	// a task, and takes only that merge (closeMerged): a merged pull request of a task whose work
+	// merges only through another task's is no merge of the issue, and the architect is told of it
+	// below as of a merge outside merging, since that task's line holds no merging. The store writes
+	// the snapshot too, and filters no row by its task's merge (record.PullRequest.merges, which
+	// record.Store.PullRequestsOf reads). record.Store.PutPullRequest saves the merge of the merged
+	// row it replaces on a branch with another number, whatever that row's task. The clear saves the
+	// merge of one merged row it deletes (record's clearPullRequests): clearedMerge prefers the row
+	// of the plan's one task that merges (record.StoredPlan.MergingTask), and takes a lone merged row
+	// of any task. Both save only the merge of a task that merges because plan.Supported refuses a
+	// plan of more than one task, so every merged row of an issue is the row of its one task.
+	if s.walk.Merges {
+		if err := e.rememberMerge(ctx, tx, issue, pr); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if awaitsMerge(*issue) {
 		if err := e.closeMerged(ctx, tx, s, pr); err != nil {

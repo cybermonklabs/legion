@@ -419,6 +419,44 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	}
 }
 
+// A ready of the next change's first worker whose claim stands level with the entry its phases row
+// names and holds nothing, while no start at the issue's branch has run in the change's generation
+// (record.Issue.BranchStartedGeneration), is given its phase's resume task (readyWorkerTask), and
+// that start moves the working copy to the branch first, from the base the merge went into past the
+// head that merged, as every other start of a phase worker does: the builder of every such start
+// names where its working copy begins (startRequest, startAtOf), whichever door it came through.
+// Here the first start's row ran and gave the claim its entry, and the supervisor has not marked
+// the start at the branch (record.Store.MarkBranchStarted). The fault is the resume built with no
+// place to start, which leaves the worker on whatever working copy it held.
+func TestAReadyWorkerOfANextChangeWhoseStartAtTheBranchHasNotRunStartsThere(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedChild(t, rig)
+	approvedGate(t, rig, waitChild)
+	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
+	rig.started(waitChild, changeGeneration, 1)
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	first, start, ok := rig.workerStart(waitChild, changeGeneration)
+	if !ok || start.Entry == 0 || start.StartAt == nil {
+		t.Fatalf("the first worker start of %s = %d %+v (%t), want one of an entry that starts the working copy at the branch", waitChild, first, start, ok)
+	}
+	if _, err := rig.pool.Exec(t.Context(), "delete from outbox where id = $1", first); err != nil {
+		t.Fatalf("run out the first worker start %d of %s: %v", first, waitChild, err)
+	}
+	seedGivenEntry(t, rig.pool, seedPhaseWorker(t, rig.pool, waitChild, start.Role, ""), start.Entry)
+
+	rig.fact(intake.ClaimReady{Issue: waitChild, Role: start.Role, Launch: 2})
+
+	_, resume, ok := rig.workerStart(waitChild, changeGeneration)
+	if !ok || !resume.ResumeTask || resume.Role != start.Role {
+		t.Fatalf("the ready of %s's %s queued %+v (%t), want its phase's resume task", waitChild, start.Role, resume, ok)
+	}
+	if resume.StartAt == nil || *resume.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
+		t.Fatalf("the resume of %s's %s starts its working copy at %+v, want %s from main past the merged head %s",
+			waitChild, start.Role, resume.StartAt, claim.IssueBranch(waitChild), headTwo)
+	}
+}
+
 // The same fail after a root's merge starts the root's next change through the same function: a
 // new generation of the root alone, with its gate kept. The tree's architect is not started again,
 // at the start or at the change's first step.

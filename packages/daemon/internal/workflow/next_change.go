@@ -354,10 +354,11 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 // branch opened, in whatever state. The merge snapshot (Issue.Merge) cannot say which merge the
 // change follows: a person can merge the change's own pull request before the issue reaches
 // merging, and that merge moves the snapshot to it while the change stays open until merging takes
-// the merge (changeMerged). The row read is the pull request of the task that merges
-// (record.Store.MergePullRequestRow), the one task a merge closes: in a plan of several tasks the
-// issue's own branch is the first task's, which never merges. record.PullRequest.Generation is not
-// read: it is the CI settlement's generation, which names no generation of the issue.
+// the merge (changeMerged). The row read is the pull request of the plan's one task that merges,
+// the one task no task needs (record.Store.MergePullRequestRow, by record.StoredPlan.MergingTask);
+// where several tasks merge so, it finds none, which reads as a change that opened no pull request.
+// record.PullRequest.Generation is not read: it is the CI settlement's generation, which names no
+// generation of the issue.
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil {

@@ -116,10 +116,17 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				// walks, read from the plan as the workflow reads it (walkOfTask): a task whose
 				// agent runs no step, a late report, a step that waits or a stopped task among
 				// them, stands where its own place puts it. The merger's owed completion in
-				// verifying reaches the workflow rather than being refused as a finished task's,
-				// by the case of record.StandingOfTask that holds it. An issue whose plan holds
-				// one task is keyed and judged where it stands itself, as before tasks, wherever
-				// its task stands.
+				// verifying reaches the workflow rather than being refused as a finished task's
+				// in two ways. Where the completing task is the plan's one task that merges, the
+				// one no task needs (pos.merges, record.StoredPlan.MergingTask), the case of
+				// record.StandingOfTask for the done task whose merge its issue verifies stands it
+				// in verifying. And whatever the plan, the task whose own pull request is the
+				// issue's merge (record.Issue.Merge) is read as the issue itself once that pull
+				// request is read (below, while the record still owes the merger's completion):
+				// each other task that merges needs it, since pos.merges is false for such a task
+				// and its line read here holds no merge. An issue whose plan holds one task is
+				// keyed and judged where it stands itself, as before tasks, wherever its task
+				// stands.
 				if len(stored.Tasks) > 1 {
 					standing := *issue
 					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))

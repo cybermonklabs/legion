@@ -392,9 +392,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
-	// of a phase worker's start (startRequest), so it names the plan task of its step and the
-	// generation of its role's start (record.Issue.GenerationOf) as every other start of the step
-	// does; a reviewer's carries its round named, so the queue adds none (startMarks.roundNamed).
+	// of a phase worker's start (startRequest), so it names the plan task of its step, the
+	// generation of its role's start (record.Issue.GenerationOf) and where its working copy begins
+	// (startAtOf: the issue's branch on a next change whose start there has not run) as every other
+	// start of the step does; a reviewer's carries its round named, so the queue adds none
+	// (startMarks.roundNamed).
 	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}

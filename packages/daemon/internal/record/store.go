@@ -703,7 +703,8 @@ const handedOffPullRequest = "p.issue = issues.key and p.state = any($2) and not
 
 // handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
 // task once, with no task, at the commit of the implementer's row now (phaseRowNowOrder), where
-// no pull request of the issue is open or merged as the issue's own merge (handedOffPullRequest).
+// no pull request of the issue is open or merged into a branch other than another issue's
+// (handedOffPullRequest).
 var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
 	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + phaseRowNowOrder + " limit 1) now_row" +
 	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1" +
@@ -711,12 +712,12 @@ var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_
 
 // handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
 // agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
-// commit of that step's row, where no pull request on the task's branch is open or merged as the
-// issue's own merge (handedOffPullRequest), every pull request of the issue for a task with no
-// branch of its own. The row is StepRowOf's, whose rule its lateral read states in SQL: the row of
-// the task's step, else the implementer's row of no step, which its `order by` puts after it, on
-// whether the row names no step. A change of that rule changes StepRowOf and this statement
-// together.
+// commit of that step's row. It excludes a task if a pull request on its branch is open or has
+// merged into a branch other than another issue's (handedOffPullRequest). For a task with no branch
+// of its own it checks every pull request of the issue. The row is StepRowOf's, whose rule its
+// lateral read states in SQL: the row of the task's step, else the implementer's row of no step,
+// which its `order by` puts after it, on whether the row names no step. A change of that rule
+// changes StepRowOf and this statement together.
 var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
 	" and s.role = '" + string(claim.RoleImplementer) + "'" +

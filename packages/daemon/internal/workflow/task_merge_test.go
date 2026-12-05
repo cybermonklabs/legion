@@ -294,6 +294,105 @@ func TestOnlyTheLastMergeWaitsForTheIssuesBeneath(t *testing.T) {
 	}
 }
 
+// A merged pull request of a task whose work merges only through another task's is no merge of the
+// issue (merged, Walk.Merges): task b needs a, so a's work merges through b's, and a's pull request
+// #42, on the issue's own branch, merging while a implements leaves the issue's merge snapshot as it
+// was, and the architect is told of a merge outside merging (pr-merged). The control is the same
+// merge where b needs nothing, so a merges by itself: the snapshot then names #42 at its merge
+// commit. The fault is the snapshot written for any task's merge.
+func TestTheMergeOfATaskThatDoesNotMergeIsNoMergeOfTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		needs  []string
+		merges bool
+	}{
+		{name: "b needs a", needs: []string{"a"}},
+		{name: "control: b needs nothing", merges: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			issue := stepRoot(t, pool, phase.Implementing)
+			seedTasks(t, pool, issue.Key, issue.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, needs: tc.needs, state: record.TaskWaiting})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				store := record.NewStore()
+				branch, err := store.AssignTaskBranch(t.Context(), tx, issue.Key, issue.Generation, "a")
+				if err != nil {
+					return err
+				}
+				if branch != claim.IssueBranch(issue.Key) {
+					return fmt.Errorf("task a took the branch %s, want the issue's own, where its pull request #42 is", branch)
+				}
+				return store.MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a", stepPlace(1), record.TaskRunning)
+			})
+			before := issueOf(t, pool, engine, issue.Key).Merge
+
+			mustTake(t, "merge a's pull request", applyFacts(t, pool, engine)("merged-a",
+				intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
+
+			got := issueOf(t, pool, engine, issue.Key).Merge
+			switch {
+			case tc.merges && (got.Number != 42 || got.SHA != "merge-a"):
+				t.Errorf("%s's merge snapshot after a's merge = %+v, want #42 at merge-a, the merge of a task that merges", issue.Key, got)
+			case !tc.merges && !reflect.DeepEqual(got, before):
+				t.Errorf("%s's merge snapshot after a's merge = %+v, want it as it was, %+v: a's work merges only through b's", issue.Key, got, before)
+			}
+			if notices := noticesOfKind(t, pool, issue.Key, "pr-merged"); len(notices) != 1 {
+				t.Errorf("pr-merged notices after a's merge = %+v, want one: a stands in implementing", notices)
+			}
+		})
+	}
+}
+
+// Of two tasks that merge, both done, the task whose merge moved the issue into verifying, the
+// last merge, which the issue's merge snapshot names (b's #45, record.StoredPlan.MergedTask),
+// stands there with its issue, and the other stands in done (record.StandingOfTask). So the scope
+// a reader of the step the issue stands in reads where nothing names a task (standingScope, which
+// phaseRow and LineOf read too) is b's, and a's copy stands in done. The fault is the first such
+// task by id, a, read as the task the issue verifies.
+func TestOfTwoDoneTasksThatMergeTheLastToMergeStandsInVerifying(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	issue := stepRoot(t, pool, phase.Retro)
+	seedMergingPair(t, pool, issue, atMerge, atRetro, false)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "merge a's pull request", apply("merged-a", intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: 42, MergeSHA: "merge-a"}))
+	completeTaskAct(t, pool, engine, issue.Key, "b", TriggerRetroCompleted)
+	mustTake(t, "merge b's pull request", apply("merged-b", intake.PullRequestMerged{Repo: issue.GitHubRepo, Number: 45, MergeSHA: "merge-b"}))
+
+	tasks := tasksOf(t, pool, engine, issue.Key)
+	assertTask(t, tasks, "a", record.TaskDone, atMerge)
+	assertTask(t, tasks, "b", record.TaskDone, atMerge)
+	verifying := issueOf(t, pool, engine, issue.Key)
+	if verifying.Phase != phase.Verifying || verifying.Merge.Number != 45 || verifying.Merge.SHA != "merge-b" {
+		t.Fatalf("%s after b's merge stands in %s with the merge snapshot %+v, want verifying on #45 at merge-b", issue.Key, verifying.Phase, verifying.Merge)
+	}
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		s, err := engine.standingScope(ctx, tx, verifying)
+		if err != nil {
+			return err
+		}
+		if s.Task() != "b" || s.issue.Phase != phase.Verifying {
+			t.Errorf("the scope of the step %s stands in = task %q in %s, want task b in verifying, the last task to merge", issue.Key, s.Task(), s.issue.Phase)
+		}
+		for task, want := range map[string]phase.Phase{"a": phase.Done, "b": phase.Verifying} {
+			copied, err := engine.scopeOf(ctx, tx, verifying, task)
+			if err != nil {
+				return err
+			}
+			if copied.issue.Phase != want || copied.issue.Hold != nil {
+				t.Errorf("the copy of %s read for task %s stands in %s (hold %+v), want %s", issue.Key, task, copied.issue.Phase, copied.issue.Hold, want)
+			}
+		}
+		return nil
+	})
+}
+
 // Removing the last stopped task after another task merged starts verification of that merge.
 // The issue closes on its checks and only after any issue beneath it leaves the workflow.
 // The control takes leaveWhereDone's done path instead of enterVerifying: the root is done

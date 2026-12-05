@@ -451,17 +451,18 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds nine migrations above the outbox kinds, and seeded runs the ways back of the
-	// eight below 20261204060000_production_check_of_each_merge first, newest first, as a rollback
-	// past them runs them: 20261204000500_stacked_merge_snapshots', which deletes only its version
-	// row, 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation,
+	// eight below 20261204060000_production_check_of_each_merge first, newest first:
+	// 20261204000500_stacked_merge_snapshots', which deletes only its version row,
+	// 20261204000400_tree_run's, which gives each pod row of the outbox its root's generation,
 	// those of the four below it, 20261204000300_delivery_branch's,
 	// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's,
 	// which take their keys off the queued supervise starts and drop their columns of plan_tasks and
 	// pending_task_deliveries, 20261203110224_claim_session_agent's, which drops
 	// claims.session_agent and its function, and 20261203085337_phase_step_key's, which writes the
-	// key (issue, role) of phases again. Seeded runs none of the production check of each merge's,
-	// which touches only its own version row, production_checks and queued check_bound rows. This
-	// test compares the store only with itself before block B.
+	// key (issue, role) of phases again. A rollback past them runs the production check of each
+	// merge's way back before all eight, and seeded leaves it out: it touches only its own version
+	// row, production_checks and queued check_bound rows, and this test compares the store only
+	// with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")

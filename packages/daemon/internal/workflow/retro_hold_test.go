@@ -84,10 +84,10 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 // last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
 // and the implementer starts the retro once, at a raised entry, with the task the approval would
 // have started it with; a task held with the parent, as the upgrade to the release that holds a
-// task leaves it, runs again at its retro. The control is the same parent with no child, which
-// moves into its retro at the approval with no hold. The twin is an issue with no plan rows, which
-// walks today's line: its approval takes it to accepting, and the child's leave changes nothing of
-// it.
+// task leaves it, runs again at its retro with no held step. The control is the same parent with
+// no child, which moves into its retro at the approval with no hold. The twin is an issue with no
+// plan rows, which walks today's line: its approval takes it to accepting, and the child's leave
+// changes nothing of it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with

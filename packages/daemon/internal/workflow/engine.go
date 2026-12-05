@@ -3871,8 +3871,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
 	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
-	// is the first: the task that merges is the last task of its plan to be done.
+	// move's write read (startReady). A merge's move to done is the first case only for the last
+	// task to finish (lastToFinish), where the close waits for nothing: the merge of a task that
+	// merges while another task is not yet done or left makes that task done, and the issue goes on.
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done")
 	}

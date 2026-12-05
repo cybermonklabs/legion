@@ -262,7 +262,8 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 // pullRequestScope is the scope a fact of pr, a pull request of issue, is read on: the task whose
 // branch pr is on (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one
 // task's pull request moves that task and no other, and one of a done or left task's moves none, its
-// copy standing in done; else the merge fallback (mergingScopeOn), which may name no task.
+// copy standing in done, or in verifying for the done task whose merge its issue verifies, while it
+// does (record.StandingOfTask); else the merge fallback (mergingScopeOn), which may name no task.
 // A run with no plan rows is its issue, whatever branch the pull request is on.
 // Every handler of a fact of a pull request reads its task here,
 // never the phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
