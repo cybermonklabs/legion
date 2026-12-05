@@ -279,33 +279,43 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.Header().Add("Trailer", name)
 	}
 	w.WriteHeader(response.StatusCode)
-	var body io.Writer = w
-	if response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-		w.(http.Flusher).Flush()
-		body = ghRelayFlushWriter{w}
+	// Unknown-length responses and event streams must reach gh before the upstream body ends.
+	streaming := response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")
+	controller := http.NewResponseController(w)
+	if streaming {
+		if err := controller.Flush(); err != nil {
+			panic(http.ErrAbortHandler)
+		}
 	}
-	if capture != nil {
-		body = io.MultiWriter(body, capture)
-	}
-	if _, err := io.Copy(body, response.Body); err != nil {
-		panic(http.ErrAbortHandler)
+	buffer := make([]byte, 32<<10)
+	for {
+		n, readErr := response.Body.Read(buffer)
+		if n > 0 {
+			written, writeErr := w.Write(buffer[:n])
+			if writeErr != nil || written != n {
+				panic(http.ErrAbortHandler)
+			}
+			if streaming {
+				if err := controller.Flush(); err != nil {
+					panic(http.ErrAbortHandler)
+				}
+			}
+			if capture != nil {
+				_, _ = capture.Write(buffer[:n])
+			}
+		}
+		if readErr != nil {
+			if readErr != io.EOF {
+				panic(http.ErrAbortHandler)
+			}
+			break
+		}
 	}
 	// Stay in this handler: close waits for finalization before final counts and cleanup.
 	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
-}
-
-// Unknown-length responses and event streams must reach gh before the upstream body ends.
-type ghRelayFlushWriter struct{ http.ResponseWriter }
-
-func (w ghRelayFlushWriter) Write(data []byte) (int, error) {
-	n, err := w.ResponseWriter.Write(data)
-	if err == nil {
-		w.ResponseWriter.(http.Flusher).Flush()
-	}
-	return n, err
 }
 
 func ghRelayStripHopHeaders(header http.Header) {
