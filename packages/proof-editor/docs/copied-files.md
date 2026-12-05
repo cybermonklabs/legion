@@ -57,7 +57,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 21. Asks whose content breaks the ask's rule.
     `src/lib.ts` installs `liveTypedBlocksRemarkPlugin` from `./read-only-directives` after the mark plugins in place of `typedBlockRemarkPlugin`, calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `keepUnselectedAskBlocks` with `.use(keepUnselectedAskBlocks)`.
-    It installs that module's `brokenAskInputGuards` through the view's direct props, composed as kinds 33 and 34 describe.
+    It installs that module's `brokenAskInputGuards` through the view's direct props, composed as kinds 34 and 35 describe.
     `src/lib-headless.ts` calls `relaxAskContentCheck` after building its schema, and its `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` require the typed node's content to match the body, so a block is never retyped into an ask it cannot be.
@@ -99,7 +99,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
-33. The insert menu, the table menu, the table repair and the pending picture.
+33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
+
+34. The insert menu, the table menu, the table repair and the pending picture.
     `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
     It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)` and `.use(fileIntakePlugin)`.
     The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
@@ -107,7 +109,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     `src/lib.ts` re-exports `EditorInsertHost`, `PendingPicture` and `RetryPlace`.
     `src/lib.css` positions and styles the editor menu and its gutter buttons.
 
-34. Shared Undo in `src/lib.ts`, through `./shared-undo`.
+35. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
     In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins to the front of the view and `prosePluginsCtx`.
     The handle's `destroy` releases the manager after disconnecting the collab service.
