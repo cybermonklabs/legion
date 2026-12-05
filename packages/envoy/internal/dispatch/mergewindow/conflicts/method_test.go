@@ -1,6 +1,7 @@
 package conflicts_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func bodyLines(prefix string, edits map[int]string) string {
@@ -846,6 +848,209 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 	landed(3 * perBase)
 	if n := moves(); n != 2 {
 		t.Fatalf("%d base moves after requests at base1 and base2 again, want still 2", n)
+	}
+}
+
+// baseHeads are the heads the base tests ask about at each base: two heads, and p50 stacked on
+// x_one. Each base lands baseLandings of them: each head, and x_one below p50.
+func baseHeads(o *mergewindowtest.Origin, protected string) []conflicts.Question {
+	return []conflicts.Question{
+		{Head: o.SHA("m_apart"), Protected: protected},
+		{Head: o.SHA("m_moved"), Protected: protected},
+		{Below: o.SHA("x_one"), Head: o.SHA("p50"), Protected: protected},
+	}
+}
+
+const baseLandings = 4
+
+// TestAnUnreadAncestryKeepsTheNewerBase: after questions at base1 and then at base2, a commit on
+// base1, readying the repository's base for a request at base1, now an older base, moves no base
+// where the ancestry read ends without an answer: with a context already cancelled, or with a git
+// that fails the read, the clone's packs being moved aside meanwhile. base2 stays recorded, and
+// questions at base2 again land nothing. Every answer is NewUnchangedHandler's.
+//
+// Not parallel: it sets the package variable maintainEvery.
+func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	base1 := o.SHA("main")
+	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+
+	for _, tc := range []struct {
+		name string
+		// enter readies the base of changed, whose clone is clone, for a request at base1 whose
+		// ancestry read ends without an answer.
+		enter func(t *testing.T, changed http.Handler, clone string)
+	}{
+		{"a cancelled context", func(t *testing.T, changed http.Handler, _ string) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			conflicts.EnterBase(ctx, t, changed, "o/r", base1)
+		}},
+		{"a git that fails", func(t *testing.T, changed http.Handler, clone string) {
+			// The fetched commits are in packs: with objects/pack moved aside, git reads neither
+			// base, and merge-base exits with neither 0 nor 1.
+			packs := filepath.Join(clone, "objects", "pack")
+			if err := os.Rename(packs, packs+".aside"); err != nil {
+				t.Fatal(err)
+			}
+			conflicts.EnterBase(t.Context(), t, changed, "o/r", base1)
+			if err := os.Rename(packs+".aside", packs); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitDir := t.TempDir()
+			changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+			changedServer := httptest.NewServer(changed)
+			t.Cleanup(changedServer.Close)
+			changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+			ask := func(base, protected string) {
+				t.Helper()
+				qs := baseHeads(o, protected)
+				if got, want := askAll(t, changedClient, base, qs...), askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
+					t.Fatalf("answers at %s:\n  changed:   %+v\n  unchanged: %+v", base, got, want)
+				}
+			}
+
+			ask(base1, o.SHA("p12"))
+			ask(base2, o.SHA("p12"))
+			landed := conflicts.LandingMisses(changed)
+			if landed != 2*baseLandings {
+				t.Fatalf("LandingMisses = %d after questions at base1 and base2, want %d", landed, 2*baseLandings)
+			}
+
+			tc.enter(t, changed, filepath.Join(gitDir, "o", "r"))
+			if got := conflicts.RecordedBase(t, changed, "o/r"); got != base2 {
+				t.Errorf("the recorded base after readying it for base1 %s is %s, want base2 %s", base1, got, base2)
+			}
+			ask(base2, o.SHA("p17"))
+			if got := conflicts.LandingMisses(changed); got != landed {
+				t.Errorf("LandingMisses = %d -> %d across questions at base2 again, want base2's landings kept", landed, got)
+			}
+		})
+	}
+}
+
+// TestARequestThatLosesABaseMoveStillRecordsItsBase: with base1 recorded, a request at base3, a
+// commit on base2, itself a commit on base1, reads base1 and stops just before it moves the base,
+// while enterBase at base2 moves the base to base2. Let go, the request finds the base moved,
+// reads base2, which base3 descends from, and moves the base to base3: base3 is recorded, and a
+// second request at base3 about the same heads lands none of them again. Every answer is
+// NewUnchangedHandler's.
+//
+// Not parallel: it sets the package variables maintainEvery and baseMovePause.
+func TestARequestThatLosesABaseMoveStillRecordsItsBase(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	base1 := o.SHA("main")
+	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
+	base3 := o.Commit(t, work, base2, "base3 adds a file", map[string]string{"base3.txt": "base3\n"})
+	// Taken before the servers start, so its cleanup runs once they have closed.
+	reached, release := conflicts.PauseBaseMove(t, base3)
+
+	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	compare := func(base string, got []conflicts.Answer, qs []conflicts.Question) {
+		t.Helper()
+		if want := askAll(t, unchangedClient, base, qs...); !answersEqual(got, want) {
+			t.Fatalf("answers at %s:\n  changed:   %+v\n  unchanged: %+v", base, got, want)
+		}
+	}
+	recorded := func() string {
+		t.Helper()
+		return conflicts.RecordedBase(t, changed, "o/r")
+	}
+
+	first := baseHeads(o, o.SHA("p12"))
+	compare(base1, askAll(t, changedClient, base1, first...), first)
+	if got := recorded(); got != base1 {
+		t.Fatalf("the recorded base after a request at base1 is %s, want base1 %s", got, base1)
+	}
+
+	type answered struct {
+		res conflicts.Response
+		err error
+	}
+	done := make(chan answered, 1)
+	go func() {
+		res, err := changedClient.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base3, Questions: first})
+		done <- answered{res, err}
+	}()
+	testwait.Receive(t, "the request at base3 stopping just before it moves the base from base1", reached)
+	conflicts.EnterBase(t.Context(), t, changed, "o/r", base2)
+	if got := recorded(); got != base2 {
+		t.Fatalf("the recorded base after enterBase at base2 is %s, want base2 %s", got, base2)
+	}
+	release()
+	got := testwait.Receive(t, "the request at base3 answering", done)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	compare(base3, got.res.Answers, first)
+	if got := recorded(); got != base3 {
+		t.Errorf("the recorded base after the request at base3 is %s, want base3 %s", got, base3)
+	}
+
+	again := baseHeads(o, o.SHA("p17"))
+	compare(base3, askAll(t, changedClient, base3, again...), again)
+	if got := conflicts.LandingMisses(changed); got != 2*baseLandings {
+		t.Errorf("LandingMisses = %d after a request at base1 and two at base3, want %d: one per distinct landing", got, 2*baseLandings)
+	}
+}
+
+// TestATrashCollectionWithNoTrashDirectoryDeletesTheTrash: a maintenance pass that could make no
+// trash directory of its own, as on a full volume, still empties maintenanceTrash: its trash
+// collection deletes in place the base- directory a base move left there, with the loose objects
+// it moved aside, and what a stopped pass left, so the space they hold frees.
+//
+// Not parallel: it sets the package variable maintainEvery.
+func TestATrashCollectionWithNoTrashDirectoryDeletesTheTrash(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	base1 := o.SHA("main")
+	base2 := o.Commit(t, work, base1, "base2 adds a file", map[string]string{"base2.txt": "base2\n"})
+	gitDir := t.TempDir()
+	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
+	h := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	q := conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")}
+
+	askAll(t, client, base1, q)
+	askAll(t, client, base2, q)
+	if n := count(t, trashes, "base-*"); n != 1 {
+		t.Fatalf("%d base- directories after the base moved from base1 to base2, want 1", n)
+	}
+	stopped := filepath.Join(trashes, "pass-stopped")
+	if err := os.Mkdir(stopped, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stopped, "pack-stopped.pack"), []byte("pack"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := conflicts.CollectTrashInPlace(t, h, "o/r"); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, trashes, "*"); n != 0 {
+		t.Fatalf("%d entries in maintenanceTrash after a trash collection with no trash directory, want none", n)
 	}
 }
 

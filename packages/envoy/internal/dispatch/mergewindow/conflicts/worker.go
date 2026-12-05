@@ -360,7 +360,7 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 }
 
 // answerAll fills cached answers before asking Git for the remaining questions. Once the clone
-// holds the request's commits, it moves the repository's base to the request's (enterBase). It
+// holds the request's commits, it readies the repository's base for the request (enterBase). It
 // then lands each distinct (below, head) of the prepared questions (landAll), each in a slot of
 // its own and as many at once as there are slots, because a sub-batch lands its questions' heads
 // one after another: left to the sub-batches, a request's heads would land serially, and a
@@ -502,10 +502,11 @@ func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answ
 }
 
 // eachPrepared fetches, together, the commits of groups that the clone of name lacks, each group
-// naming base. Where the clone then holds some group's commits, base's among them, it moves the
-// repository's base to base (enterBase), then calls answer with each group whose commits the
-// clone holds, all at once, each within a comparison slot. It calls fail with the error of each
-// group it could not prepare or that found no slot. With no groups it makes no clone.
+// naming base. Where the clone then holds some group's commits, base's among them, it readies the
+// repository's base for a request at base (enterBase), then calls answer with each group whose
+// commits the clone holds, all at once, each within a comparison slot. It calls fail with the
+// error of each group it could not prepare or that found no slot. With no groups it makes no
+// clone.
 func (h *handler) eachPrepared(ctx context.Context, name, token, base string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
 	if len(groups) == 0 {
 		return

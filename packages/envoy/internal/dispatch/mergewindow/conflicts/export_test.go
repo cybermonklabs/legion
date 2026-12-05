@@ -1,6 +1,7 @@
 package conflicts
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"testing"
@@ -47,6 +48,69 @@ func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
 		repackPause = old
 	})
 	return stopped, release
+}
+
+// PauseBaseMove makes each enterBase about to move a repository's base to base stop there, where
+// it holds no lock, until release is called or t ends. A call that stops sends on reached, when
+// reached has room. A test that calls it stays serial: the pause is the package's.
+func PauseBaseMove(t testing.TB, base string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	stopped := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	old := baseMovePause
+	baseMovePause = func(to string) {
+		if to != base {
+			return
+		}
+		select {
+		case stopped <- struct{}{}:
+		default:
+		}
+		<-gate
+	}
+	t.Cleanup(func() {
+		release()
+		baseMovePause = old
+	})
+	return stopped, release
+}
+
+// EnterBase readies the base of the repository repo of h for a request at base, with ctx, as a
+// request does once the clone holds its commits (enterBase).
+func EnterBase(ctx context.Context, t testing.TB, h http.Handler, repo, base string) {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.enterBase(ctx, base)
+}
+
+// RecordedBase answers the base whose results the repository repo of h keeps, "" before the
+// first.
+func RecordedBase(t testing.TB, h http.Handler, repo string) string {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.recordedBase()
+}
+
+// CollectTrashInPlace runs a maintenance pass's trash collection on the repository repo of h as
+// a pass that could make no trash directory runs it: with trash "", under the fetch lock
+// (collectTrash).
+func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
+	return r.collectTrash("")
 }
 
 // HoldObjectStore acquires the object-store read lock for repo on h (the same lock a running
