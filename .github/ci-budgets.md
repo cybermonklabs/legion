@@ -166,20 +166,17 @@ A script in the ci-images job that loops over manifest rows takes a part, and on
 Parts are contiguous chunks in the manifest's own order: with n rows and N parts, part p (1..N) takes rows `(p - 1) * ceil(n / N) .. p * ceil(n / N) - 1`, so no part holds more than `ceil(n / N)` rows and every row goes to exactly one part.
 Each helper refuses a part outside its range and a part whose chunk is empty, naming the part given and the range in a `::error::` line, so a step can never read nothing in silence.
 Each copy step is priced at a cold fill of its own part's rows at this head, and the job's ceiling is 1500 s plus its slowest step, under GitHub's 360-minute (21600 s) hosted-job limit.
-A change that adds a row prices again the step that takes it, and adds a part when a step would pass what the job's ceiling can hold (`1500 + step <= 21600 s`).
+A change that adds or removes a row prices again each step whose rows it changes (a part is a run of rows in the manifest's order, so a row added before the end moves a row of each later part into the next), and adds a part when a step would pass what the job's ceiling can hold (`1500 + step <= 21600 s`).
 The comments above the job's key and each copy step's key in `.github/workflows/ci-job-ci-images.yaml` cite this section with a `# why:` line and the one-line sum beside the key, rather than repeat it; the package read step's comment holds that step's own derivation, for the reason the last paragraph here gives.
-Each figure is derived by hand here, and dispatch://INFRA-6158 adds the check that holds them.
+Each figure is derived by hand, and dispatch://INFRA-6158 adds the check that holds them.
 
 THE IMAGE COPY (`.github/scripts/mirror-ci-images.sh`).
 Each copied row of `.github/ci-images.yaml` costs: its unretried initial `crane digest`, bounded at 60 s (`timeout 60`), because go-containerregistry's default transport sets dial and TLS-handshake timeouts with no response-header timeout; `crane copy` at `5 x 300 + 150 = 1650 s`; and the read-back `crane digest` at `5 x 60 + 150 = 450 s` — `60 + 1650 + 450 = 2160 s` per copied row.
 A `built` row counts in the split and costs 0 s, because this script copies nothing and reads no registry for it.
 Each tagged `library/golang` row adds one `crane config` ladder of `5 x 60 + 150 = 450 s`, read in either the held branch or the copied branch, never both.
-At this head `.github/ci-images.yaml` holds 21 rows (20 copied, 1 built, and 1 tagged `library/golang` row).
-One step for all 21 would wait, cold, for `20 x 2160 + 450 = 43650 s`, past the 360-minute hosted-job limit.
-In three parts (`ceil(21 / 3) = 7`):
-part 1 takes 7 copied rows (`7 x 2160 = 15120 s`, a whole 252 min -> 253 min);
-part 2 takes 7 copied rows, including the tagged `library/golang` row (`7 x 2160 + 450 = 15570 s` -> 260 min);
-part 3 takes 6 copied rows and 1 built row (`6 x 2160 = 12960 s`, a whole 216 min -> 217 min).
+The rows are the `.github/ci-images.yaml#images` list, and `.github/scripts/ci_images.py#mirror_part_rows` gives each part its rows.
+Each image-copy step's sum beside its key in `.github/workflows/ci-job-ci-images.yaml` names its part's rows and prices them, so a row added to that file moves the sum of each part whose rows it changes, and no figure here.
+One step for every row would wait, cold, for the parts' sums together, past the 360-minute hosted-job limit.
 
 THE TOOL COPY (`.github/scripts/mirror-ci-tools.sh`).
 Every request `.github/scripts/mirror-ci-tools.sh` makes rides the one ladder `.github/scripts/ci-tools.sh` holds (dispatch://INFRA-1545, R2), and each costs the ceiling `.github/scripts/ci-tools.sh` derives for that request's own bound in the block on its `--retry-max-time`
@@ -206,9 +203,9 @@ aarch64 part 2 takes 3 rows (mise-aarch64, jj-aarch64, elan-aarch64), `427 + 3 x
 aarch64 part 3 takes 3 rows (quint-aarch64, quint-evaluator-aarch64, temurin-jre-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min.
 
 THE JOB CEILING AND THE PACKAGE READ.
-The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy parts 1 and 2 (14959 s each), image copy part 3 (12960 s), the four three-row tool copy parts (11326 s each), the package read step (7350 s), ci-ok-report (2460 s) and install-crane (1708 s).
+The job's key is the first sum of .github/ci-budgets.md#the-budgets-note, 1500 s plus its slowest retried step, and the comment beside the job's key in `.github/workflows/ci-job-ci-images.yaml` cites that step's figure.
 The job's 1500 s are the 25 minutes it carried once the tool copy joined the image copy, above the 25 s measured maximum of its image half alone.
-The first sum in .github/ci-budgets.md#the-budgets-note is `1500 + 15570 = 17070 s`, which rounds to the job's 285 minutes (`JOB_TIMEOUT_MINUTES: 285`), above every step's retry arithmetic and rounded limit.
+A change to any step's sum is read against every other step's sum beside its key, since the slowest of them sets the job's key, which stands above every step's retry arithmetic and rounded limit.
 Several copy steps in one job is the case that rule answers: a run in which more than one part meets a registry that answers nothing is an outage of that registry, where failing at the job's ceiling is the right end, and a part that meets a transient fault spends its own ladder and no more.
 The package step's own budget is derived by hand in `.github/workflows/ci-job-ci-images.yaml`:
 that step's reads are urllib's and subprocess's, inside the Python that .github/scripts/check-ci-images.sh runs.
