@@ -4,6 +4,7 @@ body: |-
   A later reply from somebody else brings it back unread.
   The Inbox and Dismissed reads show the approval state of each issue's documents.
   After Select all, the focused Inbox checkbox stays clear of its selection bar.
+  Browser checks move the pointer away from links before the next unrelated input.
 time: 2026-12-03T09:45:23Z
 custom:
   Issue: inbox-own-dismissal-and-approval

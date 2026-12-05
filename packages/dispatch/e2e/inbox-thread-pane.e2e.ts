@@ -44,6 +44,7 @@ async function selectRow(page: Page, id: string): Promise<Locator> {
   const row = page.locator(`[data-inbox-row="${id}"]`);
   await expect(row).toBeVisible();
   await row.locator("time").first().click();
+  await page.mouse.move(0, 0);
   await expect(row).toHaveAttribute("data-inbox-selected", "true");
   return row;
 }

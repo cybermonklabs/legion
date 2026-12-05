@@ -75,6 +75,7 @@ async function dismissedPage(
 async function showLoadedRow(page: Page, loaded: readonly string[], id: string): Promise<void> {
   const index = loaded.indexOf(id);
   expect(index).toBeGreaterThanOrEqual(0);
+  await page.mouse.move(0, 0);
   await inboxList(page).evaluate(
     (list, { count, index }) => {
       const offset = (list.scrollHeight * index) / count;
@@ -398,6 +399,7 @@ async function markListEnd(
   const range = loaded.slice(-3);
   await mark(page, range[2] ?? "").click();
   await mark(page, range[0] ?? "").click({ modifiers: ["Shift"] });
+  await page.mouse.move(0, 0);
   await expectCount(page, range.length);
   expect(await markedIds(page)).toEqual(range);
   await expect(
@@ -578,6 +580,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     // Second pass: row 12 marked with `x` before the anchor is set on row 2. It is outside both
     // runs, so it stays selected.
     await selectRow(page, at(12));
+    await page.mouse.move(0, 0);
     await page.keyboard.press("x");
     await expectCount(page, 1);
     await mark(page, at(2)).click();
@@ -595,6 +598,7 @@ test("the anchor of a range is the row marked last without the shift key", async
 
     // A row marked with `x` is the anchor of the shift-click that follows.
     await selectRow(page, at(6));
+    await page.mouse.move(0, 0);
     await page.keyboard.press("x");
     await mark(page, at(8)).click({ modifiers: ["Shift"] });
     await expectCount(page, 3);
@@ -616,6 +620,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     // After Select all the first shift-click unmarks its own row alone, and that row is the next
     // anchor: from it, the run to row 6, marked at that anchor, is unmarked.
     await bar(page).getByRole("button", { name: "Select all" }).click();
+    await page.mouse.move(0, 0);
     await expect(bar(page)).toContainText("Every row selected");
     expect(await markedIds(page)).toEqual(drawn);
     await mark(page, at(3)).click({ modifiers: ["Shift"] });
@@ -694,6 +699,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     await mark(page, anchor).click();
     await expectCount(page, 2);
     await selectRow(page, hand);
+    await page.mouse.move(0, 0);
     // Escape takes the focus off the row, so the hand the list holds a row under is the pointer.
     await page.keyboard.press("Escape");
     await expect(page.locator("body")).toBeFocused();
@@ -875,6 +881,7 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     }
     await page.keyboard.press("Escape");
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
+    await page.mouse.move(0, 0);
     await expect(spoken).toHaveText("");
 
     // With no anchor, as after Clear selection, `Shift+J` only moves the row in hand: it ticks no
@@ -888,6 +895,7 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     await expectCount(page, 1);
     expect(await markedIds(page)).toEqual([drawn[7]]);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
+    await page.mouse.move(0, 0);
     await expect(bar(page)).toHaveCount(0);
 
     // This engine passes the shift key to the click the space bar makes: the space bar on one
@@ -940,6 +948,7 @@ test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own
     await expect.poll(() => markedIds(page)).toEqual([drawn[1]]);
     await expectCount(page, 1);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
+    await page.mouse.move(0, 0);
     await expect(bar(page)).toHaveCount(0);
 
     // At the list's top `k` moves the hand nowhere, so `Shift+K` there changes no mark.
@@ -1137,6 +1146,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
     const landing = drawn[4] ?? "";
     await mark(page, range[0] ?? "").click();
     await mark(page, range[3] ?? "").click({ modifiers: ["Shift"] });
+    await page.mouse.move(0, 0);
     await expectCount(page, 4);
     expect(await markedIds(page)).toEqual(range);
     await expect(
@@ -1338,6 +1348,7 @@ test("the return to the row marked last takes the least scroll to its checkbox",
     // view, with the list's last rows below it.
     const marked = drawn[20] ?? "";
     await mark(page, marked).click();
+    await page.mouse.move(0, 0);
     await expectCount(page, 1);
     await inboxList(page).evaluate((list) => {
       list.scrollTop = 0;
@@ -1505,6 +1516,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     const last = drawn[10] ?? "";
     const landing = drawn[11] ?? "";
     await mark(page, above).click();
+    await page.mouse.move(0, 0);
     await expectCount(page, 1);
     await row(page, last).focus();
     await page.keyboard.press("x");
@@ -1554,6 +1566,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBeGreaterThan(coming.cutBelow + FOOT_PADDING_PX);
     const before = await scrollPositions(page);
     await bar(page).getByRole("button", { name: "Dismiss selected threads" }).click();
+    await page.mouse.move(0, 0);
     for (const id of [above, last]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
@@ -1732,6 +1745,7 @@ test("at 390 px a range action that takes the row the reading view shows hands t
 
     // Row 2 opened as the pointer opens it, then marked with x.
     await selectRow(page, second);
+    await page.mouse.move(0, 0);
     await expect(inboxList(page), "the list is hidden under the reading view").toBeHidden();
     await page.keyboard.press("x");
     await expectCount(page, 1);
@@ -1779,6 +1793,7 @@ test("at 390 px a range action that takes the row the reading view shows hands t
 
     // The one row opened, marked with x and dismissed.
     await selectRow(page, only);
+    await page.mouse.move(0, 0);
     await page.keyboard.press("x");
     await expectCount(page, 1);
     expect(await markedIds(page), "bob's one row is marked").toEqual([only]);
@@ -1839,6 +1854,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     await expect(peekBar.getByText("4 selected", { exact: true })).toBeVisible();
     expect(await markedIds(peek)).toEqual(drawn.slice(1, 5));
     await peekBar.getByRole("button", { name: "Clear selection" }).click();
+    await page.mouse.move(0, 0);
     await expect(peekBar).toHaveCount(0);
 
     // By key, on the focused row, as the drawer's keys act: `x` on the second row, `Shift+X` on
@@ -1905,6 +1921,7 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
     await mark(page, anchorless).click({ modifiers: ["Shift"] });
     await expectCount(page, 1);
     await bar(page).getByRole("button", { name: "Select all" }).click();
+    await page.mouse.move(0, 0);
     await expect(bar(page)).toContainText("Every row selected");
     await frameAndTask(page);
     await clear.focus();
@@ -1954,6 +1971,7 @@ test("Shift+J draws its next row before extending the range, and Shift+K contrac
   try {
     const { page, loaded } = await dismissedPage(alice, 120, 1000);
     await mark(page, loaded[0] ?? "").click();
+    await page.mouse.move(0, 0);
     await expectCount(page, 1);
     await frameAndTask(page);
     const boundary = (await drawnIds(inboxList(page))).at(-1) ?? "";

@@ -111,6 +111,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     const peek = drawer(page);
     await expect(peek).toBeVisible();
     await chooseShow(page, "Dismissed", peek);
+    await page.mouse.move(0, 0);
     await expect(row(peek, fifth)).toHaveCount(1);
     await expectWindowBounds(page, peek, opened.ids);
     await tabWalk(page, 120)(
@@ -243,6 +244,7 @@ for (const [width, scroller, phone] of [
       const opened = await openDismissed(page);
       const box = inboxList(page);
       const target = opened.ids[40] ?? "";
+      // Read this window now: target presence ends the bounded forward scroll before marking.
       for (let step = 0; step < 60 && (await row(page, target).count()) === 0; step += 1) {
         await scrollListBy(page, box, scroller, 300);
         await frameAndTask(page);
@@ -251,6 +253,7 @@ for (const [width, scroller, phone] of [
       await mark(page, target).check();
       // The pointer leaves the list, so no reference preview opens under it as rows scroll by.
       await page.mouse.move(0, 0);
+      // Read this window now: target absence ends the bounded reverse scroll before the absence assertion.
       for (let step = 0; step < 60 && (await row(page, target).count()) !== 0; step += 1) {
         await scrollListBy(page, box, scroller, -300);
         await frameAndTask(page);
@@ -277,7 +280,9 @@ for (const [width, scroller, phone] of [
       await expect(mark(page, target)).toBeFocused();
       await expect(mark(page, target)).toBeChecked();
       expect(await bar.getAttribute("data-bar-at-top")).toBe(phone ? "" : null);
+      // Read the mark's geometry after the hand-off. A missing box must fail this landing check.
       const markBox = await mark(page, target).boundingBox();
+      // Read the bar's geometry after the hand-off. A missing box must fail this landing check.
       const barBox = await bar.boundingBox();
       if (markBox === null || barBox === null) throw new Error("the mark or the bar draws no box");
       if (phone) {

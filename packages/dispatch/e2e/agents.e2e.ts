@@ -276,6 +276,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
     await plannerToggle.click();
+    await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
     // Until a message is typed the hint's line says why Send waits; then it says how to send.
     await expect(plannerCard).toContainText("Type a message first.");
@@ -381,6 +382,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await page.goto("/agents");
     const card = agentRow(page, planner.session_id);
     await card.getByRole("button", { exact: true, name: "Planner" }).click();
+    await page.mouse.move(0, 0);
     const composer = card.getByRole("textbox", { name: "Comment" });
     await expect(composer).toBeVisible();
     // The session ends after the page listed it, with no record left in the registry or the
@@ -835,6 +837,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
 
     await row("Planner B").uncheck();
+    await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
     await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");

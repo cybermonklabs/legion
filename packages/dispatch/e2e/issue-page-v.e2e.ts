@@ -393,6 +393,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         `the line does not open the earlier result in place at ${width} px`
       ).toBe(2);
       await folded.click();
+      await page.mouse.move(0, 0);
       await expect
         .poll(async () => (await drawnChecksNow()).find((check) => check.id === twice)?.results, {
           message: `a second press on the line does not fold the earlier result at ${width} px`,
@@ -479,6 +480,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
         rowBody(failing),
         `the pointer over check 2's words opened its facts at ${width} px`
       ).toHaveCount(0);
+      await page.mouse.move(0, 0);
 
       // Nothing the body draws is told apart by colour alone: with the colours forced, each
       // state's word and shape in the cards is still painted where a reader sees it.
@@ -666,6 +668,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
         await page.keyboard.press("Enter");
       } else {
         await more.click();
+        await page.mouse.move(0, 0);
       }
       await expect(more, `"more" does not open statement A at ${width} px`).toHaveText(
         CONTROL_LABELS.read_less
@@ -967,6 +970,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       "false"
     );
     await rowWords(verificationCard(page, nodeOf(3))).click();
+    await page.mouse.move(0, 0);
     await expect(
       check3,
       "a click on statement 3's words does not open check 3's facts"

@@ -55,6 +55,7 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   );
 
   const pane = await openThread(page, root);
+  await page.mouse.move(0, 0);
   const reply = pane.locator("[data-inbox-thread-turn]").filter({ hasText: "before you ship." });
   await expect(reply).toHaveCount(1);
   await expect(reply.locator(`a[data-dispatch-ref="${address}"]`)).toHaveText(citation);
@@ -190,6 +191,7 @@ test("a copy that runs past one body, from a reply's head into its body or from 
   );
 
   const turns = (await openThread(page, root)).locator("[data-inbox-thread-turn]");
+  await page.mouse.move(0, 0);
   await expect(turns).toHaveCount(2);
   const asked = turns.filter({ hasText: "still true?" });
   const reply = turns.filter({ hasText: "before you ship." });

@@ -154,6 +154,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     });
     const firstId = opened.ids[0] ?? "";
     await row(page, firstId).locator("time").first().click();
+    await page.mouse.move(0, 0);
     await expect(row(page, firstId)).toHaveAttribute("data-inbox-selected", "true");
     for (let at = 1; at < 30; at += 1) {
       await page.keyboard.press("j");
@@ -176,6 +177,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
 
     const back = opened.ids[29] ?? "";
     await row(page, back).locator(`[data-inbox-dismiss="${back}"]`).click();
+    await page.mouse.move(0, 0);
     await expect(row(page, back)).toHaveCount(0);
     await chooseShow(page, "Inbox");
     await expect(row(page, back)).toBeVisible();

@@ -1346,6 +1346,7 @@ test("the five approval states of an issue", async ({ browser }) => {
     await expect(head.getByRole("button", { name: /^Awaiting approval/ })).toHaveCount(1);
     // The request's card in the drawer draws the approval it follows.
     const card = await approvalCard(page, againRequest.ask.id);
+    await page.mouse.move(0, 0);
     await expect(card).toContainText("Approved at version 1");
     await expect(card.getByRole("button", { name: "Show diff" })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -1953,6 +1954,7 @@ test("a change recorded while the Inbox is open", async ({ browser }) => {
     // The thread the Dismissed view shows at the end goes out of the Inbox first.
     await selectRow(page, dismissed);
     await page.locator(`[data-inbox-dismiss="${dismissed}"]`).first().click();
+    await page.mouse.move(0, 0);
     await expect(inboxRow(page, dismissed)).toHaveCount(0);
     await selectRow(page, ask.id);
 

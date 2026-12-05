@@ -255,6 +255,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     const seen = await seenReplies();
     const sent = nextDismiss(page);
     await control.first().click();
+    await page.mouse.move(0, 0);
     expect((await sent).postDataJSON()).toEqual({
       seen_replies: { [replyRowId(seeded.reply)]: seen[replyRowId(seeded.reply)] },
       threads: [replyRowId(seeded.reply)],
@@ -306,6 +307,7 @@ test("on a phone a row is marked from its short row, a thread's reply takes it o
     const composer = readingView(page).getByRole("form", { name: "Comment composer" });
     await composer.getByRole("textbox", { name: "Reply" }).fill("Two hours from tonight, then.");
     await composer.getByRole("button", { name: "Send" }).click();
+    await page.mouse.move(0, 0);
     const written = await commentWithBody(
       seeded.issueKey,
       undefined,
@@ -326,6 +328,7 @@ test("on a phone a row is marked from its short row, a thread's reply takes it o
     await page.keyboard.press("Escape");
     await expect(readingView(page)).toHaveCount(0);
     await selectRow(page, agentRowId(seeded.agent));
+    await page.mouse.move(0, 0);
     // The unrelated Ask mark keeps the selection bar in place of the reading strip's More.
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
     await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
@@ -390,6 +393,7 @@ test("e dismisses the selected thread row, and does nothing on an Ask row, which
 
     // The Ask row carries no Dismiss of its own, and `e` on it takes nothing out.
     await selectRow(page, ask.id);
+    await page.mouse.move(0, 0);
     await expect(page.locator(`[data-inbox-dismiss="${ask.id}"]`)).toHaveCount(0);
     await page.keyboard.press("e");
     await expect(rows).toHaveCount(2);
@@ -397,6 +401,7 @@ test("e dismisses the selected thread row, and does nothing on an Ask row, which
 
     // The Reply row of the open ask's thread dismisses like any Reply row.
     await selectRow(page, replyRowId(theirAsk.id));
+    await page.mouse.move(0, 0);
     await expect(page.locator(`[data-inbox-dismiss="${replyRowId(theirAsk.id)}"]`)).toHaveCount(2);
     await page.keyboard.press("e");
     await expect(replyRow).toHaveCount(0);
@@ -443,6 +448,7 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
     );
     const picked = drawn.slice(0, 3);
     await selectRow(page, picked[0] ?? "");
+    await page.mouse.move(0, 0);
     await selectedRow(page).focus();
     for (let index = 0; index < picked.length; index += 1) {
       if (index > 0) await page.keyboard.press("j");
@@ -541,6 +547,7 @@ test("Select all dismisses every row of the group in one request that names each
     // Count loaded rows, not the rows drawn by the window.
     const first = page.waitForResponse((response) => isDismissedPage(response));
     await chooseShow(page, "Dismissed");
+    await page.mouse.move(0, 0);
     await expect(page).toHaveURL(/show=dismissed/);
     const firstPage = (await (await first).json()) as MyRepliesResponse;
     expect(firstPage.next_cursor).toBeTruthy();
@@ -562,6 +569,7 @@ test("Select all dismisses every row of the group in one request that names each
     const firstId = (await rows.first().getAttribute("data-inbox-row")) ?? "";
     const firstRow = row(page, firstId);
     await firstRow.getByRole("checkbox").check();
+    await page.mouse.move(0, 0);
     await expect(bar).toContainText("1 selected");
     await box.evaluate((scroller) => {
       scroller.scrollTop = scroller.scrollHeight / 3;
@@ -681,6 +689,7 @@ test("Show: Dismissed lists the dismissed threads, survives a reload, and Move t
 
     for (const id of [replyId, agentId]) {
       await page.locator(`[data-inbox-dismiss="${id}"]`).first().click();
+      await page.mouse.move(0, 0);
       await expect(page.locator(`[data-inbox-row="${id}"]`)).toHaveCount(0);
     }
     await expect(rows).toHaveCount(1);
@@ -689,6 +698,7 @@ test("Show: Dismissed lists the dismissed threads, survives a reload, and Move t
     // The View menu's **Show** switch, on **Dismissed**: both threads, newest dismissal first,
     // in one list with no bands and no **Mark all read** - there is nothing here left to mark.
     await chooseShow(page, "Dismissed");
+    await page.mouse.move(0, 0);
     await expect(page).toHaveURL(/show=dismissed/);
     await expect(rows).toHaveCount(2);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toBeVisible();
@@ -711,6 +721,7 @@ test("Show: Dismissed lists the dismissed threads, survives a reload, and Move t
     await expect(back).toHaveText("Move to Inbox");
     await expect(back).toHaveAttribute("aria-label", `Move to Inbox: ${REPLY_SUBJECT}`);
     await back.click();
+    await page.mouse.move(0, 0);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toHaveCount(0);
     await page.locator(`[data-inbox-dismiss="${agentId}"]`).first().click();
     await expect(rows).toHaveCount(0);
@@ -779,11 +790,13 @@ test("a reply the reader sends from the Dismissed view leaves the thread there",
     const replyId = replyRowId(seeded.reply);
     await expect(rows).toHaveCount(3);
     await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
+    await page.mouse.move(0, 0);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(1);
 
     // From the Dismissed view the reader answers the thread in the column's own reply box.
     await chooseShow(page, "Dismissed");
+    await page.mouse.move(0, 0);
     await expect(rows).toHaveCount(1);
     await selectRow(page, replyId);
     const pane = inboxPane(page);
@@ -824,6 +837,7 @@ test("on a phone a refused Dismiss is visible below the selection bar @phone @ph
       .getByRole("checkbox")
       .check();
     await selectRow(page, replyRowId(seeded.reply));
+    await page.mouse.move(0, 0);
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     const refuse = await refusePosts(page, DISMISS_ROUTE);
