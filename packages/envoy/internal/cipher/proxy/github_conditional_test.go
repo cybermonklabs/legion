@@ -357,19 +357,58 @@ func TestGitHubConditionalStorePolicy(t *testing.T) {
 	}
 }
 
-func TestGitHubConditionalStoreCallerNoStoreBypassesHit(t *testing.T) {
+func TestGitHubConditionalStoreCallerNoStoreRevalidatesHit(t *testing.T) {
+	const modified = "Wed, 04 Nov 2026 09:00:00 GMT"
+	const updatedModified = "Thu, 05 Nov 2026 09:00:00 GMT"
 	r := newGitHubConditionalRig(t, Options{})
 	client := r.client(workerPlaceholder)
-	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"held"`}}, "held body"))
+	noStore := http.Header{"Cache-Control": {"private", "max-age=60, nO-sToRe"}, "X-Variant": {"validated"}}
+	r.answerWith(conditionalAnswer(200, http.Header{
+		"Etag": {`"held"`}, "Last-Modified": {modified},
+		"X-Response": {"original"}, "X-Unchanged": {"kept"},
+	}, "held body"))
 	conditionalGet(t, r, client, "/no-store", nil)
+	r.answerWith(conditionalAnswer(304, http.Header{
+		"Etag": {`"updated"`}, "Last-Modified": {updatedModified},
+		"X-Response": {"updated", "second value"}, "Vary": {"X-Variant"},
+	}, ""))
+	answer, body := conditionalGet(t, r, client, "/no-store", noStore)
+	conditionalValidator(t, r, `"held"`, "")
+	if answer.StatusCode != 200 || body != "held body" || answer.Header.Get("Etag") != `"updated"` || answer.Header.Get("Last-Modified") != updatedModified || answer.Header.Get("X-Unchanged") != "kept" || answer.Header.Get("Vary") != "X-Variant" || !reflect.DeepEqual(answer.Header.Values("X-Response"), []string{"updated", "second value"}) {
+		t.Fatalf("no-store replay = %d %q %v", answer.StatusCode, body, answer.Header)
+	}
+	// Neither the updated validator and headers nor the new Vary may be stored.
 	r.answerWith(conditionalAnswer(304, nil, ""))
-	answer, body := conditionalGet(t, r, client, "/no-store", http.Header{"Cache-Control": {"private", "max-age=60, nO-sToRe"}})
+	answer, body = conditionalGet(t, r, client, "/no-store", nil)
+	conditionalValidator(t, r, `"held"`, "")
+	if answer.StatusCode != 200 || body != "held body" || answer.Header.Get("Etag") != `"held"` || answer.Header.Get("Last-Modified") != modified || answer.Header.Get("X-Response") != "original" || answer.Header.Get("Vary") != "" {
+		t.Fatalf("no-store changed the stored entry: %d %q %v", answer.StatusCode, body, answer.Header)
+	}
+	// A changed answer invalidates the hit without storing its replacement.
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"changed"`}}, "changed body"))
+	answer, body = conditionalGet(t, r, client, "/no-store", noStore)
+	conditionalValidator(t, r, `"held"`, "")
+	if answer.StatusCode != 200 || body != "changed body" || answer.Header.Get("Etag") != `"changed"` {
+		t.Fatalf("no-store changed answer = %d %q %v", answer.StatusCode, body, answer.Header)
+	}
+	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"miss"`}}, "miss body"))
+	answer, body = conditionalGet(t, r, client, "/no-store", noStore)
+	conditionalValidator(t, r, "", "")
+	if answer.StatusCode != 200 || body != "miss body" || answer.Header.Get("Etag") != `"miss"` {
+		t.Fatalf("no-store miss = %d %q %v", answer.StatusCode, body, answer.Header)
+	}
+	r.answerWith(conditionalAnswer(304, nil, ""))
+	answer, body = conditionalGet(t, r, client, "/no-store", nil)
 	conditionalValidator(t, r, "", "")
 	if answer.StatusCode != 304 || body != "" {
-		t.Fatalf("no-store request reused cached body: %d %q", answer.StatusCode, body)
+		t.Fatalf("no-store cached a replacement: %d %q", answer.StatusCode, body)
 	}
-	conditionalGet(t, r, client, "/no-store", nil)
-	conditionalValidator(t, r, `"held"`, "")
+	lines := r.logs.callsAtLeast(t, 6)
+	for i, want := range []string{"stored", "revalidated", "revalidated", "changed", "none", "none"} {
+		if got := lines[i].fields["cache"]; got != want {
+			t.Errorf("call %d cache = %v, want %s", i, got, want)
+		}
+	}
 }
 
 func TestGitHubConditionalStoreLastModified(t *testing.T) {

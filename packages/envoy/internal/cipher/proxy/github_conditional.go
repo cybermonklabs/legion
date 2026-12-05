@@ -365,9 +365,10 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	// Presence, not just a nonempty value, makes a validator the caller's own.
 	_, ownETag := r.Header["If-None-Match"]
 	_, ownModified := r.Header["If-Modified-Since"]
-	if ownETag || ownModified || r.URL.Path == "/rate_limit" || githubNoStore(r.Header) {
+	if ownETag || ownModified || r.URL.Path == "/rate_limit" {
 		return t.base.RoundTrip(r)
 	}
+	noStore := githubNoStore(r.Header)
 	request := githubHeaders(r.Header)
 	authorization, present := request[githubHeaderName("Authorization")]
 	if !present {
@@ -389,7 +390,10 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	if err != nil {
 		return answer, err
 	}
-	credentials := append(githubCredentials(r.Header), t.credential)
+	var credentials []string
+	if !noStore {
+		credentials = append(githubCredentials(r.Header), t.credential)
+	}
 	if entry != nil {
 		if answer.StatusCode == http.StatusNotModified {
 			t.result.cache = "revalidated"
@@ -404,19 +408,22 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 			for name, values := range update {
 				header[name] = append([]string(nil), values...)
 			}
-			updated := &githubEntry{
-				key: key, request: request, header: header, body: entry.body,
-				buffer: entry.buffer, stored: entry.stored, uncompressed: entry.uncompressed,
-			}
-			if vary, ok := githubStorable(header, credentials); ok {
-				updated.vary = vary
-				updated.charge = githubEntryCharge(request, vary, header)
-				t.cache.put(updated, entry)
-			} else {
-				t.cache.drop(entry)
+			// A no-store request can reuse the representation, but none of its
+			// answer's metadata may change the stored entry.
+			if !noStore {
+				if vary, ok := githubStorable(header, credentials); ok {
+					updated := &githubEntry{
+						key: key, request: request, vary: vary, header: header.Clone(), body: entry.body,
+						buffer: entry.buffer, stored: entry.stored, uncompressed: entry.uncompressed,
+						charge: githubEntryCharge(request, vary, header),
+					}
+					t.cache.put(updated, entry)
+				} else {
+					t.cache.drop(entry)
+				}
 			}
 			answer.StatusCode, answer.Status = http.StatusOK, "200 OK"
-			answer.Header = header.Clone()
+			answer.Header = header
 			answer.ContentLength = int64(len(entry.body))
 			answer.Header.Set("Content-Length", strconv.Itoa(len(entry.body)))
 			t.cache.mu.Lock()
@@ -430,7 +437,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 		t.result.cache = "changed"
 		t.cache.drop(entry)
 	}
-	if answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
+	if noStore || answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
 		return answer, nil
 	}
 	vary, ok := githubStorable(answer.Header, credentials)
