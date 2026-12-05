@@ -227,6 +227,12 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 		// before leaves the row queued and untried for a boot under the broker, which its last part
 		// holds (TestTreeRollbackReleaseBeforeAfterTheStep).
 		string(record.OutboxKindProjectControllerPublish): {project, record.ProjectControllerPublish{}},
+		// #5975's close (the release before is main with it): the read of w's checks for the judge
+		// of its close, the publish of its close-wait.md and the read of whether its work merged
+		// for a request for new work, each at w's run.
+		string(record.OutboxKindCloseRead):        {w, record.CloseRead{Generation: generation}},
+		string(record.OutboxKindCloseWaitPublish): {w, record.CloseWaitPublish{Generation: generation}},
+		string(record.OutboxKindMergeRead):        {w, record.MergeRead{Issue: w, Generation: generation, Requester: record.RequesterPerson, Request: body}},
 		// What the release before cannot run, which the step deletes or strips.
 		"dispatch_status with an option": {w, option},
 	}

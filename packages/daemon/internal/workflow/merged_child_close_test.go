@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -47,18 +48,25 @@ func TestAMergedChildClosesWhenTheIssueBeneathItIsDone(t *testing.T) {
 	if at := issueAt(t, pool, child); at != phase.Verifying {
 		t.Fatalf("%s stands at %s after its merge, want verifying while %s is still in the workflow", child, at, grandchild)
 	}
-	assertOutboxCount(t, pool, "dispatch_status", 0)
+	// The move into verifying writes its status, testing; no close is written while the grandchild
+	// is in the workflow.
+	if got := statusWritesOf(t, pool, child); slices.Contains(got, "done") || storedIssue(t, pool, child).PendingClose != nil {
+		t.Fatalf("%s's status writes after its merge = %v with close %+v, want no close queued", child, got, storedIssue(t, pool, child).PendingClose)
+	}
 
 	// The grandchild is done, as a person's move of it to done makes it; its phase stays (R20).
 	landClose(t, pool, engine, grandchild)
-	if at := issueAt(t, pool, child); at != phase.Merging || storedIssue(t, pool, child).PendingClose == nil {
-		t.Fatalf("%s stands at %s with close %+v once its last child is done, want merging with its close queued", child, at, storedIssue(t, pool, child).PendingClose)
+	if at := issueAt(t, pool, child); at != phase.Verifying || storedIssue(t, pool, child).PendingClose != nil {
+		t.Fatalf("%s stands at %s with close %+v once its last child is done, want verifying with no close before a read of its checks", child, at, storedIssue(t, pool, child).PendingClose)
 	}
 	if got := len(issueOutboxOf(t, pool, child, "close_read")); got != 1 {
 		t.Fatalf("%s's close_read rows after the last issue beneath it left = %d, want one", child, got)
 	}
 	apply("child-read", intake.CloseChecksRead{Issue: child, Generation: 3, ReadAt: now.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}, Children: []dispatch.IssueChild{{Key: grandchild, Status: "done"}}}})
+	if pending := storedIssue(t, pool, child).PendingClose; pending == nil || pending.Kind != closeKindChecks {
+		t.Fatalf("%s's close after the read that followed the last issue beneath it = %+v, want the close on its checks queued", child, pending)
+	}
 	landClose(t, pool, engine, child)
 	if at := issueAt(t, pool, child); at != phase.Done {
 		t.Fatalf("%s stands at %s after the read that followed the last issue beneath it and the landing of its close, want done", child, at)

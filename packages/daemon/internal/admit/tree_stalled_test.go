@@ -336,7 +336,17 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	seedQuietChild(t, pool, stalledRootA, stalledChildA, "A1", phase.Merging, "in_progress")
 	seedQuietChild(t, pool, stalledRootA, stalledDoneA, "A2", phase.Done, record.DoneStatus)
 	seedPullRequest(t, pool, stalledRootA, 41, record.PullRequestOpen)
-	seedPullRequest(t, pool, stalledChildA, 42, record.PullRequestMerged)
+	// The child's pull request merged into its root's branch, which is no merge of the child
+	// (record.PullRequest.MergedIntoIssueBase), so it still awaits its own merge in merging. A merge
+	// of its own would stand it in verifying at the pass (workflow's closeMergedOn), where a root
+	// waiting for it is no stall (TestAQuietTreeWhoseRootWaitsForItsChildIsNoStall).
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: stalledChildA, Repo: "acme/widgets",
+			Number: 42, Branch: "legion/" + stalledChildA, Base: "legion/" + stalledRootA, HeadSHA: "head-42", Generation: 1,
+			State: record.PullRequestMerged, MergedIntoIssueBase: true}); err != nil {
+			t.Fatalf("record the pull request of %s: %v", stalledChildA, err)
+		}
+	})
 	// Tree B: a root in retro, which holds no admission slot at all under this release, on a
 	// merged pull request — the tree this rule was filed for.
 	seedQuietRoot(t, pool, stalledRootB, "B", phase.Retro)

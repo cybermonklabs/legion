@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -258,10 +259,12 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 // version again. A new run must do the opposite: the earlier run's deliveries count no news in
 // it, so each member is told again when the gate reopens.
 func TestAGateHoldersNextChangeKeepsItsArchitectAndEachMembersNews(t *testing.T) {
+	t.Parallel()
 	gateRunNews(t, false)
 }
 
 func TestAGateRootsNewRunOwesEachMemberItsNewsAgain(t *testing.T) {
+	t.Parallel()
 	gateRunNews(t, true)
 }
 
@@ -301,13 +304,17 @@ func gateRunNews(t *testing.T, newRun bool) {
 		}
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Clock: time.Now}, nil)
-	r.inTx(func(tx pgx.Tx) error {
+	// The engine's writes log their effects at commit (store.OnCommit), so they run on the
+	// transaction's own scoped context, as the daemon's callers run them.
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if newRun {
-			return engine.NewRun(r.ctx, tx, root, intake.DispatchIssue{Key: root.Key, Status: "todo", Title: root.Title,
+			return engine.NewRun(ctx, tx, root, intake.DispatchIssue{Key: root.Key, Status: "todo", Title: root.Title,
 				Rank: root.Rank, Seq: root.LastDispatchSeq + 1})
 		}
-		return engine.StartNextChange(r.ctx, tx, root, nil, workflow.ChangeInPlace(root))
-	})
+		return engine.StartNextChange(ctx, tx, root, nil, workflow.ChangeInPlace(root))
+	}); err != nil {
+		t.Fatalf("the gate holder's transition: %v", err)
+	}
 	// A new run registers its gate again; no version changed, so only the run can make its
 	// members owe the same news again.
 	r.inTx(func(tx pgx.Tx) error {

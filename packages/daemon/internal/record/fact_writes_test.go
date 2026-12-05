@@ -165,7 +165,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}, marks: true},
+		// A root here is an issue that holds its own gate (Issue.HoldsGate, R15), never one whose
+		// stored tree is its own key.
 		{name: "control: a next change's clear of a root's architect row, which it keeps", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.MarkHoldsGate(ctx, tx, []string{key}))
 			must(t, store.PutPhase(ctx, tx, architectRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))

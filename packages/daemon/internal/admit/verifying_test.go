@@ -1,11 +1,9 @@
 package admit
 
 import (
-	"context"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -46,9 +44,12 @@ func TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted(t *testing.T) {
 	change.Merge = record.Merge{Number: 43, Head: "head-43", SHA: "merge-43", Base: "main", Repo: "acme/widgets", MergedAt: fixedNow.Add(-3 * time.Hour)}
 	putIssue(t, pool, change)
 
-	// The control: a root at a status only a running tree has, in no tree that runs.
-	seedUnslottedRoot(t, pool, stopped, "C", phase.Implementing)
-	closeLifecycle(t, pool, stopped)
+	// The control: a root nothing would ever start again. This change stores no tree, so no tree
+	// lifecycle is read; its release of such a root is that of a root waiting on a person that may
+	// not resume (releaseUnresumable): here its Dispatch claim is held outside Legion
+	// (workflow.Unresumable).
+	putIssue(t, pool, quietRootRecord(stopped, "C", phase.AwaitingPerson))
+	seedDispatchClaim(t, pool, stopped, "user:someone-else")
 
 	tick(t, pool, admission, "unslotted")
 
@@ -61,17 +62,6 @@ func TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted(t *testing.T) {
 	if got := issue(t, pool, stopped); record.InLegionsWork(got) {
 		t.Fatalf("the control %s stands at %s/%s after the pass, want it released: nothing would ever start it", stopped, got.Phase, got.Status)
 	}
-}
-
-// closeLifecycle closes key's tree lifecycle, so no tree of it runs: the state the release of an
-// unslotted root reads (record.LiveRoots).
-func closeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := tx.Exec(context.Background(), `delete from tree_lifecycles where tree = $1`, key); err != nil {
-			t.Fatalf("close the tree lifecycle of %s: %v", key, err)
-		}
-	})
 }
 
 // An issue that waits in verifying holds none of the cap's slots, so the project's one slot is

@@ -191,7 +191,8 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, doneByChecksVersion-1)
+	// The rollback leaves 20261203194600_status_count_owners recorded (its header).
+	migrateBelowKeepingStatusOwners(t, released, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

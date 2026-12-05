@@ -393,7 +393,10 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 		if result := closeNow(t, pool, "close-rerun"); result.Refusal != nil {
 			t.Fatalf("close_root of a root re-run after an earlier generation's merge = %+v, want it closed: nothing of this generation merged", result.Refusal)
 		}
-		assertPhase(t, pool, phase.Done)
+		// The close is the counted close row (writeClose): the root stands where it stood until
+		// Dispatch shows it done, as TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow holds.
+		assertPhase(t, pool, phase.Admitted)
+		assertOutboxCount(t, pool, "dispatch_status", 1)
 	})
 	t.Run("control: a root on its own next change is refused", func(t *testing.T) {
 		t.Parallel()

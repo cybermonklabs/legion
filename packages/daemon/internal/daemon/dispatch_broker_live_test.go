@@ -1830,7 +1830,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its sixteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token. The step
 // record PutStep writes is a fresh one at each run of the script, the first write of its run
@@ -1881,6 +1881,19 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
+	// close-wait.md's publish (#5975, the outbox's closeWaitPublish) reads the document's
+	// whole-document token and writes the next version over it: ArtifactToken and
+	// UploadArtifactOver, here on the document the upload above wrote, under the same name.
+	token := ""
+	call("ArtifactToken", true, func() error {
+		read, err := client.ArtifactToken(ctx, issueKey, slug)
+		token = read.Token
+		return err
+	})
+	call("UploadArtifactOver", false, func() error {
+		_, err := client.UploadArtifactOver(ctx, issueKey, "rig-"+run+"-daemon.md", "# The "+run+" run's daemon document, again\n", token)
+		return err
+	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
 	call("PutProjectController", false, func() error {
 		_, err := client.PutProjectController(ctx, rigP, nil, 1)

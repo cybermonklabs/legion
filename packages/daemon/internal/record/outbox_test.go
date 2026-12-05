@@ -770,6 +770,17 @@ func TestEveryOutboxKindNamesItsRunOrSaysWhyNot(t *testing.T) {
 		OutboxKindStateChange:    {lacks(stateSequence), lacks(stateSequence), lacks(stateSequence), nil},
 		OutboxKindStateAdmission: {lacks(stateSequence), lacks(stateSequence), lacks(stateSequence), nil},
 		OutboxKindStateBoot:      {lacks(stateSequence), lacks(stateSequence), lacks(stateSequence), nil},
+		// #5975's close: the read of an issue's checks and children carries them back as a fact the
+		// close is judged on, against the record where that fact commits (workflow's
+		// closeChecksRead); the publish of close-wait.md renders the wait the record holds when the
+		// row runs (the daemon's closeWaitPublish). The generation each names is the run it read or
+		// wrote for, not a fence.
+		OutboxKindCloseRead:        {lacks(readsAndApplies), lacks(readsAndApplies), lacks(readsAndApplies), nil},
+		OutboxKindCloseWaitPublish: {lacks(currentState), lacks(currentState), lacks(currentState), nil},
+		// The read of whether a closed issue's work merged reads Dispatch and GitHub and applies
+		// what it read as a fact; its executor finishes unread where the issue's generation moved
+		// past the one it names (the daemon's mergeRead).
+		OutboxKindMergeRead: {lacks(readsAndApplies), lacks(readsAndApplies), lacks(readsAndApplies), nil},
 	}
 	// The kinds whose delivery reads the run alone, and why: every other kind that carries an entry
 	// is late at a later entry of its run too (record.LateAt).

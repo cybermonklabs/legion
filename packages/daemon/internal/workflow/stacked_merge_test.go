@@ -590,12 +590,16 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}); result.Refusal != nil {
 		t.Fatalf("the architect's done was refused: %+v", result.Refusal)
 	}
+	// The architect's done takes the child out of Legion's work in the phase it stood in (R20), as
+	// TestAnArchitectsDoneOnAnUnmergedChildDropsIt holds.
 	closed := storedIssue(t, pool, child)
-	if closed.Phase != phase.Done {
-		t.Fatalf("%s phase after its architect's done = %s, want done", child, closed.Phase)
+	if closed.Phase != phase.Merging {
+		t.Fatalf("%s phase after its architect's done = %s, want merging, kept as it left", child, closed.Phase)
 	}
-	// The admission stub does not record the Dispatch observation.
-	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
+	// The admission stub does not record the Dispatch observation. The record at phase done is the
+	// one the release before left at an architect's done, which a todo takes into a new run
+	// (decision 8); a todo on the record this branch leaves returns it to merging (ReturnToWork).
+	closed.Phase, closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = phase.Done, record.DoneStatus, record.DoneStatus, 2
 	seedIssue(t, pool, closed)
 	// The root's tree runs, so the person's todo takes the child into a new run of it (ReenterChild).
 	approved := 1
@@ -768,8 +772,10 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			mark := logged.Len()
 			apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 				Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
-			if got := storedIssue(t, pool, child).Phase; got != phase.Done {
-				t.Fatalf("%s phase after its close = %s, want done", child, got)
+			// The architect's done takes the child out of Legion's work in the phase it stood in
+			// (R20), as TestAnArchitectsDoneOnAnUnmergedChildDropsIt holds.
+			if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
+				t.Fatalf("%s phase after its close = %s, want merging, kept as it left", child, got)
 			}
 
 			journal := logged.String()[mark:]

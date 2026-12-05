@@ -79,11 +79,30 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 
 // rcMerging stands key's record in merging at the generation it holds, on its open pull request
 // number: the re-run of a new run reaching its merge, which these tests do not walk step by step.
+// A new run that started its first step holds its task there (the default steps' task), so the
+// task is put at its merge too, where a run that reached merging stands it and where the merge's
+// row reads it (workflow's TableOf).
 func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	merging := issue(t, pool, key)
 	merging.Phase, merging.Status, merging.DispatchStatus = phase.Merging, "retro", "retro"
 	putIssue(t, pool, merging)
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		rows, err := tx.Query(ctx, `select task from plan_tasks where issue = $1 and generation = $2`, key, merging.Generation)
+		if err != nil {
+			t.Fatalf("read the tasks of %s: %v", key, err)
+		}
+		tasks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the tasks of %s: %v", key, err)
+		}
+		for _, task := range tasks {
+			if err := record.NewStore().MoveTask(ctx, tx, key, merging.Generation, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+				t.Fatalf("stand %s's task %s at its merge: %v", key, task, err)
+			}
+		}
+	})
 	rcPullRequest(t, pool, key, number)
 }
 
@@ -202,8 +221,12 @@ func TestADefectANewRunLeftCarriedStartsTheNextChange(t *testing.T) {
 	}
 	applyAsTheDaemon(t, pool, admission, "api", "rc-rerun", intake.StatusCall{Op: intake.RerunChildCall,
 		Architect: architectToken(t, rcRoot), Issues: []intake.StatusCallIssue{{Key: rcChild, Status: "todo"}}}, admission.engine)
-	if got := issue(t, pool, rcChild); got.Generation != 2 || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
-		t.Fatalf("%s after rerun_child = generation %d in %s, change %d of %d; want its new run at generation 2 at admitted, no change",
+	// Under a running root with a slot to spare, rerun_child's new run of a child starts its first
+	// step at once: planning on the default steps (generation_plan_test.go,
+	// TestEachPathThatOpensAGenerationSaysItsPlan, "a rerun of a child starts planning on the
+	// default steps").
+	if got := issue(t, pool, rcChild); got.Generation != 2 || got.Phase != phase.Planning || got.NextChange != 0 || got.NextChanges != 0 {
+		t.Fatalf("%s after rerun_child = generation %d in %s, change %d of %d; want its new run at generation 2 in planning, no change",
 			rcChild, got.Generation, got.Phase, got.NextChange, got.NextChanges)
 	}
 	if rows := rcReasons(t, pool, rcChild); len(rows) != 1 || rows[0].kind != record.DefectKindDefect || rows[0].generation != 1 ||

@@ -698,9 +698,10 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // closed, the issue's Sandbox is deleted with the pod it ran in (record.IssueSuspend): both rows
 // follow the look's start row, so the suspension's fences find no later start and wait for the
 // suspend (store.IssueSuspension), and the pod goes until the next wake, whose launch makes the
-// Sandbox again. Where the issue waits in verifying, nothing of its pod is deleted (D6): the
-// architect's claim lives in the same pod, and the merger's completion can still be owed, so the
-// idle release frees the pod.
+// Sandbox again. Where the issue still in Legion's work waits in verifying, nothing of its pod is
+// deleted (D6): the architect's claim lives in the same pod, and the merger's completion can still
+// be owed, so the idle release frees the pod. A person's done keeps the issue's phase (R20), so
+// phase verifying alone is not that wait: once the issue left, a pending look releases its pod.
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
 	if check.Last {
 		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
@@ -726,7 +727,7 @@ func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.Pr
 			return err
 		}
 	}
-	if issue.Phase == phase.Verifying {
+	if issue.Phase == phase.Verifying && record.InLegionsWork(issue) {
 		e.logOnCommit(ctx, "workflow: production check waits, its issue's pod kept", "issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
 		return nil
 	}
@@ -799,7 +800,7 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // check is due now (rearmRetentionEnd).
 // An issue still in Legion's work that waits in verifying (D6) has only the checking role's claim
 // closed, and nothing of its pod is deleted, since its leave at its close queues that suspension
-// (leave). A person's done keeps the phase on this branch, so phase verifying alone is not that
+// (leave). A person's done keeps the issue's phase (R20), so phase verifying alone is not that
 // wait: once the issue left, the check's close releases its pod. The production term of a waiting
 // close changed, so its checks are read again (askCloseRead), and the owning architect is told once
 // of a close as not run, or of checks still without a pass (closeWaitNoResult, D5).

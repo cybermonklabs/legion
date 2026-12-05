@@ -4028,9 +4028,11 @@ func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 }
 
 // startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
-// task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
+// task waits, at which branch, and the shim's words as the daemon keeps a far side's text. It names
+// the run and the phase entry of that task (record.Fence), as every notice row does, so the outbox
+// takes it and a later run drops it.
 func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) record.Notice {
-	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase,
+	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase, Generation: d.Generation, Entry: d.Entry,
 		Reason: fmt.Sprintf("The %s's task of the next change of %s, written before the change's working copy was started at %s, waits. Its shim did not start the working copy there. The shim answered: %s",
 			c.Role, c.Issue, d.StartAt.Bookmark, storetext.FarSideError(reason))}
 }

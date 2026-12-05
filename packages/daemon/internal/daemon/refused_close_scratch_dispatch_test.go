@@ -55,8 +55,10 @@ func TestARefusedCloseChangesNothingAndIsWrittenAgain(t *testing.T) {
 			t.Fatalf("after the pass that read %s done, %s carries the close %+v with %d status rows, want the refused close kept and none written: %s stands open",
 				first.Key, root.Key, pending, statusRowsOf(t, r.pool, root.Key), second.Key)
 		}
-		if shown := r.issue(root.Key).Status; shown != "in_progress" {
-			t.Fatalf("Dispatch shows %s %s while %s stands open, want in_progress", root.Key, shown, second.Key)
+		// The merge's move into verifying wrote verifying's status, testing, which the refused
+		// close leaves.
+		if shown := r.issue(root.Key).Status; shown != "testing" {
+			t.Fatalf("Dispatch shows %s %s while %s stands open, want testing", root.Key, shown, second.Key)
 		}
 		r.setStatus(second.Key, "done")
 		r.quiet(second.Key)
@@ -95,10 +97,10 @@ func TestARefusedCloseChangesNothingAndIsWrittenAgain(t *testing.T) {
 func (r *stopReturnRig) refusedMergeClose(t *testing.T, root scratchIssue, number int, title string) scratchIssue {
 	t.Helper()
 	r.moveRecord(root.Key, phase.Merging)
-	before, fence := r.record(root.Key), r.fence(root.Key)
+	seeded := r.record(root.Key)
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key,
-		Repo: before.GitHubRepo, Number: number, Branch: claim.IssueBranch(root.Key),
-		Base: before.DefaultBranch, HeadSHA: "head"}
+		Repo: seeded.GitHubRepo, Number: number, Branch: claim.IssueBranch(root.Key),
+		Base: seeded.DefaultBranch, HeadSHA: "head"}
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, pr)
 	}); err != nil {
@@ -115,6 +117,9 @@ func (r *stopReturnRig) refusedMergeClose(t *testing.T, root scratchIssue, numbe
 		t.Fatalf("apply the merge of %s: %+v, %v", root.Key, result.Refusal, err)
 	}
 	r.checked.reached(t, "the close's check")
+	// The merge stood the root in verifying, and the passing read after it queued the close the
+	// check holds (workflow's closeOnChecks); the refusal must leave the root as it stands now.
+	before, fence := r.record(root.Key), r.fence(root.Key)
 	child := r.create(asPerson, title, map[string]any{"parent": root.Key})
 	r.mirrored(child.Key, child.LastSeq)
 	// The child's event refreshes the admission view after moveRecord seeded merging.
@@ -136,8 +141,9 @@ func (r *stopReturnRig) refusedMergeClose(t *testing.T, root scratchIssue, numbe
 	if now := r.fence(root.Key); now != fence {
 		t.Fatalf("%s stands at %+v after the refused close, want %+v", root.Key, now, fence)
 	}
-	if shown := r.issue(root.Key).Status; shown != "in_progress" {
-		t.Fatalf("Dispatch shows %s %s after the refused close, want in_progress", root.Key, shown)
+	// The merge's move into verifying wrote verifying's status, testing; the refused close leaves it.
+	if shown := r.issue(root.Key).Status; shown != "testing" {
+		t.Fatalf("Dispatch shows %s %s after the refused close, want testing", root.Key, shown)
 	}
 	if stopped := r.stoppedClaims(root.Key); len(stopped) != 0 {
 		t.Fatalf("the refused close of %s stopped claims %v, want none", root.Key, stopped)

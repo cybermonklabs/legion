@@ -402,7 +402,7 @@ func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 func TestACarriedRunGateAndRetentionLiveOnTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := storeWithholding(t, "legion_carried_run", 20261122154644, 20261122154645)
+	st, _ := storeWithholding(t, "legion_carried_run", 20261122154644, 20261122154645, 20261204000600)
 	deadline := time.Date(2031, 6, 1, 12, 0, 0, 0, time.UTC)
 	for _, seed := range []struct {
 		key, tree, at, status string
@@ -418,8 +418,11 @@ func TestACarriedRunGateAndRetentionLiveOnTheIssue(t *testing.T) {
 		if seed.lingers {
 			lingerUntil = &deadline
 		}
-		if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-			repo, default_branch, github_repo, linger_until) values ($1, $2, 'CAPTURE', $1, $3, $4, $5, $1, 1, 'acme/widgets', 'main', 'acme/widgets', $6)`,
+		// Main's schema keeps each row's tree_generation, which its daemon writes with the row and
+		// its 20261204000400_tree_run sets from the generation; the column's default, 1, is no
+		// value main writes for an issue at generation 2.
+		if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq,
+			repo, default_branch, github_repo, linger_until) values ($1, $2, 'CAPTURE', $1, $3, $4, $4, $5, $1, 1, 'acme/widgets', 'main', 'acme/widgets', $6)`,
 			seed.key, seed.tree, seed.at, seed.generation, seed.status, lingerUntil); err != nil {
 			t.Fatalf("record %s on the release before's schema: %v", seed.key, err)
 		}
@@ -532,7 +535,7 @@ func TestACarriedRunGateAndRetentionLiveOnTheIssue(t *testing.T) {
 func TestTheConversionLeavesEveryClaimsCrossingsNull(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := storeWithholding(t, "legion_claim_crossings", 20261122154644, 20261122154645)
+	st, _ := storeWithholding(t, "legion_claim_crossings", 20261122154644, 20261122154645, 20261204000600)
 	states := []string{"queued", "launch_uncertain", "launching", "shim_connected", "registered", "ready", "working", "idle",
 		"suspended", "failed", "retired"}
 	board := &copyBoard{}

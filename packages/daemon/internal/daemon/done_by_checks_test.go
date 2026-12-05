@@ -478,9 +478,11 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	// Item 6: the issue closes on its checks.
 	r.awaitCloseRead(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
+	// This change runs no linger (dispatch://INFRA-4730): the close ends the issue's own run, and no
+	// tree lingers after it.
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
-		if issue.Phase != phase.Done || issue.LingerUntil == nil {
-			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
+		if issue.Phase != phase.Done {
+			return fmt.Errorf("it stands in %s, want done", issue.Phase)
 		}
 		return nil
 	})

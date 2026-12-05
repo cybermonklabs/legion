@@ -330,9 +330,10 @@ func leftNotice(child record.Issue, status string, pr *record.PullRequest, open 
 
 // suspendPod queues the deletion of issue's pod with the disk it ran on (record.IssueSuspend),
 // fenced by the issue's own generation. The row goes on carrying the tree the issue's record
-// stores and that tree root's generation, which the release before requires of it
-// (record.IssueSuspend) and which no decision of this release reads; an issue whose stored tree
-// root is not recorded carries its own generation there.
+// stores and that tree root's run, its tree_generation (record.Issue.TreeRun), which the release
+// before requires of it and reads as the tree's run (record.IssueSuspend) and which no decision of
+// this release reads: a root's next change raises its generation and leaves that run. An issue
+// whose stored tree root is not recorded carries its own generation there.
 func (e *Engine) suspendPod(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	treeGeneration := issue.Generation
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
@@ -340,7 +341,7 @@ func (e *Engine) suspendPod(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return err
 	}
 	if root != nil {
-		treeGeneration = root.Generation
+		treeGeneration = root.TreeRun()
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: treeGeneration})
 }

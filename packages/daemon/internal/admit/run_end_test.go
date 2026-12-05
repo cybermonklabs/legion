@@ -369,12 +369,13 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			{name: "the controller's set_status todo on a running child keeps it in its step", arrange: none,
 				fact: intake.StatusCall{Op: intake.SetStatusCall, Issues: []intake.StatusCallIssue{{Key: planning, Status: "todo"}}}, keeps: planning},
 		},
-		// A member's merge queues its close and moves nothing: it leaves merging, and its step's
-		// run ends, once Dispatch shows it done (R24 of dispatch://INFRA-3320, workflow's closeLanded).
+		// A member's merge takes it out of merging into verifying, its own lifecycle whatever its
+		// root does (workflow's closeMerged), so its step's run ends; its close comes later on its
+		// checks.
 		"PullRequestMerged": {{name: "a member's merge lands while the root is parked", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)
-		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, keeps: awaiting}},
+		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
 		// read that confirms the conflict asks the merger to merge the base forward in merging's
 		// step (workflow's mergeForward, which writes no transition), and the one that answers no

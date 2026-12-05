@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -366,26 +367,36 @@ func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 }
 
 // A stop drops every status write the daemon queued for the issue (applyStatus), its queued close
-// among them, so the close's mark goes with it (record.PendingClose). LEGION-208 merged in merging,
-// which queued its close; a person's backlog before the close landed dropped it, and a person's
-// todo brings the issue back into merging, where its merge has already landed, so the return
-// queues its close again (closeAwaitingMerge) and marks it. Negative control, run when this was
-// written and then reverted: with the mark kept through the stop, the todo queued no close, since
-// writeClose read the mark at the fence the issue returned at as a close on its way.
+// among them, so the close's mark goes with it (record.PendingClose). LEGION-208 merged into
+// verifying, and a passing read of its checks queued its close; a person's backlog before the
+// close landed dropped it, and a person's todo brings the issue back into verifying, where the
+// next passing read queues its close again (closeOnChecks) and marks it. The project runs no
+// production check here, so a read with no check that fails is a pass. Negative control, run when
+// this was written and then reverted: with the mark kept through the stop, the read after the todo
+// queued no close, since writeClose read the mark at the fence the issue returned at as a close on
+// its way.
 func TestAStopThatDropsAQueuedCloseLetsTheReturnQueueItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	now := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
+		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 	root := stepRoot(t, pool, phase.Merging)
 	root.Status, root.DispatchStatus = "retro", "retro"
 	seedIssue(t, pool, root)
 	apply := applyFacts(t, pool, engine)
+	read := func(id string, after time.Duration) {
+		t.Helper()
+		apply(id, intake.CloseChecksRead{Issue: root.Key, Generation: root.Generation, ReadAt: now.Add(after),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: root.Key}}})
+	}
 	if result := apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}); result.Refusal != nil {
 		t.Fatalf("the merge was refused: %+v", result.Refusal)
 	}
-	if closing := issueOf(t, pool, engine, root.Key); closing.PendingClose == nil || !slices.Equal(statusWritesOf(t, pool, root.Key), []string{"done"}) {
-		t.Fatalf("%s after its merge has the close %+v and the status writes %v, want its close queued and marked",
-			root.Key, closing.PendingClose, statusWritesOf(t, pool, root.Key))
+	read("read-1", time.Minute)
+	if closing, writes := issueOf(t, pool, engine, root.Key), statusWritesOf(t, pool, root.Key); closing.PendingClose == nil || len(writes) == 0 || writes[len(writes)-1] != "done" {
+		t.Fatalf("%s after its merge and a passing read has the close %+v and the status writes %v, want its close queued and marked",
+			root.Key, closing.PendingClose, writes)
 	}
 	personsBacklog(t, pool, engine, apply, root.Key)
 	if writes := statusWritesOf(t, pool, root.Key); len(writes) != 0 {
@@ -397,10 +408,11 @@ func TestAStopThatDropsAQueuedCloseLetsTheReturnQueueItAgain(t *testing.T) {
 	if result := apply("todo", todo); result.Refusal != nil {
 		t.Fatalf("the person's todo was refused: %+v", result.Refusal)
 	}
+	read("read-2", 2*time.Minute)
 
 	back := issueOf(t, pool, engine, root.Key)
-	if back.Phase != phase.Merging || !record.InLegionsWork(back) || back.PendingClose == nil || back.PendingClose.Kind != closeKindMerge {
-		t.Fatalf("%s after the todo stands in %s at %q with the close %+v, want it back in merging with its merge's close marked",
+	if back.Phase != phase.Verifying || !record.InLegionsWork(back) || back.PendingClose == nil || back.PendingClose.Kind != closeKindChecks {
+		t.Fatalf("%s after the todo stands in %s at %q with the close %+v, want it back in verifying with its checks' close marked",
 			root.Key, back.Phase, back.Status, back.PendingClose)
 	}
 	if writes := statusWritesOf(t, pool, root.Key); !slices.Contains(writes, "done") {

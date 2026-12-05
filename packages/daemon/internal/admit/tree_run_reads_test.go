@@ -90,7 +90,9 @@ func queueRootArchitect(t *testing.T, pool *pgxpool.Pool, root string, request r
 	t.Helper()
 	request.Tree, request.Role = root, claim.RoleArchitect
 	inTx(t, pool, func(tx pgx.Tx) {
-		row, err := record.NewOutboxRow(root, request, fixedNow)
+		// The row names the phase entry its issue stands at, as every writer fences it
+		// (record.NewFencedRow); the generation the request names is kept.
+		row, err := record.NewFencedRow(context.Background(), tx, record.NewStore(), root, request, fixedNow)
 		if err != nil {
 			t.Fatalf("build the %s of the architect of %s at generation %d: %v", request.Op, root, request.Generation, err)
 		}

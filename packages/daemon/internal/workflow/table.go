@@ -48,8 +48,8 @@ const (
 // counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
 // completion never moves an issue on a pull request closed without merging, nor with none recorded.
 // CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
-// by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks
-// which of the merge's two rows the merge takes.
+// by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and the
+// merge's row reads it (closeWaits).
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
@@ -84,10 +84,9 @@ func allow(Snapshot) bool { return true }
 // a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
 
-// closeWaits and closeWaitsNot are the guards of the merge's two rows: a merge whose close waits
-// for anything enters verifying, and only a merge whose close waits for nothing closes the issue.
-func closeWaits(s Snapshot) bool    { return s.CloseWaits }
-func closeWaitsNot(s Snapshot) bool { return !s.CloseWaits }
+// closeWaits is the guard of the merge's row: a merge whose close waits for anything enters
+// verifying, and a merge whose close waits for nothing takes no row (TableOf).
+func closeWaits(s Snapshot) bool { return s.CloseWaits }
 
 // Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
 // (Walk), built once. TableOf(phase.Order) is the table the workflow had before a plan picked an

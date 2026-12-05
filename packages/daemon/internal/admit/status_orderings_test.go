@@ -427,7 +427,7 @@ func seedStatusOrderRig(t *testing.T, move orderDaemonMove, person string) *stat
 			tree[person].Status, tree[person].DispatchStatus = "todo", "todo"
 		}
 		if move == orderClose {
-			// This leaf can close at its merge. closeRootRefusal rejects
+			// This leaf can close on its checks once merged. closeRootRefusal rejects
 			// close_root once an issue has started a phase.
 			child := tree[ownerChild]
 			child.Phase = phase.Merging
@@ -443,6 +443,13 @@ func seedStatusOrderRig(t *testing.T, move orderDaemonMove, person string) *stat
 	for _, key := range []string{ownerRoot, ownerChild} {
 		got := issue(t, r.pool, key)
 		r.dispatch[key] = orderIssue{status: got.DispatchStatus, parent: deref(got.Parent), seq: got.LastDispatchSeq}
+	}
+	if move == orderClose {
+		// The merge stands the leaf in verifying (workflow's closeMerged), whose status write,
+		// testing, lands before the case begins: the daemon's move the case races is the close
+		// alone, queued on a passing read of its checks (mergeClose).
+		r.merge(ownerChild, orderMergePR)
+		r.drain()
 	}
 	return r
 }
@@ -739,6 +746,13 @@ func (r *statusOrderRig) lease(req *orderRequest) bool {
 		req.lease = "test-send"
 		return true
 	}
+	// close-wait.md's publish runs on the board lane and writes no status, and a status write
+	// waits behind an older one of its issue (record's outboxInOrder), so the rig runs it first,
+	// as its executor would.
+	if _, err := r.pool.Exec(r.t.Context(), `delete from outbox where issue = $1 and kind = $2 and id < $3`,
+		req.key, string(record.OutboxKindCloseWaitPublish), req.row.id); err != nil {
+		r.t.Fatalf("run the close-wait.md publish of %s: %v", req.key, err)
+	}
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
 		row, claimed, err := record.NewStore().ClaimRow(r.t.Context(), tx, req.row.id, time.Now(), time.Hour)
 		if err != nil {
@@ -1024,12 +1038,14 @@ func (r *statusOrderRig) daemonMove(key string, move orderDaemonMove) orderReque
 	return r.queueDaemonStatus(key, status)
 }
 
-// mergeClose lets the real merge handler queue the close, as closeMergedOn does
-// for a merging issue without an unfinished child.
+// mergeClose lets the real handlers queue the close of an issue the seed's merge stood in
+// verifying (seedStatusOrderRig): a passing read of its checks, its production check recorded
+// (readPasses), queues the counted close (workflow's closeOnChecks), for an issue without an
+// unfinished child.
 func (r *statusOrderRig) mergeClose(key string) orderRequest {
 	r.t.Helper()
 	before := irrLastID(r.t, r.ownerRig)
-	r.merge(key, orderMergePR)
+	r.readPasses(key, orderMergePR)
 	for _, row := range ansStatusRows(r.t, r.ownerRig, key) {
 		if row.id > before && row.write.Kind == record.CloseStatusRow {
 			r.checkPass("daemon-queued:done")

@@ -609,7 +609,12 @@ func (r *stepRecordsRig) signOff(issue string) {
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
 	r.mergeQueuesTheClose()
-	r.waitPhase(phase.Done)
+	// Under the project's production check the issue waits in verifying while its check is open
+	// (TestAProductionCheckFollowsAPlan), and the caller waits for what it needs; with none, the
+	// read after the merge closes it, and the walk waits for that close to land.
+	if r.cfg.Projects[r.cfg.Project].ProductionCheck == "" {
+		r.waitPhase(phase.Done)
+	}
 }
 
 // mergeQueuesTheClose is merge up to the close it queues: the issue stands in merging with its

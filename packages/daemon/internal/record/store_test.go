@@ -2210,7 +2210,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	enqueue := func(tx pgx.Tx, issue string, payload OutboxPayload) {
-		row, err := NewOutboxRow(issue, payload, now)
+		row, err := unrecordedRow(issue, payload, now)
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
 	}
@@ -4169,10 +4169,11 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	// The root holds its own gate (Issue.HoldsGate, R15), which is what keeps its architect's rows;
+	// no stored tree is read.
 	root := issueFixture("ACME-1")
-	root.Parent = nil
+	root.Parent, root.HoldsGate = nil, true
 	child := issueFixture("ACME-2")
-	child.Tree = root.Key
 	parent := root.Key
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
@@ -4250,9 +4251,8 @@ func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	root := issueFixture("ACME-1")
-	root.Parent = nil
+	root.Parent, root.HoldsGate = nil, true
 	child := issueFixture("ACME-2")
-	child.Tree = root.Key
 	parent := root.Key
 	child.Parent = &parent
 	type kept struct {

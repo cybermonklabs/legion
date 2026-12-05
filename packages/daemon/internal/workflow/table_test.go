@@ -87,11 +87,12 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	}
 }
 
-// The merge has one row for each answer of its guard, on every line that merges: into done where
-// the close waits for nothing, and into verifying where it waits. Verifying's own row closes the
-// issue once the checks of its goal pass, and nothing else moves an issue out of verifying. A line
-// with no merge holds none of those three rows (TableOf), so of it the test holds only the last
-// rule: no other row moves an issue out of verifying.
+// The merge has one row, on every line that merges: into verifying, where the close waits, which
+// is every merge (closeMerged). A merge whose close waits for nothing takes no row, and no row moves
+// an issue out of verifying: the close is the counted close row queued outside the table
+// (closeOnChecks), and Dispatch's done ends the run (closeLanded; R24 of dispatch://INFRA-3320).
+// A line with no merge holds no merge row (TableOf), so of it the test holds only the last rule:
+// no row moves an issue out of verifying.
 func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, line := range testLines {
@@ -111,19 +112,16 @@ func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 			return to, rows
 		}
 		if slices.Contains(line, phase.Merging) {
-			if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging}); to != phase.Done || rows != 2 {
-				t.Fatalf("line %v: a merge whose close waits for nothing moves to %q over %d merge rows, want done over two", line, to, rows)
+			if to, rows := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging}); to != "" || rows != 1 {
+				t.Fatalf("line %v: a merge whose close waits for nothing moves to %q over %d merge rows, want no move over one: its close is queued outside the table", line, to, rows)
 			}
 			if to, _ := chosen(phase.Merging, TriggerPullRequestMerged, Snapshot{Phase: phase.Merging, CloseWaits: true}); to != phase.Verifying {
 				t.Fatalf("line %v: a merge whose close waits moves to %q, want verifying", line, to)
 			}
-			if to, rows := chosen(phase.Verifying, TriggerChecksPassed, Snapshot{Phase: phase.Verifying}); to != phase.Done || rows != 1 {
-				t.Fatalf("line %v: the checks' pass moves verifying to %q over %d rows, want done over one", line, to, rows)
-			}
 		}
 		for _, row := range table {
-			if row.From == phase.Verifying && row.Trigger != TriggerChecksPassed {
-				t.Fatalf("line %v: verifying moves on %s to %s, want only the checks' pass out of it", line, row.Trigger, row.To)
+			if row.From == phase.Verifying {
+				t.Fatalf("line %v: verifying moves on %s to %s, want no row out of it: Dispatch's done ends the run", line, row.Trigger, row.To)
 			}
 		}
 	}
@@ -388,12 +386,12 @@ func validateTable(line []phase.Phase, rows []Row) error {
 			return fmt.Errorf("%s/backward -> %s is not a declared backward edge", row.From, row.To)
 		}
 	}
-	for _, merge := range []phase.Phase{phase.Done, phase.Verifying} {
-		if slices.Contains(line, phase.Merging) && !slices.ContainsFunc(rows, func(row Row) bool {
-			return row.From == phase.Merging && row.Trigger == TriggerPullRequestMerged && row.To == merge
-		}) {
-			return fmt.Errorf("merging/%s -> %s is missing a transition row", TriggerPullRequestMerged, merge)
-		}
+	// The merge's one row is into verifying; no row moves an issue into done at its merge, since
+	// the close is queued outside the table and Dispatch's done ends the run (closeLanded).
+	if slices.Contains(line, phase.Merging) && !slices.ContainsFunc(rows, func(row Row) bool {
+		return row.From == phase.Merging && row.Trigger == TriggerPullRequestMerged && row.To == phase.Verifying
+	}) {
+		return fmt.Errorf("merging/%s -> %s is missing a transition row", TriggerPullRequestMerged, phase.Verifying)
 	}
 	return nil
 }

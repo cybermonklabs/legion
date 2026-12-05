@@ -103,7 +103,11 @@ func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 	// The withdrawal of the one defect leaves the close waiting for nothing: the issue closes.
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 
-	rig.stands(waitRoot, phase.Done, "done")
+	// The close is the counted close row (closeOnChecks), queued here; the issue stands in
+	// verifying until Dispatch shows it done, after the assertions below.
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.PendingClose == nil || got.PendingClose.Kind != closeKindChecks {
+		t.Fatalf("%s after the withdrawal stands in %s with close %+v, want its checks' close queued", waitRoot, got.Phase, got.PendingClose)
+	}
 	after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
 	if len(after) != 1 {
 		t.Fatalf("the close_wait_publish rows after the close = %+v, want the one that waited: a second row leaves the older one's backoff holding the done write", after)
@@ -115,4 +119,6 @@ func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 	if done := rig.firstID(waitRoot, "dispatch_status", "status", "done"); done == 0 || after[0].id > done {
 		t.Fatalf("the done write is row %d and the publish row %d; want the publish row older, so the closed version is written while the issue is open", done, after[0].id)
 	}
+	landClose(t, rig.pool, rig.engine, waitRoot)
+	rig.stands(waitRoot, phase.Done, "done")
 }

@@ -411,9 +411,11 @@ func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 {
 		t.Fatalf("issue suspensions = %+v, want one row", got)
 	}
-	var childPhase phase.Phase
-	if err := rig.pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-209'").Scan(&childPhase); err != nil || childPhase != phase.Done {
-		t.Fatalf("the child's phase = %s, %v; want done, not held", childPhase, err)
+	// A person's done keeps the phase the child stood in (R20): it is out of Legion's work at done,
+	// and not held.
+	leftIn(t, rig.pool, "LEGION-209", "done", phase.Verifying)
+	if hold := storedIssue(t, rig.pool, "LEGION-209").Hold; hold != nil {
+		t.Fatalf("the child's hold = %+v; want done, not held", hold)
 	}
 	notices := noticeKinds(t, rig.pool, "LEGION-209")
 	if containsNotice(notices, "held") || !containsNotice(notices, "worker-died") {
@@ -1093,6 +1095,10 @@ func lookWaitsWhileTheChildRuns(t *testing.T, rig checkRig) {
 func reenterChild(t *testing.T, rig checkRig) {
 	t.Helper()
 	seedSlot(t, rig.pool, record.Slot{Issue: "LEGION-208", Index: 0})
+	// On this branch a person's done keeps the phase the child stood in (R20), and a todo would
+	// take it back to verifying at the same run (ReturnToWork). The record at phase done is the one
+	// the release before left at a person's done, which a todo takes into a new run (decision 8).
+	leave(t, rig.pool, "LEGION-209", phase.Done, "done")
 	rig.apply("todo", intake.DispatchIssue{Key: "LEGION-209", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V"})
 }
 
@@ -1286,8 +1292,8 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	if got := len(issueOutboxOf(t, rig.pool, "LEGION-302", "close_read")); got != 1 {
 		t.Fatalf("the parent's close_read rows once its last child left = %d, want one", got)
 	}
-	if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-303/implementer"] != 1 || got["LEGION-302/implementer"] != 1 || got["LEGION-302/tester"] != 0 {
-		t.Fatalf("issue_close rows = %v, want the child's every claim closed, and the parent's at its own close but the tester's, kept for its check", got)
+	if got := superviseRequests(t, rig.pool, "issue_close"); got["LEGION-303/implementer"] != 1 || got["LEGION-302/implementer"] != 0 {
+		t.Fatalf("issue_close rows = %v, want the child's every claim closed and the parent's none: it has not closed", got)
 	}
 }
 

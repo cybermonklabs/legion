@@ -854,11 +854,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			if first, err = r.records.RefuseBranch(ctx, tx, refusal); err != nil || !first {
 				return err
 			}
-			notice, err := record.NewOutboxRow(row.Issue, branchRefusedNotice(refusal), r.now().UTC())
-			if err != nil {
-				return err
-			}
-			return r.records.Enqueue(ctx, tx, notice)
+			// The notice names the run and the phase entry the issue stands at (record.Fence), as
+			// every notice row does.
+			return record.EnqueueFenced(ctx, tx, r.records, row.Issue, branchRefusedNotice(refusal), r.now().UTC())
 		}
 		told = func() {
 			r.log.Error("outbox issue branch refused for good and dropped, and its architect is told once a generation",
@@ -6451,12 +6449,8 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 		return nil
 	case ghbranch.Left:
 		// The branch is someone's work, and the owning architect is told.
-		notice, err := record.NewOutboxRow(issue.Key, branchLeftNotice(issue.Key, from, result), r.now().UTC())
-		if err != nil {
-			return err
-		}
 		return store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.Enqueue(ctx, tx, notice)
+			return record.EnqueueFenced(ctx, tx, r.records, issue.Key, branchLeftNotice(issue.Key, from, result), r.now().UTC())
 		})
 	}
 	return fmt.Errorf("move the branch of %s to %s for its next change: the move answered the outcome %q, which the row does not handle",
@@ -6526,16 +6520,13 @@ func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (
 // roles, and each attempt of each, tell it once. The branch row tells the architect of the same
 // want in its own words (branchLeftNotice); this names the start.
 func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, branch string) error {
-	row, err := record.NewOutboxRow(issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
-	if err != nil {
-		return err
-	}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := r.records.MarkProcessed(ctx, tx, noStartMergedHeadSource, noStartMergedHeadKey(issue, payload))
 		if err != nil || !fresh {
 			return err
 		}
-		return r.records.Enqueue(ctx, tx, row)
+		// The notice names the run and the phase entry the issue stands at (record.Fence).
+		return record.EnqueueFenced(ctx, tx, r.records, issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
 	}); err != nil {
 		return fmt.Errorf("queue the notice that %s's next change starts no role at %s for want of a merged head: %w", issue.Key, branch, err)
 	}

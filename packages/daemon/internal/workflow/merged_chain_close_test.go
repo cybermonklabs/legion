@@ -60,11 +60,10 @@ func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T)
 		t.Fatalf("finish the reads of the merges: %v", err)
 	}
 
-	apply("leaf-done", intake.DispatchIssue{Key: leaf, ResolvedRepo: "sjawhar/legion", Seq: 2,
-		Type: "issue.closed", Status: "done", Title: "leaf", Parent: grandchild, Rank: "V3"})
-	if at := issueAt(t, pool, leaf); at != phase.Done {
-		t.Fatalf("%s stands at %s, want done: the fixture's own premise", leaf, at)
-	}
+	// A person's done of the leaf, mirrored into the copy as the daemon mirrors each event; the
+	// leaf leaves Legion's work in the phase it stood in (R20).
+	landClose(t, pool, engine, leaf)
+	leftIn(t, pool, leaf, "done", phase.Implementing)
 	read(grandchild, dispatch.IssueChild{Key: leaf, Status: "done"})
 	landClose(t, pool, engine, grandchild)
 	if at := issueAt(t, pool, grandchild); at != phase.Done {

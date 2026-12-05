@@ -3,12 +3,14 @@ package workflow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -209,23 +211,30 @@ func TestTheReturnOfARootWaitingOnAPersonLeavesItsStopsEffectsLate(t *testing.T)
 }
 
 // An issue in merging whose merge landed while it was out of work has no worker to start
-// (runOwner, PhaseFinished): the return queues its close, and raises no entry, since the merger's
-// row is one the entry sweep weighs.
+// (runOwner, PhaseFinished): the return takes the merge into verifying, and a passing read of its
+// checks queues its close (the project runs no production check here), and the return raises no
+// entry, since the merger's row is one the entry sweep weighs.
 func TestTheReturnOfAMergedIssueInMergingLeavesItsStopsEffectsLate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	now := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
+		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 	cwSeedParent(t, pool, cwParent, phase.Merging, 42, func(issue *record.Issue) { issue.HandedOver, issue.HoldsGate = true, true })
 	rwSeedRows(t, pool)
 
 	before, called, stopped := rcStop(t, pool, engine, cwParent)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + cwParent, HeadSHA: "head", MergeSHA: "c0de", Failing: []string{}})
-	applyFacts(t, pool, engine)("rc-return", rcReading(cwParent, 3, "in_progress"))
+	apply := applyFacts(t, pool, engine)
+	apply("rc-return", rcReading(cwParent, 3, "in_progress"))
+	returned := storedIssue(t, pool, cwParent)
+	apply("rc-read", intake.CloseChecksRead{Issue: cwParent, Generation: returned.Generation, ReadAt: now.Add(time.Minute),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: cwParent}}})
 
 	got := storedIssue(t, pool, cwParent)
-	if got.Phase != phase.Merging || got.PendingClose == nil {
-		t.Fatalf("the returned merged issue stands in %s with close %+v, want merging with its close queued", got.Phase, got.PendingClose)
+	if got.Phase != phase.Verifying || got.PendingClose == nil {
+		t.Fatalf("the returned merged issue stands in %s with close %+v, want verifying with its close queued", got.Phase, got.PendingClose)
 	}
 	rcAssertLate(t, pool, cwParent, before, called, stopped, false)
 }

@@ -17,10 +17,10 @@ func TestTheClosedCheckFailedNoticeIsTheControllersAlone(t *testing.T) {
 	}
 	at := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	reason := "ACME-1 closed by its checks, and check c-done then recorded a fail: result result-9."
-	if _, err := NewOutboxRow("ACME-1", ControllerNotice{Kind: ClosedCheckFailedNotice, Reason: reason}, at); err != nil {
+	if _, err := unrecordedRow("ACME-1", ControllerNotice{Kind: ClosedCheckFailedNotice, Reason: reason}, at); err != nil {
 		t.Fatalf("the controller notice the daemon writes is refused: %v", err)
 	}
-	if _, err := NewOutboxRow("ACME-1", Notice{Kind: ClosedCheckFailedNotice, Reason: reason}, at); err == nil {
+	if _, err := unrecordedRow("ACME-1", Notice{Kind: ClosedCheckFailedNotice, Reason: reason}, at); err == nil {
 		t.Fatal("the notice is taken as an architect's notice, and no architect of a closed tree reads it")
 	}
 }

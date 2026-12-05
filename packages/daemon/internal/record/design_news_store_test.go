@@ -560,11 +560,14 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
+	// The tree is the Dispatch chain's (R15): the root holds its own gate, and both members are
+	// its children in the copy.
 	root := issueFixture("LEGION-330")
+	root.Parent, root.HoldsGate = nil, true
 	stacked := issueFixture("LEGION-331")
-	stacked.Tree = root.Key
+	stacked.Parent = ParentOf(root.Key)
 	merged := issueFixture("LEGION-332")
-	merged.Tree = root.Key
+	merged.Parent = ParentOf(root.Key)
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
 	pullRequest := func(issue Issue, number int, base string) PullRequest {
 		return PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: "legion/" + issue.Key, Base: base,
@@ -573,6 +576,7 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, stacked, merged} {
 			must(t, records.PutIssue(ctx, tx, issue))
+			putCopy(t, ctx, tx, issue)
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
 			ApprovedVersion: new(5), EverOpened: true}))
