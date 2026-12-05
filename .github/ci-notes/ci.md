@@ -4144,6 +4144,23 @@ copy, the same go test compiled all 123 again (153 in all). In dispatched runs o
 pairing at that commit, the twobuild step's first test started 8 s after the step did, against
 27 to 32 s in the release pairing, whose step compiles this tree's changed packages itself.
 
+## The earlier builds and the dashboard build at once
+
+dispatch-two-builds builds the previous build, the first-rollout build and the dashboard of its
+browser steps in one step, all three at once, rather than in three steps one after the other.
+None of the three reads another: each earlier build is a `git archive` of its own commit in a
+directory of its own (build-dispatch-build.sh's archive mode), and the dashboard is the
+checkout's `build:web`, which only the browser steps after the Go step read. A restored earlier
+build is complete, so the script leaves it as it is, and the step then takes about the time of
+the dashboard alone. The keys of the two earlier builds' cache entries hash
+build-dispatch-build.sh, and only ci-caches.yaml's dispatch-builds job fills them, on a push to
+main, so each run of a pull request that edits the script misses both entries and builds both
+before the Go step. In pull-request run 47416283082 (job 145352056766, at d891c765, before this
+step), the two builds took 85 s and 75 s one after the other and the dashboard 43 s after the Go
+step: 203 s of the job's 515 s. Each of the three writes a log of its own, which the step prints
+in a group once all three end, so their lines do not interleave, and the step fails when any of
+them failed, naming each.
+
 ## Why the envoy lanes with a database restore go-envoy-test
 
 dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the

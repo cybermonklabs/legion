@@ -796,6 +796,9 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
+# The two-build job's step that builds the previous build, the first-rollout build and the
+# browser steps' dashboard at once, which the Go step and the browser steps read.
+TWO_BUILDS_BUILDS_STEP = "Build the previous build, the first-rollout build and the dashboard at once"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -1003,7 +1006,7 @@ def two_builds_go_reads():
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),
         (f"{ENVOY}/scripts/build-dispatch-build.sh",
-         f"{at(TWO_BUILDS_JOB, 'Build the previous build')} writes the previous build "
+         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP)} writes the previous build "
          f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} runs against (DISPATCH_PREVIOUS_BUILD), whose parts "
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
