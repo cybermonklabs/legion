@@ -1,14 +1,14 @@
 name: Dispatch browser nightly
 
-# Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
-# pull-request lane on a pull request, the rows a pull request is held to, and its
-# dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
-# the two stub ones and the two-process job - in the merge queue, so the merge group runs it on
-# the tree a change lands as. This run covers a day with no such event, and is what runs the full
-# lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
-# re-record job's own head, below, says what it guards and why it is here rather than in a file
-# of its own.
+# Two jobs on a schedule: the full browser lane, which main-only holds to main, and the
+# re-record of the stubbed layer's recordings. ci.yaml calls the same workflow twice: its
+# dispatch-browser-pr job runs the pull-request lane on a pull request, the rows a pull request is
+# held to, and its dispatch-browser job runs the full lane - all eight parallel projects, the three
+# `-alone` ones, the two stub ones and the two-process job - in the merge queue, so the merge group
+# runs it on the tree a change lands as. This run covers a day with no such event, and is what
+# runs the full lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every
+# step). The re-record job's own head, below, says what it guards and why it is here rather than
+# in a file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
@@ -24,6 +24,11 @@ name: Dispatch browser nightly
 # the same of its own nightly). A change to either is proven before main by ci.yaml's two
 # callers of it: the pull-request lane on the pull request that makes it, and the full lane in the
 # merge group that lands it. It runs here only once it is on main.
+#
+# A dispatch of a ref other than main (`gh workflow run dispatch-browser-nightly.yaml --ref
+# <branch>`) runs every job but the full lane, re-record among them. A branch gets the full lane
+# from ci.yaml's `dispatch-browser` request (dispatch://INFRA-7797's R2), whose command main-only's
+# warning names.
 
 on:
   schedule:
@@ -42,18 +47,45 @@ on:
 
 # One nightly at a time. A run that overran into the next night would otherwise run beside the
 # new one on the same runners; `cancel-in-progress: false` queues the new run instead of killing
-# the old one, so neither night's report is lost.
+# the old one, so neither night's report is lost. A newer run does replace a waiting run of its
+# group, so the group holds the event and the ref: a dispatch shares a group only with dispatches
+# of its own ref, compared without case, and never with a scheduled run. The event comes first
+# because GitHub compares group names with no regard to case: keyed on the ref alone, a branch
+# named `Main` would share main's scheduled group.
 concurrency:
-  group: dispatch-browser-nightly
+  group: dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
-# The default for a job of this workflow that declares none. The one job below declares its own,
-# which is what reaches the workflow it calls.
+# The default for a job of this workflow that declares none. The calling job below declares its
+# own, which is what reaches the workflow it calls.
 permissions:
   contents: read
   actions: read
 
 jobs:
+  # Whether this run is of main, for dispatch-browser's `if:`, which cannot test that itself:
+  # GitHub compares strings in an expression with no regard to case, so `github.ref ==
+  # 'refs/heads/main'` holds for a branch named `Main`, where the shell's `=` reads case. It exits
+  # 0 on every ref, so a branch run concludes as re-record does, and off main it warns with the
+  # route to the full lane. No permission and no checkout; two minutes, the floor of the budget
+  # rule .github/ci-notes/dispatch-browser.md states, for one step not yet measured.
+  main-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      is_main: ${{ steps.ref.outputs.is_main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo is_main=true >> "$GITHUB_OUTPUT"
+          else
+            echo is_main=false >> "$GITHUB_OUTPUT"
+            note="The full browser lane runs on main only, so this run skips dispatch-browser. A branch requests it through ci.yaml: gh workflow run ci.yaml --ref <branch> -f job=dispatch-browser, and for the branch of a pull request add -f pull-request=<number> -f head-sha=<40-hex head> -f issue=<KEY> -f check=<check id>."
+            echo "::warning::$note"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+          fi
   # A calling job that declares no `permissions:` hands the called workflow the default
   # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
   # "Supported keywords for jobs that call a reusable workflow"), so what dispatch-browser.yaml's
@@ -68,7 +100,12 @@ jobs:
   # named `dispatch-browser / <job>` and its artifacts carry the names that caller's do:
   # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report of both, by the artifact
   # name `dispatch-browser-report-1`.
+  #
+  # It runs only where main-only succeeded and read main, so a guard that failed or never ran
+  # starts no full lane.
   dispatch-browser:
+    needs: main-only
+    if: needs.main-only.result == 'success' && needs.main-only.outputs.is_main == 'true'
     permissions:
       contents: read
       actions: read
@@ -97,7 +134,7 @@ jobs:
   # This file already stands on main with both triggers, so `gh workflow run
   # dispatch-browser-nightly.yaml --ref <branch>` runs the branch's own copy of this job.
   #
-  # Both crons start both jobs, since a schedule starts a workflow and not a job, so the 13:41
+  # Both crons start every job, since a schedule starts a workflow and not a job, so the 13:41
   # run also runs the full lane. That is a second full lane a day on a repository whose nightly
   # is one, which is the price of keeping this job dispatchable before its own merge; it is the
   # same runners for the same ten minutes, and `concurrency` keeps it from overlapping the
