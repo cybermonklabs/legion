@@ -103,12 +103,9 @@ type liveSocket struct {
 	// full closes the first time Send finds the queue full.
 	full     chan struct{}
 	fullOnce sync.Once
-	// shut closes when a test hook asks the writer to close the socket, with shutCode and
-	// shutReason; the first ask wins.
-	shut       chan struct{}
-	shutOnce   sync.Once
-	shutCode   int
-	shutReason string
+	// shut is a test hook's ask to close the socket (liveSocketShut); the production build's is
+	// struct{}, and its asked never delivers.
+	shut liveSocketShut
 	// closed closes once the writer has ended, so a subscription waiting for room in stream stops
 	// waiting.
 	closed chan struct{}
@@ -144,7 +141,7 @@ type liveSocket struct {
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
 	ctx, cancel := context.WithCancel(ctx)
-	return &liveSocket{
+	socket := &liveSocket{
 		conn:       conn,
 		ctx:        ctx,
 		cancel:     cancel,
@@ -152,11 +149,12 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		queue:      make(chan any, liveSocketQueue),
 		stream:     make(chan liveStreamFrame, liveSocketStream),
 		full:       make(chan struct{}),
-		shut:       make(chan struct{}),
 		closed:     make(chan struct{}),
 		subs:       map[string]*liveSub{},
 		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
+	socket.shut.open()
+	return socket
 }
 
 // holds reports whether the caller's credential holds scope: the socket's own test of what the
@@ -209,14 +207,6 @@ func (socket *liveSocket) overflowed() bool {
 func (socket *liveSocket) ended() {
 	close(socket.closed)
 	socket.cancel()
-}
-
-// shutWith asks the writer to close the socket with code and reason.
-func (socket *liveSocket) shutWith(code int, reason string) {
-	socket.shutOnce.Do(func() {
-		socket.shutCode, socket.shutReason = code, reason
-		close(socket.shut)
-	})
 }
 
 // awaitPong gives the page wait to answer the next ping, unless the socket is closing.
@@ -363,8 +353,8 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			return
 		case <-socket.full:
 			continue
-		case <-socket.shut:
-			socket.close(socket.shutCode, socket.shutReason)
+		case <-socket.shut.asked():
+			socket.close(socket.shut.codeAndReason())
 			return
 		case <-aged:
 			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
