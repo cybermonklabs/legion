@@ -691,7 +691,7 @@ func (s *Postgres) RecordStatusCallWrite(ctx context.Context, tx pgx.Tx, key str
 	return err
 }
 
-// StatusCallWritesAfter returns the sequences a row wrote on key after sequence.
+// StatusCallWritesAfter returns the sequences a row wrote on key after sequence, in ascending order.
 func (s *Postgres) StatusCallWritesAfter(ctx context.Context, tx pgx.Tx, key string, sequence int64) ([]int64, error) {
 	rows, err := tx.Query(ctx, `select split_part(event_id, ':', 1)::bigint from processed_events
 		where source = $1 and split_part(event_id, ':', 1)::bigint > $2 order by 1`, callWriteSource(key), sequence)
@@ -804,9 +804,8 @@ func SaveStatusReplay(ctx context.Context, tx pgx.Tx, s Store, key string, repla
 // StatusAttemptsBefore reads older attempts that may have reached Dispatch and have no recorded answer.
 // A zero before includes every row, for a call that accepted a decision without queuing a write.
 func (s *Postgres) StatusAttemptsBefore(ctx context.Context, tx pgx.Tx, key string, before int64) (map[int64]StatusObservation, error) {
-	rows, err := tx.Query(ctx, `select id, payload->>'status', coalesce((attempt_body->>'expected_sequence')::bigint, 0)
-		from outbox where `+statusWritesOfIssue+` and ($3 = 0 or id < $3)
-		and attempt_body is not null and attempt_body->>'no_route' is distinct from 'true'`,
+	rows, err := tx.Query(ctx, `select id, payload->>'status', `+statusAttemptSequence+`
+		from outbox where `+statusWritesOfIssue+` and ($3 = 0 or id < $3) and `+openStatusAttempt,
 		string(OutboxKindDispatchStatus), key, before)
 	if err != nil {
 		return nil, err
@@ -831,10 +830,9 @@ func (s *Postgres) StatusAttemptsBefore(ctx context.Context, tx pgx.Tx, key stri
 func (s *Postgres) StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string, seq int64) (bool, error) {
 	var explains bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+statusWritesOfIssue+`
-		and attempt_body is not null and attempt_body->>'no_route' is distinct from 'true'
-		and coalesce((attempt_body->>'expected_sequence')::bigint, 0) < $4 and payload->>'status' = $3
-		and not exists (select 1 from processed_events where source = 'outbox' and event_id = 'status-moved:' || $2 || ':' || outbox.id))`,
-		string(OutboxKindDispatchStatus), key, status, seq).Scan(&explains)
+		and `+openStatusAttempt+` and `+statusAttemptSequence+` < $4 and payload->>'status' = $3
+		and not exists (select 1 from processed_events where source = 'outbox' and event_id = $5::text || outbox.id))`,
+		string(OutboxKindDispatchStatus), key, status, seq, movedSettledEventPrefix(key)).Scan(&explains)
 	return explains, err
 }
 
@@ -5746,7 +5744,11 @@ func (s *Postgres) WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue st
 	return waiting, nil
 }
 
-const statusWritesOfIssue = `kind = $1 and issue = $2`
+const (
+	statusWritesOfIssue   = `kind = $1 and issue = $2`
+	openStatusAttempt     = `attempt_body is not null and attempt_body->>'no_route' is distinct from 'true'`
+	statusAttemptSequence = `coalesce((attempt_body->>'expected_sequence')::bigint, 0)`
+)
 
 // DropStatusWrites deletes and returns every status row for issue, in queue order.
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error) {
@@ -5754,8 +5756,7 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 		returning id, coalesce(payload->>'status', ''), coalesce((payload->>'tracksCount')::boolean, false),
 			coalesce((payload->>'unlinkChildren')::boolean, false), coalesce(payload->>'call', ''),
 			coalesce((payload->>'controller')::boolean, false), payload->'moved',
-			case when attempt_body is not null and attempt_body->>'no_route' is distinct from 'true'
-			  then coalesce((attempt_body->>'expected_sequence')::bigint, 0) end`,
+			case when `+openStatusAttempt+` then `+statusAttemptSequence+` end`,
 		string(OutboxKindDispatchStatus), issue)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
@@ -5776,8 +5777,8 @@ func scanStatusWriteMove(row pgx.CollectableRow) (DroppedStatusWrite, error) {
 
 func (s *Postgres) CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)`,
-		string(OutboxKindDispatchStatus), issue, string(OrdinaryStatusRow)).Scan(&queued); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+statusWritesOfIssue+` and payload->>'kind' in ($3, $4))`,
+		string(OutboxKindDispatchStatus), issue, string(OrdinaryStatusRow), string(ReassertStatusRow)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether a status write of %s is still queued: %w", issue, err)
 	}
 	return queued, nil
@@ -6166,9 +6167,15 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, id int64) (bool,
 // QueuedStatusWrite reads outbox row id where it is a Dispatch status write of issue, whatever its
 // lease or its next_at, and decodes its payload as the outbox does (DecodeOutboxPayload); false
 // where the outbox holds no such row.
-func (s *Postgres) QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string) (StatusWrite, bool, error) {
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox where id = $1 and kind = $2 and issue = $3`,
-		id, string(OutboxKindDispatchStatus), issue))
+func (s *Postgres) QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string, attempt *OutboxAttempt) (StatusWrite, bool, error) {
+	const where = ` from outbox where id = $1 and kind = $2 and issue = $3`
+	query := `select ` + outboxColumns + where
+	var extra []any
+	if attempt != nil {
+		query = `select ` + outboxColumns + `, coalesce(attempt_number, 0), attempt_body` + where
+		extra = []any{&attempt.Number, &attempt.Body}
+	}
+	row, err := scanOutbox(tx.QueryRow(ctx, query, id, string(OutboxKindDispatchStatus), issue), extra...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StatusWrite{}, false, nil
 	}

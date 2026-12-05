@@ -3233,7 +3233,7 @@ type Store interface {
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	// RecordStatusCallWrite remembers which queued caller wrote a Dispatch sequence.
 	RecordStatusCallWrite(ctx context.Context, tx pgx.Tx, key string, seq, row int64) error
-	// StatusCallWritesAfter returns the sequences a row wrote on the issue after sequence.
+	// StatusCallWritesAfter returns the sequences a row wrote on the issue after sequence, in ascending order.
 	StatusCallWritesAfter(ctx context.Context, tx pgx.Tx, key string, sequence int64) ([]int64, error)
 	// StatusForSend reads the record's status and its owner, without loading the rest of the issue.
 	StatusForSend(ctx context.Context, tx pgx.Tx, key string) (status string, owner int64, found bool, err error)
@@ -4461,7 +4461,8 @@ type Store interface {
 	// whatever its lease or its next_at, and false where the outbox holds no such row: one finished,
 	// or dropped with the issue's other status writes (DropStatusWrites). Workflow's movedSettled
 	// reads the write Dispatch refused for good from it.
-	QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string) (StatusWrite, bool, error)
+	// If attempt is not nil, the same read fills it with the row's last status attempt.
+	QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string, attempt *OutboxAttempt) (StatusWrite, bool, error)
 	// AdvanceSeenSeq moves the cursor of the Dispatch events key's record has seen up to seq,
 	// forward only and for a recorded issue alone (Issue.SeenSeq).
 	AdvanceSeenSeq(ctx context.Context, tx pgx.Tx, key string, seq int64) error
@@ -4524,10 +4525,9 @@ type Store interface {
 	SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error
 	StatusAttemptsBefore(ctx context.Context, tx pgx.Tx, key string, before int64) (map[int64]StatusObservation, error)
 	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string, seq int64) (bool, error)
-	// CountedStatusWriteQueued reports whether an ordinary status write is still queued for issue,
-	// including one queued before rows named their counts' owners. Only ordinary rows count a
-	// status on the record (StatusWrite.CountsStatus). A close, a handover and a set-back hold
-	// no count of their own, so they cannot make a Dispatch status event wait.
+	// CountedStatusWriteQueued reports whether a queued write backs the status the record
+	// already counted or kept: an ordinary write (including one from before rows named owners)
+	// or a set-back. A close or a person's handover does not back the record's current status.
 	CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
 	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,
