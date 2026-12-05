@@ -283,6 +283,22 @@ check "after one run list" "$(is "$(grep -c . "$work/run-list.count")" 1)"
 check "naming the status" \
   "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 404, as the first line gh wrote says$')"
 
+echo "case: composed, a gh run list whose stderr is a pipe still names the status, and its words reach the log"
+# The helper's gh writes an unread command's stderr straight to the caller's where that is a
+# regular file, as the attempt's stderr is in the case above, and reads the first line gh wrote
+# back from there. A pipe cannot be read back, so there gh's stderr goes to a file of the
+# helper's, which it reads that first line from and copies to the pipe once gh ends. The attempt
+# here hands gh a pipe for its stderr alone, to a `cat` that puts it on the attempt's stderr.
+: > "$work/run-list.count"
+rm -f "$work/sleeps"
+drive --no-worker PATH="$work/run-list-bin:$PATH" -- "$LADDER"'gh_wait_reset retry_fetch "the run list" 5 -- bash -c "set -o pipefail; gh run list --workflow 999999999999999 --limit 1 2>&1 > /dev/null | cat >&2"'
+check "fails as gh does" "$(is "$status" 1)"
+check "after one run list" "$(is "$(grep -c . "$work/run-list.count")" 1)"
+check "naming the status" \
+  "$(contains "$err" 'with an answer no retry changes (exit 1): GitHub answered HTTP 404, as the first line gh wrote says$')"
+check "and gh's own line reaches the log through the pipe" \
+  "$(contains "$err" '^HTTP 404: workflow 999999999999999 not found on the default branch ')"
+
 echo "case: a spent budget whose reset falls before the job's limit is waited out"
 # The wait's line is logged when the helper sleeps; a host slower than the 10 s window has nothing
 # left to sleep and logs none (gh-read.sh's header). So these rows, and the like rows below, read the

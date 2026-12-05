@@ -50,10 +50,13 @@
 # attempt that got it, so such a call makes one request and fails naming the status; a rate
 # limit keeps the wait below, and a 403 whose message names one, a 5xx, a 408, a 429 or a failed
 # connection keeps the ladder, whose last attempt still fails the call. The helper's gh reads the
-# status off its request trace, which no body can write, and leaves its word for retry_fetch in
-# the file CI_RETRY_PERMANENT_ANSWER names (_gh_read_permanent says which answers, and what it
-# reads of an unread command's stderr), since gh's own stderr can carry a server's message line
-# for line.
+# status off its request trace, which no body can write, since gh's own stderr can carry a
+# server's message line for line, and leaves its word for retry_fetch in the file
+# CI_RETRY_PERMANENT_ANSWER names (_gh_read_permanent says which answers). A command it does not
+# trace (below) gives its word by the first line gh wrote, and its gh writes its stderr straight
+# to the caller's where that is a regular file, the helper reading that line back from there
+# (_gh_read_gh): gh's own words are on the caller's stderr the moment gh writes them, which is
+# where an attempt whose wrapper was killed before gh ended is read from.
 #
 # Where the caller sent stdout to stderr (`gh_wait_reset ... >&2`, read as
 # `[ /dev/fd/1 -ef /dev/fd/2 ]`), a successful run's stdout is text for the log, and it is written
@@ -343,13 +346,24 @@ _gh_read_run() {
 # the gh <dir>/bin/gh runs, with <dir>/bin taken off the front of PATH (the header says why). The
 # answer file gets an answer (_gh_read_answer), or `unread <budget>...`, the budgets the command
 # can spend (_gh_read_budgets), where no answer can be read. `gh api` without --paginate, one
-# request, runs under GH_DEBUG=api; every other gh command, a paginated `gh api` among them
-# (several requests, each page's body inside the log), is unread, and runs as it is, its stderr
-# copied out once it ends. Then it leaves its word for the ladder (_gh_read_permanent).
-# Where no file for gh's stderr can be made, gh runs by exec, unread, and leaves no word.
+# request, runs under GH_DEBUG=api, its stderr in a file of the helper's; every other gh command,
+# a paginated `gh api` among them (several requests, each page's body inside the log), is unread
+# and runs as it is. Then it leaves its word for the ladder (_gh_read_permanent), which for an
+# unread command reads the first line gh wrote.
+# An unread command where CI_RETRY_PERMANENT_ANSWER is unset or empty, so that nothing reads a
+# word of its (_gh_read_run names that file for every command it runs), or one for which no file
+# of the helper's can be made, runs by exec and leaves no word. Any other runs as a child. Where
+# the caller's stderr is a regular file that is not also its stdout, gh writes its stderr straight
+# to that file as it runs, and the first line gh wrote is read back from the size the file had
+# when gh started: gh's own words are on the caller's stderr the moment gh writes them, so an
+# attempt whose wrapper is killed before gh ends is still read from them
+# (dispatch-browser-run-reads.sh reads each attempt off its own stderr file). Elsewhere gh's
+# stderr goes to a file of the helper's, copied to the caller's once gh ends: a pipe or a terminal
+# cannot be read back, and in a file stdout shares the first line after that size can be a line
+# of stdout.
 #
 # gh runs as a child here, so a TERM, INT or HUP sent to this process alone (`timeout
-# --foreground`) is passed on to it, and the log, in the helper's work directory, is removed once
+# --foreground`) is passed on to it, and the helper's file, in its work directory, is removed once
 # gh ends. The traps are set before gh starts, and a signal that comes before its pid is known is
 # passed on once it is. gh starts from a subshell in the background: a background simple command
 # would start with INT and QUIT ignored and stdin at /dev/null, and gh keeps an ignored INT until
@@ -357,7 +371,7 @@ _gh_read_run() {
 # (measured with bash 5.2.21; gh-read.test.sh holds it). The subshell hands gh this process's
 # stdin (`gh api --input -` reads it), or none where the caller closed it.
 _gh_read_gh() {
-  local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets
+  local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets size=''
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
   # gh by name, bound to the real gh's file: check-download-retry.sh refuses a run whose command
@@ -371,9 +385,16 @@ _gh_read_gh() {
       [ "$arg" != --paginate ] || traced=''
     done
   fi
-  if ! trace=$(mktemp "$answer.trace.XXXXXX"); then
+  if { [ -z "$traced" ] && [ -z "${CI_RETRY_PERMANENT_ANSWER:-}" ]; } ||
+    ! trace=$(mktemp "$answer.trace.XXXXXX"); then
     echo "unread $budgets" > "$answer"
     exec gh "$@"
+  fi
+  # Where an unread gh writes its stderr straight to the caller's (above), the size that file has
+  # before gh starts. stat's own stderr is not redirected, since /dev/fd/2 in stat names it; a stat
+  # that fails leaves gh's stderr to the helper's file.
+  if [ -z "$traced" ] && [ -f /dev/fd/2 ] && ! [ /dev/fd/1 -ef /dev/fd/2 ]; then
+    size=$(stat -L -c %s /dev/fd/2) || size=''
   fi
   { exec {stdin}<&0; } 2> /dev/null || stdin=''
   trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
@@ -381,10 +402,11 @@ _gh_read_gh() {
   trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
   (
     [ -z "$traced" ] || export GH_DEBUG=api
+    [ -n "$size" ] || exec 2> "$trace" || exit 1
     if [ -n "$stdin" ]; then
-      exec gh "$@" <&"$stdin" {stdin}<&- 2> "$trace"
+      exec gh "$@" <&"$stdin" {stdin}<&-
     fi
-    exec gh "$@" <&- 2> "$trace"
+    exec gh "$@" <&-
   ) &
   pid=$!
   [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
@@ -401,7 +423,13 @@ _gh_read_gh() {
   if [ -n "$traced" ]; then
     _gh_read_answer "$trace" "$answer" "$budgets" >&2
   else
-    cat "$trace" >&2
+    if [ -n "$size" ]; then
+      # The first line gh wrote, for _gh_read_permanent, read from the size the file had before gh
+      # started; /dev/fd/2 in tail is the caller's stderr, as in stat above.
+      tail -c "+$((size + 1))" /dev/fd/2 | head -n 1 > "$trace"
+    else
+      cat "$trace" >&2
+    fi
     echo "unread $budgets" > "$answer"
   fi
   _gh_read_permanent "$answer" "$trace"
@@ -425,10 +453,11 @@ _gh_read_gh() {
 # An unread answer gives a 401, 404 or 410 where the first line gh wrote is its own `HTTP <code>:
 # <message> (<url>)`, as `gh run list` prints a workflow it does not find
 # (.github/scripts/testdata/gh-read/gh-run-list-404.stderr): the server's message can hold
-# newlines, but each of its lines comes after that first one. An unread 403 leaves no word, since
-# no header says whether it is a rate limit; a 408, a 429, a 5xx, any other 4xx (a 422 "No
-# commit found for SHA" that a read just after a push can get, among them) and a failed
-# connection leave none either, and the ladder retries them.
+# newlines, but each of its lines comes after that first one. Where gh wrote its stderr straight
+# to the caller's, <gh's stderr> is that first line alone, read back from there (_gh_read_gh). An
+# unread 403 leaves no word, since no header says whether it is a rate limit; a 408, a 429, a 5xx,
+# any other 4xx (a 422 "No commit found for SHA" that a read just after a push can get, among
+# them) and a failed connection leave none either, and the ladder retries them.
 _gh_read_permanent() {
   local into=${CI_RETRY_PERMANENT_ANSWER:-} code url first
   [ -n "$into" ] || return 0

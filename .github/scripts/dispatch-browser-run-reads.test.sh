@@ -74,19 +74,23 @@ cat > "$work/bin/gh" <<GH
 # \`stderr\` for that call alone.
 #
 # A case that writes \`kill-wrapper.<n>\` stages, for that call, a wrapper killed during the
-# attempt: the stand-in kills its own grandparent, which is the script's \`bash -c\` wrapper,
-# so that attempt's redirection has made \`stderr.<n>\` and nothing writes \`status.<n>\`. Two
-# things are what let that kill reach the wrapper. The pid comes out of field 4 of
-# \`/proc/<pid>/stat\`, the parent pid of this stand-in's own parent, so a host without
-# \`/proc\` cannot stage the case at all and is refused by name below; and the stand-in
-# \`timeout\` runs the real one with \`exec\`, so the process between gh and the wrapper is the
-# real \`timeout\` itself rather than a stand-in holding the wrapper one generation further
-# off. A kill that fails is this harness failing to stage the case and not the script
-# misbehaving, so it says that in its own words and exits 70, a status nothing else in this
-# file answers with. Those words reach the drive's output - the script's wrapper redirects
-# this stand-in's stderr to a file of its own and puts that file back on stderr afterwards -
-# and both cases that stage a kill check that they are not in it, so a kill that failed is
-# red under a name that says this harness could not stage the case.
+# attempt: the stand-in kills the script's \`bash -c\` wrapper, so that attempt's redirection
+# has made \`stderr.<n>\` and nothing writes \`status.<n>\`. The wrapper is the parent of the
+# nearest \`timeout\` above this stand-in: the stand-in walks up from its own parent through
+# field 4 of \`/proc/<pid>/stat\`, the parent pid, to the first process whose comm, field 2, is
+# \`(timeout)\`, five generations at most, so the kill reaches the wrapper whatever number of
+# gh-read.sh's processes stand between gh and \`timeout\` (its gh runs this stand-in as a child
+# where a ladder reads its word, and by exec where none does). Two things are what let that
+# walk find the wrapper. It reads \`/proc\`, so a host without \`/proc\` cannot stage the case
+# at all and is refused by name below; and the stand-in \`timeout\` runs the real one with
+# \`exec\`, so the \`timeout\` the walk finds is the real one and its parent the wrapper, where a
+# stand-in that ran it as a child would stand between the two. A walk that finds no
+# \`timeout\`, or a kill that fails, is this harness failing to stage the case and not the
+# script misbehaving, so it says that in its own words and exits 70, a status nothing else in
+# this file answers with. Those words reach the drive's output - the script's wrapper
+# redirects this stand-in's stderr to a file of its own and puts that file back on stderr
+# afterwards - and both cases that stage a kill check that they are not in it, so a kill that
+# failed is red under a name that says this harness could not stage the case.
 #
 # A case that wrote \`stderr.<n>\` for the same call gets that file printed before the kill,
 # which stages a killed wrapper whose gh had printed a status. The two numberings differ:
@@ -120,10 +124,19 @@ calls=\$(find "$work/calls" -maxdepth 1 -type f | wc -l)
 printf '%s\n' "\$*" > "$work/calls/call.\$calls"
 if [ -f "$work/kill-wrapper.\$calls" ]; then
   [ ! -f "$work/stderr.\$calls" ] || cat "$work/stderr.\$calls" >&2
-  if ! kill -9 "\$(awk '{print \$4}' "/proc/\$PPID/stat")"; then
-    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: the kill of" \
-      "the wrapper this stand-in was run by failed, so what follows is this harness failing" \
-      "and not the script" >&2
+  pid=\$PPID wrapper=''
+  for _ in 1 2 3 4 5; do
+    read -r _ comm _ parent _ 2> /dev/null < "/proc/\$pid/stat" || break
+    if [ "\$comm" = '(timeout)' ]; then
+      wrapper=\$parent
+      break
+    fi
+    pid=\$parent
+  done
+  if [ -z "\$wrapper" ] || ! kill -9 "\$wrapper"; then
+    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: no timeout" \
+      "was found among the processes this stand-in was run by, or the kill of the wrapper" \
+      "above it failed, so what follows is this harness failing and not the script" >&2
     exit 70
   fi
   exit 1
@@ -168,11 +181,11 @@ real_timeout=$(type -P timeout) ||
   { echo "dispatch-browser-run-reads.test.sh needs timeout (GNU coreutils) on PATH" >&2
     exit 1; }
 
-# The kill the stand-in gh above stages reads the wrapper's pid out of `/proc/<pid>/stat`, so a
-# host without `/proc` is refused here by name too, in the same shape. Measured 2026-11-08 with
-# this guard taken off a scratch copy and the kill given a `/proc` path that is not there, the
-# awk cannot open the file, the kill is given no pid and fails, and both cases that stage a
-# killed wrapper go red: 6 checks fail, four in the first and two in the second. Two of those
+# The kill the stand-in gh above stages finds the wrapper by reading `/proc/<pid>/stat`, so a
+# host without `/proc` is refused here by name too, in the same shape. Measured 2026-12-05 with
+# this guard taken off a scratch copy and the walk given a `/proc` path that is not there, the
+# walk reads no process and finds no `timeout`, the stand-in exits 70, and both cases that stage
+# a killed wrapper go red: 6 checks fail, four in the first and two in the second. Two of those
 # reds name the staging, and none of them names the host this was run on, which is what this
 # line is for.
 [ -r /proc/self/stat ] ||
@@ -716,8 +729,9 @@ echo "case: an attempt the 30 s bound ended is reported as a timeout and not as 
 # in this file held the bound: `timeout 30` taken out of a scratch copy of the script on
 # 2026-11-08 failed no check. The two cases that stage a killed wrapper now fail without it
 # as well, the kill they stage reaching the wrapper only through the `timeout` process between
-# gh and the wrapper, and with `timeout 30` taken out of a scratch copy on 2026-11-08 26 checks
-# fail, in this case and the five after it, the two killed-wrapper cases among them. The
+# gh and the wrapper (without it the nearest `timeout` above gh is the ladder's, whose parent is
+# no wrapper), and with `timeout 30` taken out of a scratch copy on 2026-12-05 34 checks fail,
+# in this case and the five after it, the two killed-wrapper cases among them. The
 # stand-in answers 124 at once, so this case costs none of the 150 s a hanging gh under the
 # real bound would, and it bites either way the bound could go - dropped, and the stand-in is
 # never called at all; changed, and the 30 it recorded is not a 30. The gh here would answer,
