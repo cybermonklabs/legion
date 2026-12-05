@@ -162,8 +162,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// The roles whose start waits because their issue's pod was built before the deployment
-	// defined them, by issue: a start waiting on its backoff, of a role the pod runs no process of.
+	// The roles whose start waits for their issue's pod, built before the deployment defined them
+	// or, for a start on a task's own branch, by a daemon whose shim cannot adopt that branch, by
+	// issue: a start waiting on its backoff, which the pod runs no process of.
 	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err

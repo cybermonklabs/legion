@@ -79,9 +79,11 @@ var goldenWords = []goldenWordsOf{
 				"or a step of the type implementation (workflow's stepRows, review_rejected into implementing, and Walk.returnTarget), whose " +
 				"return starts the held task, which carries the review's body in body with review_id; the words it does carry are an agent's " +
 				"own, which go whole (wholeBy)"},
-		{path: "reason", act: "a worker's own move back, by its role, or the architect's words of its retry", by: "retried",
+		{path: "reason", act: "a worker's own move back, by its role, or the architect's words of its retry; or the reason an earlier release kept beside " +
+			"its prose report for the start after a step's wait for its agent, a move back's or a restart's (workflow's EarlierReleaseStart)", by: "retried",
 			why: "an agent's own words, which R1 does not bound: a move back posts its reason on the issue, so Dispatch's own bound holds it " +
-				"(workflow's backwardReasonRefusal), and the architect's retry carries its words whole (workflow's PhaseAssignment)"},
+				"(workflow's backwardReasonRefusal), and the architect's retry carries its words whole (workflow's PhaseAssignment); the reason an " +
+				"earlier release kept goes as that release kept it, whole, with no author and no time, since it kept neither (workflow's EarlierReleaseStart)"},
 		{path: "body", act: "the body of a review that asked for changes: a person's, or the reviewer's own", bound: texts.OneAct,
 			wholeBy: []claim.Role{claim.RoleReviewer}, ref: []string{"review_id"}},
 		{path: "report_summary", act: "a worker's summary: the summary of a role the deployment defines with its report",

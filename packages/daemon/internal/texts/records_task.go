@@ -109,50 +109,61 @@ const (
 // move back's reason or the architect's retry's, in the held_words block, by their author at their
 // time (HeldWords). A review that asked for changes holds implementing, whose return starts the
 // held task, which carries the review's body in Body, so no person's words reach HeldWords.
+//
+// A start that an earlier release kept for after its step's wait for its agent (legion-v26.99.0 or
+// a later tag before this release; workflow's startTaskOf, record.WaitedStart) kept its report as
+// that release's prose, which names no field: the report of the step before (its handoff, its
+// commit, the tester's verdict or the report of a role the deployment defines) and the pull request,
+// each a sentence. The start after the wait gives it as that release wrote it, trimmed of the
+// space its first sentence opened with, in EarlierReleaseReport, and the reason that release kept
+// beside it, the move back's or the restart's as that release kept it (the daemon's own sentence or
+// another author's words, which that release did not tell apart), in the reason block, with no
+// author and no time, since that release kept neither.
 type PhaseAssignmentRecord struct {
 	TaskHead
 	Title  string      `json:"title"`
 	Phase  phase.Phase `json:"phase"`
 	ViewOf string      `json:"view_of,omitempty"`
 	Standing
-	Closed            bool              `json:"closed,omitempty"`
-	FindingsTo        string            `json:"findings_to,omitempty"`
-	HandoffPhase      string            `json:"handoff_phase,omitempty"`
-	HandoffVersion    int               `json:"handoff_version,omitempty"`
-	HandoffCommit     string            `json:"handoff_commit,omitempty"`
-	TesterVerdict     string            `json:"tester_verdict,omitempty"`
-	ReportStep        int               `json:"report_step,omitempty"`
-	ReportRole        string            `json:"report_role,omitempty"`
-	ReportVerdict     string            `json:"report_verdict,omitempty"`
-	PullRequest       string            `json:"pull_request,omitempty"`
-	MovedBackFrom     phase.Phase       `json:"moved_back_from,omitempty"`
-	ReviewedHead      string            `json:"reviewed_head,omitempty"`
-	ReviewID          int64             `json:"review_id,omitempty"`
-	MergedForward     string            `json:"merged_forward,omitempty"`
-	Landed            string            `json:"landed,omitempty"`
-	Head              string            `json:"head,omitempty"`
-	Retried           string            `json:"retried,omitempty"`
-	StuckRound        string            `json:"stuck_round,omitempty"`
-	EndsRound         string            `json:"ends_round,omitempty"`
-	SetAside          string            `json:"set_aside,omitempty"`
-	MergeState        string            `json:"merge_state,omitempty"`
-	NotPassed         []CheckConclusion `json:"not_passed,omitempty"`
-	Skipped           []string          `json:"skipped,omitempty"`
-	EachSkippedCheck  string            `json:"each_skipped_check,omitempty"`
-	NotPassedStatuses []StatusState     `json:"not_passed_statuses,omitempty"`
-	Passed            *int              `json:"passed,omitempty"`
-	PassedStatuses    int               `json:"passed_statuses,omitempty"`
-	ListPassed        string            `json:"list_passed,omitempty"`
-	Restarted         string            `json:"restarted,omitempty"`
-	PlanVersion       int               `json:"plan_version,omitempty"`
-	StoppedTasks      []string          `json:"stopped_tasks,omitempty"`
-	HeldStart         phase.Phase       `json:"held_start,omitempty"`
-	HeldReason        string            `json:"held_reason,omitempty"`
-	HeldWords         *Words            `json:"held_words"`
-	Reason            *Words            `json:"reason"`
-	Body              *Words            `json:"body"`
-	ReportSummary     *Words            `json:"report_summary"`
-	TaskText          *Words            `json:"task_text"`
+	Closed               bool              `json:"closed,omitempty"`
+	FindingsTo           string            `json:"findings_to,omitempty"`
+	HandoffPhase         string            `json:"handoff_phase,omitempty"`
+	HandoffVersion       int               `json:"handoff_version,omitempty"`
+	HandoffCommit        string            `json:"handoff_commit,omitempty"`
+	TesterVerdict        string            `json:"tester_verdict,omitempty"`
+	ReportStep           int               `json:"report_step,omitempty"`
+	ReportRole           string            `json:"report_role,omitempty"`
+	ReportVerdict        string            `json:"report_verdict,omitempty"`
+	PullRequest          string            `json:"pull_request,omitempty"`
+	EarlierReleaseReport string            `json:"earlier_release_report,omitempty"`
+	MovedBackFrom        phase.Phase       `json:"moved_back_from,omitempty"`
+	ReviewedHead         string            `json:"reviewed_head,omitempty"`
+	ReviewID             int64             `json:"review_id,omitempty"`
+	MergedForward        string            `json:"merged_forward,omitempty"`
+	Landed               string            `json:"landed,omitempty"`
+	Head                 string            `json:"head,omitempty"`
+	Retried              string            `json:"retried,omitempty"`
+	StuckRound           string            `json:"stuck_round,omitempty"`
+	EndsRound            string            `json:"ends_round,omitempty"`
+	SetAside             string            `json:"set_aside,omitempty"`
+	MergeState           string            `json:"merge_state,omitempty"`
+	NotPassed            []CheckConclusion `json:"not_passed,omitempty"`
+	Skipped              []string          `json:"skipped,omitempty"`
+	EachSkippedCheck     string            `json:"each_skipped_check,omitempty"`
+	NotPassedStatuses    []StatusState     `json:"not_passed_statuses,omitempty"`
+	Passed               *int              `json:"passed,omitempty"`
+	PassedStatuses       int               `json:"passed_statuses,omitempty"`
+	ListPassed           string            `json:"list_passed,omitempty"`
+	Restarted            string            `json:"restarted,omitempty"`
+	PlanVersion          int               `json:"plan_version,omitempty"`
+	StoppedTasks         []string          `json:"stopped_tasks,omitempty"`
+	HeldStart            phase.Phase       `json:"held_start,omitempty"`
+	HeldReason           string            `json:"held_reason,omitempty"`
+	HeldWords            *Words            `json:"held_words"`
+	Reason               *Words            `json:"reason"`
+	Body                 *Words            `json:"body"`
+	ReportSummary        *Words            `json:"report_summary"`
+	TaskText             *Words            `json:"task_text"`
 }
 
 // Standing is where a phase worker's work stands, which its phase assignment and its resume task

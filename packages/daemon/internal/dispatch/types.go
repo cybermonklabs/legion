@@ -603,9 +603,13 @@ const (
 // DocumentRef is a document of issue as a reference to one of its blocks names it before its
 // `#b-`, as Dispatch writes one (FormatBlockRef in packages/envoy/internal/dispatch/text):
 // `dispatch://<issue>/spec` for the issue's primary document, and
-// `dispatch://<issue>/artifact/<slug>` for any other, which Dispatch files under slug. It is the
-// daemon's one writer of that form: the document a design-gate step reviews (workflow's stepRef)
-// and the plan document a block's `parent` is read against (api's planAt) are both named by it.
+// `dispatch://<issue>/artifact/<slug>` for any other, which Dispatch files under slug. Dispatch's
+// server resolves such a reference by the slug, else by the document's file name, and never by its
+// artifact id, so a reference with the id in slug's place opens nothing. It is the daemon's one
+// writer of that form: the document a design-gate step reviews (workflow's stepRef), and the plan
+// document a block's `parent` is read against (api's planAt), which register_plan keeps with the
+// plan version as the link a plan-not-taken notice gives that version by (api's registerPlan), are
+// named by it.
 func DocumentRef(issue string, primary bool, slug string) string {
 	if primary {
 		return "dispatch://" + issue + "/spec"

@@ -508,10 +508,10 @@ type Notice struct {
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
 	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
-	// stopUnreturned). The architect that made the call is answered by its own call, so the
-	// daemon's notice executor publishes the notice only when the architect the issue's notices
-	// reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held copy
-	// is judged the same way.
+	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
+	// so the daemon's notice executor publishes the notice only when the architect the issue's
+	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
+	// copy is judged the same way.
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
@@ -911,18 +911,24 @@ type Notice struct {
 	Size      string  `json:"size,omitempty"`
 	PodMemory string  `json:"pod_memory,omitempty"`
 	Limit     string  `json:"limit,omitempty"`
-	// The task a task-stopped notice names, and the place in it of the failed step that stopped it
-	// (texts.TaskStoppedRecord); what stopped it is in Cause above (a texts.TaskStopped word).
-	Task string `json:"task,omitempty"`
-	Step int    `json:"step,omitempty"`
+	// The task a task-stopped, held or pr-blocked notice names, the place in it of the failed or
+	// held step (texts.TaskStoppedRecord, texts.HeldRecord), and the tasks of the plan that need a
+	// stopped task and wait for it (texts.TaskStoppedRecord.Waiting); what stopped a task is in
+	// Cause above (a texts.TaskStopped word).
+	Task    string   `json:"task,omitempty"`
+	Step    int      `json:"step,omitempty"`
+	Waiting []string `json:"waiting,omitempty"`
 	// The versions of plans that the first step did not take, and the plan it runs instead: a
-	// texts.PlanRuns word, with an owner's version, its artifact and its giver; why it took none is
-	// in Why above (a texts.PlanNotTaken word), and, for an issue whose experiment's group runs the
-	// project's default steps, the experiment and the variant name that group (plan-not-taken,
-	// texts.PlanNotTakenRecord).
+	// texts.PlanRuns word, with an owner's version, the dispatch:// link to its document, its
+	// artifact and its giver; why it took none is in Why above (a texts.PlanNotTaken word), and,
+	// for an issue whose experiment's group runs the project's default steps, the experiment and
+	// the variant name that group (plan-not-taken, texts.PlanNotTakenRecord). A row an earlier
+	// release queued names no link, and decodes with none: the decoder refuses an unknown key,
+	// never a missing one.
 	NotTaken     []texts.PlanVersionFacts `json:"not_taken,omitempty"`
 	Runs         string                   `json:"runs,omitempty"`
 	RunsVersion  int                      `json:"runs_version,omitempty"`
+	RunsDocument string                   `json:"runs_document,omitempty"`
 	RunsArtifact string                   `json:"runs_artifact,omitempty"`
 	RunsGivenBy  string                   `json:"runs_given_by,omitempty"`
 	Experiment   string                   `json:"experiment,omitempty"`
@@ -1791,6 +1797,15 @@ type SuperviseRequest struct {
 	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
+	// PlanTask is the id of the plan task whose step a phase worker's start starts
+	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
+	// rows; Task is that start's text. Every other request names none: a start of a run with no
+	// plan rows, every other op, and a row the release before wrote. EnqueueStart takes out only a
+	// pending start of the same plan task, one that names none, or one of a task the plan no longer
+	// holds, so the starts of two tasks' steps stand side by side.
+	PlanTask string `json:"planTask,omitempty"`
+	// Branch is the start's task branch. Empty means the issue's own branch.
+	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
@@ -3104,6 +3119,7 @@ func (p PhaseEnded) Record(issue string) texts.PhaseEndedRecord {
 // reader which round the words were written for.
 type HookPrompt struct {
 	Hook        string         `json:"hook"`
+	Task        string         `json:"task,omitempty"`
 	Role        claim.Role     `json:"role"`
 	From        phase.Phase    `json:"from"`
 	To          phase.Phase    `json:"to"`
@@ -3116,11 +3132,12 @@ type HookPrompt struct {
 func (HookPrompt) OutboxKind() OutboxKind { return OutboxKindHookPrompt }
 
 // Record is the hook prompt's record for issue (texts.HookPromptRecord): the hook, the issue, the
-// move back, the hook's words, and its facts — the hook's own count at the firing, every
-// backward-move count of the issue and the pull request where the issue has one. The counts are
-// listed in the order phase.MovePairs() gives rather than the map's own, so two readings of one
-// row read alike; a pair the map does not hold is left out, and an empty map gives an empty list,
-// which tells a reader of a row written any other way that the daemon counted nothing.
+// move back, the hook's words, and its facts — the plan task whose returns fired it (Task, absent
+// for a run with no plan rows), the hook's own count at the firing, every backward-move count of
+// the task and the pull request where it has one. The counts are listed in the order
+// phase.MovePairs() gives rather than the map's own, so two readings of one row read alike; a pair
+// the map does not hold is left out, and an empty map gives an empty list, which tells a reader of
+// a row written any other way that the daemon counted nothing.
 func (p HookPrompt) Record(issue string) texts.HookPromptRecord {
 	counts := make([]texts.MoveCount, 0, len(p.Counts))
 	for _, pair := range phase.MovePairs() {
@@ -3129,7 +3146,7 @@ func (p HookPrompt) Record(issue string) texts.HookPromptRecord {
 		}
 	}
 	return texts.HookPromptRecord{Hook: p.Hook, Issue: issue, From: p.From, To: p.To, Prompt: p.Prompt,
-		HookFacts: texts.HookFacts{Count: p.Count, Counts: counts, PullRequest: p.PullRequest}}
+		HookFacts: texts.HookFacts{Task: p.Task, Count: p.Count, Counts: counts, PullRequest: p.PullRequest}}
 }
 
 // Message is what the runner publishes for issue, the hook prompt's text (the record's Text), in
@@ -3324,8 +3341,8 @@ const (
 	// merging and the merger in merging, to merge the base forward onto the head and push.
 	MergeForwardAsk MergeForwardStep = "ask"
 	// MergeForwardHold tells the worker of the phase the issue stays in, when that is the
-	// planner, the tester, the reviewer or the merger, to stop writing the workspace while the
-	// merge runs.
+	// planner, the tester, the reviewer, the merger or, at step, the role of the running step, to
+	// stop writing the workspace while the merge runs.
 	MergeForwardHold MergeForwardStep = "hold"
 	// MergeForwardLanded tells that same worker that the merge landed, and which head it left.
 	MergeForwardLanded MergeForwardStep = "landed"
@@ -3343,7 +3360,7 @@ const (
 	MergeForwardWithdrawn MergeForwardStep = "withdrawn"
 )
 
-// mergeForwardRoles is the roles each step of a merge forward may go to: the ask to the
+// mergeForwardRoles is Legion's roles each step of a merge forward may go to: the ask to the
 // implementer or the merger, whose merge it is (MergeForwardAsker, which only in merging names
 // the merger); the hold to a worker of the phase the issue stays in that is neither the role
 // asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
@@ -3365,19 +3382,26 @@ var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 // MergeForwardReaches says whether step of a merge forward goes to role (mergeForwardRoles): the
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
-// phase-ended message names by the ask.
+// phase-ended message names by the ask. The hold and the landed also go to a role the deployment
+// defines, the worker of a step that runs as step, which reads the head as the tester and the
+// reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
+	if (step == MergeForwardHold || step == MergeForwardLanded) && claim.IsDeploymentRole(role) {
+		return true
+	}
 	return slices.Contains(mergeForwardRoles[step], role)
 }
 
-// MergeForwardWorker is the worker of the phase at, the role phase.RoleFor gives it, and whether
-// step of a merge forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule
-// the workflow addresses the hold and the landed by (workflow's mergeForward, heldWorker, which
-// the start's hold and the completion fence read, and mergeForwardLanded) and a row of either is
-// validated against (validateOutboxPayload): each goes to the worker of the phase it names, and to
-// no other role.
-func MergeForwardWorker(step MergeForwardStep, at phase.Phase) (claim.Role, bool) {
-	worker := phase.RoleFor(at)
+// MergeForwardWorker is the worker of issue at the phase at, the role that works it there
+// (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
+// names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
+// forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule the workflow
+// addresses the hold and the landed by (workflow's mergeForward, heldWorker, which the start's
+// hold and the completion fence read, and mergeForwardLanded) and a row of either is validated
+// against (validateOutboxPayload): each goes to the worker of the phase it names, and to no other
+// role.
+func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
+	worker := issue.WorkerAt(at)
 	return worker, MergeForwardReaches(step, worker)
 }
 
@@ -3437,17 +3461,19 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 }
 
 // MergeForwardHolds says whether the merge forward pr records (PullRequest.MergeForward) holds
-// role while the issue stands at at (StandsAt): the merge of the head pr stands at is owed
+// role while issue stands at at (StandsAt): the merge of the head pr stands at is owed
 // (OwedMergeForward: an open ask of that head, not landed, whose asked role still owes it at at),
-// role is the worker of at that the ask's hold reaches (MergeForwardWorker, MergeForwardHold), and
-// role is not the role the ask names (MergeForward.Asked). Such a hold told role to stop writing
-// the workspace, not to complete at the head pr stands at, and to wait for the daemon's landed
-// message (MergeForwardLanded). So an ask of the implementer made after implementing holds the
-// planner, the tester, the reviewer or the merger of each phase the issue stands in until it
-// lands, whether the ask was made in that phase or carried into it, and an ask that records no
-// asked role, which a daemon before cybermonklabs/legion#4979 wrote, holds them alike. The ask
-// made in implementing holds nobody, since it covers implementing alone, whose worker is the role
-// asked; the merger's ask in merging holds nobody either, since merging's worker is the merger. The
+// role is the worker of issue at at that the ask's hold reaches (MergeForwardWorker,
+// MergeForwardHold: at step the role of the running step, issue.WorkerAt(step), which the plan names
+// and the phase alone cannot), and role is not the role the ask names (MergeForward.Asked). Such a
+// hold told role to stop writing the workspace, not to complete at the head pr stands at, and to
+// wait for the daemon's landed message (MergeForwardLanded). So an ask of the implementer made
+// after implementing holds the planner, the tester, the reviewer, the merger or the role of the
+// running step of each phase the issue stands in until it lands, whether the ask was made in that
+// phase or carried into it, and an ask that records no asked role, which a daemon before
+// cybermonklabs/legion#4979 wrote, holds them alike. The ask made in implementing holds nobody,
+// since it covers implementing alone, whose worker is the role asked; the merger's ask in merging
+// holds nobody either, since merging's worker is the merger. The
 // role asked is never held: the merge is its own open work, the implementer's in implementing and
 // in retro alike and the merger's in merging, so the ask goes to it and no hold does, and reminding
 // it of that work is what the reminder is for. The architect in accepting is held by nothing, its
@@ -3462,7 +3488,7 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 // view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
-func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
+func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.Role) bool {
 	if pr == nil {
 		return false
 	}
@@ -3470,7 +3496,7 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 	if !owed {
 		return false
 	}
-	worker, reaches := MergeForwardWorker(MergeForwardHold, at)
+	worker, reaches := MergeForwardWorker(MergeForwardHold, issue, at)
 	return reaches && worker == role && role != asked.Asked()
 }
 
@@ -4174,6 +4200,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
+		if value.Branch != "" {
+			key, slug, ok := claim.BranchTask(value.Branch)
+			if value.Op != "start" || (value.Task == "" && !value.News) || !ok || slug == "" || key != issue {
+				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
+			}
+		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
 		}
@@ -4393,7 +4425,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a hook prompt goes to a phase worker of the issue, never to an architect, whose own wake the daemon writes as a notice; %q is neither", value.Role)
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
-		// not be today's, so the pair is any of two different workflow phases (phase.MovePairs).
+		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
+		// workflow phases, or step-step.
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}
@@ -4438,7 +4471,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
 		}
 		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer; a %s to %q is none of these", value.Step, value.Role)
+			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer, the merger or a role of the deployment, a review to the reviewer, and a withdrawal to the implementer; a %s to %q is none of these", value.Step, value.Role)
 		}
 		// The base is named where the record holds one: a pull request recorded before the daemon
 		// kept the base holds none, and its message names the head and no base, as checks-red does.
@@ -4446,7 +4479,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a merge-forward message names the head, the phase the issue stays in and the pull request; it names %q, %q and #%d", value.Head, value.Phase, value.PullRequest)
 		}
 		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
-			if worker, _ := MergeForwardWorker(value.Step, value.Phase); worker != value.Role {
+			if value.Phase == phase.Step {
+				// A row names no step of the task, so at step the worker it goes to, the role of the
+				// running step (MergeForwardWorker, Issue.WorkerAt), is held only to be a role the
+				// deployment defines, the one kind of role that runs a step there.
+				if !claim.IsDeploymentRole(value.Role) {
+					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)
+				}
+			} else if worker, _ := MergeForwardWorker(value.Step, Issue{}, value.Phase); worker != value.Role {
 				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)
 			}
 		}

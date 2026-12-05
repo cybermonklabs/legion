@@ -197,21 +197,32 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	}
 	b.notice(r, "carried", arch, carried,
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", phase.Testing, "hold", texts.HoldCarried))
-	b.notice(r, "failure", arch, workflow.HeldFailureNotice(issue.Key, claim.RoleTester, phase.Testing, failure),
+	b.notice(r, "failure", arch, workflow.HeldFailureNotice(issue.Key, claim.RoleTester, phase.Testing, "", 0, failure),
 		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", phase.Testing, "hold", texts.HoldFailure, "failure.cause", "launch_failures"))
-	b.notice(r, "failure-lines", arch, workflow.HeldFailureNotice(issue.Key, claim.RoleTester, phase.Testing, &lines), linesWant)
+	b.notice(r, "failure-lines", arch, workflow.HeldFailureNotice(issue.Key, claim.RoleTester, phase.Testing, "", 0, &lines), linesWant)
+	heldTask := "task-" + r.words("held/task", 3)
+	b.notice(r, "failure-task", arch, workflow.HeldFailureNotice(issue.Key, claim.RoleTester, phase.Testing, heldTask, 1+r.n, failure),
+		goldenWant("issue", issue.Key, "role", claim.RoleTester, "phase", phase.Testing, "task", heldTask, "step", 1+r.n,
+			"hold", texts.HoldFailure, "failure.cause", "launch_failures"))
 	escalation := r.words("held/escalation", 700) + " " + goldenHostile[r.n-1][5]
-	b.notice(r, "escalation", arch, workflow.HeldEscalationNotice(issue.Key, phase.Testing, escalation, now),
+	b.notice(r, "escalation", arch, workflow.HeldEscalationNotice(issue.Key, phase.Testing, "", 0, escalation, now),
 		goldenWant("issue", issue.Key, "phase", phase.Testing, "hold", texts.HoldEscalation, "reason", string(record.HoldEscalated),
 			"escalation", escalation, "words.escalation.by", arch, "words.escalation.at", now))
+	escTask := "task-" + r.words("held/esc-task", 3)
+	b.notice(r, "escalation-task", arch, workflow.HeldEscalationNotice(issue.Key, phase.Testing, escTask, 1+r.n, escalation, now),
+		goldenWant("issue", issue.Key, "phase", phase.Testing, "task", escTask, "step", 1+r.n, "hold", texts.HoldEscalation,
+			"reason", string(record.HoldEscalated), "escalation", escalation, "words.escalation.by", arch, "words.escalation.at", now))
 
 	// pr-blocked, pr-merged (outside merging, and a close that waits for the issues beneath),
 	// pr-closed-unmerged, pull-request-missing.
-	b.notice(r, "cap", arch, workflow.PRBlockedNotice(issue.Key, 3+r.n, 3+r.n, r.n),
+	b.notice(r, "cap", arch, workflow.PRBlockedNotice(issue.Key, "", 3+r.n, 3+r.n, r.n),
 		goldenWant("issue", issue.Key, "cap", 3+r.n, "counted", 3+r.n, "conflict_rounds", r.n))
+	blockedTask := "task-" + r.words("blocked/task", 3)
+	b.notice(r, "cap-task", arch, workflow.PRBlockedNotice(issue.Key, blockedTask, 3+r.n, 3+r.n, r.n),
+		goldenWant("issue", issue.Key, "task", blockedTask, "cap", 3+r.n, "counted", 3+r.n, "conflict_rounds", r.n))
 	// A cap reached with no conflict round names its conflict rounds all the same, 0
 	// (dispatch://INFRA-1442's R5).
-	b.notice(r, "cap-no-conflict", arch, workflow.PRBlockedNotice(issue.Key, 5+r.n, 5+r.n, 0),
+	b.notice(r, "cap-no-conflict", arch, workflow.PRBlockedNotice(issue.Key, "", 5+r.n, 5+r.n, 0),
 		goldenWant("issue", issue.Key, "cap", 5+r.n, "counted", 5+r.n, "conflict_rounds", 0))
 	b.notice(r, "outside-merging", arch, workflow.PRMergedNotice(issue.Key, pr, phase.Reviewing, nil),
 		goldenWant("issue", issue.Key, "pull_request", ref, "phase", phase.Reviewing))
@@ -410,40 +421,52 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	b.notice(r, "left", arch, workflow.ChildLeftNotice(child, []string{"icebox", "backlog"}[r.n-1], left),
 		leftWant("issue", child, "change", texts.ChangeLeft, "status", []string{"icebox", "backlog"}[r.n-1]))
 
-	// task-stopped: the owner's stop_task of a task (workflow's taskStopped), and a failed step that
-	// no earlier step of the type implementation can take the work back from (stopUnreturned).
+	// task-stopped: the owner's stop_task of a task (workflow's taskStopped), a failed step that
+	// no earlier step of the type implementation can take the work back from (stopUnreturned), and
+	// a step whose role the deployment no longer defines (lostStop).
 	{
 		task := "task-" + r.words("stopped/task", 3)
 		at := []phase.Phase{phase.Testing, phase.Reviewing}[r.n-1]
 		by := r.token(t, r.key(99), arch)
-		b.notice(r, "owner", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, phase.RoleFor(at), by),
+		b.notice(r, "owner", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, phase.RoleFor(at), by, nil),
 			goldenWant("issue", issue.Key, "role", phase.RoleFor(at), "phase", at, "task", task, "cause", texts.TaskStoppedByOwner, "stoppedBy", string(by)))
+		waiting := []string{"wait-" + r.words("stopped/wait1", 3), "wait-" + r.words("stopped/wait2", 3)}[:r.n]
+		b.notice(r, "owner-waiting", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, phase.RoleFor(at), by, waiting),
+			goldenWant("issue", issue.Key, "role", phase.RoleFor(at), "phase", at, "task", task, "cause", texts.TaskStoppedByOwner, "stoppedBy", string(by), "waiting", waiting))
 		role := []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1]
 		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at),
 			goldenWant("issue", issue.Key, "role", role, "phase", at, "task", task, "cause", texts.TaskStoppedNoReturn, "step", 1+r.n))
+		lostRole := []claim.Role{"checker", "linter"}[r.n-1]
+		b.notice(r, "lost-role", arch, workflow.LostRoleStoppedNotice(issue.Key, task, 1+r.n, lostRole, phase.Step),
+			goldenWant("issue", issue.Key, "role", lostRole, "phase", phase.Step, "task", task, "cause", texts.TaskStoppedLostRole, "step", 1+r.n))
 	}
 
 	// plan-not-taken: the first step passed over the plans of earlier owners (workflow's
 	// tellPassedOver), and runs an owner's version of its own or the project's default steps; and
 	// the first step of an issue whose experiment's group runs the default steps passed over every
-	// plan given for it (tellNotTaken), a version carried to a second generation named once.
+	// plan given for it (tellNotTaken), a version carried to a second generation named once. Each
+	// version is linked by the reference register_plan read it against, which the store keeps
+	// (record.PlanVersion.Document): its document on the issue, under its slug.
 	{
 		earlier := make([]record.PlanVersion, r.n)
 		for i := range earlier {
 			earlier[i] = record.PlanVersion{Issue: issue.Key, Generation: uint64(r.n), Version: 2 + i + r.n, ArtifactID: "plan-" + r.id(fmt.Sprintf("plan/earlier/%d", i)),
-				Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(120+i), arch)}
+				Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(120+i), arch),
+				Document: fmt.Sprintf("dispatch://%s/artifact/earlier-plan-%d-md", issue.Key, i+1)}
 		}
 		want := goldenWant("issue", issue.Key, "why", texts.PlanNotTakenEarlierOwner, "not_taken#", len(earlier))
 		for i, version := range earlier {
 			want[fmt.Sprintf("not_taken[%d].version", i)] = strconv.Itoa(version.Version)
+			want[fmt.Sprintf("not_taken[%d].document", i)] = fmt.Sprintf("dispatch://%s/artifact/earlier-plan-%d-md", issue.Key, i+1)
 			want[fmt.Sprintf("not_taken[%d].artifact", i)] = version.ArtifactID
 			want[fmt.Sprintf("not_taken[%d].given_by", i)] = string(version.GivenBy)
 		}
 		runs := record.PlanVersion{Issue: issue.Key, Generation: uint64(1 + r.n), Version: 5 + r.n, ArtifactID: "plan-" + r.id("plan/runs"),
-			Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(99), arch)}
+			Source: record.PlanSourceOwner, GivenBy: r.token(t, r.key(99), arch), Document: "dispatch://" + issue.Key + "/artifact/plan-md"}
 		owner := maps.Clone(want)
 		owner["runs"], owner["runs_version"], owner["runs_artifact"], owner["runs_given_by"] = texts.PlanRunsOwner, strconv.Itoa(runs.Version),
 			runs.ArtifactID, string(runs.GivenBy)
+		owner["runs_document"] = "dispatch://" + issue.Key + "/artifact/plan-md"
 		b.notice(r, "owner", arch, workflow.PlanNotTakenNotice(issue.Key, earlier, runs), owner)
 		want["runs"] = texts.PlanRunsDefault
 		b.notice(r, "default", arch, workflow.PlanNotTakenNotice(issue.Key, earlier, record.PlanVersion{Issue: issue.Key, Source: record.PlanSourceDefault}), want)
@@ -458,6 +481,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			"experiment", group.Experiment, "variant", group.Variant)
 		for i, version := range append(slices.Clone(earlier), own) {
 			grouped[fmt.Sprintf("not_taken[%d].version", i)] = strconv.Itoa(version.Version)
+			grouped[fmt.Sprintf("not_taken[%d].document", i)] = version.Document
 			grouped[fmt.Sprintf("not_taken[%d].artifact", i)] = version.ArtifactID
 			grouped[fmt.Sprintf("not_taken[%d].given_by", i)] = string(version.GivenBy)
 		}
@@ -1118,6 +1142,17 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 		}
 		b.published(r, texts.HookPrompt, "fired", claim.RoleReviewer, issue, text, texts.UrgencyOf(texts.HookPrompt, claim.RoleReviewer, texts.Variant{}),
 			goldenWant("issue", issue, "hook", hook, "from", phase.Reviewing, "to", phase.Implementing, "prompt", prompt, "count", 2+r.n,
+				"pull_request", texts.PullRequestRef(r.repo, 1200+r.n)))
+		hookTask := "task-" + r.words("hook/task", 3)
+		taskRow := queuedPayload(b.t, issue, record.HookPrompt{Hook: hook, Task: hookTask, Role: claim.RoleReviewer, From: phase.Reviewing, To: phase.Implementing,
+			Count: 2 + r.n, Counts: map[string]int{"reviewing-implementing": 2 + r.n, "testing-implementing": r.n}, PullRequest: texts.PullRequestRef(r.repo, 1200+r.n),
+			Prompt: prompt})
+		taskText, err := taskRow.Message(issue)
+		if err != nil {
+			b.t.Fatalf("the hook prompt's text with task: %v", err)
+		}
+		b.published(r, texts.HookPrompt, "fired-task", claim.RoleReviewer, issue, taskText, texts.UrgencyOf(texts.HookPrompt, claim.RoleReviewer, texts.Variant{}),
+			goldenWant("issue", issue, "hook", hook, "from", phase.Reviewing, "to", phase.Implementing, "prompt", prompt, "task", hookTask, "count", 2+r.n,
 				"pull_request", texts.PullRequestRef(r.repo, 1200+r.n)))
 	}
 

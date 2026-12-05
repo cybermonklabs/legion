@@ -26,10 +26,12 @@ const (
 var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
 
 // ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
-// owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip this test can fail for.
+// owner gives it at version, read against its document's reference on issue: every field of each
+// of its rows is written, so a round trip that drops a column is a round trip this test can fail
+// for.
 func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
-	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
+	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at,
+		Document: "dispatch://" + issue + "/artifact/plan-md"}
 	tasks := []PlanTask{{
 		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
 		Needs: []string{"b"}, PartOf: "widgets", ParentRef: "dispatch://ACME-1/spec#b-r1", OwnerRole: "architect", Merges: true,
@@ -71,6 +73,8 @@ func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredP
 // steps read back as they were written, every column of each, and the generation beside it reads
 // no plan at all. A plan given before the daemon records its issue is written at generation 0, and
 // no row of the issues table is needed for it: the plan names an issue the daemon has not recorded.
+// A version with no reference of its document, as a default plan or a version a release before
+// store migration 20261205050029_plan_document stored, is written null and reads none.
 func TestPlanRowsRoundTrip(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -80,6 +84,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 3, Rounds: 2, ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 3}
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
+	early.Document = ""
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, NewStore().PutIssue(ctx, tx, issue))
@@ -100,6 +105,13 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		must(t, err)
 		if recorded != nil {
 			t.Fatalf("%s is recorded as %#v, want no record: the fixture must hold a plan of an issue the daemon has not recorded", unrecorded, recorded)
+		}
+		rows, err := tx.Query(ctx, `select document is null from issue_plans where issue = any($1) order by issue`, []string{planIssue, unrecorded})
+		must(t, err)
+		stored, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+		must(t, err)
+		if want := []bool{false, true}; !reflect.DeepEqual(stored, want) {
+			t.Fatalf("issue_plans.document is null = %v for %s and %s, want %v: a version with no reference is stored null", stored, planIssue, unrecorded, want)
 		}
 	})
 }
@@ -483,7 +495,7 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
 // (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
 // a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's restartTask). A stop
+// task that keeps it in the workflow is its start again at step 1 (workflow's startAtFirstStep). A stop
 // is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
 // plan has and a stop without its reason are refused.
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {

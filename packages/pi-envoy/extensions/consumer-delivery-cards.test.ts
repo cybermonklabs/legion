@@ -708,13 +708,21 @@ describe("consumer delivery", () => {
     // packages/envoy/internal/dispatch/api/message_corrections.go); those rows hold the session to
     // the same rule for any delivery whose read answers its post deleted. Nothing of the post is
     // left to show or to work on: the session shows no card of it, the part the event carried
-    // included, starts no turn of any mode, accepts and answers nothing, and settles the frame
+    // included, starts no turn of any mode and no side turn, posts no reply, and settles the frame
     // `done` on the session it names, also where the host moved to another conversation inside the
-    // read. The attempt stays as Dispatch recorded it, as a card's attempt does: `sent` or `queued`
-    // once the listener took the frame, or failed where the delete caught the send in flight
-    // (`queueDeletedPostSettlement`, packages/envoy/internal/dispatch/api/post_history.go). The
-    // render keeps the delivery the frame names (`renderInbound`), so the frame never falls through
-    // to the conversation the host has open as a card of no delivery would.
+    // read, a BTW included. The render keeps the delivery the frame names (`renderInbound`), so the
+    // frame never falls through to the conversation the host has open as a card of no delivery
+    // would.
+    //
+    // A person's direct Send or aside is asked of Dispatch's accept before any read
+    // (`acceptUserTurn`), and an accepted one is the turn of Dispatch's stored body with no read at
+    // all, so such a frame reaches the read only once Dispatch refused its accept. The stand-in
+    // answers that accept as Dispatch does for an attempt its post's delete failed: the delete
+    // fails each attempt still `pending` (`queueDeletedPostSettlement`, post_history.go), and the
+    // accept of a failed attempt is `409 ACCEPT_FAILED` (`acceptDeliveryAs`, message_delivery.go).
+    // So each Send and aside row makes that one accept, before the read, and the rest none: a BTW
+    // is no user turn, and an issue message and a comment mention reply on their issue. Every other
+    // attempt stays as Dispatch recorded it, as a card's attempt does.
     describe("a delivery whose post was deleted before the read", () => {
       const deletion = {
         body: "",
@@ -723,11 +731,13 @@ describe("consumer delivery", () => {
       };
       const ISSUE_MESSAGE_ID = "11111111-1111-4111-8111-111111111111";
       const COMMENT_ID = "22222222-2222-4222-8222-222222222222";
+      const ACCEPT = `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`;
       const direct = (mode: "aside" | "btw" | "steer") => ({
         envelope: (key: string) => directDispatchEnvelope(mode, key, { bodyTruncated: true }),
         carried: () => DIRECT_MESSAGE_BODY,
         read: `/api/v1/messages/${DIRECT_MESSAGE_ID}`,
         deleted: () => response({ message: { id: DIRECT_MESSAGE_ID, ...deletion }, replies: [] }),
+        accepts: mode !== "btw",
       });
       const rows = [
         { name: "a person's Send", key: "deleted-send", ...direct("steer") },
@@ -741,6 +751,7 @@ describe("consumer delivery", () => {
           carried: (key: string) => `Delivery aside ${key}`,
           read: `/api/v1/issues/CORE-1/messages/${ISSUE_MESSAGE_ID}`,
           deleted: () => response({ message: { id: ISSUE_MESSAGE_ID, ...deletion }, replies: [] }),
+          accepts: false,
         },
         {
           name: "a comment mention",
@@ -749,13 +760,15 @@ describe("consumer delivery", () => {
           carried: (key: string) => `Comment ${key}`,
           read: `/api/v1/comments/${COMMENT_ID}`,
           deleted: () => response({ comment: { id: COMMENT_ID, ...deletion }, replies: [] }),
+          accepts: false,
         },
       ];
       for (const row of rows) {
         for (const moves of [false, true]) {
           const key = moves ? `${row.key}-moved` : row.key;
           const where = moves ? "after the host moved inside the read" : "in the session it names";
-          test(`${row.name}: no card, no turn, no accept and a done frame ${where}`, async () => {
+          const accept = row.accepts ? "the refused accept before the read" : "no accept";
+          test(`${row.name}: no card, no turn, ${accept} and a done frame ${where}`, async () => {
             /** Every Dispatch route the session asked, in order. */
             const reads: string[] = [];
             const sideTurns: string[] = [];
@@ -769,6 +782,16 @@ describe("consumer delivery", () => {
               dispatch: (url) => {
                 if (!url.pathname.startsWith("/api/v1/")) return undefined;
                 reads.push(url.pathname);
+                if (url.pathname === ACCEPT) {
+                  return Response.json(
+                    {
+                      code: "ACCEPT_FAILED",
+                      error:
+                        "attempt 1 failed, and only a pending, sent or queued attempt is taken as the session's turn",
+                    },
+                    { status: 409 }
+                  );
+                }
                 if (url.pathname !== row.read) return undefined;
                 if (moves) open = "ses_moved";
                 return row.deleted();
@@ -782,10 +805,12 @@ describe("consumer delivery", () => {
 
             expect(session.replies(inbox)).toContain("done");
             expect(session.replies(inbox)).not.toContain("nak");
-            expect(reads.filter((path) => path === row.read)).toHaveLength(1);
-            // Nothing was accepted and nothing was answered: the attempt stays as Dispatch
-            // recorded it.
-            expect(reads.filter((path) => path.endsWith("/accept"))).toEqual([]);
+            // The one read of the post, after the one accept a Send or an aside asks, and no
+            // accept for any other row.
+            expect(reads.filter((path) => path === row.read || path.endsWith("/accept"))).toEqual(
+              row.accepts ? [ACCEPT, row.read] : [row.read]
+            );
+            // Nothing was answered.
             expect(session.dispatchReplies).toEqual([]);
             // No card in either conversation, no turn of any mode, no side turn.
             expect(session.cards(`dispatch-${key}`)).toEqual([]);

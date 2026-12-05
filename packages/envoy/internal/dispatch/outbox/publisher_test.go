@@ -515,6 +515,12 @@ func TestAnEventOfTheDaemonsSessionGoesAtLow(t *testing.T) {
 	}
 	daemonsEvents := map[string]bool{}
 	for _, eventType := range dispatchEventTypes(t) {
+		// A message.withdrawn is for Dispatch's own readers: the broker settles it as it appends it,
+		// with no destination (events.Broker's insert sets its published_at), so the outbox never
+		// publishes it and no reader's urgency applies.
+		if eventType == "message.withdrawn" {
+			continue
+		}
 		var carried any = payload
 		if strings.HasPrefix(eventType, "ask.") {
 			carried = ask

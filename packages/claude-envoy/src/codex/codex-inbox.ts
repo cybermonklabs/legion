@@ -19,7 +19,6 @@ import { quotedCard, quoteFence } from "../../hooks/mod-protocol"
  * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
  */
 export interface CodexInboxItem {
-  /** The text the model is to read. */
   readonly content: string
   /** The Envoy event this message is, where it is one. */
   readonly eventId?: string
@@ -31,7 +30,6 @@ export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
 
-/** The inbox directory of one session, under the plugin's state directory. */
 export function codexInboxDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "codex-inbox", encodeURIComponent(sessionId))
 }
@@ -60,7 +58,6 @@ export async function putInbox(
   return name
 }
 
-/** Who took the message named `name`, or undefined while it waits (or when nobody knows it). */
 export async function takenBy(
   directory: string,
   name: string,

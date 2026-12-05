@@ -85,7 +85,7 @@ func ownerSteps(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
-	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
 		t.Fatalf("the move into accepting told %+v, want one owner-step", told)
 	}
@@ -103,7 +103,7 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
-	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 
 	told := ownerSteps(t, pool, root.Key)
 	want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
@@ -256,7 +256,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			root := stepRoot(t, pool, phase.Reviewing)
-			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+			move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.queued {
 				dropNotices(t, pool, root.Key)
 			}
@@ -457,7 +457,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		}
 		// The controller writes a root's backlog only on a person's word. The notice carries no order
 		// of its own, so it names the restart alone (owner_restart); the controller's prompt says to
-		// ask whether to park the root (prompts' TestAFailingOwnerIsStoppedByAskingAPersonWhetherToParkIt).
+		// ask whether to park the root.
 		if died[0].Reason != "" {
 			t.Fatalf("failure %d told the reason %q, want the restart as the field owner_restart alone", n, died[0].Reason)
 		}

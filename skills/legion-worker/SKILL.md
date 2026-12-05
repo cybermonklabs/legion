@@ -99,6 +99,8 @@ and the production check after the close.
 
 ## References
 
+- A repository's guides for each kind of change, its agent files and its review checks, at the first step of every phase: `skill://legion-worker/references/repository-guides.md`.
+
 - The PR body, its `Thermo` line, the simplify pass: `skill://legion-worker/references/pr-body.md`.
 
 - A check's result, the evidence each phase owes, a red or missing CI check, no surface for the changed path: `skill://legion-worker/references/results.md`.

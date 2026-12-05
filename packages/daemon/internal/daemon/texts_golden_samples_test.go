@@ -420,6 +420,20 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "restarted", workflow.RestartedByPlan, "plan_version", version,
 				"stopped_tasks", stopped))
 	}
+	// A start an earlier release kept for after its step's wait for its agent (workflow's
+	// EarlierReleaseStart): that release's prose report of the step before and the pull request, in
+	// a field of its own, as that release wrote it but for the space its first sentence opened with.
+	// A forward move kept no reason, so neither rendering has the reason block, whose words that
+	// release kept with no author and no time.
+	{
+		issue := record.Issue{Key: r.key(27), Title: hostile[5], Phase: phase.Implementing}
+		report := []string{
+			" Handoff commit: " + r.sha("earlier-report/commit") + ". Step 3 (checker) reported: fail.",
+			" Handoff commit: " + r.sha("earlier-report/commit") + ". Step 4 (auditor) reported: fail. Pull request: #" + strconv.Itoa(80+r.n) + ".",
+		}[r.n-1]
+		b.task(r, "earlier-release-report", claim.RoleImplementer, issue.Key, workflow.EarlierReleaseStart(issue, workflow.WorkingCopy(issue, nil), report, ""),
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "earlier_release_report", strings.TrimSpace(report)))
+	}
 	// The retro after an issue's close (workflow's retroAfterCloseTask): the issue is
 	// closed, so the retro moves it nowhere, and a requirement it finds unmet goes to the tree
 	// root's architect on its role topic. The role of its agent is the implementer's.
@@ -895,14 +909,14 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 
 	session := r.id("abandoned/session")
 	why := r.words("abandoned/why", 160) + " \"" + goldenHostile[r.n-1][5] + "\""
-	b.task(r, "worker", claim.RoleImplementer, issue, supervise.AbandonedSessionNote(issue, claim.RoleImplementer, session, why, false),
+	b.task(r, "worker", claim.RoleImplementer, issue, supervise.AbandonedSessionNote(issue, claim.RoleImplementer, claim.IssueBranch(issue), session, why, false),
 		goldenWant("issue", issue, "session", session, "why", why, "branch", claim.IssueBranch(issue)))
 	// A session that was another agent's, of an earlier step (supervise's
 	// AbandonedSession.OfAnotherAgent): a worker's (sample 1) and an architect's (sample 2).
 	b.task(r, "another-agent", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue,
-		supervise.AbandonedSessionNote(issue, []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], session, why, true),
+		supervise.AbandonedSessionNote(issue, []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], claim.IssueBranch(issue), session, why, true),
 		goldenWant("issue", issue, "session", session, "of_another_agent", true, "why", why, "branch", claim.IssueBranch(issue)))
-	b.task(r, "controller", claim.RoleController, "", supervise.AbandonedSessionNote("", claim.RoleController, session, why, false),
+	b.task(r, "controller", claim.RoleController, "", supervise.AbandonedSessionNote("", claim.RoleController, "", session, why, false),
 		goldenWant("issue", "", "session", session, "why", why))
 
 	b.task(r, "out-of-memory", []claim.Role{claim.RoleTester, claim.RoleArchitect}[r.n-1], issue, texts.NewOutOfMemoryNote(issue),
@@ -920,4 +934,12 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 	status := []int{529, 503}[r.n-1]
 	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status, ""), goldenWant("issue", issue, "http_status", status))
 	b.task(r, "no-status", claim.RoleMerger, r.key(62), supervise.ProviderErrorNote(r.key(62), 0, ""), goldenWant("issue", r.key(62)))
+	// A class the daemon names: OpenAI's cyber_policy refusal at 400 (sample 1) and the session's
+	// cost cap with no status (sample 2).
+	code, codeStatus := []string{"cyber_policy", "cost_cap"}[r.n-1], []int{400, 0}[r.n-1]
+	codeWant := goldenWant("issue", issue, "code", code)
+	if codeStatus != 0 {
+		codeWant["http_status"] = strconv.Itoa(codeStatus)
+	}
+	b.task(r, "code", claim.RoleImplementer, issue, supervise.ProviderErrorNote(issue, codeStatus, code), codeWant)
 }

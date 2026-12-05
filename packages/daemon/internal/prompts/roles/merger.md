@@ -69,7 +69,7 @@ You write the issue workspace for one thing only: a merge of the base forward an
      -f pr="$(gh pr view <n> -R <o>/<r> --json id -q .id)" -f head=<head>
    ```
 
-   `enqueuePullRequest` takes no message: GitHub writes the squash commit under the repository's own setting, so on a merge-queue base whose `squash_merge_commit_message` reads `COMMIT_MESSAGES` the queue would put this branch's commit messages on the default branch and nothing you pass can stop it. Do not enqueue it and do not complete. Tell the architect with `envoy_publish` to its encoded role token, naming the pull request, the head, the setting's value, and that only a person can change the repository's setting to `PR_BODY` or `BLANK`; the merge waits for that answer.
+   `enqueuePullRequest` takes no message, so GitHub writes the squash commit under the repository's own setting. With `COMMIT_MESSAGES` the commit joins every commit message of the branch, so its session trailers land on the default branch beside the change. With `PR_BODY` the commit holds the pull request's title and body, so a body with no `Dispatch:` line leaves the merged commit tied to no issue: put the line in the body before you enqueue. With `BLANK` the commit holds the title alone, and no body lands, so add nothing to the body for it. Either way, enqueue at the head you read, and watch as step 5 says.
 5. On a merge-queue base, watch the pull request with this command:
 
    ```bash

@@ -227,14 +227,18 @@ type WorkerBackgroundStalledRecord struct {
 }
 
 // HeldRecord is the notice of an issue's hold (workflow's claimFailed, retryOrEscalate and
-// HeldNotice): the role, the phase the hold came from, what held it (a Hold word, which the
-// urgency rule reads), the hold's reason word (escalated for an escalation, which both agents'
-// texts branch on), the architect's own words for its escalation, and why the claim failed.
+// HeldNotice): the role, the phase the hold came from, the plan task and its step where the plan
+// holds several tasks (Task, and Step when held at a step rather than retro or merging), what held
+// it (a Hold word, which the urgency rule reads), the hold's reason word (escalated for an
+// escalation, which both agents' texts branch on), the architect's own words for its escalation,
+// and why the claim failed.
 // Its builders are workflow's HeldFailureNotice, HeldEscalationNotice and HeldNotice.
 type HeldRecord struct {
 	NoticeHead
 	Role       claim.Role           `json:"role,omitempty"`
 	Phase      phase.Phase          `json:"phase,omitempty"`
+	Task       string               `json:"task,omitempty"`
+	Step       int                  `json:"step,omitempty"`
 	Hold       string               `json:"hold"`
 	Reason     string               `json:"reason,omitempty"`
 	Escalation string               `json:"escalation,omitempty" texts:"words"`
@@ -243,15 +247,19 @@ type HeldRecord struct {
 }
 
 // PRBlockedRecord is the notice that an issue reached the review round cap (workflow's
-// recordRound): the cap, the rounds counted and the conflict rounds not counted, 0 included, since
-// dispatch://INFRA-1442's R5 has the notice name how many conflict rounds were not counted, as
-// an earlier release's cap message did on every cap ("%d conflict rounds not counted"), and, where the request
-// for changes that reached the cap moved the issue into awaiting_children, the open Dispatch
-// children that hold the implementing start, so no implementing round started (Children), as
-// that release's cap message named them (dispatch://INFRA-3320 R10).
+// recordRound): the plan task whose rounds reached it (Task), for a run with plan rows, which can
+// hold more than one task, and absent for a run with none, as an earlier release's notice put
+// `task <id>: ` before its reason; the cap, the rounds counted and the conflict rounds not
+// counted, 0 included, since dispatch://INFRA-1442's R5 has the notice name how many conflict
+// rounds were not counted, as an earlier release's cap message did on every cap ("%d conflict
+// rounds not counted"), and, where the request for changes that reached the cap moved the issue
+// into awaiting_children, the open Dispatch children that hold the implementing start, so no
+// implementing round started (Children), as that release's cap message named them
+// (dispatch://INFRA-3320 R10). The counts are the task's.
 // Its builder is workflow's PRBlockedNotice.
 type PRBlockedRecord struct {
 	NoticeHead
+	Task           string           `json:"task,omitempty"`
 	Cap            int              `json:"cap"`
 	Counted        int              `json:"counted"`
 	ConflictRounds int              `json:"conflict_rounds"`
@@ -864,22 +872,28 @@ type SessionStoreFaultRecord struct {
 }
 
 // What stopped the task a task-stopped notice names (TaskStoppedRecord.Cause): its owner's
-// stop_task, or a failed step that no step before it of the type implementation can take the work
-// back from, so the task stops where a return would have been.
+// stop_task, a failed step that no step before it of the type implementation can take the work
+// back from, so the task stops where a return would have been, or a step whose role the deployment
+// no longer defines (workflow's lostStop).
 const (
 	TaskStoppedByOwner  = "owner"
 	TaskStoppedNoReturn = "no_return"
+	TaskStoppedLostRole = "lost_role"
 )
 
 // TaskStoppedRecord is the notice that a task of the issue stopped where it stands, its issue held
 // for it (record.HoldTaskStopped), told to the architect that owns the issue (workflow's
-// taskStopped and stopUnreturned): the role whose phase the hold is from, that phase, the task, and
-// what stopped it (a TaskStopped word). A stop by the owner's stop_task names the architect claim
-// that made the call (StoppedBy, the one notice that carries it), and the daemon's notice executor
-// publishes it only where the architect the issue's notices reach is another claim, since the call
-// answers its own caller. A stop by a failed step names that step by its place in the task (Step),
-// its role being Role. stop_task carries no words of its caller, so the notice carries none.
-// Its builders are workflow's StopUnreturnedNotice and OwnerStoppedNotice.
+// taskStopped, stopUnreturned and lostStop): the role whose phase the hold is from (or the lost
+// role), that phase, the task, what stopped it (a TaskStopped word), and the tasks of the plan
+// that need the stopped task and wait for it while each other task goes on (Waiting, absent when
+// none do). A stop by the owner's stop_task names the architect claim that made the call
+// (StoppedBy, the one notice that carries it), and the daemon's notice executor publishes it only
+// where the architect the issue's notices reach is another claim, since the call answers its own
+// caller. A stop by a failed step names that step by its place in the task (Step), its role being
+// Role. A stop for a lost role names the step whose role the deployment no longer defines (Step)
+// and that role (Role), with Phase the phase the issue stands in. stop_task carries no words of
+// its caller, so the notice carries none.
+// Its builders are workflow's StopUnreturnedNotice, OwnerStoppedNotice and LostRoleStoppedNotice.
 type TaskStoppedRecord struct {
 	NoticeHead
 	Role      claim.Role  `json:"role,omitempty"`
@@ -888,6 +902,7 @@ type TaskStoppedRecord struct {
 	Cause     string      `json:"cause"`
 	Step      int         `json:"step,omitempty"`
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
+	Waiting   []string    `json:"waiting,omitempty"`
 }
 
 // The words of the plan the first step of an issue runs, which a plan-not-taken notice names
@@ -913,9 +928,15 @@ const (
 // the rows of each plan it passed over and tells the architect that owns the issue once, whatever
 // number of versions it passed over, and it names each version once (workflow's namedOnce): a
 // rerun carries a plan to its new generation, so the plans it passed over can hold a copy of one
-// version for each generation that version ran. Each such version is named with its document's
-// artifact and its giver (NotTaken), and the plan the first step runs instead is named too (Runs,
-// a PlanRuns word), with its version, its artifact and its giver where it is an owner's.
+// version for each generation that version ran. Each such version is named with the dispatch://
+// link to its document, that document's artifact and its giver (NotTaken), and the plan the first
+// step runs instead is named too (Runs, a PlanRuns word), with its version, its link, its artifact
+// and its giver where it is an owner's. The link is the reference register_plan read the version
+// against, which the store keeps with it (record.PlanVersion.Document; api's registerPlan says why
+// that reference), and the artifact id stays beside it, since register_plan takes that id. A
+// version an earlier release stored kept no reference, so its Document, or RunsDocument, is empty
+// and the version is named by its artifact alone; a notice an earlier release queued names no link
+// either, and decodes and is delivered with Document empty and no RunsDocument.
 //
 // PlanNotTakenEarlierOwner is a plan an earlier owner gave (workflow's passOverEarlierOwners,
 // tellPassedOver, PlanNotTakenNotice): its giver is no architect of the issue's tree now
@@ -936,6 +957,7 @@ type PlanNotTakenRecord struct {
 	NotTaken          []PlanVersionFacts `json:"not_taken"`
 	Runs              string             `json:"runs"`
 	RunsVersion       int                `json:"runs_version,omitempty"`
+	RunsDocument      string             `json:"runs_document,omitempty"`
 	RunsArtifact      string             `json:"runs_artifact,omitempty"`
 	RunsGivenBy       string             `json:"runs_given_by,omitempty"`
 	RunsEarlierGivers []string           `json:"runs_earlier_givers,omitempty"`
@@ -944,12 +966,14 @@ type PlanNotTakenRecord struct {
 }
 
 // PlanVersionFacts is one version of an owner's plan as a notice names it: its version, the
-// Dispatch artifact of its document, the architect claim that gave it last (GivenBy) and every
-// architect claim that gave it before that one (EarlierGivers), in the order the store holds
-// them (record.PlanVersion). A notice names the version that runs the same way (RunsGivenBy,
-// RunsEarlierGivers).
+// dispatch:// link to its document (Document, empty for a version an earlier release stored), the
+// Dispatch artifact of that document, which register_plan takes (Artifact), the architect claim
+// that gave it last (GivenBy) and every architect claim that gave it before that one
+// (EarlierGivers), in the order the store holds them (record.PlanVersion). A notice names the
+// version that runs the same way (RunsDocument, RunsArtifact, RunsGivenBy, RunsEarlierGivers).
 type PlanVersionFacts struct {
 	Version       int      `json:"version"`
+	Document      string   `json:"document,omitempty"`
 	Artifact      string   `json:"artifact"`
 	GivenBy       string   `json:"given_by"`
 	EarlierGivers []string `json:"earlier_givers,omitempty"`

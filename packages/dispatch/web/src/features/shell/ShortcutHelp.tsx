@@ -55,6 +55,7 @@ export const SCOPE_LABELS: Record<KeymapScope, string> = {
   document: "Document",
   inbox: "Inbox",
   agents: "Agents",
+  "agent-live": "Agent workspace",
   delivery: "Delivery",
   dialog: "Dialog",
 };
