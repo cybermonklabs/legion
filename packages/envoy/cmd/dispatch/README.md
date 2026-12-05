@@ -3679,7 +3679,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `ask
 the build waits out a write of a follower already open and holds off a new one for that moment, while reads are not held, and the table is small.
 Its census answers `0`: one index on an existing column, refusing no row and rewriting none.
 
-Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `listIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
+Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `readerIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
 No index served either: `asks_open` (`0001`) is partial on `state = 'open'`, which a read asking for every state cannot use, and every other index of `asks` is keyed on something else, so both scanned the table.
 The read orders by `created_at, id` within the issue, so `(issue_key, created_at, id)` would be strictly better
 — the index would answer the order too and leave the plan no sort

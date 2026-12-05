@@ -214,7 +214,8 @@ type eventFeedBasis struct {
 	createdAt time.Time // the issue's, which tells it from every other issue to hold its key
 	// scopes is what the document each of the page's posts resolves against is decided from, for
 	// every reader (refs.ScopeEvidenceByKind): each input of each post's scope and the newest
-	// record of each visibility it tests. Empty for a page that holds no post.
+	// record of each visibility it tests, an md5 over every row of the page. Empty for a page that
+	// holds no row and for a query that chooses no page.
 	scopes string
 	held   bool
 }
@@ -225,18 +226,16 @@ type eventFeedBasis struct {
 // (eventFeedBasis.scopes). page is the where, order and limit that choose the page from events
 // aliased e (eventPage, ownerEventsPage) and arguments its arguments, the issue's key first; ""
 // for a query that chooses no page, which /api/v2 refuses once the basis is read
-// (listIssueEventsV2), reads no scopes and binds the key alone. A key no issue holds reads zero
-// for both, and its feed is the empty page readEvents answers rather than a refusal; the server
-// keeps that page under no key, since the key is the path the caller spelled (writeListAnswer).
-// Every append to the issue advances the column in the append's own transaction
-// (events/broker.go), and nothing moves the stamp; what else decides a post's document is the
-// scopes, so this one statement is the whole of what the feed's validator reads.
+// (listIssueEventsV2), reads no scopes and is passed the key alone. A key no issue holds reads
+// zero for both, and its feed is the empty page readEvents answers rather than a refusal; the
+// server keeps that page under no key, since the key is the path the caller spelled
+// (writeListAnswer). Every append to the issue advances the column in the append's own
+// transaction (events/broker.go), and nothing moves the stamp; what else decides a post's
+// document is the scopes, so this one statement is the whole of what the feed's validator reads.
 func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
 	query := issueEventBasisNoPage
 	if page != "" {
 		query = issueEventBasisHead + page + issueEventBasisTail
-	} else {
-		arguments = arguments[:1]
 	}
 	var basis eventFeedBasis
 	err := s.deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
@@ -258,7 +257,7 @@ var (
 	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce((select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq))
 			from (select e.seq, e.type, e.payload from events e`
 	issueEventBasisTail   = `) p), '') from issues i where i.key = $1`
-	issueEventBasisNoPage = `select i.last_seq, i.created_at, coalesce(null::text, '') from issues i where i.key = $1`
+	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text from issues i where i.key = $1`
 )
 
 // listEventLog pages the whole event log by id, whatever owns each event: an issue, a document,
@@ -545,26 +544,28 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	}
 	defer rows.Close()
 	events := []model.Event{}
+	var event model.Event
+	var actor, payload []byte
+	var scope, askScope *string
+	var quotesAsk bool
+	destinations := []any{
+		&event.ID,
+		&event.IssueKey,
+		&event.ArtifactID,
+		&event.Project,
+		&event.Seq,
+		&event.Type,
+		&actor,
+		&event.Notify,
+		&event.CreatedAt,
+		&payload,
+	}
+	if scoped {
+		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	}
 	for rows.Next() {
-		var event model.Event
-		var actor, payload []byte
-		var scope, askScope *string
-		var quotesAsk bool
-		destinations := []any{
-			&event.ID,
-			&event.IssueKey,
-			&event.ArtifactID,
-			&event.Project,
-			&event.Seq,
-			&event.Type,
-			&actor,
-			&event.Notify,
-			&event.CreatedAt,
-			&payload,
-		}
-		if scoped {
-			destinations = append(destinations, &scope, &quotesAsk, &askScope)
-		}
+		// json.Unmarshal merges into what it decodes into, so each row starts from a zero event.
+		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
 		}

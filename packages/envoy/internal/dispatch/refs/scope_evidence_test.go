@@ -235,8 +235,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		changes []change
 		// list is whether the evidence of the issue's comment list moves.
 		list bool
-		// undoes is the step this one reverses, by its place, where it reverses one; -1 where
-		// it does not.
+		// undoes is the step this one reverses, by its place, where the evidence must not come
+		// back with what that step moved: a visibility, whose evidence is durable. It is -1 for a
+		// step that reverses none, and for one that reverses a row the evidence reads as it stands
+		// (which document is an issue's spec), whose evidence comes back with the row.
 		undoes int
 	}
 	visibility := func(kind, id, to string) func(t *testing.T) {

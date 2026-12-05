@@ -1,9 +1,8 @@
 package api
 
 // This file holds the one inventory of the reads that give a page a comment, an ask or a message
-// text (R5 of INFRA-6972's spec, "The reads that name a text's document", and its plan's "Read
-// inventory and shared-shape tests"), the seed both of its tests read, and the coverage step both
-// run first: TestEachTextReadNamesItsDocument (text_read_documents_test.go) and
+// text, the seed both of its tests read, and the coverage step both run first:
+// TestEachTextReadNamesItsDocument (text_read_documents_test.go) and
 // TestEachTextReadKeepsItsStatementsAndRoundTrips (text_read_costs_test.go).
 //
 // The field placement contract the two tests hold the server to:
@@ -28,8 +27,9 @@ package api
 //     they are. It names the document of the text the event is about, payload.id read as a
 //     comment for comment.* and suggestion.* events, as a message for message.* events and as an
 //     ask for ask.* events: the source EventBody, SentenceParts and activity-model build each
-//     event's TextSource from (textSourceOf(kind, event.payload.id, event.issue_key)). An event
-//     stored before the change carries it too, since it is read for the reader at read time.
+//     event's TextSource from (textSourceOf(kind, event.payload.id, event.issue_key)). Every
+//     event carries it, one an older server appended among them, since it is read for the reader
+//     at read time.
 //   - model.AskLastReply (a row's last_reply) holds an author and a time and no text, and a
 //     document's own block asks (model.TextAsk) are drawn inside the document the page already
 //     holds, so neither carries it.
@@ -77,8 +77,8 @@ const (
 	scopedReadPeer    = "s-text-peer"
 	scopedReadSecond  = "s-text-second"
 	// The eight characters two seeded items of each kind share, so an id written that short
-	// names both (chosenID), and the prefix of the comment stored as a server before the change
-	// stored it.
+	// names both (chosenID), and the prefix of the comment whose event the seed appends as an
+	// older server wrote it (seedScopedOldEvent).
 	scopedReadCommentPrefix = "c7e1d0c1"
 	scopedReadAskPrefix     = "a7e1d0c1"
 	scopedReadMessagePrefix = "d7e1d0c1"
@@ -131,8 +131,6 @@ type scopedTextAt struct {
 
 // scopedRead is one member of the inventory: one mounted route and one form of its request.
 type scopedRead struct {
-	// family is the inventory family of the spec's list and the plan's table the read belongs to.
-	family string
 	// route is the mounted pattern, as the route table holds it; every read is a GET.
 	route string
 	// form names the request's form among the route's reads ("" for the plain one); the pair is
@@ -175,28 +173,6 @@ func (read scopedRead) wantStatus() int { return cmp.Or(read.status, http.Status
 
 // conditional reports whether the read answers If-None-Match with 304.
 func (read scopedRead) conditional() bool { return (read.kept || read.etag) && !read.asOf }
-
-// The families of the inventory: R5's list in the spec's Design and the plan's table, with the
-// issue read, whose open_asks the issue page draws (IssueHistory.tsx, IssueMargin.tsx).
-const (
-	familyIssueComments   = "issue comments, activity pages and single comment threads"
-	familyArtifactItems   = "a project document's comments, asks and events"
-	familyIssueAsks       = "issue asks, thread=1 and single asks"
-	familyIssueMessages   = "issue messages and single message threads"
-	familyInbox           = "the Inbox"
-	familyMyReplies       = "my replies"
-	familyMyAnswers       = "my answers"
-	familyDecisions       = "issue decisions' open questions"
-	familyAgentMessages   = "agent messages"
-	familyBroadcasts      = "broadcast detail"
-	familyReferences      = "references to a target, referenced texts and reference names"
-	familyItemMatches     = "the item-match list: an ambiguous short id's candidates"
-	familySearch          = "search hits"
-	familyIssueReferences = "issue references"
-	familyPersonNodes     = "a person's nodes"
-	familyEvents          = "issue and project-document events"
-	familyIssueRead       = "the issue read's open asks"
-)
 
 // Where the reads hold their texts.
 var (
@@ -257,11 +233,12 @@ func scopedEveryKind() []string { return slices.Clone(scopedTextKinds) }
 
 func scopedNames(names ...string) []string { return names }
 
-// scopedReadInventory is the inventory: every read of R5's list and the plan's table, each form of
-// it that selects its texts in a way of its own (a filter, a thread page, a single record of each
-// shape, a cut, a short id), and the /api/v2 sibling of each, expanded into mounted routes. Each
-// is read with and without `Dispatch-Trees: 1`. scopedReadForms lists the same pairs on its own,
-// so a read left out of this table fails the coverage step rather than shortening it.
+// scopedReadInventory is the inventory: every read that gives a page a comment's, an ask's or a
+// message's text, each form of it that selects its texts in a way of its own (a filter, a thread
+// page, a single record of each shape, a cut, a short id), and the /api/v2 sibling of each,
+// expanded into mounted routes. Each is read with and without `Dispatch-Trees: 1`.
+// scopedReadForms lists the same pairs on its own, so a read left out of this table fails the
+// coverage step rather than shortening it.
 func scopedReadInventory() []scopedRead {
 	issue := func(suffix string) func(f *scopedReadFixture) string {
 		return func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.issue + suffix }
@@ -351,344 +328,344 @@ func scopedReadInventory() []scopedRead {
 	return []scopedRead{
 		// The issue's comments: the list, one document's, the activity pages (every thread, the
 		// people's, one document's) and the list at a cut.
-		{family: familyIssueComments, route: "/api/v1/issues/{key}/comments", kinds: comment, target: issue("/comments"),
+		{route: "/api/v1/issues/{key}/comments", kinds: comment, target: issue("/comments"),
 			texts: scopedArrayOfComments, expect: commentsOnTheIssue, kept: true},
-		{family: familyIssueComments, route: "/api/v1/issues/{key}/comments", form: "one document",
+		{route: "/api/v1/issues/{key}/comments", form: "one document",
 			kinds: comment, target: func(f *scopedReadFixture) string {
 				return "/api/v1/issues/" + f.issue + "/comments?artifact=" + f.notes
 			},
 			texts: scopedArrayOfComments, expect: scopedNames("cD2"), kept: true},
-		{family: familyIssueComments, route: "/api/v1/issues/{key}/comments", form: "activity page", kinds: comment,
+		{route: "/api/v1/issues/{key}/comments", form: "activity page", kinds: comment,
 			target: issue("/comments?order=activity"), texts: scopedCommentPage, expect: commentThreads, kept: true},
-		{family: familyIssueComments, route: "/api/v1/issues/{key}/comments", form: "activity page of people", kinds: comment,
+		{route: "/api/v1/issues/{key}/comments", form: "activity page of people", kinds: comment,
 			target: issue("/comments?order=activity&person=in"), texts: scopedCommentPage, expect: scopedNames("cS", "cSr", "cD3", "cD3r"), kept: true},
-		{family: familyIssueComments, route: "/api/v1/issues/{key}/comments", form: "activity page of one document", kinds: comment,
+		{route: "/api/v1/issues/{key}/comments", form: "activity page of one document", kinds: comment,
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/issues/" + f.issue + "/comments?order=activity&artifact=" + f.notes
 			},
 			texts: scopedCommentPage, expect: scopedNames("cD2", "cD2r"), kept: true},
-		{family: familyIssueComments, route: "/api/v1/issues/{key}/comments", form: "at a cut", kinds: comment,
+		{route: "/api/v1/issues/{key}/comments", form: "at a cut", kinds: comment,
 			target: atCut(issue("/comments")), texts: scopedArrayOfComments, expect: scopedNames("cS", "cSr", "cD2", "cD3", "aSr"), asOf: true},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a thread on the spec", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a thread on the spec", kinds: comment,
 			target: item("/api/v1/comments/", "cS", ""), texts: scopedCommentThread, expect: scopedNames("cS", "cSr")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a thread on the second document", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a thread on the second document", kinds: comment,
 			target: item("/api/v1/comments/", "cD2", ""), texts: scopedCommentThread, expect: scopedNames("cD2", "cD2r", "cOld", "pc2")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a thread on the reserved document", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a thread on the reserved document", kinds: comment,
 			target: item("/api/v1/comments/", "cD3", ""), texts: scopedCommentThread, expect: scopedNames("cD3", "cD3r")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a reply", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a reply", kinds: comment,
 			target: item("/api/v1/comments/", "cSr", ""), texts: scopedCommentThread, expect: scopedNames("cSr")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a reply to an ask", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a reply to an ask", kinds: comment,
 			target: item("/api/v1/comments/", "aSr", ""), texts: scopedCommentThread, expect: scopedNames("aSr")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a thread on a project document", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a thread on a project document", kinds: comment,
 			target: item("/api/v1/comments/", "cP", ""), texts: scopedCommentThread, expect: scopedNames("cP", "cPr")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "at a cut", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "at a cut", kinds: comment,
 			target: atCut(item("/api/v1/comments/", "cD2", "")), texts: scopedCommentThread, expect: scopedNames("cD2", "cD2r"), asOf: true},
-		{family: familyItemMatches, route: "/api/v1/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
+		{route: "/api/v1/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: short("/api/v1/comments/", scopedReadCommentPrefix, ""), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a reply to a block", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a reply to a block", kinds: comment,
 			target: item("/api/v1/comments/", "cBr", ""), texts: scopedReplyBlocks, expect: scopedNames("cD2")},
-		{family: familyIssueComments, route: "/api/v1/comments/{id}", form: "a reply to a block of the reserved comment", kinds: comment,
+		{route: "/api/v1/comments/{id}", form: "a reply to a block of the reserved comment", kinds: comment,
 			target: item("/api/v1/comments/", "cD3b", ""), texts: scopedReplyBlocks, expect: scopedNames("cD3")},
-		{family: familyIssueComments, route: "/api/v2/issues/{key}/comments", kinds: comment, target: issueV2("/comments?limit=200"),
+		{route: "/api/v2/issues/{key}/comments", kinds: comment, target: issueV2("/comments?limit=200"),
 			texts: scopedItemsOfComments, expect: commentsOnTheIssue, kept: true},
-		{family: familyIssueComments, route: "/api/v2/issues/{key}/comments", form: "one document", kinds: comment,
+		{route: "/api/v2/issues/{key}/comments", form: "one document", kinds: comment,
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.issue + "/comments?artifact=" + f.notes
 			},
 			texts: scopedItemsOfComments, expect: scopedNames("cD2"), kept: true},
-		{family: familyIssueComments, route: "/api/v2/comments/{id}", form: "a thread on the spec", kinds: comment,
+		{route: "/api/v2/comments/{id}", form: "a thread on the spec", kinds: comment,
 			target: item("/api/v2/comments/", "cS", ""), texts: scopedCommentThreadV2, expect: scopedNames("cS", "cSr")},
-		{family: familyIssueComments, route: "/api/v2/comments/{id}", form: "a thread on the reserved document", kinds: comment,
+		{route: "/api/v2/comments/{id}", form: "a thread on the reserved document", kinds: comment,
 			target: item("/api/v2/comments/", "cD3", ""), texts: scopedCommentThreadV2, expect: scopedNames("cD3", "cD3r")},
-		{family: familyIssueComments, route: "/api/v2/comments/{id}", form: "with its blocks", kinds: comment,
+		{route: "/api/v2/comments/{id}", form: "with its blocks", kinds: comment,
 			target: item("/api/v2/comments/", "cD2", "?include=blocks"), texts: scopedCommentThreadV2, expect: scopedNames("cD2", "cD2r")},
-		{family: familyItemMatches, route: "/api/v2/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
+		{route: "/api/v2/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: short("/api/v2/comments/", scopedReadCommentPrefix, ""), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 
 		// A project document's comments, asks and events.
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/comments", kinds: comment, target: project("/comments"),
+		{route: "/api/v1/artifacts/{id}/comments", kinds: comment, target: project("/comments"),
 			texts: scopedArrayOfComments, expect: scopedNames("cP", "cPr", "aPr"), kept: true},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/comments", form: "at a cut", kinds: comment,
+		{route: "/api/v1/artifacts/{id}/comments", form: "at a cut", kinds: comment,
 			target: atCut(project("/comments")), texts: scopedArrayOfComments, expect: scopedNames("cP", "cPr"), asOf: true},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/asks", kinds: ask, target: project("/asks"),
+		{route: "/api/v1/artifacts/{id}/asks", kinds: ask, target: project("/asks"),
 			texts: scopedArrayOfAsks, expect: scopedNames("aP", "bp1")},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/asks", form: "at a cut", kinds: ask,
+		{route: "/api/v1/artifacts/{id}/asks", form: "at a cut", kinds: ask,
 			target: atCut(project("/asks")), texts: scopedArrayOfAsks, expect: scopedNames("aP"), asOf: true},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/events", kinds: askAndComment, target: project("/events"),
+		{route: "/api/v1/artifacts/{id}/events", kinds: askAndComment, target: project("/events"),
 			texts: scopedArrayOfEvents, expect: scopedNames("cP", "cPr", "aP")},
-		{family: familyArtifactItems, route: "/api/v1/artifacts/{id}/events", form: "at a cut", kinds: askAndComment,
+		{route: "/api/v1/artifacts/{id}/events", form: "at a cut", kinds: askAndComment,
 			target: atCut(project("/events")), texts: scopedArrayOfEvents, expect: scopedNames("cP", "aP"), asOf: true},
-		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/comments", kinds: comment, target: projectV2("/comments"),
+		{route: "/api/v2/artifacts/{id}/comments", kinds: comment, target: projectV2("/comments"),
 			texts: scopedItemsOfComments, expect: scopedNames("cP", "cPr", "aPr"), kept: true},
-		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/asks", kinds: ask, target: projectV2("/asks"),
+		{route: "/api/v2/artifacts/{id}/asks", kinds: ask, target: projectV2("/asks"),
 			texts: scopedAskItems, expect: scopedNames("aP", "bp1")},
-		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/asks", form: "with threads", kinds: askAndComment,
+		{route: "/api/v2/artifacts/{id}/asks", form: "with threads", kinds: askAndComment,
 			target: projectV2("/asks?include=thread"), texts: scopedAskItems, expect: scopedNames("aP", "aPr", "bp1")},
-		{family: familyArtifactItems, route: "/api/v2/artifacts/{id}/events", kinds: askAndComment, target: projectV2("/events?limit=200"),
+		{route: "/api/v2/artifacts/{id}/events", kinds: askAndComment, target: projectV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: scopedNames("cP", "cPr", "aP")},
 
 		// The issue's asks: the list, every state, with threads, the thread page and the list at a
 		// cut; one ask of each shape.
-		{family: familyIssueAsks, route: "/api/v1/issues/{key}/asks", kinds: ask, target: issue("/asks"),
+		{route: "/api/v1/issues/{key}/asks", kinds: ask, target: issue("/asks"),
 			texts: scopedAskRows, expect: openAsks},
-		{family: familyIssueAsks, route: "/api/v1/issues/{key}/asks", form: "every state", kinds: ask, target: issue("/asks?state=all"),
+		{route: "/api/v1/issues/{key}/asks", form: "every state", kinds: ask, target: issue("/asks?state=all"),
 			texts: scopedAskRows, expect: append(slices.Clone(openAsks), "bq2")},
-		{family: familyIssueAsks, route: "/api/v1/issues/{key}/asks", form: "with threads", kinds: askAndComment,
+		{route: "/api/v1/issues/{key}/asks", form: "with threads", kinds: askAndComment,
 			target: issue("/asks?thread=1"), texts: scopedAskRows, expect: askThreads},
-		{family: familyIssueAsks, route: "/api/v1/issues/{key}/asks", form: "thread page", kinds: askAndComment,
+		{route: "/api/v1/issues/{key}/asks", form: "thread page", kinds: askAndComment,
 			target: issue("/asks?thread=1&order=activity"), texts: scopedAskPage, expect: askThreads},
-		{family: familyIssueAsks, route: "/api/v1/issues/{key}/asks", form: "at a cut", kinds: ask,
+		{route: "/api/v1/issues/{key}/asks", form: "at a cut", kinds: ask,
 			target: atCut(issue("/asks")), texts: scopedAskRows, expect: scopedNames("aS", "aD2", "aD3"), asOf: true},
-		{family: familyIssueAsks, route: "/api/v1/asks/{id}", form: "an ask on the spec", kinds: askAndComment,
+		{route: "/api/v1/asks/{id}", form: "an ask on the spec", kinds: askAndComment,
 			target: item("/api/v1/asks/", "aS", ""), texts: scopedAskThread, expect: scopedNames("aS", "aSr")},
-		{family: familyIssueAsks, route: "/api/v1/asks/{id}", form: "an ask on the second document", kinds: askAndComment,
+		{route: "/api/v1/asks/{id}", form: "an ask on the second document", kinds: askAndComment,
 			target: item("/api/v1/asks/", "aD2", ""), texts: scopedAskThread, expect: scopedNames("aD2", "aD2r")},
-		{family: familyIssueAsks, route: "/api/v1/asks/{id}", form: "a block ask", kinds: askAndComment,
+		{route: "/api/v1/asks/{id}", form: "a block ask", kinds: askAndComment,
 			target: item("/api/v1/asks/", "bn1", ""), texts: scopedAskThread, expect: scopedNames("bn1", "bn1a")},
-		{family: familyIssueAsks, route: "/api/v1/asks/{id}", form: "an ask on the reserved document", kinds: ask,
+		{route: "/api/v1/asks/{id}", form: "an ask on the reserved document", kinds: ask,
 			target: item("/api/v1/asks/", "aD3", ""), texts: scopedAskThread, expect: scopedNames("aD3")},
-		{family: familyIssueAsks, route: "/api/v1/asks/{id}", form: "an ask on a project document", kinds: askAndComment,
+		{route: "/api/v1/asks/{id}", form: "an ask on a project document", kinds: askAndComment,
 			target: item("/api/v1/asks/", "aP", ""), texts: scopedAskThread, expect: scopedNames("aP", "aPr")},
-		{family: familyIssueAsks, route: "/api/v1/asks/{id}", form: "at a cut", kinds: askAndComment,
+		{route: "/api/v1/asks/{id}", form: "at a cut", kinds: askAndComment,
 			target: atCut(item("/api/v1/asks/", "aD2", "")), texts: scopedAskThread, expect: scopedNames("aD2", "aD2r"), asOf: true},
-		{family: familyItemMatches, route: "/api/v1/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
+		{route: "/api/v1/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
 			target: short("/api/v1/asks/", scopedReadAskPrefix, ""), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
-		{family: familyIssueAsks, route: "/api/v2/issues/{key}/asks", kinds: ask, target: issueV2("/asks?limit=200"),
+		{route: "/api/v2/issues/{key}/asks", kinds: ask, target: issueV2("/asks?limit=200"),
 			texts: scopedAskItems, expect: append(slices.Clone(openAsks), "bq2")},
-		{family: familyIssueAsks, route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
+		{route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
 			target: issueV2("/asks?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
-		{family: familyIssueAsks, route: "/api/v2/asks/{id}", form: "an ask on the spec", kinds: ask,
+		{route: "/api/v2/asks/{id}", form: "an ask on the spec", kinds: ask,
 			target: item("/api/v2/asks/", "aS", ""), texts: scopedAskThreadV2, expect: scopedNames("aS")},
-		{family: familyIssueAsks, route: "/api/v2/asks/{id}", form: "an ask on the spec with its thread", kinds: askAndComment,
+		{route: "/api/v2/asks/{id}", form: "an ask on the spec with its thread", kinds: askAndComment,
 			target: item("/api/v2/asks/", "aS", "?include=thread"), texts: scopedAskThreadV2, expect: scopedNames("aS", "aSr")},
-		{family: familyIssueAsks, route: "/api/v2/asks/{id}", form: "a block ask with its thread", kinds: askAndComment,
+		{route: "/api/v2/asks/{id}", form: "a block ask with its thread", kinds: askAndComment,
 			target: item("/api/v2/asks/", "bn1", "?include=thread"), texts: scopedAskThreadV2, expect: scopedNames("bn1", "bn1a")},
-		{family: familyIssueAsks, route: "/api/v2/asks/{id}", form: "an ask on the reserved document", kinds: ask,
+		{route: "/api/v2/asks/{id}", form: "an ask on the reserved document", kinds: ask,
 			target: item("/api/v2/asks/", "aD3", ""), texts: scopedAskThreadV2, expect: scopedNames("aD3")},
-		{family: familyItemMatches, route: "/api/v2/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
+		{route: "/api/v2/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
 			target: short("/api/v2/asks/", scopedReadAskPrefix, ""), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
 
 		// The issue's messages: the list, the activity pages (every thread, the people's, the
 		// agents'), the list of an issue whose spec is reserved and the list at a cut; one thread of
 		// each shape.
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages", kinds: message, target: issue("/messages"),
+		{route: "/api/v1/issues/{key}/messages", kinds: message, target: issue("/messages"),
 			texts: scopedMessageRows, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages", form: "activity page", kinds: message,
+		{route: "/api/v1/issues/{key}/messages", form: "activity page", kinds: message,
 			target: issue("/messages?order=activity"), texts: scopedMessagePage, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages", form: "activity page of people", kinds: message,
+		{route: "/api/v1/issues/{key}/messages", form: "activity page of people", kinds: message,
 			target: issue("/messages?order=activity&person=in"), texts: scopedMessagePage, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages", form: "activity page of agents", kinds: message,
+		{route: "/api/v1/issues/{key}/messages", form: "activity page of agents", kinds: message,
 			target: issue("/messages?order=activity&person=none"), texts: scopedMessagePage, expect: scopedNames("mN", "mNr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v1/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
 			target: reserved("/api/v1/issues/", "/messages"), texts: scopedMessageRows, expect: scopedNames("mR", "mRr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages", form: "at a cut", kinds: message,
+		{route: "/api/v1/issues/{key}/messages", form: "at a cut", kinds: message,
 			target: atCut(issue("/messages")), texts: scopedMessageRows, expect: scopedNames("mS", "mSr"), asOf: true},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages/{id}", form: "a thread on the spec", kinds: message,
+		{route: "/api/v1/issues/{key}/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.issue + "/messages/" + f.id("mS") },
 			texts:  scopedMessageThread, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages/{id}", form: "a thread on a reserved spec", kinds: message,
+		{route: "/api/v1/issues/{key}/messages/{id}", form: "a thread on a reserved spec", kinds: message,
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/issues/" + f.reservedIssue + "/messages/" + f.id("mR")
 			},
 			texts: scopedMessageThread, expect: scopedNames("mR", "mRr")},
-		{family: familyIssueMessages, route: "/api/v1/issues/{key}/messages/{id}", form: "at a cut", kinds: message,
+		{route: "/api/v1/issues/{key}/messages/{id}", form: "at a cut", kinds: message,
 			target: atCut(func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.issue + "/messages/" + f.id("mS") }),
 			texts:  scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
-		{family: familyIssueMessages, route: "/api/v1/messages/{id}", form: "a thread on the spec", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: item("/api/v1/messages/", "mS", ""), texts: scopedMessageThread, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v1/messages/{id}", form: "a thread read by its reply", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a thread read by its reply", kinds: message,
 			target: item("/api/v1/messages/", "mSr", ""), texts: scopedMessageThread, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v1/messages/{id}", form: "a thread on a reserved spec", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a thread on a reserved spec", kinds: message,
 			target: item("/api/v1/messages/", "mR", ""), texts: scopedMessageThread, expect: scopedNames("mR", "mRr")},
-		{family: familyIssueMessages, route: "/api/v1/messages/{id}", form: "a direct conversation", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a direct conversation", kinds: message,
 			target: item("/api/v1/messages/", "mX", ""), texts: scopedMessageThread, expect: scopedNames("mX", "mXr")},
-		{family: familyIssueMessages, route: "/api/v1/messages/{id}", form: "at a cut", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "at a cut", kinds: message,
 			target: atCut(item("/api/v1/messages/", "mS", "")), texts: scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
-		{family: familyItemMatches, route: "/api/v1/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
 			target: short("/api/v1/messages/", scopedReadMessagePrefix, ""), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
-		{family: familyIssueMessages, route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: message,
+		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: message,
 			target: item("/api/v1/messages/", "mSb", ""), texts: scopedMessageBlocks, expect: scopedNames("mS")},
-		{family: familyIssueMessages, route: "/api/v2/issues/{key}/messages", kinds: message, target: issueV2("/messages?limit=200"),
+		{route: "/api/v2/issues/{key}/messages", kinds: message, target: issueV2("/messages?limit=200"),
 			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v2/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v2/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
 			target: reserved("/api/v2/issues/", "/messages"), texts: scopedMessageItems, expect: scopedNames("mR", "mRr")},
-		{family: familyIssueMessages, route: "/api/v2/messages/{id}", form: "a thread on the spec", kinds: message,
+		{route: "/api/v2/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: item("/api/v2/messages/", "mS", ""), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{family: familyIssueMessages, route: "/api/v2/messages/{id}", form: "a thread on a reserved spec", kinds: message,
+		{route: "/api/v2/messages/{id}", form: "a thread on a reserved spec", kinds: message,
 			target: item("/api/v2/messages/", "mR", ""), texts: scopedMessageThreadV2, expect: scopedNames("mR", "mRr")},
-		{family: familyIssueMessages, route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
+		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
 			target: item("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{family: familyItemMatches, route: "/api/v2/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v2/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
 			target: short("/api/v2/messages/", scopedReadMessagePrefix, ""), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		// The Inbox: every open ask, the reader's own, one project's and the Inbox at a cut; its
 		// /api/v2 sibling lists the open asks with their threads.
-		{family: familyInbox, route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
+		{route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
 			expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3", "bq1", "bn1", "bn1a", "aP", "aPr", "bp1")},
-		{family: familyInbox, route: "/api/v1/inbox", form: "assigned to me", kinds: askAndComment, target: fixed("/api/v1/inbox?assignee=me"),
+		{route: "/api/v1/inbox", form: "assigned to me", kinds: askAndComment, target: fixed("/api/v1/inbox?assignee=me"),
 			texts: scopedAskRows, expect: askThreads, authorOnly: true},
-		{family: familyInbox, route: "/api/v1/inbox", form: "one project", kinds: askAndComment,
+		{route: "/api/v1/inbox", form: "one project", kinds: askAndComment,
 			target: fixed("/api/v1/inbox?project=" + scopedReadProject), texts: scopedAskRows,
 			expect: scopedNames("aS", "aSr", "aD3", "bn1", "bn1a", "aP", "aPr")},
-		{family: familyInbox, route: "/api/v1/inbox", form: "at a cut", kinds: askAndComment, target: atCut(fixed("/api/v1/inbox")),
+		{route: "/api/v1/inbox", form: "at a cut", kinds: askAndComment, target: atCut(fixed("/api/v1/inbox")),
 			texts: scopedAskRows, expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3"), asOf: true},
-		{family: familyInbox, route: "/api/v2/asks", kinds: ask, target: fixed("/api/v2/asks?limit=200"), texts: scopedAskItems,
+		{route: "/api/v2/asks", kinds: ask, target: fixed("/api/v2/asks?limit=200"), texts: scopedAskItems,
 			expect: scopedNames("aS", "aD3")},
-		{family: familyInbox, route: "/api/v2/asks", form: "open with threads", kinds: askAndComment,
+		{route: "/api/v2/asks", form: "open with threads", kinds: askAndComment,
 			target: fixed("/api/v2/asks?state=open&include=thread&limit=20"), texts: scopedAskItems,
 			expect: scopedNames("aS", "aSr", "aD2", "aD3", "bq1", "bn1", "bn1a", "aP")},
-		{family: familyInbox, route: "/api/v2/asks", form: "waiting on me", kinds: askAndComment,
+		{route: "/api/v2/asks", form: "waiting on me", kinds: askAndComment,
 			target: fixed("/api/v2/asks?state=open&include=thread&waiting_on=me&limit=20"), texts: scopedAskItems,
 			expect: askThreads, authorOnly: true},
 
 		// The reader's own threads and answers.
-		{family: familyMyReplies, route: "/api/v1/me/replies", kinds: every(), target: fixed("/api/v1/me/replies"),
+		{route: "/api/v1/me/replies", kinds: every(), target: fixed("/api/v1/me/replies"),
 			texts: scopedReplyRows, expect: myThreads, authorOnly: true},
-		{family: familyMyReplies, route: "/api/v1/me/replies", form: "replies and agents", kinds: every(),
+		{route: "/api/v1/me/replies", form: "replies and agents", kinds: every(),
 			target: fixed("/api/v1/me/replies?kind=reply,agent"), texts: scopedReplyRows, expect: myThreads, authorOnly: true},
-		{family: familyMyReplies, route: "/api/v1/me/replies", form: "every row of the Inbox", kinds: every(),
+		{route: "/api/v1/me/replies", form: "every row of the Inbox", kinds: every(),
 			target: fixed("/api/v1/me/replies?state=inbox"), texts: scopedReplyRows, expect: myThreads, authorOnly: true},
-		{family: familyMyReplies, route: "/api/v2/me/threads", kinds: every(), target: fixed("/api/v2/me/threads?limit=200"),
+		{route: "/api/v2/me/threads", kinds: every(), target: fixed("/api/v2/me/threads?limit=200"),
 			texts: scopedReplyItems, expect: myThreads, authorOnly: true},
-		{family: familyMyReplies, route: "/api/v2/me/threads", form: "replies and agents", kinds: every(),
+		{route: "/api/v2/me/threads", form: "replies and agents", kinds: every(),
 			target: fixed("/api/v2/me/threads?kind=reply,agent&limit=200"), texts: scopedReplyItems, expect: myThreads, authorOnly: true},
-		{family: familyMyAnswers, route: "/api/v1/me/answers", kinds: askAndComment, target: fixed("/api/v1/me/answers"),
+		{route: "/api/v1/me/answers", kinds: askAndComment, target: fixed("/api/v1/me/answers"),
 			texts: scopedAnswerRows, expect: myAnswers, authorOnly: true},
-		{family: familyMyAnswers, route: "/api/v2/me/answers", kinds: askAndComment, target: fixed("/api/v2/me/answers?limit=200"),
+		{route: "/api/v2/me/answers", kinds: askAndComment, target: fixed("/api/v2/me/answers?limit=200"),
 			texts: scopedAnswerItems, expect: myAnswers, authorOnly: true},
 
 		// The issue's decisions: the open questions of its spec. Each is an ask with no thread: the
 		// v1 read's rows carry none (specOpenQuestions sets no issueAskRow.Thread) and the v2 read
 		// completes its rows without one (openIssueAsksV2), so the read holds no reply.
-		{family: familyDecisions, route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
+		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
-		{family: familyDecisions, route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
+		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
 			target: issueV2("/decisions?include=open_questions"),
 			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
 
 		// An agent session's conversations and a broadcast.
-		{family: familyAgentMessages, route: "/api/v1/agents/{session_id}/messages", kinds: message,
+		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
-		{family: familyAgentMessages, route: "/api/v2/agents/{session_id}/messages", kinds: message,
+		{route: "/api/v2/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v2/agents/" + scopedReadSession + "/messages?limit=200"), texts: scopedMessageItems, expect: agentConversations},
-		{family: familyBroadcasts, route: "/api/v1/broadcasts/{id}", kinds: message,
+		{route: "/api/v1/broadcasts/{id}", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v1/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
-		{family: familyBroadcasts, route: "/api/v2/broadcasts/{id}", kinds: message,
+		{route: "/api/v2/broadcasts/{id}", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v2/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
 
 		// The references read: the texts that link to an issue, the text a reference names (a
 		// referenced text's card and title), and the names read of many references.
-		{family: familyReferences, route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
+		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: target("/api/v1/references", ""), texts: scopedGraphNodes, expect: mentioning},
-		{family: familyReferences, route: "/api/v1/references", form: "the blocks of texts linking to an issue",
+		{route: "/api/v1/references", form: "the blocks of texts linking to an issue",
 			kinds: []string{"comment", "message"},
 			target: func(f *scopedReadFixture) string {
 				return "/api/v1/references?to=" + url.QueryEscape("dispatch://"+f.blockTarget)
 			},
 			texts: scopedGraphNodes, expect: scopedNames("cB2", "cB3", "mB")},
-		{family: familyReferences, route: "/api/v1/references", form: "a comment", kinds: comment,
+		{route: "/api/v1/references", form: "a comment", kinds: comment,
 			target: referenceTo("/api/v1/references", "cS", ""), texts: scopedGraphNodes, expect: scopedNames("cS")},
-		{family: familyReferences, route: "/api/v1/references", form: "a comment on the reserved document", kinds: comment,
+		{route: "/api/v1/references", form: "a comment on the reserved document", kinds: comment,
 			target: referenceTo("/api/v1/references", "cD3", ""), texts: scopedGraphNodes, expect: scopedNames("cD3")},
-		{family: familyReferences, route: "/api/v1/references", form: "an ask", kinds: ask,
+		{route: "/api/v1/references", form: "an ask", kinds: ask,
 			target: referenceTo("/api/v1/references", "aD2", ""), texts: scopedGraphNodes, expect: scopedNames("aD2")},
-		{family: familyReferences, route: "/api/v1/references", form: "a message", kinds: message,
+		{route: "/api/v1/references", form: "a message", kinds: message,
 			target: referenceTo("/api/v1/references", "mS", ""), texts: scopedGraphNodes, expect: scopedNames("mS")},
-		{family: familyReferences, route: "/api/v1/references", form: "a comment on a project document", kinds: comment,
+		{route: "/api/v1/references", form: "a comment on a project document", kinds: comment,
 			target: referenceTo("/api/v1/references", "cP", ""), texts: scopedGraphNodes, expect: scopedNames("cP")},
-		{family: familyItemMatches, route: "/api/v1/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
+		{route: "/api/v1/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v1/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
-		{family: familyItemMatches, route: "/api/v1/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
+		{route: "/api/v1/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
 			target: shortReference("/api/v1/references", "ask", scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
-		{family: familyItemMatches, route: "/api/v1/references", form: "a short message id", kinds: message, status: http.StatusConflict,
+		{route: "/api/v1/references", form: "a short message id", kinds: message, status: http.StatusConflict,
 			target: shortReference("/api/v1/references", "message", scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
-		{family: familyReferences, route: "/api/v2/references", form: "the texts linking to an issue", kinds: every(),
+		{route: "/api/v2/references", form: "the texts linking to an issue", kinds: every(),
 			target: target("/api/v2/references", "&limit=200"), texts: scopedGraphNodesV2, expect: mentioning},
-		{family: familyReferences, route: "/api/v2/references", form: "the blocks of texts linking to an issue",
+		{route: "/api/v2/references", form: "the blocks of texts linking to an issue",
 			kinds: []string{"comment", "message"},
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/references?to=" + url.QueryEscape("dispatch://"+f.blockTarget) + "&limit=200"
 			},
 			texts: scopedGraphNodesV2, expect: scopedNames("cB2", "cB3", "mB")},
-		{family: familyReferences, route: "/api/v2/references", form: "a comment", kinds: comment,
+		{route: "/api/v2/references", form: "a comment", kinds: comment,
 			target: referenceTo("/api/v2/references", "cS", ""), texts: scopedGraphNodesV2, expect: scopedNames("cS")},
-		{family: familyReferences, route: "/api/v2/references", form: "a comment on the reserved document", kinds: comment,
+		{route: "/api/v2/references", form: "a comment on the reserved document", kinds: comment,
 			target: referenceTo("/api/v2/references", "cD3", ""), texts: scopedGraphNodesV2, expect: scopedNames("cD3")},
-		{family: familyItemMatches, route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
+		{route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
-		{family: familyReferences, route: "/api/v1/reference-targets", kinds: every(), target: references("/api/v1/reference-targets", named...),
+		{route: "/api/v1/reference-targets", kinds: every(), target: references("/api/v1/reference-targets", named...),
 			texts: []scopedTextAt{{path: "targets[]", id: scopedReadRef}}, expect: named, etag: true},
-		{family: familyReferences, route: "/api/v2/reference-targets", kinds: every(), target: references("/api/v2/reference-targets", named...),
+		{route: "/api/v2/reference-targets", kinds: every(), target: references("/api/v2/reference-targets", named...),
 			texts: []scopedTextAt{{path: "items[]", id: scopedReadRef}}, expect: named, etag: true},
 
 		// Search hits.
-		{family: familySearch, route: "/api/v1/search", kinds: every(), target: fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
+		{route: "/api/v1/search", kinds: every(), target: fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
 			texts: []scopedTextAt{{path: "results[]"}}, expect: searched},
-		{family: familySearch, route: "/api/v1/search", form: "at a cut", kinds: every(),
+		{route: "/api/v1/search", form: "at a cut", kinds: every(),
 			target: atCut(fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50")), texts: []scopedTextAt{{path: "results[]"}},
 			expect: scopedNames("cS", "aS", "mS"), asOf: true},
-		{family: familySearch, route: "/api/v1/search/results", kinds: every(),
+		{route: "/api/v1/search/results", kinds: every(),
 			target: fixed("/api/v1/search/results?q=" + scopedReadTerm + "&limit=50"), texts: []scopedTextAt{{path: "results[]"}}, expect: searched},
-		{family: familySearch, route: "/api/v1/search/results", form: "one kind", kinds: comment,
+		{route: "/api/v1/search/results", form: "one kind", kinds: comment,
 			target: fixed("/api/v1/search/results?q=" + scopedReadTerm + "&limit=50&kind=comment"), texts: []scopedTextAt{{path: "results[]"}},
 			expect: searchedComments},
-		{family: familySearch, route: "/api/v1/search/results", form: "at a cut", kinds: every(),
+		{route: "/api/v1/search/results", form: "at a cut", kinds: every(),
 			target: atCut(fixed("/api/v1/search/results?q=" + scopedReadTerm + "&limit=50")), texts: []scopedTextAt{{path: "results[]"}},
 			expect: scopedNames("cS", "aS", "mS"), asOf: true},
-		{family: familySearch, route: "/api/v2/search-results", kinds: every(),
+		{route: "/api/v2/search-results", kinds: every(),
 			target: fixed("/api/v2/search-results?q=" + scopedReadTerm + "&limit=50"), texts: []scopedTextAt{{path: "items[]"}}, expect: searched},
-		{family: familySearch, route: "/api/v2/search-results", form: "one kind", kinds: comment,
+		{route: "/api/v2/search-results", form: "one kind", kinds: comment,
 			target: fixed("/api/v2/search-results?q=" + scopedReadTerm + "&limit=50&kind=comment"), texts: []scopedTextAt{{path: "items[]"}},
 			expect: searchedComments},
 
 		// An issue's references: the texts that link to it.
-		{family: familyIssueReferences, route: "/api/v1/issues/{key}/references", kinds: every(),
+		{route: "/api/v1/issues/{key}/references", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
 			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
-		{family: familyIssueReferences, route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
+		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 
 		// A person's nodes: the store ties a person to comments alone (personNodesQuery).
-		{family: familyPersonNodes, route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
+		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
-		{family: familyPersonNodes, route: "/api/v2/nodes", form: "a person", kinds: comment, target: fixed("/api/v2/nodes?person=alice&limit=200"),
+		{route: "/api/v2/nodes", form: "a person", kinds: comment, target: fixed("/api/v2/nodes?person=alice&limit=200"),
 			texts: []scopedTextAt{{path: "items[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
 
 		// The issue's events: oldest first, newest first, by id, leaving types out, of an issue
 		// whose spec is reserved, and at a cut.
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", kinds: every(), target: issue("/events"),
+		{route: "/api/v1/issues/{key}/events", kinds: every(), target: issue("/events"),
 			texts: scopedArrayOfEvents, expect: issueEvents, kept: true},
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", form: "newest first", kinds: every(), target: issue("/events?order=desc"),
+		{route: "/api/v1/issues/{key}/events", form: "newest first", kinds: every(), target: issue("/events?order=desc"),
 			texts: scopedArrayOfEvents, expect: issueEvents, kept: true},
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", form: "by id", kinds: askAndComment, target: events("cS", "aD3", "cOld"),
+		{route: "/api/v1/issues/{key}/events", form: "by id", kinds: askAndComment, target: events("cS", "aD3", "cOld"),
 			texts: scopedArrayOfEvents, expect: scopedNames("cS", "aD3", "cOld"), kept: true},
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", form: "replies quoting their asks, by id", kinds: ask,
+		{route: "/api/v1/issues/{key}/events", form: "replies quoting their asks, by id", kinds: ask,
 			target: events("aRvr", "aPubr", "aSr"), texts: scopedQuotedAsks, expect: scopedNames("aRv", "aPub", "aS"), kept: true},
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", form: "leaving a type out", kinds: every(),
+		{route: "/api/v1/issues/{key}/events", form: "leaving a type out", kinds: every(),
 			target: issue("/events?exclude_types=artifact.version"), texts: scopedArrayOfEvents, expect: scopedNames("cS", "aS", "mS"), kept: true},
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v1/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
 			target: reserved("/api/v1/issues/", "/events"), texts: scopedArrayOfEvents, expect: scopedNames("mR", "mRr"), kept: true},
-		{family: familyEvents, route: "/api/v1/issues/{key}/events", form: "at a cut", kinds: every(), target: atCut(issue("/events")),
+		{route: "/api/v1/issues/{key}/events", form: "at a cut", kinds: every(), target: atCut(issue("/events")),
 			texts: scopedArrayOfEvents, expect: scopedNames("cS", "aS", "mS", "cOld"), asOf: true},
-		{family: familyEvents, route: "/api/v2/issues/{key}/events", kinds: every(), target: issueV2("/events?limit=200"),
+		{route: "/api/v2/issues/{key}/events", kinds: every(), target: issueV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: issueEvents, kept: true},
-		{family: familyEvents, route: "/api/v2/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
+		{route: "/api/v2/issues/{key}/events", form: "an issue whose spec is reserved", kinds: message,
 			target: reserved("/api/v2/issues/", "/events?limit=200"), texts: scopedItemsOfEvents, expect: scopedNames("mR", "mRr"), kept: true},
-		{family: familyEvents, route: "/api/v2/issues/{key}/events", form: "replies quoting their asks, by id", kinds: ask,
+		{route: "/api/v2/issues/{key}/events", form: "replies quoting their asks, by id", kinds: ask,
 			target: func(f *scopedReadFixture) string {
 				return fmt.Sprintf("/api/v2/issues/%s/events?ids=%d,%d,%d", f.issue, f.events["aRvr"], f.events["aPubr"], f.events["aSr"])
 			},
 			texts: scopedQuotedAsksV2, expect: scopedNames("aRv", "aPub", "aS"), kept: true},
 
 		// The issue read's open asks.
-		{family: familyIssueRead, route: "/api/v1/issues/{key}", kinds: ask, target: issue(""),
+		{route: "/api/v1/issues/{key}", kinds: ask, target: issue(""),
 			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: openAsks},
-		{family: familyIssueRead, route: "/api/v1/issues/{key}", form: "at a cut", kinds: ask, target: atCut(issue("")),
+		{route: "/api/v1/issues/{key}", form: "at a cut", kinds: ask, target: atCut(issue("")),
 			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: scopedNames("aS", "aD2", "aD3"), asOf: true},
-		{family: familyIssueRead, route: "/api/v2/issues/{key}", form: "open asks", kinds: ask, target: issueV2("?include=open_asks"),
+		{route: "/api/v2/issues/{key}", form: "open asks", kinds: ask, target: issueV2("?include=open_asks"),
 			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: openAsks},
 	}
 }
@@ -890,9 +867,9 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 // is reserved for its author. On each document it holds a comment, a reply to it, an ask (and the
 // block asks settlement indexed) and a reply to the ask; on the issue a message and a reply, and an
 // ask of alice's handed on to bob with his reply; an agent session's conversations and a
-// broadcast; two items of each kind that share a short id; and a comment whose event is stored as
-// a server before the change stored it. Texts are named (cS, cD2r, ...) as scopedReadInventory
-// names them.
+// broadcast; two items of each kind that share a short id; and a comment whose comment.created
+// event the seed appends as an older server wrote it. Texts are named (cS, cD2r, ...) as
+// scopedReadInventory names them.
 type scopedReadFixture struct {
 	// issue is the issue of the texts; target the issue they link to; reservedIssue the issue
 	// whose spec is reserved for its author.
@@ -1204,13 +1181,13 @@ func seedScopedShortIDs(t *testing.T, database *store.Store, f *scopedReadFixtur
 }
 
 // seedScopedOldEvent writes cOld, a reply to the comment on the second document, and its
-// comment.created event as a server before the change stored it: a copy of cD2r's stored event
-// with its id and body replaced and no document named in it, appended with no read of the API's.
+// comment.created event as an older server stored it: a copy of cD2r's stored event with its id
+// and body replaced and no document named in it, appended with no read of the API's.
 func seedScopedOldEvent(t *testing.T, database *store.Store, f *scopedReadFixture, say func(string) string) {
 	t.Helper()
 	id := chosenID(scopedReadOldPrefix, 1)
 	body := say("Stored before the change, on #n1.")
-	seedExec(t, database, "a comment stored before the change", `
+	seedExec(t, database, "a comment whose event an older server stored", `
 		insert into comments (id, issue_key, author, body, reply_to)
 		values ($1::uuid, $2, '{"kind":"user","id":"bob"}'::jsonb, $3, $4::uuid)
 	`, id, f.issue, body, f.id("cD2"))
@@ -1248,21 +1225,21 @@ func setScopedReservedNodes(t *testing.T, database *store.Store, f *scopedReadFi
 	t.Helper()
 	setScopedDocumentVisibility(t, database, f.privateKey, visibility)
 	setScopedDocumentVisibility(t, database, f.reservedSpecKey, visibility)
-	setScopedNodeVisibility(t, database, graphstore.KindAsk, f.id("aRv"), visibility)
-	setScopedNodeVisibility(t, database, graphstore.KindComment, f.id("aPubr"), visibility)
+	setScopedNodeVisibility(t, database, graphstore.KindAsk, f.id("aRv"), privateNodeAuthor(), visibility)
+	setScopedNodeVisibility(t, database, graphstore.KindComment, f.id("aPubr"), privateNodeAuthor(), visibility)
 }
 
 // setScopedDocumentVisibility writes the store's node of the document refKey names again with
 // visibility (setScopedNodeVisibility).
 func setScopedDocumentVisibility(t *testing.T, database *store.Store, refKey, visibility string) {
 	t.Helper()
-	setScopedNodeVisibility(t, database, graphstore.KindArtifact, refKey, visibility)
+	setScopedNodeVisibility(t, database, graphstore.KindArtifact, refKey, privateNodeAuthor(), visibility)
 }
 
 // setScopedNodeVisibility writes the store's node of kind and id again with visibility, through
-// the store's own writer, as reserveAskForItsAuthor writes an ask's: no route reserves a node
-// yet. It writes no event and no row of the node's own. The node must be alice's, or no reader
-// would see it once it is reserved and the author's read would prove nothing.
+// the store's own writer: no route reserves a node yet. It writes no event and no row of the
+// node's own. The node must be author's, or no reader would see it once it is reserved and the
+// author's read would prove nothing.
 //
 // The move is stated under no event (graphstore.NoEvent), as a write that appends no event states
 // it, so the store appends its visibility tuple every time. The node read back carries the event
@@ -1271,10 +1248,9 @@ func setScopedDocumentVisibility(t *testing.T, database *store.Store, refKey, vi
 // repeat key drops (graph_tuples_value_once): the row would move and the log would not, and the
 // newest visibility seq a validator reads (refs.ScopeEvidence) would come back, with the
 // visibility, to what it was before the first move, which no real write does.
-func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id, visibility string) {
+func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id string, author model.Actor, visibility string) {
 	t.Helper()
 	ctx := context.Background()
-	author := privateNodeAuthor()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
 		if err != nil {
@@ -1462,22 +1438,15 @@ func (at scopedTextAt) identify(object map[string]any) (string, string) {
 	return kind, id
 }
 
-// scopedPostEvents are the event types whose payload is a comment or a message named by payload.id,
-// with the kind of each: the events that carry the post's own text (events.go, postBodyEventKinds).
-var scopedPostEvents = map[string]string{
-	"comment.created": "comment", "comment.edited": "comment", "comment.answered": "comment", "comment.resolved": "comment",
-	"comment.reopened": "comment", "comment.anchor_refreshed": "comment", "suggestion.accepted": "comment",
-	"suggestion.rejected": "comment", "message.created": "message", "message.edited": "message", "message.answered": "message",
-}
-
-// scopedEventText is the text an event object is about: a comment's or a message's event of
-// scopedPostEvents, or an ask.* event whose payload carries the ask's question, by payload.id.
+// scopedEventText is the text an event object is about: a comment's or a message's event whose
+// payload carries the post's own text (postBodyEventKinds), or an ask.* event whose payload
+// carries the ask's question, by payload.id.
 func scopedEventText(event map[string]any) (string, string) {
 	eventType, _ := event["type"].(string)
 	payload, _ := event["payload"].(map[string]any)
 	id, _ := payload["id"].(string)
-	if kind, ok := scopedPostEvents[eventType]; ok {
-		return kind, id
+	if kind, ok := postBodyEventKinds[eventType]; ok {
+		return string(kind), id
 	}
 	if _, asks := payload["question"].(string); asks && strings.HasPrefix(eventType, "ask.") {
 		return "ask", id

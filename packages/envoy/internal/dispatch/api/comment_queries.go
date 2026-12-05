@@ -427,16 +427,12 @@ const inboxAskReplyChainsQuery = `
 // that replies to one of those via reply_to). seedColumn is caller-controlled
 // and never derived from request input.
 func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor, seedColumn, seedValue string) ([]model.Comment, error) {
-	return s.readReplyChain(ctx, q, who, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
+	return s.readReplyChainFor(ctx, q, who, nil, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
 }
 
-func (s *server) readReplyChain(ctx context.Context, q queryer, who model.Actor, query, seedValue string) ([]model.Comment, error) {
-	return s.readReplyChainFor(ctx, q, who, nil, query, seedValue)
-}
-
-// readReplyChainFor is readReplyChain for a read that answers scopeFor, which names the document
-// each reply's body resolves against for that reader (hydrateCommentReads); nil names none, as a
-// write's answer does.
+// readReplyChainFor returns every comment query answers for seedValue, in its order, each reply's
+// block read for who, naming for scopeFor the document each reply's body resolves against
+// (hydrateCommentReads); nil names none, as a write's answer does.
 func (s *server) readReplyChainFor(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, query, seedValue string) ([]model.Comment, error) {
 	rows, err := q.Query(ctx, query, seedValue)
 	if err != nil {
@@ -755,12 +751,12 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 
 // scopedCommentMentionsQuery is loadCommentMentions' statement for a read that names each
 // comment's documents: every distinct comment of $1 with, for the reader bound at $2, the scope of
-// its body (refs.ScopeColumn) and of the block it answers (replyBlockScopeColumn), each read once
-// per comment, left joined to its mentions in the order the plain statement answers them.
+// its body (refs.ScopeColumn) and of the block it answers (refs.ReplyBlockScopeColumn), each read
+// once per comment, left joined to its mentions in the order the plain statement answers them.
 var scopedCommentMentionsQuery = `
 		with listed as materialized (
 			select ids.id, ` + refs.ScopeColumn("comment", "ids.id", "$2") + ` as scope,
-			       ` + replyBlockScopeColumn("listed_comment.replies_to_block", "$2") + ` as block_scope
+			       ` + refs.ReplyBlockScopeColumn("listed_comment.replies_to_block", "$2") + ` as block_scope
 			from (select distinct id from unnest($1::uuid[]) as listed_ids(id)) ids
 			left join comments listed_comment on listed_comment.id = ids.id
 		)

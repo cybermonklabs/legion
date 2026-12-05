@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, ids, nodes)
+func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, scopes, ids, nodes)
 }
 
 // loadItemBlockNodes resolves the block nodes of items of kind item, stored under that kind's
@@ -24,9 +24,10 @@ func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 // document block's is; its parent is its item. It carries no Text: only the node a reference read
 // names does (CurrentItemBlockText), as a document block's. Beside its node, a part of an ask
 // carries its type, and a block of an item a project document owns that document's name
-// (itemBlockNode).
-func loadItemBlockNodes(ctx context.Context, q Queryer, who model.Actor, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
-	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false)
+// (itemBlockNode). The document its text resolves against, its holder's, is named as scopes says
+// (itemBlockNodes).
+func loadItemBlockNodes(ctx context.Context, q Queryer, who model.Actor, item ItemKind, kind string, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false, scopes)
 	if err != nil {
 		return err
 	}
@@ -56,12 +57,14 @@ type itemBlockNode struct {
 // its item at that revision. A block of a comment carries its comment's EditedAt and delete mark
 // (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
 // A part of an ask carries its type (ask_blocks.type), and a block of an item a project document
-// owns that document's name, both read by the same statement (itemBlockNode).
+// owns that document's name, both read by the same statement (itemBlockNode). Its parent, the
+// item, names the document the item's text resolves against for who, which is the block's own
+// (a block's text is its holder's), where scopes names a node's own document (ownScopes).
 //
 // Only a kind that records its revisions is read here: a message records none, since it keeps no
 // per-revision block text and has no document of its own, and its blocks are resolved by
 // loadMessageBlockNodes.
-func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool) ([]itemBlockNode, error) {
+func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool, scopes nodeScopes) ([]itemBlockNode, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
@@ -77,10 +80,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 	if kind == ItemAsk {
 		part = "b.type"
 	}
-	scope, built := itemBlockNodeScopes()[kind]
-	if !built {
-		scope = ScopeColumn(string(kind), "t.id", "$3")
-	}
+	scope := scopes.column(ownScopes, func() string { return itemBlockNodeScopes()[kind] })
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
@@ -127,7 +127,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, scope),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, scopes.named(ownScopes, scope)),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
@@ -150,16 +150,17 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 // indexes it (api's `planItemWrite`, run by `editMessage` at `edited_at`), so every block of
 // that first index is made at the edit, where a comment's are made at no time at all. A message
 // records no revisions, so a block has no changed revision; it belongs to its message, which has
-// no versions, and carries no Text (CurrentItemBlockText). It carries its message's EditedAt and
-// delete mark, as the message's own node does. A direct message has no address, so its
-// blocks resolve to no node: no reference names one, and an edge at one is omitted as at any
+// no versions, and carries no Text (CurrentItemBlockText). Its parent names the message's
+// document where scopes names a node's own, as itemBlockNodes' does. It carries its message's
+// EditedAt and delete mark, as the message's own node does. A direct message has no address, so
+// its blocks resolve to no node: no reference names one, and an edge at one is omitted as at any
 // node that does not exist;
 // GET /api/v1/messages/{id}/blocks reads them under the conversation's read rule.
-func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+ItemMessage.postMarkColumns("m")+`,
-		       `+messageBlockNodeScope()+`
+		       `+scopes.column(ownScopes, messageBlockNodeScope)+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
@@ -194,7 +195,7 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 			MadeAt:    &madeAt,
 			ChangedBy: authors,
 			ChangedAt: &changedAt,
-			Parent:    itemParentNamed("message", issueKey, project, "", messageID, scope),
+			Parent:    itemParentNamed("message", issueKey, project, "", messageID, scopes.named(ownScopes, scope)),
 			EditedAt:  marks.editedAt,
 		}
 		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
@@ -208,9 +209,10 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 // itemBlockNodeScopes is the scope column itemBlockNodes selects last for the item aliased t, of
 // each kind it reads blocks of, and messageBlockNodeScope loadMessageBlockNodes' for the message
 // aliased m, each for the reader bound at the statement's credential and built once
-// (ScopeColumn): the scope the block's parent names (itemParentNamed). Each is rendered at its
-// first use, as linksOutQuery is: the predicates a scope column binds read the registry, which
-// init fills after every variable of the package (nodeRegistry).
+// (ScopeColumn): the scope the block's parent names (itemParentNamed), which is the block's own.
+// A read that names no node's own document selects null::text in its place (nodeScopes.column).
+// Each is rendered at its first use, as linksOutQuery is: the predicates a scope column binds
+// read the registry, which init fills after every variable of the package (nodeRegistry).
 var (
 	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 		return map[ItemKind]string{
@@ -273,11 +275,12 @@ func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 
 // itemBlockParent is the block node nodeID, a reply's replies_to_block ('<item kind>/<item
 // id>#<block id>', read by ParseItemBlockNode), as the reply's parent: a block of an item in the
-// reply's own thread, so addressed under the reply's owner. A block is no reference source of its
-// own (ScopeOf), so the parent names no document.
-func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.NodeParent {
+// reply's own thread, so addressed under the reply's owner. A block's text is its holder's, so the
+// parent names named, the document the holder's text resolves against for the read's reader,
+// which the loader read beside the reply (ReplyBlockScopeColumn, nodeScopes.named).
+func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: noParentDocument()}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: named}
 }
 
 type ItemBlockRevision struct {
@@ -326,7 +329,7 @@ func ItemBlockAt(ctx context.Context, q Queryer, kind ItemKind, itemID, blockID 
 // revision before it, the last one to hold it. found is false when the item has no such block.
 // The caller adds its pin.
 func RemovedItemBlockNode(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
-	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true)
+	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true, allScopes)
 	if err != nil || len(blocks) == 0 {
 		return model.GraphNode{}, false, err
 	}

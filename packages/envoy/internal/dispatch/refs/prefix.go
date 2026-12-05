@@ -55,10 +55,11 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // (blockPrefixCandidates), which no correction marks.
 //
 // NamedDocument names, for the reader the candidates were read for, the document a `#id` in
-// FirstLine resolves against, as ScopeOf answers it: an ask's, a comment's or a message's scope,
-// read beside its row (ScopeColumn), a document's own id, and none for a block, whose id is no
-// reference source's. It is filled where the read answers the candidates to its caller
-// (Viewer.Documents) and absent on every other read of them, which shows nobody their text.
+// FirstLine resolves against, as ScopeOf answers it for the text's holder: an ask's, a comment's
+// or a message's scope, read beside its row (ScopeColumn), and a document's own id for a document
+// and for a block of it, whose text is the document's. It is filled where the read answers the
+// candidates to its caller (Viewer.Documents) and absent on every other read of them, which shows
+// nobody their text.
 type Candidate struct {
 	Kind          string            `json:"kind"`
 	ID            string            `json:"id"`
@@ -101,7 +102,7 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // Documents is whether each candidate names the document its first line resolves against for the
 // reader (Candidate.NamedDocument), read in the statement that reads the candidates. An API route,
 // whose refusal lists the candidates (api.writeAmbiguousID), sets it; the index-time resolver,
-// which shows nobody a first line, leaves it false and its statements as they were.
+// which shows nobody a first line, leaves it false, and its statements select no scope column.
 type Viewer struct {
 	Human     bool
 	Session   string
@@ -536,8 +537,8 @@ func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, sco
 		}
 		candidate := blockCandidate(blockID, body, document, viewer.Origins)
 		if viewer.Documents {
-			// A block's id is no reference source's (ScopeOf), so its first line names none.
-			candidate.NamedDocument = noParentDocument()
+			// A block's text is its document's, so its first line resolves against that document.
+			candidate.NamedDocument = documentParentNamed(*document.id)
 		}
 		found = append(found, candidate)
 	}
@@ -569,7 +570,7 @@ func blockCandidate(blockID, body string, document documentParent, origins text.
 type queryArgs struct {
 	values []any
 	// seen is the placeholder the acting credential is bound at, once the query binds a
-	// predicate (andVisible), and "" until then.
+	// predicate (andVisible) or a scope column (reader), and "" until then.
 	seen string
 }
 

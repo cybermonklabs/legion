@@ -1,13 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -194,15 +191,7 @@ func scopedBody(t *testing.T, response *httptest.ResponseRecorder) []byte {
 	if response.Header().Get("Content-Encoding") != "gzip" {
 		return response.Body.Bytes()
 	}
-	reader, err := gzip.NewReader(bytes.NewReader(response.Body.Bytes()))
-	if err != nil {
-		t.Fatalf("open the gzipped answer: %v", err)
-	}
-	body, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("read the gzipped answer: %v", err)
-	}
-	return body
+	return gunzip(t, response.Body.Bytes())
 }
 
 // scopedExpectations answers what refs.ScopeOf answers each reader for each text, read once per
@@ -263,10 +252,7 @@ func (s *scopedExpectations) require(t *testing.T, read scopedRead, reader scope
 func (s *scopedExpectations) requireNamed(t *testing.T, read scopedRead, reader scopedReader, text scopedText) {
 	t.Helper()
 	want := s.scope(t, reader.actor, text.kind, text.id, read.asOf)
-	wanted := "null"
-	if want != "" {
-		wanted = fmt.Sprintf("%q", want)
-	}
+	wanted := scopedWanted(want)
 	raw, present := text.object[text.field]
 	switch {
 	case !present:
@@ -587,7 +573,8 @@ func scopedNamedDocuments(t *testing.T, read scopedRead, answer any) []string {
 
 // requireLiveFrameNamesNoDocument opens the live feed as alice, writes a comment on the second
 // document, and proves the frame the feed sends of it is that comment's comment.created event and
-// that no member anywhere in the frame is question_document: one frame goes to every subscriber.
+// that no member anywhere in the frame is question_document or ask_question_document: one frame
+// goes to every subscriber.
 func requireLiveFrameNamesNoDocument(t *testing.T, rig *liveSocketRig, f *scopedReadFixture) {
 	t.Helper()
 	client := rig.dial(t, asUser("alice"))
@@ -616,7 +603,8 @@ func requireLiveFrameNamesNoDocument(t *testing.T, rig *liveSocketRig, f *scoped
 	}
 }
 
-// scopedFieldPaths is every path in value at which a member is named question_document.
+// scopedFieldPaths is every path in value at which a member is named question_document or
+// ask_question_document.
 func scopedFieldPaths(value any, path string) []string {
 	var found []string
 	switch typed := value.(type) {

@@ -1,11 +1,5 @@
 package refs
 
-import (
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
 // A cached answer that names the document each of its texts resolves against (ScopeColumn) is
 // keyed by what that document depends on, so that no cache answers one reader with a document
 // read before something it depends on moved, or with another reader's. The evidence below is
@@ -97,13 +91,9 @@ func ScopeEvidence(kind, id string) string {
 // ScopeEvidenceByKind is ScopeEvidence for a read whose rows are sources of more than one kind:
 // kind is the SQL expression of the source's kind, of type text, a column of the row as id is, and
 // the value is what ScopeEvidence answers for the kind that row holds, null for a kind that is
-// none of scopedKinds. Only the arm of the row's own kind is evaluated for it.
+// none of scopedKinds. Only the arm of the row's own kind is evaluated for it (sourceByKind).
 func ScopeEvidenceByKind(kind, id string) string {
-	var arms strings.Builder
-	for _, scoped := range scopedKinds {
-		arms.WriteString(` when '` + scoped + `' then ` + sourceEvidence(scoped))
-	}
-	return `(select case scope_source.kind` + arms.String() + ` end from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
+	return sourceByKind(kind, id, ``, sourceEvidence)
 }
 
 // CommentListScopeEvidence is the evidence of a list of comments, as one SQL expression of type
@@ -114,15 +104,12 @@ func ScopeEvidenceByKind(kind, id string) string {
 // comment's), so a list that answers both depends on both. where is the caller's own SQL
 // predicate over comments aliased c, which the expression reads as given.
 //
-// A block's node is spelled `<kind>/<uuid>#<block>` (text.TargetID): the item's kind is the part
-// before the slash and its id the part between the slash and the `#`, read through
-// store.CastableUUID, so a stored value that names no uuid names no item, as an id ScopeOf cannot
+// The item is the one replyBlockHolder reads from the block's node, `<kind>/<uuid>#<block>`
+// (text.TargetID), so a stored value that names no uuid names no item, as an id ScopeOf cannot
 // read names none. Each comment is walked on its own, its whole chain, wherever its parents and
 // the documents it names belong.
 func CommentListScopeEvidence(where string) string {
-	holder := `c.replies_to_block`
-	quoted := ScopeEvidenceByKind(`split_part(`+holder+`, '/', 1)`,
-		store.CastableUUID(`split_part(split_part(`+holder+`, '/', 2), '#', 1)`))
+	quoted := ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`))
 	return `(select md5(string_agg(row(c.id, ` + ScopeEvidence("comment", `c.id`) + `, ` + quoted + `)::text, ',' order by c.id))
 		from comments c where (` + where + `))`
 }

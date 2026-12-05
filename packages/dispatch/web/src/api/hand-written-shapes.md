@@ -135,12 +135,13 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   or message its author edited or deleted, which the match list (`ItemMatchList.tsx`) prints as
   every other surface prints them, the deleted line in place of the `first_line` the delete
   cleared. Each is absent on a post that stands unedited, on every other kind, and from a
-  Dispatch older than the fields. `question_document` is the document a `#id` in an ask's, a
-  comment's or a message's `first_line` resolves against for the caller, null where that text
-  belongs to no document for them, which the match list hands the line's reader as its source's
-  document (`TextSource.document`). A document candidate names itself and a block candidate names
-  null. It is absent only from a Dispatch older than the field, and an ask, comment or message
-  candidate from such a Dispatch then reads its own binding.
+  Dispatch older than the fields. `question_document` is the document a `#id` in a candidate's
+  `first_line` resolves against for the caller, null where that text belongs to no document for
+  them, which the match list hands the line's reader as its source's document
+  (`TextSource.document`). An ask, comment or message candidate names its own scope, a document
+  candidate names itself, and a block candidate names the document that holds it, since a block's
+  text is its document's. It is absent only from a Dispatch older than the field, and an ask,
+  comment or message candidate from such a Dispatch then reads its own binding.
 
 ## What is not generated, and is not an exception either
 

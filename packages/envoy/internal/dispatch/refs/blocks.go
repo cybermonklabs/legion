@@ -1262,7 +1262,7 @@ func BlockLinks(ctx context.Context, q Queryer, who model.Actor, fromArtifact, t
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, ends)
+	nodes, err := resolveNodes(ctx, q, who, true, allScopes, ends)
 	if err != nil {
 		return nil, err
 	}

@@ -777,9 +777,9 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
 // and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
 // which this read no longer tests. The test's name is from when it read asks_open; what it holds
-// is that no plan kind reads asks whole. queryOwnerAsks still writes the state into the query text
-// as a literal rather than a bound parameter, so the statement's text, and with it every plan
-// pgx caches for it, is one for each state.
+// is that no plan kind reads asks whole. The owner's ask lists (readOwnerAsks, queryOwnerOpenAsks)
+// still write the state into the query text as a literal rather than a bound parameter, so the
+// statement's text, and with it every plan pgx caches for it, is one for each state.
 //
 // plan_cache_mode = force_generic_plan pins every execution (including the first) to a
 // generic plan instead of relying on Postgres's cost-based custom/generic switch, which

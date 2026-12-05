@@ -155,7 +155,7 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	t.Helper()
 	target := read.target(f)
 	counts := map[string]scopedReadCount{}
-	r.serve(t, target, trees, "", read.wantStatus(), "the warming read")
+	r.serve(t, target, trees, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
 	r.served.listAnswers = newListAnswerCache()
 	_, counts["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
@@ -224,9 +224,12 @@ func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag stri
 	return response
 }
 
-// coldConnections closes every connection of the counted store's pools, the separate ones
-// included, and dials the shared pool's one connection again, so the next read runs on a physical
-// connection that has prepared nothing, and its startup is no part of the read's count.
+// coldConnections, once the database is quiet, closes the idle connections of the counted store's
+// shared pool and of its separate pools that are store pools (TextTrees, Outbox), and resets its
+// other separate pools (Rooms, RoomAppends, Compaction, Horizon), whose Reset closes every
+// connection, a busy one once it is released; a separate pool not opened yet is opened to be
+// closed. It then dials the shared pool's one connection again, so the next read runs on a
+// physical connection that has prepared nothing, and its startup is no part of the read's count.
 func (r *scopedCostRig) coldConnections(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()

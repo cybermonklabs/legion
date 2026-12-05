@@ -2,14 +2,11 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -162,26 +159,10 @@ func countedQuestionMapRead(handler http.Handler, login, kind, id string) *httpt
 }
 
 // reserveAskForItsAuthor moves the store's node of ask to visibility author, through the store's
-// own writer, as TestAPersonPageDecidesAndListsInOneSnapshot reserves a comment: no route writes
-// such an ask yet. The node must be author's own, or no reader would see the ask and the read of
-// the reader who may see it would prove nothing.
+// own writer (setScopedNodeVisibility): no route writes such an ask yet. The node must be
+// author's own, or no reader would see the ask and the read of the reader who may see it would
+// prove nothing.
 func reserveAskForItsAuthor(t *testing.T, database *store.Store, ask string, author model.Actor) {
 	t.Helper()
-	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindAsk, ask)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("the store holds no node of ask %s", ask)
-		}
-		if node.MadeBy.Kind != author.Kind || node.MadeBy.ID != author.ID {
-			return fmt.Errorf("the node of ask %s was made by %+v, not by %+v", ask, node.MadeBy, author)
-		}
-		node.Visibility = graphstore.VisibilityAuthor
-		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
-	}); err != nil {
-		t.Fatalf("reserve ask %s for its author: %v", ask, err)
-	}
+	setScopedNodeVisibility(t, database, graphstore.KindAsk, ask, author, graphstore.VisibilityAuthor)
 }

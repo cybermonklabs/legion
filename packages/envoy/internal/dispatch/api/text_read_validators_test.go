@@ -225,8 +225,8 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 		}
 		return document
 	}
-	setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, visibility(!toNamed))
-	defer setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, graphstore.VisibilityProject)
+	setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, privateNodeAuthor(), visibility(!toNamed))
+	defer setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, privateNodeAuthor(), graphstore.VisibilityProject)
 	before := scope()
 	if (before == "") != toNamed {
 		t.Fatalf("the fixture decides nothing: bob's scope of %s (%s) before the change is %q", textName, textID, before)
@@ -245,7 +245,7 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 	keptBody := bytes.Clone(kept.Body.Bytes())
 	requireScopeDependencyText(t, route, keptBody, dependency, textKind, textID, before, "the kept answer")
 
-	setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, visibility(toNamed))
+	setScopedNodeVisibility(t, database, dependency.nodeKind, nodeID, privateNodeAuthor(), visibility(toNamed))
 	after := scope()
 	if (after == "") == toNamed {
 		t.Fatalf("the fixture decides nothing: bob's scope of %s (%s) after the change is %q", textName, textID, after)

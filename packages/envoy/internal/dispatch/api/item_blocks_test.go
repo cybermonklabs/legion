@@ -824,9 +824,10 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	if len(replies) != 1 || replies[0].Node.ID != reply || replies[0].Block == nil || replies[0].Block.BlockID != "b2" {
 		t.Fatalf("?to= comment X lists the replies %#v, want the reply once, under block b2", replies)
 	}
-	// A block is no reference source of its own (refs.ScopeOf), so a block parent names none.
+	// A block's text is its holder's, so a block parent names the document its holder's text
+	// resolves against: X's, the issue's spec.
 	if parent := replies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "comment/" + x.ID + "#b2", Ref: xRef + "#b-b2",
-		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})}) {
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
 		t.Fatalf("the reply's parent = %#v, want block b2 of comment %s", parent, x.ID)
 	}
 	if replies := readGraph(t, handler, url.Values{"to": {xRef + "#b-b2"}, "kind": {"replies_to"}}).Edges; len(replies) != 1 || replies[0].Node.ID != reply {
@@ -847,8 +848,9 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	if len(messageReplies) != 1 || messageReplies[0].Node.ID != messageReply || messageReplies[0].Block == nil || messageReplies[0].Block.BlockID != "b2" {
 		t.Fatalf("?to= the message lists the replies %#v, want the reply once, under block b2", messageReplies)
 	}
+	// The message's text, and so its block's, resolves against the issue's spec.
 	if parent := messageReplies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "message/" + message.ID + "#b2", Ref: mRef + "#b-b2",
-		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})}) {
+		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
 		t.Fatalf("the message reply's parent = %#v, want block b2 of message %s", parent, message.ID)
 	}
 }

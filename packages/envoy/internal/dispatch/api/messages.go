@@ -1382,8 +1382,8 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 // Where scopeFor is not nil the same statement also reads each seed's own row once more, and for
 // that reader the scopes of every seed and every reply (commentScopes): the document its body
 // resolves against (refs.ScopeColumn) and the document the excerpt of the block it answers
-// resolves against (replyBlockScopeColumn), so a read of threads names them in a statement it
-// already sends.
+// resolves against (refs.ReplyBlockScopeColumn), so a read of threads names them in a statement
+// it already sends.
 func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string, scopeFor *model.Actor) (map[string][]model.Message, map[string]commentScopes, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
@@ -1465,17 +1465,19 @@ const messageReplyChainsQuery = messageReplyChainsRelation + `
 
 // scopedMessageReplyChainsQuery is messageReplyChainsQuery for a read that names each message's
 // documents: each reply of the walk, and each seed's own row beside them, marked seed, each with
-// the scope of its body and of the block it answers for the reader bound at $2.
+// the scope of its body and of the block it answers for the reader bound at $2. A seed's row is
+// read for its scopes alone (loadMessageReplyChains), so it carries an empty body in place of its
+// own.
 var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,
 		listed as (
 			select replies.*, false as seed from replies
 			union all
-			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, id, true
+			select id, issue_key, author, ''::text, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, id, true
 			from messages where id = any($1::uuid[])
 		)
 		select ` + messageColumns + `, seed_id::text, seed,
 		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
-		       ` + replyBlockScopeColumn("listed.replies_to_block", "$2") + `
+		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
 		from listed
 		order by created_at, id
 	`

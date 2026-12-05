@@ -32,7 +32,7 @@ const (
 )
 
 func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Actor, owner owner) error {
-	asks, _, err := s.queryOwnerAsks(ctx, q, who, owner, "open")
+	asks, err := s.queryOwnerOpenAsks(ctx, q, who, owner)
 	if err != nil {
 		return err
 	}
@@ -1301,18 +1301,13 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 // because askReadFrom builds its anchor join from store.CastableUUID and askNodeStateOf its read
 // of the node from graphstore.CurrentTupleRead.
 //
-// Each list has a twin a read that answers its reader runs, which selects the ask's scope for the
-// reader bound at $2 after askReadColumns (askScopeColumn) and reads the same asks through the
-// same from, where and order (ownerAsksStatement): what TestTheAuditedReadsSearchTheirIndex plans
-// of the list holds of its twin, whose one more column reads nothing the list's plan chooses by.
-// The lists with no reader serve the hints a refused ask id is answered with (askIDInputForOwner).
+// The lists every read that answers its reader runs (readOwnerAsks) select the ask's scope for the
+// reader bound at $2 after askReadColumns (askScopeColumn); the two open lists with no reader
+// serve the hints a refused ask id is answered with (queryOwnerOpenAsks), and read the same asks
+// through the same from, where and order (ownerAsksStatement).
 var (
-	listIssueAsksQueryAll         = ownerAsksStatement(`a.issue_key = $1`, false)
-	listIssueAsksQueryOpen        = ownerAsksStatement(`a.issue_key = $1 and `+askNodeStateOf("a")+` = 'open'`, false)
-	listIssueAsksQueryAnswered    = ownerAsksStatement(`a.issue_key = $1 and `+askNodeStateOf("a")+` = 'answered'`, false)
-	listArtifactAsksQueryAll      = ownerAsksStatement(`a.artifact_id = $1`, false)
-	listArtifactAsksQueryOpen     = ownerAsksStatement(`a.artifact_id = $1 and `+askNodeStateOf("a")+` = 'open'`, false)
-	listArtifactAsksQueryAnswered = ownerAsksStatement(`a.artifact_id = $1 and `+askNodeStateOf("a")+` = 'answered'`, false)
+	listIssueAsksQueryOpen    = ownerAsksStatement(`a.issue_key = $1 and `+askNodeStateOf("a")+` = 'open'`, false)
+	listArtifactAsksQueryOpen = ownerAsksStatement(`a.artifact_id = $1 and `+askNodeStateOf("a")+` = 'open'`, false)
 
 	readerIssueAsksQueryAll         = ownerAsksStatement(`a.issue_key = $1`, true)
 	readerIssueAsksQueryOpen        = ownerAsksStatement(`a.issue_key = $1 and `+askNodeStateOf("a")+` = 'open'`, true)
@@ -1333,68 +1328,65 @@ func ownerAsksStatement(where string, scoped bool) string {
 		where ` + where + ` order by a.created_at, a.id`
 }
 
-// queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
-// "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open. The
+// queryOwnerOpenAsks returns an owner's open asks, oldest first, each with its opening event id,
+// its block document, the part ids of its options and answer with its part revision
+// (attachAskPartIDs), and WaitingOn. It names no ask's document: the hints of a refused ask id
+// read through it (askIDInputForOwner), and every read that answers its reader reads through
+// readOwnerAsks.
+func (s *server) queryOwnerOpenAsks(ctx context.Context, q queryer, who model.Actor, owner owner) ([]model.Ask, error) {
+	var query, value string
+	switch {
+	case owner.IssueKey != nil:
+		query, value = listIssueAsksQueryOpen, *owner.IssueKey
+	case owner.ArtifactID != nil:
+		query, value = listArtifactAsksQueryOpen, *owner.ArtifactID
+	default:
+		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	}
+	asks, _, err := queryAskReads(ctx, q, who, false, query, value)
+	return asks, err
+}
+
+// readOwnerAsks returns an owner's asks, oldest first, filtered by state ("all", "open", or
+// "answered"), as queryOwnerOpenAsks reads them and WaitingOn when open, each naming the document
+// its texts resolve against for who (model.Ask.Scope), read by the list's own statement. The
 // newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to has
-// no entry. It names no ask's document: the hints of a refused ask id read through it
-// (askIDInputForOwner), and every read that answers its reader reads through readOwnerAsks.
-func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
-	return s.ownerAsks(ctx, q, who, owner, state, false)
-}
-
-// readOwnerAsks is queryOwnerAsks for a read that answers who, each ask naming the document its
-// texts resolve against for who (model.Ask.Scope), read by the list's own statement. The issue's
-// own ask lists and a document's read through it.
+// no entry. The issue's own ask lists and a document's read through it.
 func (s *server) readOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
-	return s.ownerAsks(ctx, q, who, owner, state, true)
-}
-
-// ownerAsks is the read both of those make, through the twin that names each ask's scope where
-// scoped is true.
-func (s *server) ownerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string, scoped bool) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
 		value = *owner.IssueKey
 		switch state {
 		case "open":
-			query = pick(scoped, readerIssueAsksQueryOpen, listIssueAsksQueryOpen)
+			query = readerIssueAsksQueryOpen
 		case "answered":
-			query = pick(scoped, readerIssueAsksQueryAnswered, listIssueAsksQueryAnswered)
+			query = readerIssueAsksQueryAnswered
 		default:
-			query = pick(scoped, readerIssueAsksQueryAll, listIssueAsksQueryAll)
+			query = readerIssueAsksQueryAll
 		}
 	case owner.ArtifactID != nil:
 		value = *owner.ArtifactID
 		switch state {
 		case "open":
-			query = pick(scoped, readerArtifactAsksQueryOpen, listArtifactAsksQueryOpen)
+			query = readerArtifactAsksQueryOpen
 		case "answered":
-			query = pick(scoped, readerArtifactAsksQueryAnswered, listArtifactAsksQueryAnswered)
+			query = readerArtifactAsksQueryAnswered
 		default:
-			query = pick(scoped, readerArtifactAsksQueryAll, listArtifactAsksQueryAll)
+			query = readerArtifactAsksQueryAll
 		}
 	default:
 		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	return queryAskReads(ctx, q, who, scoped, query, value)
-}
-
-// pick is whenTrue where condition holds, else whenFalse.
-func pick(condition bool, whenTrue, whenFalse string) string {
-	if condition {
-		return whenTrue
-	}
-	return whenFalse
+	return queryAskReads(ctx, q, who, true, query, value)
 }
 
 // queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
 // lists them, each with its details (loadAskDetails), and the newest reply in each ask's thread
-// keyed by ask id (scanAskReads). An owner's asks (ownerAsks) and an issue's ask page
-// (readAskThreadPage) read through it. Where scoped is true the statement selects the ask's scope
-// for who last (askScopeColumn), at the placeholder after args, which this binds to who's
-// credential.
+// keyed by ask id (scanAskReads). An owner's asks (queryOwnerOpenAsks, readOwnerAsks) and an
+// issue's ask page (readAskThreadPage) read through it. Where scoped is true the statement selects
+// the ask's scope for who last (askScopeColumn), at the placeholder after args, which this binds
+// to who's credential.
 func queryAskReads(ctx context.Context, q queryer, who model.Actor, scoped bool, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
 	if scoped {
 		args = append(args, refs.VisibilityArg(who))
@@ -1422,12 +1414,13 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, scoped bool,
 func scanAskReads(rows pgx.Rows, scoped bool) ([]model.Ask, map[string]model.AskLastReply, error) {
 	asks := []model.Ask{}
 	replies := map[string]model.AskLastReply{}
+	// A scan into scope sets it to nil for a null, so one target serves every row.
+	var scope *string
+	var extra []any
+	if scoped {
+		extra = []any{&scope}
+	}
 	for rows.Next() {
-		var scope *string
-		var extra []any
-		if scoped {
-			extra = []any{&scope}
-		}
 		ask, reply, err := scanAskRead(rows, extra...)
 		if err != nil {
 			return nil, nil, err

@@ -4,14 +4,18 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// This file states the scope of a stored reference source as SQL, for the two reads that answer
-// it: ScopeOf, which sends a statement of its own for one source, and ScopeColumn, which another
-// read's statement carries as a column, so that a list names the document of each text it
-// returns and sends no statement more. What the two share is here: the tests a reader's scope
-// makes (scopeVisibility), an ask's and a message's read (askScopeFrom, messageScopeFrom) and
-// what one step of a comment's walk reads (commentStepJoins, commentStepTests).
+// This file states the scope of a stored reference source as SQL, for the reads that answer it
+// and for the evidence a cached answer is keyed by: ScopeOf, which sends a statement of its own
+// for one source; ScopeColumn, which another read's statement carries as a column, so that a list
+// names the document of each text it returns and sends no statement more; and ScopeEvidence
+// (scope_evidence.go), every input those two read to answer any reader. What they share is here:
+// the tests a reader's scope makes (scopeVisibility), an ask's and a message's read
+// (askScopeFrom, messageScopeFrom), what one step of a comment's walk reads (commentStepJoins,
+// commentStepTests), the walk itself (commentScopeWalk), a value read for whichever kind a row's
+// source is (sourceByKind) and the item a reply's block names (replyBlockHolder).
 
 // scopeVisibility renders the registry's predicate of one node kind over address (VisibleKind)
 // for the reader a scope read answers. It is nil for a read that answers no reader - the
@@ -141,8 +145,22 @@ func commentScopeWalk(start string, visible scopeVisibility) string {
 }
 
 // scopedKinds are the kinds of reference source whose text belongs to a document: the kinds
-// ScopeOf answers one for, and the arms of ScopeColumnByKind.
+// ScopeOf answers one for, and the arms of sourceByKind.
 var scopedKinds = []string{"artifact", "ask", "comment", "message"}
+
+// sourceByKind is a select of one value for a source whose kind is that of the row it is read
+// beside: arm(kind) for the kind the SQL expression kind, of type text, names, over the source as
+// scope_source, whose id is the SQL expression id, and null for a kind that is none of
+// scopedKinds. Only the arm of the row's own kind is evaluated for it. name follows the value in
+// the select list: ` as <column>`, or "" for none. ScopeColumnByKind and ScopeEvidenceByKind read
+// through it.
+func sourceByKind(kind, id, name string, arm func(scoped string) string) string {
+	var arms strings.Builder
+	for _, scoped := range scopedKinds {
+		arms.WriteString(` when '` + scoped + `' then ` + arm(scoped))
+	}
+	return `(select case scope_source.kind` + arms.String() + ` end` + name + ` from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
+}
 
 // sourceScope is the scope of the source of kind kind whose id is scope_source.id, the row
 // ScopeColumn and ScopeColumnByKind name their source by: an SQL expression of type text, by
@@ -213,12 +231,27 @@ func ScopeColumn(kind, id, param string) string {
 // ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind
 // is the SQL expression of the source's kind, of type text, a column of the row as id is, and
 // the value is what ScopeColumn answers for the kind that row holds, null for a kind that is
-// none of scopedKinds. Only the arm of the row's own kind is evaluated for it.
+// none of scopedKinds. Only the arm of the row's own kind is evaluated for it (sourceByKind).
 func ScopeColumnByKind(kind, id, param string) string {
 	visible := scopeVisibleAt(param)
-	var arms strings.Builder
-	for _, scoped := range scopedKinds {
-		arms.WriteString(` when '` + scoped + `' then ` + sourceScope(scoped, visible))
-	}
-	return `(select case scope_source.kind` + arms.String() + ` end as text_scope from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
+	return sourceByKind(kind, id, ` as text_scope`, func(scoped string) string { return sourceScope(scoped, visible) })
+}
+
+// ReplyBlockScopeColumn is the document the text of the block a reply answers resolves against,
+// for the reader whose credential param binds: the scope of the item that holds the block
+// (ScopeColumnByKind), as replyBlockHolder reads it from column, the reply's replies_to_block. A
+// block's text is its holder's, so it resolves where its holder's does. It is null for a reply
+// that names no block.
+func ReplyBlockScopeColumn(column, param string) string {
+	kind, id := replyBlockHolder(column)
+	return ScopeColumnByKind(kind, id, param)
+}
+
+// replyBlockHolder is the kind and the id of the item that holds the block a reply answers, as SQL
+// expressions over column, the reply's replies_to_block, which names the block's node as
+// `<item kind>/<item uuid>#<block id>` (text.TargetID): the kind is the part before the slash, and
+// the id the part between the slash and the `#`, read through store.CastableUUID, so a stored
+// value that names no uuid names no item, as an id ScopeOf cannot read names none.
+func replyBlockHolder(column string) (kind, id string) {
+	return `split_part(` + column + `, '/', 1)`, store.CastableUUID(`split_part(split_part(` + column + `, '/', 2), '#', 1)`)
 }

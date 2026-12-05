@@ -1234,9 +1234,10 @@ type SearchResult struct {
 	// api.attachItemAuthors), so a reader of the hit alone can say who said it. It is nil on an
 	// issue hit and a document hit, and on an item removed after the search ran.
 	Author *Actor `json:"author,omitempty"`
-	// NamedDocument names, for the reader of the search, the document a `#id` in the snippet of a
-	// comment, an ask or a message hit resolves against (api's attachItemAuthors), null on a hit
-	// whose text resolves against none for that reader and on every hit of another kind.
+	// NamedDocument names, for the reader of the search, the document a `#id` in the snippet
+	// resolves against: for a comment, an ask or a message hit its scope (api's
+	// attachItemAuthors), null where its text resolves against none for that reader; for a
+	// document hit the document itself; and null on every hit of another kind.
 	NamedDocument
 }
 
@@ -4858,9 +4859,10 @@ type GraphNode struct {
 // absent for a parent that has none (a session, a direct message, a document no project owns).
 // NamedDocument is the document a `#id` in the parent's own text resolves against for the read's
 // reader (refs.ScopeOf of the parent): the parent's id where it is a document, the scope of a
-// comment, an ask or a message parent, which the loader reads beside the node, and null for a
-// parent whose text belongs to no document. A block's excerpt is its parent's text, so a reader
-// of a block node reads the parent's. A parent no reader-specific read named carries none.
+// comment, an ask or a message parent, which the loader reads beside the node, for a block parent
+// its holder's, since a block's text is its holder's, and null for a parent whose text belongs to
+// no document. A block's excerpt is its parent's text, so a reader of a block node reads the
+// parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`

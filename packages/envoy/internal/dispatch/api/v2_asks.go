@@ -289,15 +289,18 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	}
 	defer rows.Close()
 	listed := []askV2{}
+	// Every target is set at each scan, a pointer to nil for a null, so one list serves every
+	// row; the row itself starts from zero, since a field below is set only where it applies.
+	var row askV2
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, askScope *string
+	var snoozedUntil *time.Time
+	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
+		&documentProject, &documentSlug, &documentName, &snoozedUntil}
+	if read.scopeFor != nil {
+		extra = append(extra, &askScope)
+	}
 	for rows.Next() {
-		var row askV2
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, askScope *string
-		var snoozedUntil *time.Time
-		extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &snoozedUntil}
-		if read.scopeFor != nil {
-			extra = append(extra, &askScope)
-		}
+		row = askV2{}
 		ask, reply, err := scanAskRead(rows, extra...)
 		if err != nil {
 			return nil, err

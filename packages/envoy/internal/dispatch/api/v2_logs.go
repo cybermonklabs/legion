@@ -337,7 +337,10 @@ func ownerEventsPage(owner owner, read ownerEventsRead) (page, where string, pag
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	whereArguments = slices.Clone(arguments)
+	// The where's arguments are a prefix of the page's: the page appends its own after them, which
+	// leaves the prefix as it is, and the capacity cut keeps an append to the where's from writing
+	// over the page's.
+	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
 	return page, where, arguments, whereArguments, nil
