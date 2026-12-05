@@ -27,8 +27,8 @@ const releaseBeforeInsert = `
 		`
 
 // releaseBeforeMark is the update the release before's PUT runs to mark a kept pair's provenance
-// (its marked_pairs arm): it sets daemon_proven on the pairs it names whose value changes, keyed by
-// (issue_key, role), and fires the mirror trigger's UPDATE arm as every update does.
+// (its marked_pairs arm): it sets daemon_proven on the rows it picks by their (role, session) pair
+// whose value changes, and fires the mirror trigger's UPDATE arm as every update does.
 const releaseBeforeMark = `
 			update issue_role_holders set daemon_proven = $4
 			where issue_key = $1 and daemon_proven <> $4
@@ -131,7 +131,7 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 	// statement updates daemon_proven alone (its marked_pairs arm, releaseBeforeMark), and the
 	// trigger fires on every UPDATE: its arm upserts the by-session row with the legacy row's role
 	// and recorded_at and resets its claim and works_step, which the release before knows nothing
-	// of. So the reset alone shows the UPDATE arm, with no made-up change to the row.
+	// of. So the reset alone shows the UPDATE arm.
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
 		t.Fatalf("the release before's insert of the planner: %v", err)
 	}

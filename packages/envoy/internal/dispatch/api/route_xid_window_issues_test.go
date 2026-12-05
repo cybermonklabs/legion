@@ -47,12 +47,10 @@ var issueRouteXidWindows = []routeXidWindowCase{
 			"the delete of the gates the publish no longer names, the upsert of the ones it names and the COMMIT ending them"),
 	},
 	// The issue holds the tester ses-a and the publication moves it to ses-b (readyRoleHolders), a
-	// change, so the write reaches both tables and appends issue.role_holders_changed. The route
-	// does every read — the issue, the by-session set it replaces and the v1 set the event names —
-	// before its first write, so the window opens at the clear of the two tables and holds no read:
-	// the clear of issue_role_session_holders and issue_role_holders and the mark of the project in
-	// one statement, the insert of the new set and its fold in one statement, the append of
-	// issue.role_holders_changed and the COMMIT.
+	// change, so the write reaches both tables and appends issue.role_holders_changed. The route does
+	// every read — the issue, the by-session set it replaces and the v1 fold the event names — before
+	// its first write, so the window opens at the clear of the two tables and holds no read
+	// (roleHolderWriteWindow).
 	{
 		name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)",
 		ready: readyRoleHolders, window: storetest.XidWindowOf(4, roleHolderWriteWindow),
@@ -179,17 +177,10 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	},
 }
 
-// readyRoleHolderRoute drives a /api/v2 role-holder write route at routePath as readyRoleHolders
-// drives the /api/v1 route (roleHolderRouteWrite).
-func readyRoleHolderRoute(t *testing.T, base routeFixture, routePath string, holder func(session string) any) lockedItemWrite {
-	t.Helper()
-	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}"+routePath, holder)
-}
-
 // readyRoleHolderSet drives PUT /api/v2/issues/{key}/role-holder-set, the v1-shaped set.
 func readyRoleHolderSet(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
-	return readyRoleHolderRoute(t, base, "/role-holder-set", func(session string) any {
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-set", func(session string) any {
 		return issueRoleHolder{Role: "tester", Session: session}
 	})
 }
@@ -198,7 +189,7 @@ func readyRoleHolderSet(t *testing.T, base routeFixture) lockedItemWrite {
 // route, which carries each holder's claim and works_step.
 func readyRoleHolderSessionSet(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
-	return readyRoleHolderRoute(t, base, "/role-holder-session-set", func(session string) any {
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-session-set", func(session string) any {
 		return issueRoleHolderSetEntry{Role: "tester", Session: session}
 	})
 }

@@ -34,12 +34,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"such a pair names an architect whose write R26 lets through. The body is the "+
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
 			"not name holds no role of the issue, two writes at once store the set of the one that finishes last, "+
-			"and a pair that did not change keeps its recorded_at. A write that changes the set of pairs appends one "+
-			"issue event, issue.role_holders_changed, whose payload is the set it "+
-			"stored and the set it replaced, each in the order the answer names them, as the "+
+			"and a pair that did not change keeps its recorded_at. A write that changes the fold appends one "+
+			"issue event, issue.role_holders_changed, whose payload is the fold it "+
+			"stored and the fold it replaced, each in the order the answer names them, as the "+
 			"write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which "+
 			"session held each role at a past time, from the release that writes the event on. A write that keeps "+
-			"every pair appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. "+
+			"the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. "+
 			"Each write the route takes marks the issue's project, and from then on a "+
 			"write of the spec or the Verification document of an issue of the project that Legion runs needs a "+
 			"person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). "+

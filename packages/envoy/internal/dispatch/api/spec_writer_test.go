@@ -2963,9 +2963,10 @@ func TestSpecWriteLetsASecondArchitectSessionWriteTheSpec(t *testing.T) {
 	rig.quiet(t)
 	requireHeldRole(t, rig.database, rig.c.key, second, "architect")
 	var foldArchitect string
-	if err := rig.database.Pool.QueryRow(context.Background(),
-		`select session from issue_role_holders where issue_key = $1 and role = 'architect'`, rig.c.key).Scan(&foldArchitect); err != nil {
-		t.Fatalf("read the fold's architect of %s: %v", rig.c.key, err)
+	for _, holder := range readRoleHolders(t, rig.handler, rig.c.key).Holders {
+		if holder.Role == "architect" {
+			foldArchitect = holder.Session
+		}
 	}
 	if foldArchitect != rig.cArchitect {
 		t.Fatalf("the fold's architect of %s is %q, want the claim holder %q so the second is the fold's loser", rig.c.key, foldArchitect, rig.cArchitect)

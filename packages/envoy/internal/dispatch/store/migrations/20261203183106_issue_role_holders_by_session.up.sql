@@ -57,7 +57,7 @@
 -- running Dispatch server and every daemon that publishes role holders runs this one.
 --
 -- There is no down file. The way back is the one transaction that closes this header, run against
--- Dispatch's database with this release's servers stopped and before the release before starts,
+-- Dispatch's database with this release's servers stopped,
 -- through psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier
 -- migration. It drops the trigger, its function and the new table, and deletes this migration's
 -- version row, so the roll forward runs this file again. It costs nothing the release before holds:
