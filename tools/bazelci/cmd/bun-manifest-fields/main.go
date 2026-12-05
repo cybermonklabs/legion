@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -63,7 +64,7 @@ func run(args []string, stderr io.Writer) int {
 		return 2
 	}
 	manifestPath, outPath, linked := args[0], args[1], args[2:]
-	out, err := write(manifestPath, linked)
+	out, err := fieldFile(manifestPath, linked)
 	if err == nil {
 		err = os.WriteFile(outPath, out, 0o644)
 	}
@@ -74,9 +75,9 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// write is the field file of the manifest at manifestPath, once the names the files at linked hold
-// are the workspaces it links.
-func write(manifestPath string, linked []string) ([]byte, error) {
+// fieldFile is the field file of the manifest at manifestPath, once the names the files at linked
+// hold are the workspaces it links.
+func fieldFile(manifestPath string, linked []string) ([]byte, error) {
 	manifest, err := readObject(manifestPath)
 	if err != nil {
 		return nil, err
@@ -217,10 +218,5 @@ func list(names map[string]bool) string {
 	if len(names) == 0 {
 		return "none"
 	}
-	sorted := make([]string, 0, len(names))
-	for name := range names {
-		sorted = append(sorted, name)
-	}
-	slices.Sort(sorted)
-	return strings.Join(sorted, ", ")
+	return strings.Join(slices.Sorted(maps.Keys(names)), ", ")
 }

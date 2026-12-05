@@ -9,7 +9,7 @@
 //
 // Usage, from the root of the checkout:
 //
-//	bazel-goversions [-bazel <command>]
+//	bazel-goversions [-root <the root of the checkout>] [-bazel <command>]
 //
 // Exit codes: 0 every module agrees, 1 it printed a difference, 2 it could not answer.
 package main
@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,38 +46,38 @@ const (
 	workWorker = "worker" // the root go.work without packages/envoy/infra and tools
 )
 
-// workerDrops is what the worker image's go-modules stage drops from the root go.work
-// (packages/daemon/docker/worker.Dockerfile:696).
+// workerDrops is what the worker image's go-modules stage drops from the root go.work, copied by
+// hand from that stage's `go work edit -dropuse` list (packages/daemon/docker/worker.Dockerfile).
 var workerDrops = []string{"packages/envoy/infra", "tools"}
 
 var recipes = []recipe{
 	{
-		Name: "the Envoy server image's envoy-listener, envoy-dispatch, envoy-broker and agent-secrets", Source: "packages/envoy/docker/Dockerfile:138-149",
+		Name: "the Envoy server image's envoy-listener, envoy-dispatch, envoy-broker and agent-secrets", Source: "packages/envoy/docker/Dockerfile, the build stage's go builds",
 		Dir: "packages/envoy", Work: workOff, Cgo: "0", GOOS: []string{"linux"},
 		Packages: []string{"./cmd/listener", "./cmd/dispatch", "./cmd/cipherd", "./cmd/cipher"},
 	},
 	{
-		Name: "the envoy-listener release archives", Source: ".github/workflows/release-envoy-listener.yaml:143-156",
+		Name: "the envoy-listener release archives", Source: ".github/workflows/release-envoy-listener.yaml, the build job's step \"Build envoy binary\"",
 		Dir: "packages/envoy", Work: workRoot, GOOS: []string{"linux"},
 		Packages: []string{"./cmd/listener"},
 	},
 	{
-		Name: "the agent-secrets release archives", Source: ".github/workflows/release-envoy-listener.yaml:589-621",
+		Name: "the agent-secrets release archives", Source: ".github/workflows/release-envoy-listener.yaml, the release_build job's step \"Build agent-secrets binaries\"",
 		Dir: "packages/envoy", Work: workRoot, Cgo: "0", GOOS: []string{"linux", "darwin"},
 		Packages: []string{"./cmd/cipher", "./cmd/cipher-helper"},
 	},
 	{
-		Name: "the worker image's legion", Source: "packages/daemon/docker/worker.Dockerfile:696,761-773",
+		Name: "the worker image's legion", Source: "packages/daemon/docker/worker.Dockerfile, the go-modules stage's go work edit and the go stage's go build",
 		Dir: "packages/daemon", Work: workWorker, Cgo: "0", GOOS: []string{"linux"},
 		Packages: []string{"./cmd/legion"},
 	},
 	{
-		Name: "the worker image's agent-secrets", Source: "packages/daemon/docker/worker.Dockerfile:696,761-773",
+		Name: "the worker image's agent-secrets", Source: "packages/daemon/docker/worker.Dockerfile, the go-modules stage's go work edit and the go stage's go build",
 		Dir: "packages/envoy", Work: workWorker, Cgo: "0", GOOS: []string{"linux"},
 		Packages: []string{"./cmd/cipher"},
 	},
 	{
-		Name: "the released legion archives", Source: ".github/scripts/release-build-legion.sh:57-68",
+		Name: "the released legion archives", Source: ".github/scripts/release-build-legion.sh, go_build",
 		Dir: "packages/daemon", Work: workRoot, Cgo: "0", GOOS: []string{"linux", "darwin"},
 		Packages: []string{"./cmd/legion"},
 	},
@@ -147,7 +148,7 @@ func runWith(args []string, stdout, stderr io.Writer, rs []recipe, src sources) 
 // compare is each module of each recipe whose version differs from Bazel's, one line each.
 func compare(rs []recipe, src sources, progress io.Writer) ([]string, error) {
 	selected := make([]map[string]version, len(rs))
-	var paths []string
+	paths := map[string]bool{}
 	for i, r := range rs {
 		selected[i] = map[string]version{}
 		for _, goos := range r.GOOS {
@@ -161,17 +162,14 @@ func compare(rs []recipe, src sources, progress io.Writer) ([]string, error) {
 			}
 			for path, v := range mods {
 				selected[i][path] = v
-				if !slices.Contains(paths, path) {
-					paths = append(paths, path)
-				}
+				paths[path] = true
 			}
 		}
 		fmt.Fprintf(progress, "bazel-goversions: %s (%s) links %d modules\n", r.Name, r.Source, len(selected[i]))
 	}
-	slices.Sort(paths)
-	repos := make([]string, len(paths))
-	for i, path := range paths {
-		repos[i] = canonicalRepo(path)
+	repos := make([]string, 0, len(paths))
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		repos = append(repos, canonicalRepo(path))
 	}
 	out, err := src.showRepo(repos)
 	if err != nil {
@@ -183,12 +181,7 @@ func compare(rs []recipe, src sources, progress io.Writer) ([]string, error) {
 	}
 	var diffs []string
 	for i, r := range rs {
-		mods := make([]string, 0, len(selected[i]))
-		for path := range selected[i] {
-			mods = append(mods, path)
-		}
-		slices.Sort(mods)
-		for _, path := range mods {
+		for _, path := range slices.Sorted(maps.Keys(selected[i])) {
 			want := selected[i][path]
 			got, ok := resolved[path]
 			switch {

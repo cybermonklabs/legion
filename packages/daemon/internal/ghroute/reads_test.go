@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 )
 
@@ -80,7 +82,10 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := leakCheckRowVersion(string(manifest))
+	pinned, err := leakCheckRowVersion(manifest)
+	if err != nil {
+		t.Fatalf("read .github/ci-tools.yaml: %v", err)
+	}
 	if pinned == "" {
 		t.Fatal(".github/ci-tools.yaml holds no leak-check row with a version")
 	}
@@ -95,30 +100,21 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	}
 }
 
-// leakCheckRowVersion is the version of the leak-check row of the manifest's text, read as
-// bazel/bun/repositories.bzl's _tool_row reads a row: its `  - name: leak-check` line, then the
-// four-space `key: value` lines up to the next row or the next line that starts no deeper.
-func leakCheckRowVersion(manifest string) string {
-	in := false
-	for _, line := range strings.Split(manifest, "\n") {
-		if strings.HasPrefix(line, "  - name: ") {
-			if in {
-				return ""
-			}
-			in = strings.TrimSpace(strings.TrimPrefix(line, "  - name: ")) == "leak-check"
-			continue
-		}
-		if !in {
-			continue
-		}
-		if line != "" && !strings.HasPrefix(line, " ") {
-			return ""
-		}
-		if value, ok := strings.CutPrefix(line, "    version:"); ok {
-			return strings.Trim(strings.TrimSpace(value), `"`)
+// leakCheckRowVersion is the version of the first leak-check row of the manifest, among its tools
+// and then its pins, decoded as fixturegit's readJJPin decodes a row.
+func leakCheckRowVersion(manifest []byte) (string, error) {
+	var rows struct {
+		Tools, Pins []struct{ Name, Version string }
+	}
+	if err := yaml.Unmarshal(manifest, &rows); err != nil {
+		return "", err
+	}
+	for _, row := range append(rows.Tools, rows.Pins...) {
+		if row.Name == "leak-check" {
+			return row.Version, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // ghroutetest.ReadLeafCalls holds a call of every leaf readLeaves lists and of no other, each call

@@ -17,10 +17,12 @@ the pinned Bun, .bun-version and //:bazel_pins. A target with the install (insta
 default) also holds the node_modules repository's install_fields.json, //:bun_install_inputs
 (bun.lock, the root manifest's fields, patches/, the proof SDK's tarballs and .bun-version) and the
 package_fields of the workspace its package is in, so a change to a field that the install or the
-resolution reads in a manifest it installs from reaches it, and a change to another field of
-another workspace's manifest does not. Its own workspace's manifest is a source of the target
-whole, through the package's files; the runner puts each other manifest's package_fields.json in
-place of that manifest.
+resolution reads in a manifest it installs from reaches it. A change to another field of another
+workspace's manifest it installs from leaves the target's action key the same, so a run that reads
+the cache serves the target from it; CI's change selection (bazel-diff) still reaches the target,
+since the field rule's input is that whole manifest. Its own workspace's manifest is a source of
+the target whole, through the package's files; the runner puts each other manifest's
+package_fields.json in place of that manifest.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -39,8 +41,9 @@ _INSTALL = [
 # The workspaces the root manifest lists. A target whose package is one of these directories, or
 # under one, installs from that workspace as well as from the root: its files resolve their imports
 # through that workspace's node_modules. .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case
-# holds each Bun target to the package_fields of its workspace.
-_WORKSPACES = [
+# holds each Bun target to the package_fields of its workspace. The root BUILD.bazel builds
+# //:bun_workspace_fields and //:bun_frozen_install_inputs from it.
+BUN_WORKSPACES = [
     "docs/site",
     "packages/cipher-client",
     "packages/claude-envoy",
@@ -59,7 +62,7 @@ _WORKSPACES = [
 def _workspace_fields(package):
     """The package_fields of the workspace package is in, or none outside every workspace."""
     found = None
-    for workspace in _WORKSPACES:
+    for workspace in BUN_WORKSPACES:
         if package == workspace or package.startswith(workspace + "/"):
             if found == None or len(workspace) > len(found):
                 found = workspace

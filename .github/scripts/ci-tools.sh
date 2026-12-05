@@ -391,7 +391,10 @@ ci_tools_field() {
 # name it, github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
 # `mirror_from` and `url` that is a GitHub release-asset address, at the row's version (the
 # release tag is `v` and that version). tools/bazelci/pins reads JJ_TOOL, GH_STACK_TOOL and
-# OMP_TOOL from the rows the same way, so a row that moves to another fork moves every reader.
+# OMP_TOOL from the same rows, so a row that moves to another fork moves every reader, with two
+# differences: it reads one named field of each row (jj's mirror_from, gh-stack's url, omp's
+# primary) rather than the first of the three that is a release-asset address, and it refuses an
+# address whose tag is not `v` and the row's version.
 ci_tools_github_pin() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_github_pin takes a row, and this call gave $#"

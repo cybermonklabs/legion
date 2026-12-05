@@ -159,17 +159,15 @@ func (r *reader) fail(format string, args ...any) string {
 }
 
 func (r *reader) field(row, field string) string {
-	for _, candidate := range r.rows {
-		if candidate.Name != row {
-			continue
-		}
-		value := candidate.Fields[field]
-		if value == "" {
-			return r.fail("%s:%d: the %s row carries no %s, which the worker image's build takes", CIToolsPath, candidate.Line, row, field)
-		}
-		return value
+	found, ok := rowNamed(r.rows, row)
+	if !ok {
+		return r.fail("%s holds no %s row, which the worker image's build takes its pin from", CIToolsPath, row)
 	}
-	return r.fail("%s holds no %s row, which the worker image's build takes its pin from", CIToolsPath, row)
+	value := found.Fields[field]
+	if value == "" {
+		return r.fail("%s:%d: the %s row carries no %s, which the worker image's build takes", CIToolsPath, found.Line, row, field)
+	}
+	return value
 }
 
 func (r *reader) digest(row, field string) string {

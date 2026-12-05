@@ -670,6 +670,7 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
             ("tools/bazelci/cmd/bazel-pins/main.go", "This file is the command the step runs."),
             ("tools/bazelci/pins/rows.go", "This file reads the rows."),
             ("tools/bazelci/pins/buildargs.go", "This file says which value each argument takes."),
+            ("tools/bazelci/pins/inventory.go", "This file names the files the pins are read from."),
         )
     ),
 ]

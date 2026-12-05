@@ -455,7 +455,7 @@ omp_row() {
   # shellcheck source=.github/scripts/ci-tools.sh
   . "$root/.github/scripts/ci-tools.sh"
   pin=$(CI_TOOLS_MANIFEST=$1 ci_tools_github_pin omp) &&
-    digest=$(CI_TOOLS_MANIFEST=$1 ci_tools_field omp digest) ||
+    digest=$(CI_TOOLS_MANIFEST=$1 ci_tools_digest omp) ||
     fail "cannot read the omp row of $1, the Oh My Pi build that checkout pins"
   printf '%s %s\n' "$pin" "$digest"
 }

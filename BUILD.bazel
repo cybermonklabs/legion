@@ -1,5 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
-load("//bazel/bun:defs.bzl", "bun_manifest_fields")
+load("//bazel/bun:defs.bzl", "BUN_WORKSPACES", "bun_manifest_fields")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
@@ -91,22 +91,9 @@ filegroup(
         ".bun-version",
         "bun.lock",
         "package.json",
-        "//docs/site:package.json",
-        "//packages/cipher-client:package.json",
-        "//packages/claude-envoy:package.json",
-        "//packages/contracts:package.json",
-        "//packages/dispatch:package.json",
-        "//packages/envoy-client:package.json",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
-        "//packages/pi-envoy:package.json",
-        "//packages/pi-legion:package.json",
-        "//packages/pi-shared:package.json",
-        "//packages/proof-editor:package.json",
         "//packages/proof-editor:sdk_tarballs",
-        "//packages/test-fixtures:package.json",
         "//patches:tree",
-        "//scripts:package.json",
-    ],
+    ] + ["//%s:package.json" % workspace for workspace in BUN_WORKSPACES],
     visibility = ["//visibility:public"],
 )
 
@@ -115,22 +102,7 @@ filegroup(
 # lists and refuses one whose manifest is missing ("Workspace not found").
 filegroup(
     name = "bun_workspace_fields",
-    srcs = [
-        ":package_fields",
-        "//docs/site:package_fields",
-        "//packages/cipher-client:package_fields",
-        "//packages/claude-envoy:package_fields",
-        "//packages/contracts:package_fields",
-        "//packages/dispatch:package_fields",
-        "//packages/envoy-client:package_fields",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:package_fields",
-        "//packages/pi-envoy:package_fields",
-        "//packages/pi-legion:package_fields",
-        "//packages/pi-shared:package_fields",
-        "//packages/proof-editor:package_fields",
-        "//packages/test-fixtures:package_fields",
-        "//scripts:package_fields",
-    ],
+    srcs = [":package_fields"] + ["//%s:package_fields" % workspace for workspace in BUN_WORKSPACES],
     visibility = ["//visibility:public"],
 )
 
@@ -219,7 +191,7 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
-        # scripts/skill-scenarios/rig.test.ts copies the omp row of the Oh My Pi pin.
+        # scripts/skill-scenarios/rig.test.ts reads the omp row, the Oh My Pi pin.
         ".github/ci-tools.yaml",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
@@ -1110,6 +1082,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-goversions:all_files",
         "//tools/bazelci/cmd/bazel-pins:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
+        "//tools/bazelci/cmd/bun-manifest-fields:all_files",
         "//tools/bazelci/pins:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

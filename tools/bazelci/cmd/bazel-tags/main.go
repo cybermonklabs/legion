@@ -18,7 +18,7 @@
 //
 // Usage, from the root of the checkout:
 //
-//	bazel-tags [-bazel <command>] [-list <file>] [-without <target>]... [-units <file>] [-hostgo <file>]
+//	bazel-tags [-root <the root of the checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-units <file>] [-hostgo <file>]
 //
 // -without leaves out a target's hostgo.json entries (c-build-tags' control takes the three
 // go_vet_darwin targets out). -list writes every file, tab-separated: its path, its constraint
@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"go/build"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,25 +95,20 @@ type coverage struct {
 	Unit, Target, Config string
 }
 
-type listFlag []string
-
-func (l *listFlag) String() string { return strings.Join(*l, ",") }
-func (l *listFlag) Set(value string) error {
-	for _, item := range strings.Split(value, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			*l = append(*l, item)
-		}
-	}
-	return nil
-}
-
 func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 	flags := flag.NewFlagSet("bazel-tags", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	root := flags.String("root", ".", "the root of the checkout")
 	hostGoFile := flags.String("hostgo", "", "the required targets that compile Go with the host go (default: tools/bazelci/cmd/bazel-tags/hostgo.json under -root)")
-	var without listFlag
-	flags.Var(&without, "without", "a target whose hostgo.json entries the run leaves out (repeatable, or comma-separated)")
+	var without []string
+	flags.Func("without", "a target whose hostgo.json entries the run leaves out (repeatable, or comma-separated)", func(value string) error {
+		for _, item := range strings.Split(value, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				without = append(without, item)
+			}
+		}
+		return nil
+	})
 	listPath := flags.String("list", "", "write every file, its constraint and what compiles it to this file")
 	unitsPath := flags.String("units", "", "read the units from this output of bazel/bazel-select.sh units rather than running it")
 	bazel := flags.String("bazel", "bazel", "the Bazel command")
@@ -273,7 +269,8 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 			return ok, nil
 		}
 		bc := ctx.buildContext()
-		ok, err := bc.MatchFile(filepath.Join(root, filepath.FromSlash(pathDir(file))), pathBase(file))
+		path := filepath.Join(root, filepath.FromSlash(file))
+		ok, err := bc.MatchFile(filepath.Dir(path), filepath.Base(path))
 		if err != nil {
 			return false, err
 		}
@@ -305,6 +302,9 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 	if err != nil {
 		return result, err
 	}
+	// The go commands run so far, by module, packages, platform, cgo, tags, race and tests: a later
+	// identical command lists the same files, each of which the first run covered already.
+	listedBefore := map[string]bool{}
 	for _, e := range entries {
 		held := holders[e.Target]
 		if len(held) == 0 {
@@ -323,7 +323,10 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 				platforms[[2]string{goos, goarch}] = run.Unit
 			}
 		}
-		for platform, unit := range platforms {
+		// In sorted order, so the progress lines and the unit -list credits a file that two
+		// platforms list to are the same on every run.
+		for _, platform := range slices.SortedFunc(maps.Keys(platforms), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
+			unit := platforms[platform]
 			goos, goarch := platform[0], platform[1]
 			sets := e.Tags
 			if e.TagsFrom != "" {
@@ -333,6 +336,11 @@ func inventory(root string, src sources, without []string, progress io.Writer) (
 			}
 			for _, tags := range sets {
 				fmt.Fprintf(progress, "bazel-tags: %s, host go %s/%s -tags=%s\n", e.Target, goos, goarch, strings.Join(tags, ","))
+				key := strings.Join([]string{e.Module, strings.Join(e.Packages, " "), goos, goarch, e.Cgo, strings.Join(tags, ","), fmt.Sprint(e.Race), fmt.Sprint(e.Tests)}, "\x00")
+				if listedBefore[key] {
+					continue
+				}
+				listedBefore[key] = true
 				listed, err := src.goList(e, goos, goarch, tags)
 				if err != nil {
 					return result, err
@@ -364,12 +372,3 @@ func leaveOut(entries []hostGoEntry, without []string) ([]hostGoEntry, error) {
 	}
 	return slices.DeleteFunc(slices.Clone(entries), func(e hostGoEntry) bool { return slices.Contains(without, e.Target) }), nil
 }
-
-func pathDir(p string) string {
-	if i := strings.LastIndex(p, "/"); i >= 0 {
-		return p[:i]
-	}
-	return "."
-}
-
-func pathBase(p string) string { return p[strings.LastIndex(p, "/")+1:] }

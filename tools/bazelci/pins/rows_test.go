@@ -28,9 +28,11 @@ func TestRowsGolden(t *testing.T) {
 	if len(golden) == 0 {
 		t.Fatal("rows.golden.json names no row")
 	}
+	parsed := ParseRows(string(rows))
 	for _, name := range slices.Sorted(maps.Keys(golden)) {
 		want := golden[name]
-		got, ok := ToolRow(string(rows), name)
+		row, ok := rowNamed(parsed, name)
+		got := row.Fields
 		switch {
 		case want == nil && ok:
 			t.Errorf("row %s: read %v, and the golden reads no row of that name", name, got)

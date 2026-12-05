@@ -58,12 +58,16 @@
 #                              fields bun install and Bun's module resolution read,
 #                              bun_manifest_fields of bazel/bun/defs.bzl) are inputs of every Bun
 #                              test target that installs (rdeps), and so is the package_fields of
-#                              the workspace its package is in; no such target holds a workspace
-#                              manifest whole but its own workspace's, beyond the rows of
-#                              WHOLE_MANIFEST_READS, so a change to a field no install or
-#                              resolution reads runs no Bun target of another workspace. One
-#                              tagged bun-no-install (install = False in bazel/bun/defs.bzl) runs
-#                              with no node_modules and reads none of them.
+#                              the workspace its package is in; no such target's runfiles hold a
+#                              workspace manifest whole but its own workspace's, beyond the rows
+#                              of WHOLE_MANIFEST_READS, so a change to a field no install or
+#                              resolution reads leaves the action key of each Bun target of
+#                              another workspace the same, and a run that reads the cache serves
+#                              it (CI's bazel-diff selection still reaches each target that holds
+#                              that workspace's package_fields, whose rule reads the whole
+#                              manifest). One tagged bun-no-install (install = False in
+#                              bazel/bun/defs.bzl) runs with no node_modules and reads none of
+#                              them.
 #                              //:bun_frozen_install_inputs holds the lock and every manifest
 #                              whole, for the targets of a frozen install outside Bazel, and
 #                              //:bun_workspace_fields the package_fields of every workspace, for
@@ -171,6 +175,43 @@ def graph(text):
     """A Graph of the labels bazel query prints for an expression, or None when it fails."""
     found, _ = query(text)
     return None if found is None else Graph(found)
+
+
+# The Starlark expression bazel cquery prints a target's runfiles with: a `label<TAB>path` line for
+# each file.
+RUNFILES_EXPR = (r'"\n".join([str(target.label) + "\t" + f.short_path'
+                 r' for f in providers(target)["DefaultInfo"].default_runfiles.files.to_list()])')
+_runfiles = {}
+
+
+def runfiles(targets):
+    """({target: the paths of its default runfiles}, None) for each of targets, from one bazel
+    cquery of those not asked before, or (None, the error's last line). What a test's key holds of
+    the tree is its runfiles; its graph reaches more, through a rule whose outputs leave a
+    dependency's files out (a go_srcs holds the Go sources of the go_test it names, not the test's
+    data)."""
+    wanted = sorted(set(targets) - _runfiles.keys())
+    if wanted:
+        done = subprocess.run(
+            [BAZEL, "cquery", f"set({' '.join(wanted)})", "--output=starlark", f"--starlark:expr={RUNFILES_EXPR}"],
+            capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            lines = [line for line in done.stderr.splitlines() if line.strip()]
+            errors = [line for line in lines if line.startswith("ERROR:")]
+            return None, (errors or lines or [f"exit {done.returncode}"])[-1]
+        found = {target: set() for target in wanted}
+        for line in done.stdout.splitlines():
+            if not line.strip():
+                continue
+            label, _, path = line.partition("\t")
+            # Bazel prints a label of the main repository as @@//package:name.
+            label = label.removeprefix("@@")
+            if label not in found:
+                return None, f"bazel cquery printed the runfiles of {label}, which it was not asked of"
+            found[label].add(path)
+        _runfiles.update(found)
+    return {target: _runfiles[target] for target in targets}, None
 
 
 def unit_targets(units, rules):
@@ -564,29 +605,19 @@ def bun_targets():
 
 
 def held_by(inputs, universe, what):
-    """Each path of inputs is an input of every target of universe. One query asks it of every
-    path at once; only where some target misses one does a query a path say which."""
+    """Each path of inputs is an input of every target of universe: held_labels of their labels,
+    where the problem of a failed query names the path."""
     tracked_files = tracked()
-    matched = []
+    labels = []
+    path_of_label = {}
     for path in inputs:
         if path not in tracked_files:
             problems.append(f"{path}: git tracks no such file")
             continue
-        matched.append(path)
-    if not matched:
-        return
-    # Quoted: a file's name may hold a character the query language does not read bare (%).
-    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in matched)
-    missing, _ = query(f"let u = {universe} in $u except ({every})")
-    if missing == []:
-        return
-    for path in matched:
         label = label_of(path)
-        missing, error = query(f'({universe}) except rdeps({universe}, "{label}")')
-        if missing is None:
-            problems.append(f"{path}: rdeps of {label} fails: {error}")
-        for target in missing or []:
-            problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
+        labels.append(label)
+        path_of_label[label] = path
+    held_labels(labels, universe, what, failed=lambda label: f"{path_of_label[label]}: rdeps of {label} fails")
 
 
 def f1(name):
@@ -611,11 +642,13 @@ def f1(name):
         problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
 
 
-def held_labels(labels, universe, what):
+def held_labels(labels, universe, what, failed=lambda label: f"{label}: rdeps of it fails"):
     """Each label is a dependency of every target of universe. One query asks it of every label at
-    once; only where some target misses one does a query a label say which."""
+    once; only where some target misses one does a query a label say which. failed(label) begins
+    the problem a failed query of one label reports."""
     if not labels:
         return
+    # Quoted: a file's name may hold a character the query language does not read bare (%).
     every = " intersect ".join(f'rdeps($u, "{label}")' for label in labels)
     missing, _ = query(f"let u = {universe} in $u except ({every})")
     if missing == []:
@@ -623,15 +656,21 @@ def held_labels(labels, universe, what):
     for label in labels:
         missing, error = query(f'({universe}) except rdeps({universe}, "{label}")')
         if missing is None:
-            problems.append(f"{label}: rdeps of it fails: {error}")
+            problems.append(f"{failed(label)}: {error}")
         for target in missing or []:
             problems.append(f"{target}: {label} is no input of it, and {what} must hold it")
 
 
+@cache
 def workspaces():
     """The directory of each workspace the root manifest lists."""
     root = json.loads(Path("package.json").read_text())
-    return [workspace.rstrip("/") for workspace in root.get("workspaces") or []]
+    return tuple(workspace.rstrip("/") for workspace in root.get("workspaces") or [])
+
+
+def package_of(target):
+    """The package of a label //<package>:<name>."""
+    return target[2:].partition(":")[0]
 
 
 def workspace_of(package):
@@ -649,6 +688,7 @@ def manifests():
     return ["package.json"] + [f"{workspace}/package.json" for workspace in workspaces()]
 
 
+@cache
 def lock_sources():
     """What decides the install beside the manifests: the lock, the Bun version, each file: tarball
     a manifest installs and each patch under patches/."""
@@ -661,7 +701,7 @@ def lock_sources():
                 if isinstance(spec, str) and spec.startswith("file:"):
                     inputs.append(os.path.normpath(f"{workspace}/{spec[len('file:'):]}"))
     inputs += sorted(path for path in tracked() if path.startswith("patches/"))
-    return inputs
+    return tuple(inputs)
 
 
 # The Bun targets that hold a manifest whole beside their own workspace's: (target, manifest, what
@@ -688,8 +728,8 @@ WHOLE_MANIFEST_READS = [
 def bun_fields(universe):
     """The Bun targets of universe hold the package_fields of the root and of their own workspace,
     and no workspace manifest whole but their own workspace's and the rows of WHOLE_MANIFEST_READS:
-    so a change to a field that no install or resolution reads, in one workspace's manifest, runs
-    no Bun target of another."""
+    so a change to a field that no install or resolution reads, in one workspace's manifest, leaves
+    the action key of each Bun target of another the same."""
     found, error = query(universe)
     if found is None:
         problems.append(f"the Bun test targets that install cannot be listed: {error}")
@@ -697,10 +737,12 @@ def bun_fields(universe):
     held_labels(["//:package_fields"], universe, "every Bun test target that installs")
 
     by_workspace = {}
+    workspace_by_target = {}
     for target in found:
-        workspace = workspace_of(target[2:].partition(":")[0])
+        workspace = workspace_of(package_of(target))
         if workspace is not None:
             by_workspace.setdefault(workspace, []).append(target)
+            workspace_by_target[target] = workspace
     terms = []
     for workspace, members in sorted(by_workspace.items()):
         members_set = f"set({' '.join(members)})"
@@ -710,15 +752,16 @@ def bun_fields(universe):
         if missing is None:
             problems.append(f"the query of each Bun target's own workspace fields fails: {error}")
         for target in missing or []:
-            workspace = workspace_of(target[2:].partition(":")[0])
+            workspace = workspace_by_target[target]
             problems.append(f"{target}: //{workspace}:package_fields is no input of it, and a Bun target "
                             f"of the workspace {workspace} must hold it (bazel/bun/defs.bzl adds it)")
 
-    # A target holds a manifest whole when a node of its closure other than a bun_manifest_fields
-    # rule names the manifest directly (its own data, a filegroup's srcs): the field rule names it
-    # too, as the input its action reads, and holding that rule holds only the fields. A field
-    # rule's own dependencies are other field rules and its tools, so a node that names the manifest
-    # directly and is no field rule is reached from the target only through nodes that are none.
+    # A target's graph holds a manifest whole when a node of its closure other than a
+    # bun_manifest_fields rule names the manifest directly (its own data, a filegroup's srcs): the
+    # field rule names it too, as the input its action reads, and holding that rule holds only the
+    # fields. A field rule's own dependencies are other field rules and its tools, so a node that
+    # names the manifest directly and is no field rule is reached from the target only through
+    # nodes that are none. The graph is a superset of what the target's key holds (runfiles).
     def whole(manifest):
         label = label_of(manifest)
         return (f'($u intersect rdeps($u, rdeps($d, "{label}", 1) except "{label}" except '
@@ -733,9 +776,7 @@ def bun_fields(universe):
             problems.append(f"{manifest}: git tracks no such file, and the root manifest lists its workspace")
             continue
         owner = None if manifest == "package.json" else manifest.rpartition("/")[0]
-        allowed[manifest] = {
-            target for target in found if owner is not None and workspace_of(target[2:].partition(":")[0]) == owner
-        } | rows.get(manifest, set())
+        allowed[manifest] = set(by_workspace.get(owner, ())) | rows.get(manifest, set())
 
     def beyond(manifest):
         kept = allowed[manifest]
@@ -747,24 +788,36 @@ def bun_fields(universe):
         if extra is None:
             problems.append(f"the query of the manifests the Bun targets hold whole fails: {error}")
         elif extra:
-            # Only where some target holds one does a query a manifest say which.
-            for manifest in allowed:
-                holders, error = query(prefix + beyond(manifest))
-                if holders is None:
-                    problems.append(f"{manifest}: the query of its holders fails: {error}")
-                for target in holders or []:
-                    problems.append(f"{target}: holds {manifest} whole, which is no manifest of its own "
-                                    f"workspace: hold that workspace's package_fields (bazel/bun/defs.bzl), or "
-                                    f"add a row to WHOLE_MANIFEST_READS naming what it reads beyond those fields")
+            # The graph names the candidates, and a candidate holds a manifest whole only where its
+            # runfiles hold it. Only where one does does a query a manifest say which.
+            files, error = runfiles(extra)
+            if files is None:
+                problems.append(f"the query of the manifests the Bun targets hold whole fails: {error}")
+            elif any(manifest in files[target] for target in extra for manifest in allowed):
+                for manifest in allowed:
+                    holders, error = query(prefix + beyond(manifest))
+                    if holders is None:
+                        problems.append(f"{manifest}: the query of its holders fails: {error}")
+                        continue
+                    held, error = runfiles(holders)
+                    if held is None:
+                        problems.append(f"{manifest}: the query of its holders fails: {error}")
+                        continue
+                    for target in holders:
+                        if manifest in held[target]:
+                            problems.append(f"{target}: holds {manifest} whole, which is no manifest of its own "
+                                            f"workspace: hold that workspace's package_fields (bazel/bun/defs.bzl), "
+                                            f"or add a row to WHOLE_MANIFEST_READS naming what it reads beyond those "
+                                            f"fields")
 
     if WHOLE_MANIFEST_READS:
-        row_targets = sorted({target for target, _, _ in WHOLE_MANIFEST_READS})
-        prefix = f"let u = set({' '.join(row_targets)}) in let d = deps($u) in "
+        # A row's target holds its manifest whole where its runfiles hold it, and the row is stale
+        # where they do not, whatever the graph reaches.
+        files, error = runfiles(sorted({target for target, _, _ in WHOLE_MANIFEST_READS}))
         for target, manifest, _ in WHOLE_MANIFEST_READS:
-            stale, error = query(prefix + f"{target} except {whole(manifest)}")
-            if stale is None:
+            if files is None:
                 problems.append(f"{target}: the query of whether it holds {manifest} whole fails: {error}")
-            elif stale:
+            elif manifest not in files[target]:
                 problems.append(f"{target}: WHOLE_MANIFEST_READS names it for {manifest}, which it does not "
                                 f"hold whole: take the row out")
 
@@ -776,7 +829,7 @@ def lock_inputs():
         installing = f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))'
         held_by(lock_sources(), installing, "every Bun test target that installs")
         bun_fields(installing)
-    held_by(manifests() + lock_sources(), "//:bun_frozen_install_inputs", "//:bun_frozen_install_inputs")
+    held_by([*manifests(), *lock_sources()], "//:bun_frozen_install_inputs", "//:bun_frozen_install_inputs")
     held_labels(
         ["//:package_fields"] + [f"//{workspace}:package_fields" for workspace in workspaces()],
         "//:bun_workspace_fields",

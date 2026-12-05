@@ -537,7 +537,7 @@ jobs:
           # shellcheck source=.github/scripts/ci-tools.sh
           . .github/scripts/ci-tools.sh
           url=$(ci_tools_field pgdg-key url)
-          sha256=$(ci_tools_field pgdg-key digest)
+          sha256=$(ci_tools_digest pgdg-key)
           sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
           sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc "$url"
           if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then

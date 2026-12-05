@@ -213,6 +213,59 @@ func TestTagsRefusesAHostGoEntryNoUnitRuns(t *testing.T) {
 	}
 }
 
+// The units of the platform-order fixture: the Darwin vet's target in two units, the first by name
+// on an arm runner and the second on an amd64 one.
+const twoPlatformUnits = `{
+  "envoy-go-build": {
+    "a-arm": {"legs": 1, "patterns": ["//packages/envoy:go_vet_darwin"],
+      "runs": [{"runs_on": "ubuntu-24.04-arm", "steps": [{"command": "test", "flags": []}]}]},
+    "b-amd64": {"legs": 1, "patterns": ["//packages/envoy:go_vet_darwin"],
+      "runs": [{"runs_on": "ubuntu-24.04", "steps": [{"command": "test", "flags": []}]}]}
+  }
+}`
+
+// An entry that runs on each platform its target's units run on takes those platforms in sorted
+// order, whatever the order of the units: its progress lines, and the unit -list credits a file
+// both platforms list, are the same on every run. A map's order changes from run to run, so the
+// run repeats.
+func TestTagsTakesAnEntrysPlatformsInSortedOrder(t *testing.T) {
+	root := fixtureRepo(t, map[string]string{drill: plainTag})
+	src := fixtureSources(t, root, twoPlatformUnits, runnerlogQueries, []string{"--config=ci"})
+	src.hostGo = []hostGoEntry{{
+		Target:   vetDarwin,
+		Module:   "packages/envoy",
+		Packages: []string{"./..."},
+		Tags:     [][]string{{"cachedrillneverbuilt"}},
+		Tests:    true,
+	}}
+	listed := filepath.Join(t.TempDir(), "inventory.tsv")
+	wantProgress := "bazel-tags: " + vetDarwin + ", host go linux/amd64 -tags=cachedrillneverbuilt\n" +
+		"bazel-tags: " + vetDarwin + ", host go linux/arm64 -tags=cachedrillneverbuilt\n"
+	wantLine := drill + "\tcachedrillneverbuilt\tenvoy-go-build/b-amd64\t" + vetDarwin + "\thost go ./... linux/amd64 -tags=cachedrillneverbuilt\n"
+	for range 20 {
+		var out, errs bytes.Buffer
+		if code := runWith([]string{"-root", root, "-list", listed}, &out, &errs, src); code != 0 {
+			t.Fatalf("bazel-tags exited %d, want 0: %s%s", code, out.String(), errs.String())
+		}
+		var progress strings.Builder
+		for _, line := range strings.SplitAfter(errs.String(), "\n") {
+			if strings.Contains(line, ", host go ") {
+				progress.WriteString(line)
+			}
+		}
+		if progress.String() != wantProgress {
+			t.Fatalf("bazel-tags printed the host go lines\n%s\nwant\n%s", progress.String(), wantProgress)
+		}
+		inventory, err := os.ReadFile(listed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(inventory), wantLine) {
+			t.Fatalf("the inventory holds no line %q:\n%s", wantLine, inventory)
+		}
+	}
+}
+
 // The committed hostgo.json reads, and names each target the plan lists and the two cross vets
 // packages/envoy/BUILD.bazel adds for R16.
 func TestTheHostGoListReads(t *testing.T) {

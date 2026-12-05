@@ -192,15 +192,7 @@ filegroup(
 # channel.
 filegroup(
     name = "channel_server",
-    srcs = glob(
-        ["**"],
-        exclude = [
-            "**/*.test.ts",
-            "dist/**",
-            "legion/**",
-            "package.json",
-        ],
-    ) + [
+    srcs = [f for f in _PACKAGE if f != "package.json"] + [
         ":package_fields",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",

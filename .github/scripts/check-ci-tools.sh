@@ -861,7 +861,7 @@ if pulumitest_text is None:
     )
 
 
-def last_arg(pattern: re.Pattern[str], text: str) -> str:
+def last_match(pattern: re.Pattern[str], text: str) -> str:
     """The value the last line of <text> matching <pattern> captures: the last
     `const DockerPluginVersion` the Go file declares, or the last `HELM=` line render-nats.sh
     does."""
@@ -876,7 +876,7 @@ def last_arg(pattern: re.Pattern[str], text: str) -> str:
 # The Go constant is read as the last line of the file that declares it.
 docker_plugin_version = ""
 if pulumitest_text is not None:
-    docker_plugin_version = last_arg(DOCKER_PLUGIN_VERSION, pulumitest_text)
+    docker_plugin_version = last_match(DOCKER_PLUGIN_VERSION, pulumitest_text)
     if not docker_plugin_version:
         problems.append(
             f'{PULUMITEST}:1: this file declares no const DockerPluginVersion = "<version>", '
@@ -915,7 +915,7 @@ if "helm" in rows_by_name:
             f"of {CI_TOOLS} carries the version its HELM= line pins"
         )
     else:
-        helm_module = last_arg(HELM_MODULE, render_nats_text)
+        helm_module = last_match(HELM_MODULE, render_nats_text)
         helm_version = helm_module.rpartition("@v")[2]
         if not helm_module:
             problems.append(

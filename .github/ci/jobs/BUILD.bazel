@@ -263,12 +263,12 @@ filegroup(
         "//:docs/plans/2026-10-14-envoy-infra-plan.md",
         "//:docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
         "//:docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
-        "//:go.work",
         "//.github/actions/pull-test-images:all_files",
         "//.github/scripts:check-ci-images.sh",
         "//.github/scripts:ci_images.py",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         "//.github/scripts:mirror-ci-images.sh",
+        "//:go.work",
         "//docs/site:media/walkthroughs/legion-operator/record-casts.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/testnats:nats.go",
@@ -1168,17 +1168,18 @@ job_steps_test(
 )
 
 # worker-image: .github/workflows/worker-image.yaml. Its pins step runs bazel-pins (the tools
-# module alone), which reads .github/ci-tools.yaml, go.work and MODULE.bazel.lock.
+# module alone), which reads .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version.
 job_steps_test(
     name = "worker-image_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        "//:.bun-version",
         "//:.github/ci-tools.yaml",
         "//:MODULE.bazel.lock",
-        "//:go.work",
         "//.github/scripts:repo-paths.sh",
+        "//:go.work",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/api:version.go",
         "//scripts:daemon-contract-order.sh",

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scriptFunctions } from "./script-functions";
 
@@ -12,18 +11,16 @@ import { scriptFunctions } from "./script-functions";
 // named github:cybermonklabs/oh-my-pi it held no mise install to any build.
 const e2e = join(import.meta.dir, "..");
 const fn = scriptFunctions(join(e2e, "nats-callout-sessions.sh"));
-// The pin as the script reads it (ci_tools_github_pin): github:<owner>/<repo>@<version> of the omp
-// row, the repository its primary names.
+// The pin as the script reads it: ci_tools_github_pin of the omp row, through the checkout's own
+// reader of .github/ci-tools.yaml.
 const pin = (() => {
-  const manifest = readFileSync(join(e2e, "..", "..", ".github", "ci-tools.yaml"), "utf8");
-  const row = manifest.split("\n  - name: omp\n")[1]?.split("\n  - name: ")[0] ?? "";
-  const version = row.match(/^ {4}version: (\S+)$/m)?.[1];
-  const repository = row.match(
-    /^ {4}primary: https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\//m
-  )?.[1];
-  if (!version || !repository)
-    throw new Error(".github/ci-tools.yaml holds no omp row with a version and a primary");
-  return `github:${repository}@${version}`;
+  const read = Bun.spawnSync(
+    ["bash", "-c", ". .github/scripts/ci-tools.sh && ci_tools_github_pin omp"],
+    { cwd: join(e2e, "..", ".."), stdout: "pipe", stderr: "pipe" }
+  );
+  if (read.exitCode !== 0)
+    throw new Error(`ci_tools_github_pin omp fails: ${read.stderr.toString().trim()}`);
+  return read.stdout.toString().trim();
 })();
 
 function refusal(pinned: string, omp: string): string {

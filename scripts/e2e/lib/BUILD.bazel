@@ -27,6 +27,9 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        # install-plugin-profile.test.ts copies the manifest's reader into its fake checkout, and
+        # nats-callout-omp-pin.test.ts reads the omp row's pin with it.
+        "//.github/scripts:ci-tools.sh",
         # The manifest whose test:e2e-lib script the target runs, whole: `bun run` reads its
         # scripts, which no field file holds.
         "//:package.json",
