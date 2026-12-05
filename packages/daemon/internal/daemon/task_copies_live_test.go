@@ -326,8 +326,9 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 
 // onePod is the check one-pod, on each issue of the run: every launch of an agent of the issue went
 // into its one pod, every adoption of a working copy by a claim of the issue went to a process in
-// that pod, and each agent that took a step of the issue was launched once, so every step it took,
-// in every task, ran in the session of that launch (onePodOf).
+// that pod, and each agent that took a step of the issue was launched once, and once more for each
+// time the daemon started it again as a reviewer at a new head in its session (reviewerRestart),
+// so every step it took, in every task, ran in that one session (onePodOf).
 func (l *taskCopiesLive) onePod() {
 	l.t.Helper()
 	if l.control == "implementer-gone" {

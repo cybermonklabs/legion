@@ -21,7 +21,8 @@
 #     `tester` needing d; once the gate opens a and b both run, their first steps taken by two
 #     agents in two directories, while c, d and e wait; then c starts once b is done, d once a and c
 #     are, e once d is, e's pull request merges, the issue is done, and every launch of the issue
-#     went into its one pod, each agent that took a step launched once;
+#     went into its one pod, each agent that took a step launched once, and once more for each
+#     time the daemon started it again as a reviewer at a new head in its session;
 #   - steps-read: `dispatch steps --issue <KEY>` as the person, read while a's and b's first steps
 #     both run, each agent in the turn the driver holds open, prints the line of each of the five
 #     tasks with its needs, a's and b's first steps running and every other step not started, as

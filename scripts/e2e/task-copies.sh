@@ -37,8 +37,10 @@
 #     and c's last commits and x.txt with both lines and no conflict marker, and d's own work
 #     starts from it;
 #   - one-pod: on each issue, every launch of an agent went into the issue's one pod, every
-#     adoption of a working copy by a claim of the issue went to a process in that pod, each agent
-#     that took a step of the issue was launched once, and Legion asked for no other pod.
+#     adoption of a working copy by a claim of the issue went to a process in that pod, Legion
+#     asked for no other pod, and each agent that took a step of the issue was launched once, and
+#     once more for each time the daemon started it again as a reviewer at a new head in its
+#     session.
 # TASK_COPIES_CONTROL names one control, a change of the driver's input that one check must fail
 # on; a run with a control never passes, and ends at that check:
 #   rows-deleted           the example issue's plan rows deleted once its plan is given:

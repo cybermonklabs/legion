@@ -7,8 +7,11 @@
 // worker stream as the step records' rig plays one (stepClaimant), whatever its name:
 // `implementer-2` and a key's agent as much as a role's own, and the owner's own pane at a step of
 // a task it is given, such as the retro of a task with no implementation step
-// (stepClaimant.walksSteps). The rig of an issue the release before left mid-walk
-// (tasks_release_rig_test.go) is this rig over a store that release wrote.
+// (stepClaimant.walksSteps). Each agent the rig plays is launched once, and once more for each
+// time the daemon starts a reviewer's process again on its session at a new head
+// (reviewerRestart): that agent goes on in its session in the new launch's pane, and every other
+// launch again of an agent the rig plays fails the walk (attach). The rig of an issue the release
+// before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote.
 //
 // tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
 // of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
@@ -737,13 +740,16 @@ func (r *tasksRig) copyFor(branch string, role claim.Role) toldCopy {
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
 // (agentOf), and a new pane of a claim whose pane the test ended (ended) at that claim's next
-// launch. It reads each claim's last launch: the daemon's launch again of a claim whose pane the
-// rig plays and the test did not end fails the walk.
+// launch. It reads each claim's last launch. The daemon's restart of a reviewer the rig plays at a
+// new head (restartsReviewer) ends that reviewer's pane, and its agent goes on in its session in
+// the new launch's pane (paneAgain); every other launch again of a claim whose pane the rig plays
+// and the test did not end fails the walk.
 func (r *tasksRig) attach() {
 	r.t.Helper()
+	calls := r.rt.Calls()
 	last := map[claim.Token]runtime.SpawnSpec{}
 	var order []claim.Token
-	for _, call := range r.rt.Calls() {
+	for _, call := range calls {
 		if call.Method != "Spawn" && call.Method != "Resume" {
 			continue
 		}
@@ -762,10 +768,54 @@ func (r *tasksRig) attach() {
 		case r.ended[token]:
 			delete(r.ended, token)
 			r.agentOf(spec)
+		case restartsReviewer(calls, c, spec):
+			r.paneAgain(c)
 		default:
 			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
 	}
+}
+
+// reviewerRestart says whether spec, a launch of a claim whose agent the rig plays in session, is
+// the daemon's restart of a reviewer at a new head: a launch of a reviewer's claim that resumes
+// session (resumedSession) and gives it a head to review (runtime.SpawnSpec.ReviewHead) other than
+// the one from, that claim's launch before it, gave. The daemon keeps a reviewer's process at the
+// head it was launched to review, and starts it again on its session at the head the record holds
+// before it hands it a task at another (supervise's reviewHeadHolds; specs.workerSpawnSpec reads
+// the head, reviewHead). It is the one launch again of a claim that the rigs take as the agent
+// they play going on in its session (attach, liveTasksRun.attachOn, liveTasksRun.onePodOf).
+func reviewerRestart(session string, from, spec runtime.SpawnSpec) bool {
+	return spec.Role == claim.RoleReviewer && resumedSession(spec) == session && spec.ReviewHead != from.ReviewHead
+}
+
+// restartsReviewer says whether spec, the last launch of the claim of c, an agent the rig plays, is
+// the daemon's restart of that reviewer at a new head (reviewerRestart) from the launch c's pane
+// plays, which calls, the runtime's calls, hold under c's boot token.
+func restartsReviewer(calls []fake.Call, c *stepClaimant, spec runtime.SpawnSpec) bool {
+	i := slices.IndexFunc(calls, func(call fake.Call) bool {
+		return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.BootToken == c.bootToken
+	})
+	return i >= 0 && reviewerRestart(c.session, calls[i].Spec, spec)
+}
+
+// paneAgain ends c's pane, its shim's connection closed as a test ends a pane (closeConn), and has
+// c's agent go on in its session in the pane of its claim's last launch (stepClaimant.relaunched):
+// the shim connected with that launch's boot token, the session registered again and the agent
+// ready at the launch's generation. c is the agent the walk goes on playing, so a prompt the old
+// pane was given that the walk has not taken stays in c's prompts, ahead of the new pane's.
+func (r *tasksRig) paneAgain(c *stepClaimant) {
+	r.t.Helper()
+	c.closeConn()
+	c.relaunched()
+}
+
+// resumedSession is the session whose file spec resumes (runtime.SpawnSpec.ResumeSessionFile),
+// named for its file, as sessionFile names it; "" for a launch that resumes none.
+func resumedSession(spec runtime.SpawnSpec) string {
+	if spec.ResumeSessionFile == "" {
+		return ""
+	}
+	return strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
 }
 
 // agentOf is the agent of spec's launch as its pane reaches the daemon, as workerOf makes a
@@ -785,8 +835,8 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	r.built.mu.Unlock()
 	_, name, _ := spec.Claim.Cut()
 	session := "ses_" + string(name) + "_" + randomSuffix(t)[:6]
-	if spec.ResumeSessionFile != "" {
-		session = strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
+	if resumed := resumedSession(spec); resumed != "" {
+		session = resumed
 	}
 	r.keepSessionFile(spec.Issue, session)
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: r.key, role: spec.Role,
