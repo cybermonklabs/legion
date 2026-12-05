@@ -104,7 +104,10 @@ func TestThePlanNeedsWayBackLetsTheReleaseBeforeDecodeItsProjectsPlanRecords(t *
 		{issue: "OTHER-7", plan: record.PlanRecord{ID: "6e7f8091-a2b3-5c4d-9e5f-6a7b8c9d0e1f", Generation: 1, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "default", Steps: steps, Needs: &[]string{}}}}},
 	}
-	store := migratedStore(t)
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	for _, q := range queued {
 		row, err := record.NewOutboxRow(q.issue, q.plan, at)
 		if err != nil {

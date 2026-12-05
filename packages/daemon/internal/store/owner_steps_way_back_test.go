@@ -168,7 +168,10 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				t.Fatalf("the way back of %s holds no %q to take off: no delete of it names the project that rolls back", ownerStepsMigration,
 					ownerStepsProjectPredicate)
 			}
-			store := migratedStore(t)
+			store := emptyStore(t)
+			if _, err := store.Migrate(ctx); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
 			type queuedRow struct {
 				project, name string
 				newKind       bool
@@ -258,7 +261,10 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			if !tc.otherKept && unscoped == scoped {
 				t.Fatalf("the way back of %s holds no %q: no update names the project that rolls back", ownerStepsMigration, issuePredicate)
 			}
-			store := migratedStore(t)
+			store := emptyStore(t)
+			if _, err := store.Migrate(ctx); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
 			for _, h := range holds {
 				hold := h.reason
 				project := strings.SplitN(h.key, "-", 2)[0]

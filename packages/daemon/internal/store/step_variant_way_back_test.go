@@ -156,7 +156,10 @@ const (
 func stepVariantWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	queuedAt := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	retryError := func(issue string) string {

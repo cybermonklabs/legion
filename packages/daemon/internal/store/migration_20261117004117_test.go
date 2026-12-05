@@ -16,7 +16,10 @@ import (
 func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	insert := func(task, kind string, place, starts int) error {
 		_, err := store.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run)
 			values ('LEGION-208', $1, $2, $3, $4, '', 'ended')`, task, kind, place, starts)

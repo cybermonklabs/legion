@@ -131,7 +131,10 @@ func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 func TestThePlanStepAgentWayBackDropsTheColumnAndTheRollForwardNamesEveryStepAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	seedPlanSteps(t, store, "LEGION-208", 1, [2]string{"implementer", ""}, [2]string{"tester", ""}, [2]string{"acceptance", "owner"})
 	const column = `select count(*)::text from information_schema.columns where table_schema = 'public' and table_name = 'plan_steps' and column_name = 'agent'`
 	const version = `select count(*)::text from schema_version where version = 20261128145833`
