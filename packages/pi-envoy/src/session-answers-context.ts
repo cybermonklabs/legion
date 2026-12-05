@@ -1,13 +1,14 @@
 import {
+  decodeSessionAnswerWord,
   isSessionAnswersText,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
-  SESSION_ANSWERS_WINDOW_MS,
   type SessionAnswersRead,
   type SessionAnswersSnapshot,
   sessionAnswersChanged,
   sessionAnswersFailureLine,
-  sessionAnswersWords,
+  sessionAnswersWindow,
+  sessionAnswersWithinWindow,
 } from "@legion/envoy-client/session-answers";
 import { leadingText, userTextMessage } from "./context-message";
 import { customEntries } from "./custom-entries";
@@ -455,9 +456,7 @@ function isAnswersSent(data: unknown): data is AnswersSent {
     "now" in snapshot.options &&
     typeof snapshot.options.now === "number" &&
     "shown" in snapshot &&
-    typeof snapshot.shown === "number" &&
-    Number.isSafeInteger(snapshot.shown) &&
-    snapshot.shown >= 0 &&
+    Array.isArray(snapshot.shown) &&
     Number.isFinite(snapshot.options.now)
   );
 }
@@ -480,46 +479,39 @@ function withoutWithdrawn(
   }
   if (items === undefined) return carried;
   const removed = snapshot.items.length - items.length;
-  const start = snapshot.options.now - SESSION_ANSWERS_WINDOW_MS;
+  const inWindow = sessionAnswersWithinWindow(snapshot.items, snapshot.options.now);
   // The renderer already knows the server-omitted tail expired if any original item did.
   // Removing that item must not make the older tail count again.
-  const tailExpired = snapshot.items.some((item) => !(Date.parse(item.at) >= start));
+  const tailExpired = inWindow.length !== snapshot.items.length;
   const options = {
     ...snapshot.options,
     total: tailExpired
       ? items.length
       : Math.max(0, (snapshot.options.total ?? snapshot.items.length) - removed),
   };
-  const rendered = { shown: 0 };
-  const text = renderSessionAnswers(items, options, rendered);
+  const rendered = renderSessionAnswers(items, options);
   return {
     ...carried,
     text:
-      text ??
+      rendered.text ??
       (carried?.reason === undefined || options.withoutCommand === true
         ? undefined
         : sessionAnswersFailureLine(carried.reason)),
-    words: sessionAnswersWords(items.filter((item) => Date.parse(item.at) >= start)),
-    since: new Date(start).toISOString(),
+    ...sessionAnswersWindow(items, options.now),
     snapshot: { items, options, shown: rendered.shown },
   };
 }
 
-/** Whether an older record's structured comparison words name a withdrawn message. */
+/** Whether a record actually showed a withdrawn message, or an older record's comparison words
+ *  name one when no shown identities were recorded. */
 function hasWithdrawnWord(sent: AnswersSent, withdrawn: ReadonlySet<string>): boolean {
+  if (sent.snapshot !== undefined) {
+    return sent.snapshot.shown.some((item) => item.kind === "message" && withdrawn.has(item.id));
+  }
   return (
     sent.words?.some((word) => {
-      try {
-        const fields: unknown = JSON.parse(word);
-        return (
-          Array.isArray(fields) &&
-          fields[0] === "message" &&
-          typeof fields[1] === "string" &&
-          withdrawn.has(fields[1])
-        );
-      } catch {
-        return false;
-      }
+      const item = decodeSessionAnswerWord(word);
+      return item?.kind === "message" && item.id !== undefined && withdrawn.has(item.id);
     }) === true
   );
 }
@@ -545,19 +537,7 @@ function safeSent(
       snapshot: carried.snapshot,
     };
   }
-  const start = sent.snapshot.options.now - SESSION_ANSWERS_WINDOW_MS;
-  let shown = 0;
-  let affected = false;
-  for (const item of sent.snapshot.items) {
-    if (shown === sent.snapshot.shown) break;
-    if (!(Date.parse(item.at) >= start)) continue;
-    shown += 1;
-    if (item.kind === "message" && withdrawn.has(item.id)) {
-      affected = true;
-      break;
-    }
-  }
-  if (!affected) return sent;
+  if (!hasWithdrawnWord(sent, withdrawn)) return sent;
   const filtered = withoutWithdrawn(
     { text: sent.blocks[0], words: sent.words, snapshot: sent.snapshot },
     withdrawn
@@ -785,13 +765,9 @@ function decide(
   ) {
     // An unavailable read is not an answered empty read. Normalize its structured source only
     // for Stop filtering; without a withdrawal, every ordinary prompt prefix stays unchanged.
-    const start = carried.snapshot.options.now - SESSION_ANSWERS_WINDOW_MS;
     current = {
       ...carried,
-      words: sessionAnswersWords(
-        carried.snapshot.items.filter((item) => Date.parse(item.at) >= start)
-      ),
-      since: new Date(start).toISOString(),
+      ...sessionAnswersWindow(carried.snapshot.items, carried.snapshot.options.now),
     };
   }
   const safe = withoutWithdrawn(current, withdrawn);

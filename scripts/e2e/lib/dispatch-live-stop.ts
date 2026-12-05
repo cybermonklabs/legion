@@ -1465,7 +1465,7 @@ async function noResponderPage(proof: Proof, control = false): Promise<void> {
   const label = control ? "no-responder-control" : "no-responder";
   const page = control ? await proof.newPage(label, alice) : proof.page;
   const origin = control ? proof.rig.noResponderDispatchUrl : proof.rig.dispatchUrl;
-  expect(origin !== "", "the pre-R5 Stop SPA was not built");
+  expect(origin !== "", "the Stop SPA without the no-answer cause was not built");
   const host = await proof.startOmp(label, proof.rig.plugin);
   const turn = await proof.startTurn(host, `stream for ${label}`, true, page, origin);
   await page.getByRole("button", { exact: true, name: "Stop" }).waitFor();
@@ -1547,12 +1547,16 @@ async function noResponderControl(proof: Proof): Promise<void> {
     if (!(error instanceof NoResponderWarning)) throw error;
     await Bun.write(
       `${proof.rig.evidence}/checks/no-responder-control-expected-failure.json`,
-      JSON.stringify({ assertion: error.message, control: "merged Stop SPA before R5" }, null, 2)
+      JSON.stringify(
+        { assertion: error.message, control: "Stop SPA without the no-answer cause" },
+        null,
+        2
+      )
     );
     note(`EXPECTED FAILURE: ${error.message}`);
     return;
   }
-  fail("the pre-R5 Stop SPA passed the positive no-warning assertion");
+  fail("the Stop SPA without the no-answer cause passed the positive no-warning assertion");
 }
 
 async function logLines(proof: Proof): Promise<void> {

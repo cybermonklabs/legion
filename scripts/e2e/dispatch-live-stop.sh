@@ -118,14 +118,16 @@ done
 [ -n "${LEGION_TEST_PG_DSN:-}" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL with pgvector'
 [ -n "${LIVE_STOP_OLD_WEB_COMMIT:-}" ] || fail 'LIVE_STOP_OLD_WEB_COMMIT must name the production Dispatch healthz commit'
 head=$(git -C "$root" rev-parse HEAD)
-# This is a Stop-capable SPA before R5, not the production-SPA comparison.
-no_responder_web=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346
-base=${LIVE_STOP_BASE_COMMIT:-$no_responder_web^1}
+# The plugin before it handled Stop, independent of the page comparison.
+plugin_without_stop=73ef500901ef80b19ee88ad03fed922b9a44f586
+# The Stop page before it read the no-answer cause, not the production-SPA comparison.
+page_without_no_answer_cause=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346
+base=${LIVE_STOP_BASE_COMMIT:-$plugin_without_stop}
 base=$(git -C "$root" rev-parse --verify "$base^{commit}") || fail 'no base commit; set LIVE_STOP_BASE_COMMIT'
 old_web=$(git -C "$root" rev-parse --verify "$LIVE_STOP_OLD_WEB_COMMIT^{commit}") || fail 'LIVE_STOP_OLD_WEB_COMMIT is not in this checkout'
 no_responder_tree=old-web
-if selected no-responder-page-negative-control && [ "$old_web" != "$no_responder_web" ]; then
-  git -C "$root" cat-file -e "$no_responder_web^{commit}" || fail 'the merged Stop control commit is not in this checkout'
+if selected no-responder-page-negative-control && [ "$old_web" != "$page_without_no_answer_cause" ]; then
+  git -C "$root" cat-file -e "$page_without_no_answer_cause^{commit}" || fail 'the Stop page without the no-answer cause is not in this checkout'
   no_responder_tree=no-responder-web
 fi
 released=${LIVE_STOP_RELEASED_PI_ENVOY:-21.71.0}
@@ -201,7 +203,7 @@ pack() {
 archive "$head" "$work/head"
 archive "$base" "$work/base"
 archive "$old_web" "$work/old-web"
-if [ "$no_responder_tree" = no-responder-web ]; then archive "$no_responder_web" "$work/$no_responder_tree"; fi
+if [ "$no_responder_tree" = no-responder-web ]; then archive "$page_without_no_answer_cause" "$work/$no_responder_tree"; fi
 # Helpers may be copied before their changes are committed. Source, plugins and SPAs still
 # come from archived Git commits; no build writes into the checkout.
 for part in dispatch-live-stop live-stop-model live-stop-stand-in session-settings-omp session-settings-services session-settings-session-file; do
@@ -212,7 +214,7 @@ web head "$head"
 web old-web "$old_web"
 if [ "$no_responder_tree" = no-responder-web ]; then
   install_tree "$no_responder_tree"
-  web "$no_responder_tree" "$no_responder_web"
+  web "$no_responder_tree" "$page_without_no_answer_cause"
 fi
 pack head
 pack base
@@ -296,7 +298,7 @@ if selected no-responder-page-negative-control; then
     start_dispatch no_responder_dispatch no_responder_dispatch_port "$no_responder_tree"
     no_responder_origin=http://127.0.0.1:$no_responder_dispatch_port
   fi
-  note "no-responder page control: Stop SPA $no_responder_web against backend $head at $no_responder_origin (not the production-SPA comparison)"
+  note "no-responder page control: Stop SPA without the no-answer cause $page_without_no_answer_cause against backend $head at $no_responder_origin (not the production-SPA comparison)"
 fi
 
 start_process model bun "$work/head/scripts/e2e/lib/live-stop-model.ts" "$work/model-port" "$evidence/model-requests.jsonl"

@@ -419,8 +419,9 @@ blocks: the list, then the sentence "This list replaces every earlier list of pe
 in this conversation, and every earlier line saying the list could not be read: read only the
 newest one as current." The line saying the list could not be read is a message of one block,
 with no sentence. The session file records each answers message a request sends, with its exact
-text, structured items and the message it followed. Every later request of the session, in the
-same process or in one that resumed the session, carries each of them again right after that
+text, structured items, the kind/id identities actually printed and the message it followed.
+Every later request of the session, in the same process or in one that resumed the session,
+carries each of them again right after that
 message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
 items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
 no byte that an earlier request sent, with two exceptions: a request made while a compaction
@@ -436,6 +437,9 @@ The stored snapshots and transcript remain unchanged.
 The current filtered list, or the list with no item, is still appended once when it shows a change.
 Unchanged historical lists keep their exact bytes.
 A withdrawn item that the character cap never showed does not rewrite the old list.
+A list Dispatch explicitly left out at a cut records an empty snapshot and keeps its omission notice byte for byte after Stop.
+The shared envoy-client helpers own window filtering and comparison-word decoding.
+The plugin does not infer shown items from a prefix count.
 An affected legacy list without structured items uses the current fresh or cached structured source.
 If neither source exists, the request omits only that unsafe list and still carries the current list or failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.

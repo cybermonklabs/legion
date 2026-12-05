@@ -126,7 +126,7 @@ test("a new item longer than the character cap appends a list after the last mes
     () => NOW
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   expect(await withSessionAnswers([skill, ask], requestOf(read, noBranch, session))).toEqual([
     skill,
     ask,
@@ -140,7 +140,7 @@ test("a new item longer than the character cap appends a list after the last mes
     placed,
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(items, { now: NOW })),
+    listMessage(renderSessionAnswers(items, { now: NOW }).text),
   ]);
 });
 
@@ -153,7 +153,7 @@ test("an edit that makes a shown comment too long for the character cap appends 
     () => NOW
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   expect(await withSessionAnswers([skill, ask], requestOf(read, noBranch, session))).toEqual([
     skill,
     ask,
@@ -166,7 +166,7 @@ test("an edit that makes a shown comment too long for the character cap appends 
     text: `Do not ship. ${"y".repeat(5_500)}`,
   };
   items = [newer, edited];
-  const appended = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const appended = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   expect(JSON.stringify(appended)).not.toContain("Do not ship.");
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual([
@@ -190,7 +190,7 @@ test("a second item over the character cap appends a list after one the cap had 
     () => NOW
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   expect(await withSessionAnswers([skill, ask], requestOf(read, noBranch, session))).toEqual([
     skill,
     ask,
@@ -205,7 +205,7 @@ test("a second item over the character cap appends a list after one the cap had 
     placed,
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(items, { now: NOW })),
+    listMessage(renderSessionAnswers(items, { now: NOW }).text),
   ]);
 });
 
@@ -217,7 +217,7 @@ test("an edit to the comment a list left out whole appends a list, though its te
     () => NOW
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   const edited = {
     ...first,
@@ -225,7 +225,7 @@ test("an edit to the comment a list left out whole appends a list, though its te
     text: "v".repeat(9_000),
   };
   items = [edited];
-  expect(listMessage(renderSessionAnswers(items, { now: NOW }))).toEqual(placed);
+  expect(listMessage(renderSessionAnswers(items, { now: NOW }).text)).toEqual(placed);
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual([
     skill,
@@ -250,7 +250,7 @@ test("a retracted answer appends a list after the last message", async () => {
     () => clock
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   clock = NOW + 60_000;
   items = [message];
@@ -261,7 +261,7 @@ test("a retracted answer appends a list after the last message", async () => {
     placed,
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(items, { now: clock })),
+    listMessage(renderSessionAnswers(items, { now: clock }).text),
   ]);
 });
 
@@ -278,7 +278,7 @@ test('retracting the only answer in the window appends the "no item" list, and t
     () => clock
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   expect(await withSessionAnswers([skill, ask], requestOf(read, noBranch, session))).toEqual([
     skill,
     ask,
@@ -306,7 +306,7 @@ test("an item the 72-hour window left behind keeps the list's place and bytes", 
     () => clock
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   // Two hours on, the window starts after the older item, and Dispatch no longer sends it.
   clock = NOW + 2 * 3_600_000;
@@ -331,7 +331,7 @@ test("a window the clock emptied keeps the list's place and bytes", async () => 
     () => clock
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }));
+  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   clock = NOW + 2 * 3_600_000;
   items = [];
@@ -414,6 +414,90 @@ function withdrawal(...messageIds: string[]) {
   };
 }
 
+test("an actual omitted read records an empty snapshot and keeps its bytes after Stop without replacing unrelated lists", async () => {
+  dispatchCount += 1;
+  const id = `ses_answers_dispatch_${dispatchCount}`;
+  const url = `http://answers-dispatch-${dispatchCount}.test`;
+  const cut = "2026-10-27T11:30:00.000000Z";
+  let omitting = true;
+  const { fetchImpl } = fakeDispatchFetch({
+    handler: () =>
+      omitting
+        ? Response.json(
+            { session_id: id, since: "2026-10-24T11:30:00Z" },
+            {
+              headers: {
+                [DISPATCH_AS_OF_HEADER]: cut,
+                [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+              },
+            }
+          )
+        : Response.json({ session_id: id, total: RETAINED.length, items: RETAINED }),
+  });
+  const options = {
+    session: id,
+    dispatch: { enabled: true as const, url, credential: bearerCredential("token") },
+    env: { DISPATCH_STATE_DIR: stateDir() },
+    fetchImpl,
+    now: () => NOW,
+    includeSnapshot: true,
+  };
+  const session = {};
+  const entries: unknown[] = [];
+  const failures: [string, boolean][] = [];
+  let notices = 0;
+  const request = {
+    ...requestOf(
+      async () => carriedAnswers(await readSessionAnswers(options)),
+      () => branchOf(ask, ...entries)(),
+      session
+    ),
+    legacyOmitted: () => {
+      notices += 1;
+    },
+    readFailed: (reason: string, shown: boolean) => failures.push([reason, shown]),
+  };
+  const omitted = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${cut}. Do not use an earlier list as the answer at this cut.`;
+  expect(await withSessionAnswers([skill, ask], request)).toEqual([
+    skill,
+    ask,
+    listMessage(omitted),
+  ]);
+  expect(recordedFor(session)).toMatchObject([
+    {
+      snapshot: {
+        items: [],
+        options: { now: Date.parse(cut), asOf: cut },
+        shown: [],
+      },
+    },
+  ]);
+
+  // Record an unrelated list too, then append the Stop fact as the real host does.
+  omitting = false;
+  entries.push(readCall, readResult);
+  const turn = [skill, ask, readCall, readResult];
+  const beforeStop = await withSessionAnswers([...turn], request);
+  const unrelated = beforeStop?.at(-1);
+  const saved = JSON.stringify(recordedFor(session));
+  entries.push(withdrawal(WITHDRAWN.id));
+  const messages = await withSessionAnswers([...turn, grepCall, grepResult], request);
+  expect(messages).toEqual([
+    skill,
+    ask,
+    listMessage(omitted),
+    readCall,
+    readResult,
+    unrelated,
+    grepCall,
+    grepResult,
+  ]);
+  expect(JSON.stringify(messages?.[2])).toBe(JSON.stringify(listMessage(omitted)));
+  expect(JSON.stringify(recordedFor(session))).toBe(saved);
+  expect(notices).toBe(0);
+  expect(failures).toEqual([]);
+});
+
 test.each([false, true])(
   "Stop excludes a fresh queued message and preserves other messages, answers and comments (compacting: %s)",
   async (compacting) => {
@@ -430,7 +514,7 @@ test.each([false, true])(
     expect(messages).toEqual([
       skill,
       ask,
-      listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+      listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
     ]);
     expect(JSON.stringify(messages)).not.toContain(STOP_WITHDRAWN_ENTRY);
     if (compacting) expect(recordedFor(session)).toEqual([]);
@@ -475,7 +559,7 @@ test("Stop filters a failed read's cached items without changing the shared hist
           readAt: new Date(NOW).toISOString(),
           reason: "Dispatch answered with something that is not an answers list",
         },
-      })
+      }).text
     ),
   ]);
   expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
@@ -514,11 +598,11 @@ test.each(["fresh", "failed", "off"] as const)(
     expect(messages).toEqual([
       skill,
       ask,
-      listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+      listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
       readCall,
       readResult,
       ...(mode === "fresh"
-        ? [listMessage(renderSessionAnswers(RETAINED, { now: NOW }))]
+        ? [listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text)]
         : mode === "failed"
           ? [{ role: "user", content: [{ type: "text", text: failure }], timestamp: 0 }]
           : []),
@@ -560,7 +644,11 @@ test("a Stop recorded while the answers read waits filters the stale result befo
   }
   const messages = await pending;
   expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
-  expect(messages).toEqual([skill, ask, listMessage(renderSessionAnswers(RETAINED, { now: NOW }))]);
+  expect(messages).toEqual([
+    skill,
+    ask,
+    listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
+  ]);
   expect(JSON.stringify(recordedFor(session))).not.toContain(WITHDRAWN.text);
 });
 
@@ -583,7 +671,7 @@ test("a later tagged delivery of the same message is not banned by an earlier St
     skill,
     ask,
     delivered,
-    listMessage(renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW })),
+    listMessage(renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW }).text),
   ]);
 });
 
@@ -595,7 +683,11 @@ test("Stop does not remove identical words from a different message item", async
   );
   expect(
     await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id))))
-  ).toEqual([skill, ask, listMessage(renderSessionAnswers([other, ...RETAINED], { now: NOW }))]);
+  ).toEqual([
+    skill,
+    ask,
+    listMessage(renderSessionAnswers([other, ...RETAINED], { now: NOW }).text),
+  ]);
 });
 
 test("Stop leaves no reference message when the fresh list contains only the withdrawn Send", async () => {
@@ -620,7 +712,7 @@ test("one session's Stop does not suppress the same Dispatch id in another sessi
   expect(await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask)))).toEqual([
     skill,
     ask,
-    listMessage(renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW })),
+    listMessage(renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW }).text),
   ]);
 });
 
@@ -634,14 +726,14 @@ test.each([false, true])(
       () => NOW
     );
     const messages = await withSessionAnswers(
-      [skill, ask, listMessage(renderSessionAnswers(items, { now: NOW }))],
+      [skill, ask, listMessage(renderSessionAnswers(items, { now: NOW }).text)],
       requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id)))
     );
     expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
     expect(messages).toEqual([
       skill,
       ask,
-      ...(hasOtherItems ? [listMessage(renderSessionAnswers(kept, { now: NOW }))] : []),
+      ...(hasOtherItems ? [listMessage(renderSessionAnswers(kept, { now: NOW }).text)] : []),
     ]);
   }
 );
@@ -684,8 +776,8 @@ test.each(["fresh", "failed", "off"] as const)(
   "legacy fallback replaces only the unsafe list, preserves a clean list and continues the request (%s)",
   async (mode) => {
     const clean = writtenBefore(5, "clean-legacy-message", "Keep this older unrelated message.");
-    const keptText = renderSessionAnswers([clean], { now: NOW });
-    const unsafeText = renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW });
+    const keptText = renderSessionAnswers([clean], { now: NOW }).text;
+    const unsafeText = renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW }).text;
     const legacy = [
       {
         after: "user@1",
@@ -733,8 +825,8 @@ test.each(["fresh", "failed", "off"] as const)(
     ]);
     if (mode === "fresh") {
       expect(messages?.slice(5)).toEqual([
-        listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
-        listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+        listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
+        listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
       ]);
       expect(notices).toBe(0);
     } else {
@@ -760,7 +852,7 @@ test("a Stop leaves an unaffected capped historical list byte-for-byte and appen
     () => items,
     () => NOW
   );
-  const original = renderSessionAnswers(items, { now: NOW });
+  const original = renderSessionAnswers(items, { now: NOW }).text;
   expect(original).not.toContain(queued.text);
   await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask), session));
   const saved: unknown[] = JSON.parse(JSON.stringify(recordedFor(session)));
@@ -784,9 +876,49 @@ test("a Stop leaves an unaffected capped historical list byte-for-byte and appen
     listMessage(original),
     readCall,
     readResult,
-    listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+    listMessage(renderSessionAnswers(RETAINED, { now: NOW }).text),
   ]);
 });
+
+test.each([false, true])(
+  "historical Stop filtering follows shown kind/id identities, not source positions (message shown: %s)",
+  async (messageShown) => {
+    const retained = writtenBefore(2, WITHDRAWN.id, "Keep this retained answer.", ANSWER);
+    const items = messageShown ? [retained, WITHDRAWN] : [WITHDRAWN, retained];
+    const options = { now: NOW };
+    // Source order alone cannot say what a renderer printed. Keep the explicit render result
+    // even when the stored source's first item is not the one that list showed.
+    const rendered = renderSessionAnswers([messageShown ? WITHDRAWN : retained], options);
+    const saved = {
+      after: "user@1",
+      blocks: [rendered.text, SESSION_ANSWERS_REPLACES],
+      words: sessionAnswersWords(items),
+      snapshot: { items, options, shown: rendered.shown },
+    };
+    const before = JSON.stringify(saved);
+    let notices = 0;
+    const messages = await withSessionAnswers([skill, ask, readCall, readResult], {
+      ...requestOf(
+        async () => undefined,
+        branchOf(
+          ask,
+          answersSentEntry(saved, "shown-identities"),
+          withdrawal(WITHDRAWN.id),
+          readCall,
+          readResult
+        )
+      ),
+      legacyOmitted: () => {
+        notices += 1;
+      },
+    });
+    const expected = messageShown ? renderSessionAnswers([retained], options).text : rendered.text;
+    expect(messages).toEqual([skill, ask, listMessage(expected), readCall, readResult]);
+    expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+    expect(JSON.stringify(saved)).toBe(before);
+    expect(notices).toBe(0);
+  }
+);
 
 test("a snapshot-only expired cache rebuilds legacy context without an omission warning", async () => {
   for (const items of [
@@ -824,7 +956,7 @@ test("a snapshot-only expired cache rebuilds legacy context without an omission 
     expect(cached.words).toBeUndefined();
     const legacy = {
       after: "user@1",
-      blocks: [renderSessionAnswers([WITHDRAWN], { now: NOW }), SESSION_ANSWERS_REPLACES],
+      blocks: [renderSessionAnswers([WITHDRAWN], { now: NOW }).text, SESSION_ANSWERS_REPLACES],
       words: sessionAnswersWords([WITHDRAWN]),
     };
     expect(
@@ -890,7 +1022,7 @@ test.each(["near-cap retained answer", "all expired"] as const)(
         withoutCommand,
       };
       const bare = writtenBefore(3, "near-cap-answer", "a", ANSWER);
-      const headerLength = renderSessionAnswers([bare], renderOptions)?.length ?? 0;
+      const headerLength = renderSessionAnswers([bare], renderOptions).text?.length ?? 0;
       const answer = {
         ...bare,
         text: "a".repeat(SESSION_ANSWERS_MAX_CHARS - headerLength),
@@ -923,7 +1055,7 @@ test.each(["near-cap retained answer", "all expired"] as const)(
       now = NOW;
       failing = true;
       const cached = await readSessionAnswers(options);
-      const expected = renderSessionAnswers(kept, renderOptions);
+      const expected = renderSessionAnswers(kept, renderOptions).text;
       if (mode === "near-cap retained answer") {
         expect(expected?.length).toBe(SESSION_ANSWERS_MAX_CHARS - 1);
         expect(expected).toContain(renderSessionAnswerItem(answer));
@@ -993,7 +1125,7 @@ test.each(["failed", "off"] as const)(
       content: [
         {
           type: "text",
-          text: renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW }),
+          text: renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW }).text,
         },
       ],
       timestamp: 0,

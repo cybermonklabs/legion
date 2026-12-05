@@ -168,7 +168,8 @@ Each item below names a script, then what it proves.
   Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
   The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
   It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
-  It compares the base and released plugins, the released CLI and the production dashboard, with separately labelled faulty-plugin and pre-R5 page controls.
+  It compares the base and released plugins, the released CLI and the production dashboard.
+  Separate controls use a faulty plugin and a Stop page that does not read the no-answer cause.
   It runs against a local stack and needs no model provider key.
 
 - `envoy-session-states.sh`
@@ -1133,8 +1134,8 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_OLD_WEB_COMMIT` is required and must name that commit in local Git history.
 
-- `LIVE_STOP_BASE_COMMIT` defaults to the first parent of the fixed Stop comparison commit `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
-  The script packs that pre-Stop pi-envoy for `base-plugin-negative-control`.
+- `LIVE_STOP_BASE_COMMIT` defaults to `73ef500901ef80b19ee88ad03fed922b9a44f586`, the pi-envoy commit before it handled Stop.
+  The script packs that plugin for `base-plugin-negative-control`.
   This plugin comparison does not change the checkout's base and is separate from the queue-withdrawal control.
   For the focused checks below, the merged Stop base can be used without selecting that earlier plugin check.
 
@@ -1235,8 +1236,9 @@ A missing submission log, wrong HTTP reply, setup failure or transport failure s
 The ordinary packed plugin is never changed.
 The queue control changes only the archived head source while packing and restores that source on exit.
 The patch and both bundle digests are saved.
-The no-responder control reuses `oldDispatchUrl` only when `LIVE_STOP_OLD_WEB_COMMIT` is exactly the fixed Stop base.
-Otherwise it builds and serves that base separately.
+The no-responder control uses the Stop page before it read the no-answer cause, at `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+It reuses `oldDispatchUrl` only when `LIVE_STOP_OLD_WEB_COMMIT` is exactly that page commit.
+Otherwise, it builds and serves that commit separately.
 It never substitutes that commit for the production comparison.
 Select `old-page-ignores-turn-frame` to run the existing comparison against the production SPA: it still checks the older page's lack of Stop and withdrawal marks, receipt of the new frames/event and normal update banner.
 

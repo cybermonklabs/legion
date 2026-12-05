@@ -23090,7 +23090,7 @@ console.log(JSON.stringify(args));
     // message, with the sentence saying it replaces every earlier one as its second block.
     expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
     expect(messages.slice(1, -1)).toEqual(conversation);
-    const list = renderSessionAnswers([item], { now: Date.now() });
+    const list = renderSessionAnswers([item], { now: Date.now() }).text;
     expect(messages.at(-1)).toEqual({
       role: "user",
       content: [
@@ -23431,7 +23431,7 @@ console.log(JSON.stringify(args));
     try {
       const first = await request([prompt]);
       const [skill] = first;
-      const blocks = [renderSessionAnswers([item], { now: Date.now() }), REPLACES];
+      const blocks = [renderSessionAnswers([item], { now: Date.now() }).text, REPLACES];
       const placed = {
         role: "user",
         content: blocks.map((block) => ({ type: "text", text: block })),
@@ -23457,7 +23457,7 @@ console.log(JSON.stringify(args));
       // the request carries the new list after its last message, and the session gains no record.
       text = "Go the third way.";
       moveTo = "ses_answers_moved";
-      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() });
+      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
       expect(await request([prompt, ...round1, ...round2])).toEqual([
         skill,
         prompt,

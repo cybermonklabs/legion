@@ -196,13 +196,16 @@ test.each([false, true])(
       cached: { readAt: new Date(now).toISOString(), reason },
       withoutCommand,
     };
-    const read = async (): Promise<CarriedAnswers> => ({
-      text: renderSessionAnswers([item], options),
-      words: sessionAnswersWords([item]),
-      since: SINCE,
-      reason,
-      snapshot: { items: [item], options, shown: 1 },
-    });
+    const read = async (): Promise<CarriedAnswers> => {
+      const rendered = renderSessionAnswers([item], options);
+      return {
+        text: rendered.text,
+        words: sessionAnswersWords([item]),
+        since: SINCE,
+        reason,
+        snapshot: { items: [item], options, shown: rendered.shown },
+      };
+    };
     const branch = branchOf(ask, {
       type: "custom",
       customType: STOP_WITHDRAWN_ENTRY,
@@ -440,7 +443,7 @@ const EDITED_COMMENTED = `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T10:00:00.000Z 
 function readOf(item: SessionAnswer): CarriedAnswers {
   const now = Date.parse(SINCE) + SESSION_ANSWERS_WINDOW_MS;
   return {
-    text: renderSessionAnswers([item], { now }),
+    text: renderSessionAnswers([item], { now }).text,
     words: sessionAnswersWords([item]),
     since: SINCE,
   };

@@ -16,6 +16,8 @@ body: |-
     Automatic reference lists also exclude withdrawn message ids on fresh reads, cached reads,
     and session rebuilds. A subagent's inherited list applies its parent's withdrawal records.
     Other messages, answers and comments remain available. Dispatch history stays unchanged.
+    Historical lists use the kind/id identities the shared renderer actually showed, not a prefix count.
+    An explicit omission at a cut records an empty snapshot and keeps its exact omission notice after Stop.
     Empty or expired caches can still rebuild older lists after Stop, without counting an expired
     server-omitted tail again. An older list with no structured source is left out with one warning
     per session. The request continues with the current list or failure line.
