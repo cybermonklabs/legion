@@ -362,9 +362,10 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // tuple: two index probes and eight buffer hits a row, which on a node with 5,000 inbound
 // tuples is 10,000 probes and 40,000 hits for 5,000 edges. The row the predicate needs is the
 // row the state test has already found, so both tests are made of one read of it. A node the
-// store holds no row for answers false here, as it did before: the state test refuses it, and
-// the registry's rule that such a node is visible is never reached for an edge this arm can
-// answer, since the tuples are the store's own and a node of the store has a row.
+// store holds no row for answers false here, as it did before: the lookup finds no row, so the
+// coalesce answers false, and the registry's rule that such a node is visible is never reached
+// for an edge this arm can answer, since the tuples are the store's own and a node of the store
+// has a row.
 //
 // It is keyed as the view's join is, over the node's own primary key, so the count and the
 // view cannot read one tuple differently.

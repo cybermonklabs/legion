@@ -94,13 +94,19 @@ def braced(expression: str) -> str:
     return r"\$\{\{\s*" + re.escape(expression) + r"\s*\}\}"
 
 
+def runs_settings(run: str, argument: str, runs_any) -> bool:
+    """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
+    `argument`, a pattern, right after the script's name and the space that follows it."""
+    found = re.compile(re.escape(SETTINGS) + r"[\"']?\s+" + argument)
+    return any(found.search(line) and runs_any(line, {SETTINGS}) for line in run.splitlines())
+
+
 def reads_back(run: str, container: str, runs_any) -> bool:
     """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
     `${{ <container> }}` as the script's first argument, quoted or not and followed by a space or
     the line's end. The container's id elsewhere in the step (a comment, an echo, another command)
     is no read-back, and neither is the `--command` form."""
-    found = re.compile(re.escape(SETTINGS) + r"[\"']?\s+[\"']?" + braced(container) + r"[\"']?(?=\s|$)")
-    return any(found.search(line) and runs_any(line, {SETTINGS}) for line in run.splitlines())
+    return runs_settings(run, r"[\"']?" + braced(container) + r"[\"']?(?=\s|$)", runs_any)
 
 
 def revision_faults(step: object) -> list[str]:
@@ -125,16 +131,13 @@ NEEDS_OUTPUT = re.compile(r"\$\{\{\s*needs\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z
 STEP_OUTPUT = re.compile(r"\$\{\{\s*steps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)\s*\}\}")
 
 
-def needed_command(words: str, job: object, jobs: yaml.MappingNode, runs_any) -> str | None:
-    """For a command: line that is `${{ needs.<job>.outputs.<output> }}` whole, None when the line
-    it gives is the one SETTINGS --command prints at run time: the service's job needs <job>, a job
-    of the same file whose output <output> is `${{ steps.<step>.outputs.<name> }}`, and step <step>
-    of it has a line outside a comment that runs SETTINGS with --command, in a place runs_any
-    counts, and a line that writes <name>= to $GITHUB_OUTPUT. Otherwise why not, naming the first
-    link that is missing; and "" for a command: line that is no such expression."""
-    match = NEEDS_OUTPUT.fullmatch(words)
-    if match is None:
-        return ""
+def needed_command(match: re.Match, job: object, jobs: yaml.MappingNode, runs_any) -> str | None:
+    """For a command: line that is `${{ needs.<job>.outputs.<output> }}` whole (`match`, of
+    NEEDS_OUTPUT), None when the line it gives is the one SETTINGS --command prints at run time:
+    the service's job needs <job>, a job of the same file whose output <output> is
+    `${{ steps.<step>.outputs.<name> }}`, and step <step> of it has a line outside a comment that
+    runs SETTINGS with --command, in a place runs_any counts, and a line that writes <name>= to
+    $GITHUB_OUTPUT. Otherwise why not, naming the first link that is missing."""
     source, output = match.groups()
     needs = mapping_get(job, "needs")
     needed = (
@@ -157,10 +160,10 @@ def needed_command(words: str, job: object, jobs: yaml.MappingNode, runs_any) ->
     ) if isinstance(steps, yaml.SequenceNode) else None
     if step is None:
         return f"job {source} has no step with the id {step_id}"
-    lines = [line for line in (scalar(mapping_get(step, "run")) or "").splitlines() if not line.lstrip().startswith("#")]
-    prints = re.compile(re.escape(SETTINGS) + r"[\"']?\s+--command(?=[\s\"')]|$)")
-    if not any(prints.search(line) and runs_any(line, {SETTINGS}) for line in lines):
+    run = scalar(mapping_get(step, "run")) or ""
+    if not runs_settings(run, r"--command(?=[\s\"')]|$)", runs_any):
         return f"step {step_id} of job {source} does not run .github/scripts/{SETTINGS} --command"
+    lines = [line for line in run.splitlines() if not line.lstrip().startswith("#")]
     writes = re.compile(r"(?:^|[\s\"'])" + re.escape(name) + r"=.*>>\s*[\"']?\$\{?GITHUB_OUTPUT\b")
     if not any(writes.search(line) for line in lines):
         return f"step {step_id} of job {source} writes no {name}= to $GITHUB_OUTPUT"
@@ -194,21 +197,22 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
             where = f"{path}:{line}: job {scalar(job_name)} runs the Postgres service '{service_id}'"
             given = mapping_get(service, "command")
             words = None if given is None else " ".join((scalar(given) or "").split())
-            needed = "" if words is None else needed_command(words, job, jobs, runs_any)
+            match = None if words is None else NEEDS_OUTPUT.fullmatch(words)
+            missing = None if match is None else needed_command(match, job, jobs, runs_any)
             # The service takes the checkout's line at run time, every link there.
-            taken = needed is None
-            if needed:
+            taken = match is not None and missing is None
+            if missing:
                 problem(
                     path,
                     f"{where} on the command: line '{words}', a job's output that nothing shows is the line "
-                    f"`.github/scripts/{SETTINGS} --command` prints: {needed}. Take the line from a job "
+                    f"`.github/scripts/{SETTINGS} --command` prints: {missing}. Take the line from a job "
                     f"the service's job needs, whose step runs `{SETTINGS} --command` and writes it to "
                     f"$GITHUB_OUTPUT, and read it back with no workflow revision, or write "
                     f"`command: {command or '<that line>'}` and read it back with the revision in that "
                     f"step's own `env:`.",
                     line=line,
                 )
-            elif not taken and command is not None and words != command:
+            elif match is None and command is not None and words != command:
                 problem(
                     path,
                     f"{where} " + ("with no command: line" if given is None else f"on the command: line '{words}'")
@@ -220,13 +224,18 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                 )
             container = f"job.services.{service_id}.id"
             run = f"`run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}`"
-            wanted = (
-                f"{run} with neither " + " nor ".join(variable for variable, _ in REVISION)
-                + " in that step's own `env:`"
-                if taken else
-                f"{run} with, in that step's own `env:`, "
-                + " and ".join(f"`{variable}: ${{{{ {expression} }}}}`" for variable, expression in REVISION)
-            )
+            if missing:
+                wanted = f"{run}, its `env:` as the fix of the command: refusal above decides"
+            elif taken:
+                wanted = (
+                    f"{run} with neither " + " nor ".join(variable for variable, _ in REVISION)
+                    + " in that step's own `env:`"
+                )
+            else:
+                wanted = (
+                    f"{run} with, in that step's own `env:`, "
+                    + " and ".join(f"`{variable}: ${{{{ {expression} }}}}`" for variable, expression in REVISION)
+                )
             readers = [step for step in steps if reads_back(scalar(mapping_get(step, "run")) or "", container, runs_any)]
             if not readers:
                 problem(
@@ -240,7 +249,7 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                 )
             # A chain that misses a link is refused above; which `env:` its read-back needs depends
             # on how that refusal is fixed, so it is held to neither.
-            if needed:
+            if missing:
                 continue
             for step in readers:
                 at = step.start_mark.line + 1

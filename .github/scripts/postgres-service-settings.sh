@@ -51,19 +51,17 @@
 # of this file prints with --command. The script runs that copy with --command alone, which reads
 # nothing but its own list, and the job already runs that revision's workflow file. The /dev/shm
 # size stays this copy's own constant, since --command prints only the server's settings.
-# ci-results' go-checks writes no line: it now starts on the checkout's line, which its job
-# postgres-command prints with the checkout's copy of this file, so its server runs the checkout's
-# list, and its read-back step names no revision, which holds the server to that same list.
 #
-# Why variables and not arguments: that same push run runs main's step on the branch's copy of
-# this file, and a branch that has not merged main since the variables came holds a copy that
-# takes exactly two arguments and exits 1 on more. Such a copy ignores both variables and holds
-# the server to its own list, as it did before them. A value in `env:` also reaches the script as
-# data rather than as text of the step's shell line (docs.github.com, "Secure use reference", "Use
-# an intermediate environment variable"). Neither variable set, as on a step of a workflow file
-# older than them, names no revision. One set without the other, or either set but empty, as its
-# expression evaluates where the runner has no such value, fails the step: a copy that named no
-# revision there would hold main's server to the branch's list with nothing that says so.
+# Why variables and not arguments: a job whose workflow file is at another revision than its
+# checkout runs that revision's step on the checkout's copy of this file, and a checkout older than
+# the variables holds a copy that takes exactly two arguments and exits 1 on more. Such a copy
+# ignores both variables and holds the server to its own list, as it did before them. A value in
+# `env:` also reaches the script as data rather than as text of the step's shell line
+# (docs.github.com, "Secure use reference", "Use an intermediate environment variable"). Neither
+# variable set, as on a step of a workflow file older than them, names no revision. One set
+# without the other, or either set but empty, as its expression evaluates where the runner has no
+# such value, fails the step: a copy that named no revision there would hold the workflow
+# revision's server to the checkout's list with nothing that says so.
 #
 # What each setting is for:
 #

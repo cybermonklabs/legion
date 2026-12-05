@@ -1,11 +1,12 @@
 name: CI results
 
 # Runs the program checks of .dispatch/spec whose test part names a job of this file, and each job
-# uploads its report as one run artifact, named spec-report--<job id>--${{ github.run_attempt }}.
-# Dispatch reads the run and the attempt's artifact with its own GitHub App and writes each result
-# itself. A check names its job in its test part, and Dispatch takes a result of a check only from
-# the report of that job, so each job here reports the checks that name it. go-checks runs the Go
-# tests those checks name.
+# that runs checks uploads its report as one run artifact, named
+# spec-report--<job id>--${{ github.run_attempt }}. Dispatch reads the run and the attempt's
+# artifact with its own GitHub App and writes each result itself. A check names its job in its test
+# part, and Dispatch takes a result of a check only from the report of that job, so each such job
+# reports the checks that name it. go-checks runs the Go tests those checks name; postgres-command
+# runs no check and only gives go-checks its Postgres command line.
 #
 # This file is a reusable workflow, and main's copy of it is the one Dispatch takes a run of: it
 # records a push run only where the run's referenced workflows name this file at refs/heads/main,
@@ -43,13 +44,10 @@ permissions:
   contents: read
 
 jobs:
-  # The Postgres service's command line for go-checks, which takes it through needs: the line
-  # .github/scripts/postgres-service-settings.sh --command prints at the pushed commit. A push runs
-  # main's copy of this file on the branch's checkout (the header), so a command: written here would
-  # be main's settings, and a branch that changes one of them would run its tests on main's server.
-  # This way the server starts on what the checkout's script and tests ask for, and go-checks'
-  # read-back, which runs the checkout's script and names no workflow revision, holds it to the
-  # checkout's list. The job reports nothing, at the depth ci alone, as go-checks.
+  # go-checks' Postgres command line, the one .github/scripts/postgres-service-settings.sh --command
+  # prints at the pushed commit, which go-checks takes through needs. It reports nothing, and runs
+  # at the depth ci alone, as go-checks.
+  # why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
   postgres-command:
     if: (inputs.depth || 'deep') == 'ci'
     runs-on: ubuntu-24.04
