@@ -84,7 +84,7 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	}
 	wb := func(v int) wbStep { return wbStep{v, false, wayBackOf(t, v, fmt.Sprint(v))} }
 	steps := []wbStep{
-		wb(phaseStepKeyVersion), wb(migrations.OutboxKinds), wb(mergedIntoIssueBaseVersion),
+		wb(claimSessionAgentVersion), wb(phaseStepKeyVersion), wb(migrations.OutboxKinds), wb(mergedIntoIssueBaseVersion),
 		wb(branchRefusalsVersion), wb(pullRequestsByTaskVersion), wb(migrations.TaskCopies), wb(mergedNewWorkVersion),
 		{doneByChecksVersion, true, doneA}, {doneByChecksVersion, false, doneB}, wb(outboxAwaitsPodVersion),
 		wb(designNewsAgentsVersion),
