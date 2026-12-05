@@ -93,7 +93,9 @@ func TestWebTextReadFixture(t *testing.T) {
 		{"d", "- An item in the list\n- Another item\n\n> The words in a quote\n", []webTextReadMarkSeed{comment("in the list"), comment("in a quote")}},
 		{"e", ask + "\n- A list item\n\n  " + strings.ReplaceAll(strings.TrimSuffix(strings.Replace(ask, "#a1", "#a2", 1), "\n"), "\n", "\n  ") + "\n", nil},
 		{"f", "Before the unreadable ask.\n\n" + ask + "\nAfter the unreadable ask.\n", []webTextReadMarkSeed{
-			comment("Before"), comment("After"), {quote: "Which release?", kind: docs.MarkComment, absent: true},
+			// The server serves the mark inside the ask on its words, though the ask's drawn nodes
+			// pair with no live block: the thread goes under no block (row D6), not unmarked.
+			comment("Before"), comment("After"), comment("Which release?"),
 		}},
 		{"g", "Resolve this, keep that, and accept obsolete.\n", []webTextReadMarkSeed{
 			{quote: "Resolve this", action: "resolve", kind: docs.MarkComment}, comment("keep that"),
