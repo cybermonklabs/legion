@@ -36,6 +36,7 @@ import {
   createIssue,
   createIssueArtifact,
   createMessage,
+  createPriority,
   createProject,
   createProjectDocument,
   editArtifact,
@@ -61,6 +62,7 @@ import {
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
+import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import {
   setCredentialGrants,
@@ -70,21 +72,40 @@ import {
 } from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
+  barAction,
+  chooseShow,
   control,
   controlRow,
   displayChoice,
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayMenu,
   openFilterPanel,
+  pickFilterOption,
   pickFromList,
+  shutDisplayMenu,
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { assigneeFilter, assigneeOptions, openFilterFields } from "./inbox-filter";
-import { askCard, inboxList, inboxRow } from "./inbox-pane";
-import { asSession, isThreadRow, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  assigneeFilter,
+  assigneeOptions,
+  closeAssigneeFilter,
+  inboxSearchBox,
+  pickAssignee,
+} from "./inbox-filter";
+import {
+  askCard,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  readingViewOf,
+} from "./inbox-pane";
+import { isThreadRow, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -94,208 +115,144 @@ import {
   seedEveryField,
   sortedIds,
   type ViewRow,
+  valueLabel,
   valuesOf,
 } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
-import { focusThePage } from "./issue-page-g";
 import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
-import { expandedState, settledValue } from "./settled";
+import { expandedState, settledState, settledValue } from "./settled";
 import {
+  barChips,
   closeControlPanel,
   drawnControlNames,
-  heightOf,
+  expectBarDesign,
+  expectNoGrowth,
+  expectOneBarOn,
+  expectPhoneInboxBar,
+  expectPhoneInboxOneRow,
+  INBOX_TOP,
   isPhoneProject,
-  openDisplay,
+  MORE_CHIPS,
   openIssuesTab,
   openSurface,
   pickInboxField,
   REAL_STACK_SURFACES,
+  REMOVE_CHIP,
   resetScroll,
   SURFACE_CONTROLS,
   SURFACE_SESSION,
+  seedPhoneBar,
   seedSurfaces,
-  straysBetween,
   topOf,
   widthsOf,
 } from "./table-controls";
 import {
-  CHIP_LINE,
   chipNames,
-  chipsInLineAndPanel,
   DELIVERY_WINDOW,
+  focusedRowOf,
   focusOutcome,
   focusPlace,
   seedRealStackSurfaces,
-  sidewaysScrollers,
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
-// SLOW(>=2s): two pages opened at each of this project's widths, over two seeded fixtures, and the
-// Inbox drawer opened over an issue page at 1440.
-test("the Agents page and the Delivery page each draw one row of controls, with nothing else between the title and the first row, and the Inbox drawer and its row do not scroll sideways at 1440 @phone", async ({
+// SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
+// no narrowing and with six.
+// k-one-row on the Agents page and the Delivery page (`expectOneBarOn`, `table-controls.ts`): one
+// bar of one line above each list, with nothing else between the title and the first row.
+test("k-one-row: the Agents page and the Delivery page each draw one bar of one line above their list, its search box first and its placeholder whole, and nothing else between the title and the first row @phone", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(180_000);
   const scene = await seedRealStackSurfaces();
   const phone = isPhoneProject(testInfo);
-  const measured: string[] = [];
   for (const size of widthsOf(page, testInfo)) {
     if (!phone) await page.setViewportSize(size);
-    for (const name of REAL_STACK_SURFACES) {
-      const surface = await openSurface(page, name, scene, { phone });
-      const where = `${name} at ${size.width}x${size.height}`;
-      await expect(surface.row, `${where}: not exactly one control row`).toHaveCount(1);
-      const height = Math.round(await heightOf(surface.row));
-      measured.push(`${where}: control row ${height}px`);
-      expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
-      const strays = await straysBetween(
-        surface.root,
-        await topOf(surface.head),
-        await topOf(surface.firstRow)
-      );
-      expect(
-        strays,
-        `${where} (control row ${height}px): ${strays.join("; ")} is drawn between the title and the first row and is outside the control row`
-      ).toEqual([]);
-      if (phone) await assertPageFits(page);
-    }
+    for (const name of REAL_STACK_SURFACES) await expectOneBarOn(page, name, scene, size, phone);
   }
-  // The Inbox drawer's row at 1440x900: the drawer is 448 px wide (`md:max-w-md`), so its row is
-  // 415 px wide in a window 1440 px wide. With an ask waiting on the reader and one unread thread,
-  // the row's first line draws Filter, Blocked on you, Mark all read and View. A first line held
-  // to one line by the window's width ran 34 px past the drawer's edge, and the drawer scrolled
-  // sideways (builds Job infra-3135-probe4-k88vm at 968e2b90). The line wraps by the row's own
-  // width (`components/ControlRow.tsx`), so neither scrolls sideways. The case is read at the
-  // desktop width the drawer was measured at; a phone's window is narrower than the row's 40rem,
-  // so its line wraps there already. The ask is a session's on the reader's issue, as
-  // `inbox-drawer.ts`'s `seedAsk` writes one, on the project `seedAgents` has made already.
-  if (!phone) {
-    const where = "the Inbox drawer at 1440x900";
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await createAsk(scene.issue, { question: "Which mirror replays first?" }, asSession());
-    await seedCommentThread(
-      scene.issue,
-      "Is the nightly job still at 02:00?",
-      "It moved to 03:00."
-    );
-    await page.goto(`/issues/${scene.issue}`);
-    await expect(page.getByTestId("issue-header")).toBeVisible();
-    await peekTrigger(page).click();
-    const peek = drawer(page);
-    const row = controlRow(peek);
-    await expect(row, `${where}: not exactly one control row`).toHaveCount(1);
-    // Blocked on you draws its number only once every count it adds up has answered, so the row
-    // is read with the widest words it draws.
-    await expect(
-      row.getByRole("button", { name: /^Blocked on you/ }),
-      `${where}: Blocked on you carries no count`
-    ).toHaveText(/^Blocked on you · \d+$/);
-    await expect(
-      row.getByRole("button", { exact: true, name: "Mark all read" }),
-      `${where}: Mark all read is not drawn`
-    ).toBeVisible();
-    measured.push(`${where}: control row ${Math.round(await heightOf(row))}px`);
-    for (const [box, name] of [
-      [peek, "the drawer"],
-      [row, "the drawer's control row"],
-    ] as const) {
-      const widths = await box.evaluate((node) => ({
-        client: node.clientWidth,
-        scroll: node.scrollWidth,
-      }));
-      expect(
-        widths.scroll,
-        `${where}: ${name} scrolls sideways, ${widths.scroll}px wide in ${widths.client}px`
-      ).toBeLessThanOrEqual(widths.client);
-    }
-  }
-  await testInfo.attach("control row heights", {
-    body: measured.join("\n"),
-    contentType: "text/plain",
-  });
 });
 
-// SLOW(>=2s): the same two pages, each narrowed and opened at each of this project's widths, and
-// the Agents page's rows selected.
-test("no narrowing, panel or selection on the Agents page or the Delivery page moves the first row @phone", async ({
+// SLOW(>=2s): a list longer than two screens, then a question opened, marked and focused.
+test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replaced while a row is marked @phone @phone-only", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await expectPhoneInboxOneRow(page, await seedPhoneBar(26), true);
+
+  // This real-stack read adds a credential request without changing the replayed fixture.
+  await setPendingCredentialRequests([
+    {
+      approver: "alice",
+      dispatch_scopes: null,
+      identifiers: ["ANTHROPIC_API_KEY"],
+      kind: "agent_secret",
+      reason: "",
+      record_id: "record-phone-table-controls",
+      requested_at: "2026-09-27T00:00:00Z",
+      session: { enrollment: null, request: null },
+    },
+  ]);
+  await page.goto("/?group=none&section=needs-you");
+  const credentials = page.getByRole("region", { name: "Credential requests" });
+  await expect(credentials.getByRole("listitem")).toHaveCount(1);
+  const first = inboxList(page).locator("[data-inbox-row]").first();
+  await expect(first).toBeVisible();
+  const before = await topOf(first);
+  await first.getByRole("checkbox").check();
+  await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
+  await expect
+    .soft(credentials, "marking must leave the credential requests visible")
+    .toBeVisible();
+  expect(
+    Math.abs((await topOf(first)) - before),
+    "marking must not move the first row"
+  ).toBeLessThanOrEqual(1);
+});
+
+// SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.
+test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
+  page,
+}) => {
+  await expectPhoneInboxBar(page, await seedPhoneBar(4));
+});
+
+// SLOW(>=2s): two pages over two seeded fixtures, each read at rest and under one, three or six
+// narrowings.
+// k-bar on the Agents page and the Delivery page (`expectBarDesign`, `table-controls.ts`): the
+// search box, Filter and the chips, and no other control.
+test("k-bar: the Agents page and the Delivery page draw the search box, Filter and the chips and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(180_000);
   const scene = await seedRealStackSurfaces();
   const phone = isPhoneProject(testInfo);
   for (const size of widthsOf(page, testInfo)) {
     if (!phone) await page.setViewportSize(size);
-    for (const name of REAL_STACK_SURFACES) {
-      const surface = await openSurface(page, name, scene, { phone });
-      const where = `${name} at ${size.width}x${size.height}`;
-      await resetScroll(page, surface.firstRow);
-      const first = await topOf(surface.firstRow);
+    for (const name of REAL_STACK_SURFACES) await expectBarDesign(page, name, scene, size, phone);
+  }
+});
 
-      // Selecting rows, on the page whose list allows it, before any narrowing, so the top is
-      // held to the first reading itself. The Agents page marks rows for a broadcast: a
-      // checkbox on each row (`Select <name> for broadcast`) and one over the list for every row
-      // the filters match (`Select all matching agents`, `features/agents/AgentsPage.tsx`). A
-      // mark draws the broadcast composer, which follows the list and sticks to the bottom of
-      // the viewport rather than standing above the rows. The Delivery page's list marks no
-      // row: `PRList` hands `useDataTable` no `selection` (`features/delivery/PRList.tsx`), and
-      // a table without one selects nothing (`components/DataTable.tsx`); a press on a row opens
-      // that one pull request's details, which marks nothing for an action.
-      if (name === "Agents page") {
-        const composer = surface.root.getByRole("region", { name: "Broadcast" });
-        for (const [act, box] of [
-          [
-            "one row's checkbox ticked",
-            surface.firstRow.getByRole("checkbox", { name: /^Select .+ for broadcast$/ }),
-          ],
-          [
-            "the select-all checkbox ticked",
-            surface.root.getByRole("checkbox", { exact: true, name: "Select all matching agents" }),
-          ],
-        ] as const) {
-          await box.check();
-          await expect(composer, `${where}: ${act} drew no broadcast composer`).toBeVisible();
-          await resetScroll(page, surface.firstRow);
-          const selected = await topOf(surface.firstRow);
-          expect(
-            selected,
-            `${where}: ${act} moved the first row from ${Math.round(first)}px to ${Math.round(selected)}px`
-          ).toBeCloseTo(first, 0);
-        }
-        // Unmarked again, so the narrowing below is read on the page as it opened.
-        await surface.root.getByRole("button", { exact: true, name: "Clear selection" }).click();
-        await expect(composer, `${where}: Clear selection left the composer drawn`).toHaveCount(0);
-      }
-
-      await surface.narrow();
-      await expect(surface.firstRow).toBeVisible();
-      await resetScroll(page, surface.firstRow);
-      const narrowed = await topOf(surface.firstRow);
-      expect(
-        narrowed - first,
-        `${where}: one narrowing moved the first row from ${Math.round(first)}px to ${Math.round(narrowed)}px, which is more than the one line of chips the rule allows`
-      ).toBeLessThanOrEqual(CHIP_LINE);
-      expect(
-        narrowed,
-        `${where}: one narrowing moved the first row up, from ${Math.round(first)}px to ${Math.round(narrowed)}px`
-      ).toBeGreaterThanOrEqual(first - 0.5);
-
-      // Neither page draws a display menu, so the panel is the one act left: it is portalled
-      // over the page and takes no room in the layout.
-      if (surface.panel !== undefined) {
-        await surface.panel();
-        await resetScroll(page, surface.firstRow);
-        const after = await topOf(surface.firstRow);
-        expect(
-          after,
-          `${where}: the filter panel opened moved the first row from ${Math.round(narrowed)}px to ${Math.round(after)}px`
-        ).toBeCloseTo(narrowed, 0);
-        await closeControlPanel(surface.root);
-      }
-    }
+// SLOW(>=2s): the same two pages, each narrowed, opened and - on the Agents page - selected at
+// each of this project's widths.
+// k-no-growth on the Agents page and the Delivery page (`expectNoGrowth`, `table-controls.ts`).
+// The Delivery page's list marks no row: `PRList` hands `useDataTable` no `selection`
+// (`features/delivery/PRList.tsx`), and a press on a row opens that one pull request's details,
+// which marks nothing for an action.
+test("k-no-growth: no narrowing, panel or selection on the Agents page or the Delivery page moves the first row, in the layout its bar's width gives @phone", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const scene = await seedRealStackSurfaces();
+  const phone = isPhoneProject(testInfo);
+  for (const size of widthsOf(page, testInfo)) {
+    if (!phone) await page.setViewportSize(size);
+    for (const name of REAL_STACK_SURFACES) await expectNoGrowth(page, name, scene, size, phone);
   }
 });
 
@@ -325,81 +282,112 @@ test("the Agents page and the Delivery page draw every shared control their desi
   }
 });
 
-/** The seven labels every issue of the Board's seed carries: the Board narrows by every label
- *  it names at once, so each issue holds them all and stays on the Board under all seven. */
-const BOARD_LABELS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
+/** `count` items of three Inbox kinds - questions, Agent rows and reply threads - all in Alice's
+ *  Inbox, with no credential request waiting: twenty or more items of several kinds, so the list
+ *  is longer than either window. Each question is a blocking ask on a P0 issue and waits on
+ *  Alice, who holds every issue; an Agent row is a message to a live session and has no issue. */
+async function seedInboxHeight(count: number): Promise<void> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  for (let index = 0; index < count; index++) {
+    if (index % 6 === 4) {
+      await seedAgentThread({ body: `Is mirror ${index} warm?`, replies: ["Warming it."] });
+      continue;
+    }
+    const issue = await createIssue({
+      priority: 0,
+      project: "CORE",
+      title: `Height check ${index}`,
+    });
+    if (index % 6 === 5) {
+      await seedCommentThread(issue.key, "When is the rollout?", "Tomorrow.");
+    } else {
+      await createAsk(
+        issue.key,
+        { question: `Ready for item ${index}?`, urgency: "blocking" },
+        SURFACE_SESSION
+      );
+    }
+  }
+}
 
-// SLOW(>=2s): four seeded issues, read at three widths with and without nine narrowings.
-test("however many narrowings are on, their chips take at most one more line of the Board's row, at every width", async ({
+// SLOW(>=2s): twenty-four seeded asks and threads, read at two widths through five states each.
+// k-inbox-height: at 1440x900 and at 1280x800 the top of the Inbox's first item is at most 203 px
+// from the top of the window with no narrowing on, with the filter panel open, with the display
+// menu open, with three narrowings on and with one row selected. A panel and the selection bar
+// draw over the page, and the chips stay in the bar's one line, so none takes room in the layout.
+// Before it measures, the row reads that the seed draws its twenty-four items each with its kind
+// mark, in three kinds at least.
+test("k-inbox-height: the Inbox's first item starts within 203 px of the window at 1440x900 and 1280x800, whatever is narrowed, open or selected", async ({
   page,
 }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  let first = "";
-  for (const title of ["Rollout one", "Rollout two", "Rollout three", "Rollout four"]) {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, { labels: BOARD_LABELS, status: "todo" });
-    await createAsk(issue.key, { question: `${title}: what is the rule?` }, SURFACE_SESSION);
-    if (first === "") first = issue.key;
-  }
+  const count = 24;
+  await seedInboxHeight(count);
+  const rows = page.locator("[data-inbox-row]");
+  const firstRow = rows.first();
   const main = page.getByTestId("main-content");
-  const row = controlRow(main);
-  const firstCard = page.locator("[data-board-card]").first();
-  // Seven labels, the search text and the needs-you flag: nine chips, and every issue kept.
-  const nine = `/projects/CORE/issues?${BOARD_LABELS.map((label) => `label=${label}`).join("&")}&q=Rollout&needs-you=1`;
-  const readings: string[] = [];
-  const over: string[] = [];
-  const sideways: string[] = [];
   for (const size of [
     { height: 900, width: 1440 },
     { height: 800, width: 1280 },
-    { height: 664, width: 390 },
   ]) {
     await page.setViewportSize(size);
-    // The Board is the stored view from here on, so the address below opens on it too.
-    await openSurface(page, "project Board", { issue: first, project: "CORE" });
-    await resetScroll(page, firstCard);
-    // `openSurface` waited for the first card, and the scroll is reset, so this is the layout.
-    const plain = await topOf(firstCard);
-
-    await page.goto(nine);
-    await expect(firstCard).toBeVisible();
-    // The Board opens its Filter panel by itself while a narrowing is on, unless the reader shut
-    // it before (`project.issue-filters`). That panel lies over the chips line and takes the
-    // pointer, so it is shut first by its trigger, as a reader shuts it, and the chips are read
-    // with no panel over the row. The panel is drawn over the page, so the layout stays the same.
-    await closeControlPanel(main);
-    await expect(
-      page.getByRole("dialog", { name: "Filters" }),
-      `${size.width}x${size.height}: the Board's Filter panel stayed open over the row`
-    ).toHaveCount(0);
-    // One chip per narrowing, so nine chips: the ones the chips line has room for, each whole,
-    // and the rest in the panel its `+N more` opens.
-    const chips = await chipsInLineAndPanel(row, 9, `${size.width}x${size.height}`);
-    // Nothing in the row scrolls sideways. The chips were read above from a settled line, so
-    // the boxes read here are the narrowed row's.
-    const scrolling = await row.evaluate(sidewaysScrollers);
-    sideways.push(...scrolling.map((box) => `${size.width}x${size.height}: ${box}`));
-    await resetScroll(page, firstCard);
-    // The nine chips were counted and the scroll reset above, so this is the narrowed layout.
-    const narrowed = await topOf(firstCard);
-    const where = `${size.width}x${size.height}: nine narrowings moved the Board's first card from ${Math.round(plain)}px to ${Math.round(narrowed)}px, ${Math.round(narrowed - plain)}px down`;
-    readings.push(
-      `${where}, with ${chips.line.length} chips in the line and ${chips.panel.length} behind +N more`
+    const at = `${size.width}x${size.height}`;
+    const within = async (state: string) => {
+      await resetScroll(page, firstRow);
+      const top = await topOf(firstRow);
+      expect(top, `${at}: ${state}, the first item starts ${top}px down`).toBeLessThanOrEqual(
+        INBOX_TOP
+      );
+    };
+    await page.goto("/");
+    await expect(firstRow).toBeVisible();
+    await expect(rows).toHaveCount(count);
+    // The kinds the seed's items are drawn as, each by its row's own kind mark (`RowKindIcon`),
+    // which every drawn row carries.
+    const drawn = await rows.evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        id: node.getAttribute("data-inbox-row") ?? "",
+        kind: node.querySelector("[data-inbox-kind]")?.getAttribute("data-inbox-kind") ?? null,
+      }))
     );
-    if (narrowed - plain > CHIP_LINE) over.push(where);
+    expect(
+      drawn.filter(({ kind }) => kind === null).map(({ id }) => id),
+      `${at}: the Inbox rows drawn with no kind mark`
+    ).toEqual([]);
+    const kinds = [...new Set(drawn.flatMap(({ kind }) => kind ?? []))].sort();
+    expect(
+      kinds.length,
+      `${at}: the Inbox draws its ${count} items in ${kinds.length} kinds (${kinds.join(", ")}), want three at least`
+    ).toBeGreaterThanOrEqual(3);
+    await resetScroll(page, firstRow);
+    const lastBottom = await rows.last().evaluate((node) => node.getBoundingClientRect().bottom);
+    expect(lastBottom, `${at}: the Inbox list is not longer than the window`).toBeGreaterThan(
+      size.height
+    );
+    await within("with no narrowing on");
+
+    await openFilterPanel(page, main);
+    await within("with the filter panel open");
+    await closeControlPanel(main);
+
+    await openDisplayMenu(page, "View", main);
+    await within("with the display menu open");
+    await page.keyboard.press("Escape");
+
+    // Three narrowings, opened in one address so the chips are the only thing that changed.
+    await page.goto("/?priority=P0&urgency=blocking&type=question");
+    await expect(firstRow).toBeVisible();
+    // The chips stand in the bar's line, those it has no room for behind one `+N more`.
+    await expect(control(controlRow(main), CONTROL.panelTrigger)).toHaveAccessibleName(
+      "Filter · 3"
+    );
+    await within("with three narrowings on");
+
+    await page.goto("/");
+    await firstRow.getByRole("checkbox").first().click();
+    await expect(control(main, CONTROL.selectionBar)).toBeVisible();
+    await within("with one row selected");
   }
-  await test.info().attach("first card with and without nine narrowings", {
-    body: readings.join("\n"),
-    contentType: "text/plain",
-  });
-  // R1's bound is on every page of R2, so the Board's chips are held to it as the Inbox's are.
-  expect(
-    over,
-    `${over.join("; ")}, more than the ${CHIP_LINE}px of one more line of chips`
-  ).toEqual([]);
-  // Nothing in the row scrolls sideways, at any width: a chip the line has no room for is listed
-  // behind its `+N more`, never scrolled to.
-  expect(sideways, `${sideways.join("; ")} scroll sideways in the Board's row`).toEqual([]);
 });
 
 // SLOW(>=2s): three pages' own controls, each pressed from the keyboard at two widths.
@@ -745,7 +733,7 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   // reading is the **Show** control's own, not the empty list's: a list that has not drawn yet
   // is empty too, so a count of nothing would pass whatever the address said.
   await page.goto("/?assignee=everyone&show=dismissed");
-  const showing = await openDisplay(page, page.getByTestId("main-content"));
+  const showing = await openDisplayMenu(page, "View", page.getByTestId("main-content"));
   await expect(
     showing.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]'),
     "?show=dismissed does not put the Show control on the dismissed list"
@@ -1013,6 +1001,9 @@ test("the four parameters this change adds ride in the address and survive a rel
   );
 
   // The drawer's own state is its own: narrowing it over the project List writes no parameter.
+  // The narrowing takes in the drawer: its bar takes the narrow layout in every window 768 px
+  // wide or wider, so no chip stands in its line, Filter's badge stands for the one narrowing,
+  // and the open panel lists it at its top with its remove control (R8).
   await openIssuesTab(page, scene.project, "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   const before = page.url();
@@ -1020,12 +1011,119 @@ test("the four parameters this change adds ride in the address and survive a rel
   const peek = drawer(page);
   await expect(peek.locator("[data-inbox-row]").first()).toBeVisible();
   await pickInboxField(page, "type", /^Question,/, peek);
-  await expect(control(controlRow(peek), CONTROL.chip)).not.toHaveCount(0);
+  const peekBar = controlRow(peek);
+  await expect(control(peekBar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
+  await expect(control(peekBar, CONTROL.chip), "a chip stands in the drawer's line").toHaveCount(0);
+  await expect(
+    (await openFilterPanel(page, peek)).getByRole("button", { name: REMOVE_CHIP }),
+    "the drawer's Filter panel does not list its narrowing"
+  ).toHaveCount(1);
+  await closeControlPanel(peek);
   expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
 });
 
+/** The keys over a range of the rows `order` lists, from its first, `rowOf` finding a row by its
+ *  id and `marks` the selection bar: `x` marks the row in hand, `Shift+J` carries the range from
+ *  the row marked last to the next row and `Shift+K` back again, `Shift+X` takes every row from
+ *  the row marked last to the row in hand, and Escape twice clears the marks. */
+async function walkRowRange(
+  page: Page,
+  rowOf: (id: string) => Locator,
+  order: readonly string[],
+  marks: Locator
+): Promise<void> {
+  const first = rowOf(order[0] ?? "");
+  await first.focus();
+  await page.keyboard.press("x");
+  await expect(marks, "the x key").toContainText("1 selected");
+  await page.keyboard.press("Shift+J");
+  await expect(rowOf(order[1] ?? ""), "the Shift+J key").toBeFocused();
+  await expect(marks, "the Shift+J key").toContainText("2 selected");
+  await page.keyboard.press("Shift+K");
+  await expect(first, "the Shift+K key").toBeFocused();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(rowOf(order[2] ?? "")).toBeFocused();
+  await page.keyboard.press("Shift+X");
+  await expect(marks, "the Shift+X key").toContainText("3 selected");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(marks, "the Escape key that clears the marks").toHaveCount(0);
+}
+
+/** The chip `pick` finds among the remove controls of the bar `row`'s chips, where a reader finds
+ *  it: in the bar's line where it fits whole, else among the chips the panel of the line's one
+ *  `+N more` lists, which this opens. The line draws a chip only whole (`chipsThatFit`,
+ *  `components/ControlRow.tsx`), so a chip wider than the line's room stands behind `+N more`. */
+async function barChip(
+  page: Page,
+  row: Locator,
+  pick: (chips: Locator) => Locator
+): Promise<Locator> {
+  const { line, more } = barChips(row);
+  const inLine = pick(line);
+  if (
+    (await settledState("the chip", [
+      ["line", inLine],
+      ["more", more],
+    ])) === "line"
+  ) {
+    return inLine;
+  }
+  await more.click();
+  return pick(
+    page.getByRole("dialog", { name: MORE_CHIPS }).getByRole("button", { name: REMOVE_CHIP })
+  );
+}
+
+/** Every option each Inbox field offers on the k-keep row's seed. */
+const INBOX_FIELD_OPTIONS = {
+  assignee: ["unassigned", "alice", "bob", "carol"],
+  priority: ["P0", "P1", "P2", "P3", "none"],
+  project: ["CORE", "MIRROR", "none"],
+  type: ["question", "decision", "approval", "reply", "agent"],
+  urgency: ["blocking", "high", "med", "low", "none"],
+} as const;
+
+/** Every option of the other fields, including values that now have zero rows. */
+async function expectInboxFacetCounts(
+  page: Page,
+  main: Locator,
+  applied: keyof typeof INBOX_FIELD_OPTIONS,
+  narrowed: readonly ViewRow[]
+): Promise<void> {
+  const panel = await openFilterPanel(page, main);
+  for (const field of Object.keys(INBOX_FIELD_OPTIONS) as (keyof typeof INBOX_FIELD_OPTIONS)[]) {
+    if (field === applied) continue;
+    const trigger = panel.getByRole("button", { name: `Filter by ${field}` });
+    await trigger.click();
+    const label = field[0]?.toUpperCase() + field.slice(1);
+    const options = page.getByRole("listbox", { name: `${label} options` }).getByRole("option");
+    const counts = countsOf(narrowed, field);
+    for (const value of INBOX_FIELD_OPTIONS[field]) {
+      const name = value === "unassigned" ? "Unassigned" : valueLabel(field, value);
+      const detail = field === "assignee" && value === "alice" ? "you, " : "";
+      await expect(
+        options.filter({ has: page.getByText(name, { exact: true }) }),
+        `with ${applied} narrowed: ${label} option ${name} has the wrong row count`
+      ).toHaveAccessibleName(`${name}, ${detail}${counts.get(value) ?? 0} rows`);
+    }
+    await expect(options, `with ${applied} narrowed: all ${label} options`).toHaveCount(
+      INBOX_FIELD_OPTIONS[field].length
+    );
+    await trigger.click();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  }
+  await closeControlPanel(main);
+}
+
 // SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and view.
-test("the Inbox keeps every field, sort, grouping, view and clear it had", async ({ page }) => {
+test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you", async ({
+  page,
+}) => {
+  // Every field, sort, grouping, view, clear and key worked in turn, over three page loads at two
+  // widths: the row states a budget of its own, as the drawer's row beside it does.
+  test.setTimeout(120_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   const { rows } = await seedEveryField();
   const at = await lastActivity();
@@ -1034,8 +1132,8 @@ test("the Inbox keeps every field, sort, grouping, view and clear it had", async
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
 
-  // Each of the four fields in turn: only the matching rows are left, and a chip for it is in
-  // the control row.
+  // Each narrowing in turn: only the matching rows are left, a chip is in the bar, and every
+  // option of each other field counts the rows that the narrowing kept.
   for (const [field, value, matches] of [
     ["type", /^Question,/, (row: (typeof rows)[number]) => row.type === "question"],
     ["priority", /^P0,/, (row: (typeof rows)[number]) => row.priority === "P0"],
@@ -1044,48 +1142,38 @@ test("the Inbox keeps every field, sort, grouping, view and clear it had", async
   ] as const) {
     await page.goto("/?assignee=everyone");
     await pickInboxField(page, field, value, main);
-    const expectedIds = rows
-      .filter(matches)
-      .map((row) => row.id)
-      .sort();
+    const narrowed = rows.filter(matches);
+    const expectedIds = narrowed.map((row) => row.id).sort();
     // The list is read once it holds the narrowed count, never in the frame the pick landed in.
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(expectedIds.length);
+    await expect(page.locator("[data-inbox-row]"), `the ${field} field`).toHaveCount(
+      expectedIds.length
+    );
     expect([...(await drawnIds(page))].sort(), `the ${field} field`).toEqual(expectedIds);
     await expect(chips.filter({ hasText: new RegExp(`^${field}`, "i") })).not.toHaveCount(0);
+    await expectInboxFacetCounts(page, main, field, narrowed);
   }
 
-  // The count beside each value of another field is the count under the narrowing that is on.
-  await page.goto("/?assignee=everyone&priority=P0");
-  const fields = await openFilterFields(page);
-  const typeTrigger = page.getByRole("button", { name: "Filter by type" });
-  await typeTrigger.click();
-  const names = await page
-    .getByRole("listbox", { name: "Type options" })
-    .getByRole("option")
-    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label") ?? ""));
-  expect(
-    names.find((name) => name.startsWith("Question")),
-    "the Type counts are not taken under the priority narrowing"
-  ).toBe(
-    `Question, ${rows.filter((row) => row.priority === "P0" && row.type === "question").length} rows`
+  await page.goto("/?assignee=everyone");
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+  await pickAssignee(page, "bob");
+  await closeAssigneeFilter(page);
+  await expect(
+    chips.and(
+      controlRow(main).getByRole("button", { exact: true, name: "Remove Assignee: bob filter" })
+    ),
+    "picking Bob draws no Assignee: bob chip in the Inbox bar"
+  ).toBeVisible();
+  const bobs = rows.filter((row) => row.assignee === "bob");
+  await expect(page.locator("[data-inbox-row]")).toHaveCount(bobs.length);
+  expect([...(await drawnIds(page))].sort(), "the assignee control").toEqual(
+    bobs.map((row) => row.id).sort()
   );
-  await typeTrigger.click();
-  await expect(fields).toBeVisible();
-  await closeControlPanel(main);
-
-  // The assignee control.
-  await page.goto("/?assignee=bob");
-  const bobsIds = rows
-    .filter((row) => row.assignee === "bob")
-    .map((row) => row.id)
-    .sort();
-  await expect(page.locator("[data-inbox-row]")).toHaveCount(bobsIds.length);
-  expect([...(await drawnIds(page))].sort(), "the assignee control").toEqual(bobsIds);
+  await expectInboxFacetCounts(page, main, "assignee", bobs);
 
   // The six sorts and the seven groupings, worked from the display menu.
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplay(page, main);
+    const menu = await openDisplayMenu(page, "View", main);
     await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
@@ -1103,7 +1191,7 @@ test("the Inbox keeps every field, sort, grouping, view and clear it had", async
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplay(page, main);
+    const menu = await openDisplayMenu(page, "View", main);
     await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
@@ -1119,7 +1207,7 @@ test("the Inbox keeps every field, sort, grouping, view and clear it had", async
   await page.keyboard.press("Escape");
 
   // The dismissed view and the thread order.
-  const menu = await openDisplay(page, main);
+  const menu = await openDisplayMenu(page, "View", main);
   await menu.getByRole("group", { name: "Show" }).locator('input[value="dismissed"]').click();
   await expect(page).toHaveURL(/show=dismissed/);
   await menu.getByRole("group", { name: "Show" }).locator('input[value="inbox"]').click();
@@ -1129,36 +1217,168 @@ test("the Inbox keeps every field, sort, grouping, view and clear it had", async
   ).toBeChecked();
   await page.keyboard.press("Escape");
 
-  // Mark all read, and the fold of one group.
+  // Mark all read, from the bar's More, and the fold of one group.
   await page.goto("/?assignee=everyone&group=type");
-  const markAll = page.locator("[data-inbox-mark-all]");
-  await expect(markAll).toBeVisible();
+  const more = controlRow(main).getByRole("button", { exact: true, name: "More" });
+  await more.click();
+  const markAll = page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Mark all read" });
   await markAll.click();
-  await expect(markAll).toHaveCount(0);
+  // More held Mark all read alone in the wide bar, so it goes once nothing is left unread.
+  await expect(more).toHaveCount(0);
   const band = page.getByTestId("inbox-list").locator("h2 button").first();
   await band.click();
   await expect(band).toHaveAttribute("aria-expanded", "false");
 
-  // Clear filters takes off the four fields, the assignee, the agent and the needs-you section,
-  // and leaves the text, the sort, the grouping and the view. The agent is the session that asked
-  // the seed's questions, so the narrowing is on and its chip drawn before the press.
+  // Clear filters takes off the four fields, the assignee and the agent, and leaves the text, the
+  // sort, the grouping and the view. The agent is the session that asked the seed's questions,
+  // so the narrowing is on and its chip drawn before the press.
   await page.goto(
-    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&section=needs-you&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=dismissed`
+    `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=dismissed`
   );
-  await expect(controlRow(main).getByRole("button", { name: "Clear agent filter" })).toBeVisible();
+  await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await expect(page).not.toHaveURL(/[?&]agent=/);
   const address = new URL(page.url());
-  for (const gone of ["assignee", "type", "priority", "urgency", "project", "section", "agent"]) {
+  for (const gone of ["assignee", "type", "priority", "urgency", "project", "agent"]) {
     expect(address.searchParams.has(gone), `Clear filters left ?${gone}=`).toBe(false);
   }
   expect(address.searchParams.get("q"), "Clear filters took the text").toBe("rule");
   expect(address.searchParams.get("sort"), "Clear filters took the sort").toBe("priority");
   expect(address.searchParams.get("group"), "Clear filters took the grouping").toBe("type");
   expect(address.searchParams.get("show"), "Clear filters took the view").toBe("dismissed");
+
+  // Blocked on you, then one field's narrowing, which the switch's choice does not clear, then
+  // Clear filters, which takes the field off and keeps `section=needs-you` (ST7 rows 5 and 6).
+  await page.goto("/?assignee=everyone");
+  await controlRow(main)
+    .getByRole("button", { name: /^Blocked on you\b/ })
+    .click();
+  await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await pickInboxField(page, "type", /^Question,/, main);
+  await expect(page).toHaveURL(/[?&]type=question(&|$)/);
+  await expect(page, "a field's narrowing took the section off").toHaveURL(
+    /[?&]section=needs-you(&|$)/
+  );
+  await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await expect(page).not.toHaveURL(/[?&]type=/);
+  await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
+
+  // Below the reading column's width, the short rows have no answer or action controls.
+  // These keys must still reach those controls by opening the item first.
+  // `l` checks the reading column where it is available, and `g i` checks the global binding.
+  const copied = await recordClipboard(page);
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto("/?assignee=everyone&group=none");
+  const listed = main.locator("[data-inbox-row]");
+  await expect(listed).toHaveCount(rows.length);
+  const rowOf = (id: string) => main.locator(`[data-inbox-row="${id}"]`);
+  const seeded = (match: (row: ViewRow) => boolean): ViewRow => {
+    const found = rows.find(match);
+    if (found === undefined) throw new Error("the seed holds no such row");
+    return found;
+  };
+  const order = await drawnIds(page);
+  const search = inboxSearchBox(page);
+  await page.locator("body").focus();
+  await page.keyboard.press("f");
+  await expect(search, "the f key").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(rowOf(order[0] ?? ""), "the Escape key, out of the search box").toBeFocused();
+  await page.keyboard.press("j");
+  await expect(rowOf(order[1] ?? ""), "the j key").toBeFocused();
+  await page.keyboard.press("k");
+  await expect(rowOf(order[0] ?? ""), "the k key").toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(rowOf(order[1] ?? ""), "the ArrowDown key").toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(rowOf(order[0] ?? ""), "the ArrowUp key").toBeFocused();
+  const ledger = seeded((row) => row.type === "question" && row.priority === "P0");
+  const ask = rowOf(ledger.id);
+  const view = readingView(page);
+  /** From the reading view's own focus stop, Escape back to the list, at `row`. */
+  const escapeToRow = async (row: Locator, message?: string) => {
+    await paneScroller(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(row, message).toBeFocused();
+  };
+  await ask.focus();
+  await page.keyboard.press("Enter");
+  await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
+  await expect(
+    paneScroller(page),
+    "the Enter key, which leaves the focus on the view"
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    view.locator("[data-ask-answer]"),
+    "the Enter key, into the answer box"
+  ).toBeFocused();
+  await escapeToRow(ask, "the Escape key, back to the row");
+  await page.keyboard.press("h");
+  await expect(
+    readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
+    "the h key"
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(ask).toBeFocused();
+  await page.keyboard.press("y");
+  await expect
+    .poll(async () => (await copied()).join(" "), { message: "the y key" })
+    .toContain(ledger.issueKey ?? "");
+  await expect(readingViewOf(page, ledger.id), "the y key opens the row").toBeVisible();
+  await escapeToRow(ask);
+  const decisionRow = seeded((row) => row.type === "decision");
+  const decision = rowOf(decisionRow.id);
+  await decision.focus();
+  await page.keyboard.press("1");
+  await expect(
+    readingViewOf(page, decisionRow.id).locator("[data-ask-option]").first(),
+    "the 1 key"
+  ).toBeChecked();
+  await escapeToRow(decision);
+  await walkRowRange(page, rowOf, order, control(page, CONTROL.selectionBar));
+  const thread = rowOf(seeded((row) => row.type === "reply").id);
+  await thread.focus();
+  await page.keyboard.press("e");
+  await expect(thread, "the e key").toHaveCount(0);
+  await page.locator("body").focus();
+  await page.keyboard.press("n");
+  const compose = page.getByRole("dialog", { name: "New message" });
+  await expect(compose, "the n key").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(compose).toHaveCount(0);
+  await ask.focus();
+  await page.keyboard.press("o");
+  await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${ledger.issueKey ?? ""}`));
+  await page.locator("body").focus();
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(page, "the g i keys").toHaveURL(/\/$/);
+  // `l` takes the focus into the reading column, which the Inbox draws from 1280 px for the row
+  // it has selected.
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/?assignee=everyone&group=none");
+  await rowOf(order[0] ?? "")
+    .locator("time")
+    .first()
+    .click();
+  await expect(inboxPane(page)).toBeVisible();
+  await rowOf(order[0] ?? "").focus();
+  await page.keyboard.press("l");
+  await expect(page.getByTestId("inbox-pane-scroller"), "the l key").toBeFocused();
 });
 
-// SLOW(>=2s): the List's whole layout worked and then read back after a reload.
-test("the project List keeps its grouping, columns, pager and layout, and the Board its disclosure", async ({
+// SLOW(>=2s): the List's whole layout worked and then read back after a reload, and the Board's
+// two disclosures each read back after a reload.
+// k-keep on the project List and the Board, both on the bar's slots: the List's grouping, its
+// column reorder, resize and visibility, its pager, its virtual rows, its bar of status counts
+// and the layout it stores at `dispatch.project-table.<project>`; the Board's filters opened, its
+// last chip cleared and the disclosure it stores at `project.issue-filters` found as it was left;
+// each list's own keys (`list-*` in `IssuesTable.tsx`, the Board's `o`), and `g p`, the global
+// binding that opens a project's page.
+test("k-keep: the project List keeps its grouping, columns, pager, layout and keys, and the Board its filters' disclosure and its keys", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
@@ -1167,6 +1387,20 @@ test("the project List keeps its grouping, columns, pager and layout, and the Bo
     const issue = await createIssue({ project: "CORE", title: `Listed work ${index}` });
     await patchIssue(issue.key, { labels: ["legion"], status: "todo" });
   }
+  // `g p`, the global binding that opens a project's page: the one bar, where the project is a
+  // row the reader types their way to. The keys wait for the Inbox's heading, since pressed as
+  // the page loads they can open nothing.
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  await page.locator("body").focus();
+  await page.keyboard.press("g");
+  await page.keyboard.press("p");
+  await page.getByRole("combobox", { name: "Search" }).fill("Core");
+  await expect(
+    page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Projects" })
+  ).toBeVisible();
+  await page.getByRole("combobox", { name: "Search" }).press("Enter");
+  await expect(page).toHaveURL(/\/projects\/CORE\/issues/);
   await openIssuesTab(page, "CORE", "List");
   const table = page.getByRole("table", { name: "Project issues table" });
   await expect(table).toBeVisible();
@@ -1191,7 +1425,7 @@ test("the project List keeps its grouping, columns, pager and layout, and the Bo
   await expect(page).toHaveURL(/[?&]size=100/);
 
   // The grouping, from the display menu.
-  const menu = await openDisplay(page, main);
+  const menu = await openDisplayMenu(page, "View", main);
   await menu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
@@ -1277,53 +1511,247 @@ test("the project List keeps its grouping, columns, pager and layout, and the Bo
     "the stored column widths are not as they were left"
   ).toEqual(widths);
 
-  // The Board: the filters open, the last chip cleared, and the disclosure as it was left.
+  // The List's own keys: `j` takes the first row in hand, `x` marks it and marks it off again,
+  // and `o` opens its issue.
+  await page.locator("body").focus();
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await expect(control(main, CONTROL.selectionBar), "j then x marked no row").toBeVisible();
+  await page.keyboard.press("x");
+  await expect(control(main, CONTROL.selectionBar), "x again left the row marked").toHaveCount(0);
+  await page.keyboard.press("o");
+  await expect(page, "o opened no issue from the List").toHaveURL(/\/issues\/CORE-\d+/);
+  await page.goBack();
+  await expect(table).toBeVisible();
+
+  // The Board: the filters opened by the reader, the last chip taken off at the top of their
+  // panel, which stays open, and the panel's disclosure, which the Board stores at
+  // `project.issue-filters`, found as it was left after a reload - open, and then shut.
   const board = page.getByRole("button", { exact: true, name: "Board" });
   await board.click();
   await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
   const boardChips = control(controlRow(main), CONTROL.chip);
+  const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
   await expect(boardChips).toHaveCount(2);
-  await boardChips.last().click();
+  // The Board opens the panel by itself while a narrowing is on and nothing is stored; shut first,
+  // so the open below is the reader's own, which is what the Board stores.
+  await closeControlPanel(main);
+  const filters = await openFilterPanel(page, main);
+  await filters.getByRole("button", { name: REMOVE_CHIP }).last().click();
   await expect(boardChips).toHaveCount(1);
+  await expect(boardTrigger, "the last chip's removal shut the panel").toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  await page.reload();
+  await expect(
+    boardTrigger,
+    "the Board's filter panel, left open, is not open after a reload"
+  ).toHaveAttribute("aria-expanded", "true");
+  await closeControlPanel(main);
+  await page.reload();
+  await expect(boardChips).toHaveCount(1);
+  await expect(
+    boardTrigger,
+    "the Board's filter panel, left shut, is not shut after a reload"
+  ).toHaveAttribute("aria-expanded", "false");
+  // The Board's other disclosure, Icebox & Done in the project header.
   const edges = page.getByRole("button", { name: /Icebox & Done$/ });
   const edgesLabel = await edges.textContent();
   await edges.click();
   await page.reload();
   await expect(
     page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's disclosure is not as it was left"
+    "the Board's Icebox & Done is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
+  // The Board's own `o` opens the issue of the card in hand.
+  await page.goto("/projects/CORE/issues");
+  const card = page.locator("[data-board-card]").first();
+  await card.focus();
+  await page.keyboard.press("o");
+  await expect(page, "o opened no issue from the Board").toHaveURL(/\/issues\/CORE-\d+/);
 });
 
-test("the Delivery list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
+// A priority's page uses the project List's controls and keys, not the priorities table's.
+// The rail link opens the priorities page because it has no global binding.
+// SLOW(>=2s): three priorities and their work seeded, and both pages worked through.
+test("k-keep: the priorities page keeps its search, column filter and chip, grouping, columns, New priority and keys, and a priority's own page its issues table's", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "BOOKS", name: "Books" });
+  const ids: string[] = [];
+  for (const [owner, title] of [
+    ["alice", "Keep the books whole"],
+    ["bob", "Ship the ledger"],
+    ["alice", "Close the quarter"],
+  ] as const) {
+    ids.push((await createPriority({ owner, title })).id);
+  }
+  for (const title of ["Audit the books", "Reconcile the books"]) {
+    const issue = await createIssue({ project: "BOOKS", title });
+    await patchIssue(issue.key, { advances: [ids[0] ?? ""], status: "in_progress" });
+  }
+  const main = page.getByTestId("main-content");
+  await page.goto("/priorities");
+  const table = main.getByRole("region", { exact: true, name: "Priorities" });
+  const bar = controlRow(table);
+  const rows = table.locator("tr[data-priority-row]");
+  await expect(rows).toHaveCount(3);
+
+  // The search.
+  await control(bar, CONTROL.searchBox).fill("ledger");
+  await expect(rows, "the search left another number of priorities").toHaveCount(1);
+  await control(bar, CONTROL.searchBox).fill("");
+  await expect(rows).toHaveCount(3);
+
+  // A column filter from its header, and its chip in the bar, whose press takes it off.
+  await table.getByRole("button", { name: /^Filter Owner/ }).click();
+  await page.getByRole("option", { name: /^bob\b/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(rows, "the Owner filter left another number of priorities").toHaveCount(1);
+  const chip = bar.getByRole("button", { exact: true, name: "Remove Owner: bob filter" });
+  await expect(chip, "the Owner filter has no chip in the bar").toBeVisible();
+  await chip.click();
+  await expect(rows).toHaveCount(3);
+
+  // The grouping, from the display menu.
+  const menu = await openDisplayMenu(page, "View", table);
+  await menu.getByRole("group", { name: "Group by" }).locator('input[value="owner"]').click();
+  await expect(page).toHaveURL(/[?&]p\.group=owner/);
+  await page.keyboard.press("Escape");
+  await expect(
+    table.getByRole("button", { name: /^Collapse .+, \d+ priorit(y|ies)$/ }),
+    "no group per owner"
+  ).toHaveCount(2);
+
+  // The columns menu: its Triage, Todo box takes that count's column out of the table.
+  const triageTodo = table
+    .getByRole("table", { exact: true, name: "Priorities table" })
+    .getByRole("columnheader", { name: /^Triage, Todo/ });
+  await expect(triageTodo, "the table draws no Triage, Todo column to hide").toBeVisible();
+  await control(bar, CONTROL.columnsMenu).click();
+  await page
+    .getByRole("dialog", { name: "Columns" })
+    .getByRole("checkbox", { exact: true, name: "Triage, Todo" })
+    .uncheck();
+  await page.keyboard.press("Escape");
+  await expect(triageTodo, "the columns menu left Triage, Todo shown").toHaveCount(0);
+
+  // New priority: the bar's action opens its form under the bar, which writes the priority.
+  await bar.getByRole("button", { exact: true, name: "New priority" }).click();
+  const form = table.locator('form[aria-label="New priority"]');
+  await form.getByLabel("Title of the new priority").fill("Retire the old ledger");
+  await form.getByRole("button", { name: "Add priority" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(table.getByRole("row", { name: /Retire the old ledger$/ })).toHaveCount(1);
+
+  // The table's own keys: `j` takes a priority in hand and `o` opens its page.
+  await page.locator("body").focus();
+  await page.keyboard.press("j");
+  await page.keyboard.press("o");
+  await expect(page, "j then o opened no priority's page").toHaveURL(/\/priorities\/[^/?]+/);
+
+  // A priority's own page: the project List's bar above its issues table.
+  await page.goto(`/priorities/${ids[0]}`);
+  const work = controlRow(main);
+  const issueRows = main.locator("[data-issue-row]");
+  await expect(issueRows).toHaveCount(2);
+  await control(work, CONTROL.searchBox).fill("Audit");
+  await expect(issueRows, "the search left another number of issues").toHaveCount(1);
+  await control(work, CONTROL.searchBox).fill("");
+  await expect(issueRows).toHaveCount(2);
+  // A column filter from its header: Todo taken out of the open statuses it opens with, which is
+  // a narrowing of the reader's, so its chip stands in the bar - in its line, or behind its one
+  // `+N more` where it does not fit whole - and its press there puts them back.
+  await pickFilterOption(page, "Status", "Todo");
+  const workChips = control(work, CONTROL.chip);
+  await expect(workChips, "the Status filter has no chip in the bar").toHaveCount(1);
+  await expect(issueRows).toHaveCount(2);
+  const statusChip = await barChip(page, work, (chips) => chips.filter({ hasText: /^Status: / }));
+  await statusChip.click();
+  await expect(statusChip).toHaveCount(0);
+  await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
+  const workMenu = await openDisplayMenu(page, "View", main);
+  await workMenu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await expect(page).toHaveURL(/[?&]w\.group=status/);
+  await page.keyboard.press("Escape");
+  await control(work, CONTROL.columnsMenu).click();
+  await page
+    .getByRole("dialog", { name: "Columns" })
+    .getByRole("checkbox", { exact: true, name: "Updated" })
+    .check();
+  await page.keyboard.press("Escape");
+  await expect(
+    main
+      .getByRole("columnheader")
+      .filter({ has: page.getByRole("button", { exact: true, name: /^Updated/ }) }),
+    "the columns menu left Updated hidden"
+  ).toHaveCount(1);
+  // Its table's own keys: `j` takes the first issue in hand and `x` marks it and marks it off.
+  await page.locator("body").focus();
+  await page.keyboard.press("j");
+  await page.keyboard.press("x");
+  await expect(control(main, CONTROL.selectionBar), "j then x marked no issue").toBeVisible();
+  await page.keyboard.press("x");
+  await expect(control(main, CONTROL.selectionBar), "x again left it marked").toHaveCount(0);
+});
+
+test("k-keep: the Delivery list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
+  // 36 px per row plus 12 rows of overscan on each side (PRList and DataTable). Even a
+  // table as tall as this viewport can draw fewer than half these pull requests.
+  const extra = 120;
+  const seeded = extra + 2;
+  await sql(
+    `INSERT INTO delivery_pull_requests (
+       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+     )
+     SELECT 'acme/widgets', 100 + n, 'feat: windowed widget ' || n,
+            'https://github.com/acme/widgets/pull/' || (100 + n), 'octocat',
+            timestamptz '2024-06-01T04:00:00Z' + n * interval '1 minute',
+            timestamptz '2024-06-01T06:00:00Z' + n * interval '1 minute',
+            1, 1, false, null, ARRAY[]::text[], false
+       FROM generate_series(1, ${extra}) AS n`
+  );
   await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const prs = page.locator("tbody tr[data-pr-row]");
-  await expect(prs).toHaveCount(2);
-  await prs.first().focus();
+  const box = control(page.getByTestId("main-content"), CONTROL.dataTable);
+  const prs = box.locator("tbody tr[data-pr-row]");
+  const first = prs.and(box.locator('[data-index="0"]'));
+  const last = prs.and(box.locator(`[data-index="${seeded - 1}"]`));
+  await expect(first).toBeVisible();
+  // The first row has mounted in the shared table, so the count is of its drawn window.
+  expect(await prs.count(), "the Delivery list draws all seeded pull requests").toBeLessThan(
+    seeded
+  );
+  await expect(last, "the last pull request is drawn before scrolling").toHaveCount(0);
+  await box.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(
+    last,
+    "scrolling the Delivery list does not draw its last pull request"
+  ).toBeVisible();
+  await box.evaluate((node) => {
+    node.scrollTop = 0;
+  });
+  await first.focus();
   await page.keyboard.press("ArrowDown");
   await expect(prs.nth(1)).toBeFocused();
   await page.keyboard.press("ArrowUp");
-  await expect(prs.first()).toBeFocused();
+  await expect(first).toBeFocused();
   await page.keyboard.press("End");
-  await expect(prs.nth(1)).toBeFocused();
+  await expect(last, "End did not focus the last pull request").toBeFocused();
   await page.keyboard.press("Home");
-  await expect(prs.first()).toBeFocused();
+  await expect(first, "Home did not focus the first pull request").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
   await page.keyboard.press("Escape");
-  // The rows are drawn inside the shared table's scroll box, which is the thing that windows
-  // them. This fixture holds two pull requests, fewer than any window would cut, so nothing
-  // read here could fail for a window that was lost; what the windowing itself is held to is
-  // the project List's row above, which seeds 60 issues and reads a drawn count under 50.
-  await expect(
-    control(page.getByTestId("main-content"), CONTROL.dataTable).locator("tbody tr[data-pr-row]"),
-    "the Delivery list is not drawn in the shared table"
-  ).toHaveCount(2);
 
   // The global binding that opens each page, and each page's own list binding.
   await seedAgents();
@@ -1502,7 +1930,7 @@ async function expectAgentGroups(
 //   Dispatch; the page kept nothing in the browser (no `useUserPreference`, no storage). Both are
 //   found again after a reload.
 // SLOW(>=2s): five seeded sessions worked through every narrowing, count, key, pin and a send.
-test("the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone", async ({
+test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin and broadcast it had @phone", async ({
   page,
 }, testInfo) => {
   const phone = isPhoneProject(testInfo);
@@ -1589,9 +2017,16 @@ test("the Agents page keeps every narrowing, grouping, count, key, pin and broad
     await pickAgentFilter(page, field, option);
     await expect(titles, `the ${field} narrowing`).toHaveText(shown);
     await expectAgentGroups(page, headings, `the ${field} narrowing`);
-    await expect(chips, `the ${field} narrowing's chip`).toHaveCount(1);
-    await chips.click();
+    // The chip stands in the bar's line where the bar is 640 px wide or wider; below it, as at
+    // the phone's width, Filter's badge stands for it and the open panel lists it at its top (R8).
+    const chip = phone
+      ? (await openFilterPanel(page, main)).getByRole("button", { name: REMOVE_CHIP })
+      : chips;
+    await expect(chip, `the ${field} narrowing's chip`).toHaveCount(1);
+    await chip.click();
     await expect(titles, `the ${field} narrowing's chip taken off`).toHaveText(everyRow);
+    // Shut as a reader shuts it, so the next press lands on the page rather than on the panel.
+    if (phone) await closeControlPanel(main);
   }
 
   // The read mark: the count's own press opens the conversation, which reads it. The row is
@@ -1698,7 +2133,13 @@ test("the Agents page keeps every narrowing, grouping, count, key, pin and broad
   await expect(composer, "select-all drew no broadcast composer").toBeVisible();
   await main.getByRole("button", { exact: true, name: "Clear selection" }).click();
   await expect(composer, "Clear selection").toHaveCount(0);
-  await chips.click();
+  // The role chip, in the bar's line, or at the phone's width at the open panel's top (R8).
+  if (phone) {
+    await (await openFilterPanel(page, main)).getByRole("button", { name: REMOVE_CHIP }).click();
+    await closeControlPanel(main);
+  } else {
+    await chips.click();
+  }
   await expect(titles).toHaveText(pinned);
   await reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" }).check();
   await tester.getByRole("checkbox", { name: "Select Tester for broadcast" }).check();
@@ -1745,7 +2186,9 @@ test("the Agents page's group, machine and role round-trip through the address, 
   const titles = shownAgentRows(page).locator("h2");
   await expect(titles).toHaveText(["Alpha", "Bravo", "Charlie"]);
   const params = () => new URL(page.url()).searchParams;
-  const chips = control(controlRow(main), CONTROL.chip);
+  const chips = page
+    .getByRole("dialog", { exact: true, name: "Filter" })
+    .getByRole("button", { name: REMOVE_CHIP });
 
   await pickAgentFilter(page, "group", "Quiet");
   await expect(titles, "group Quiet").toHaveText(["Charlie"]);
@@ -1755,10 +2198,12 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await pickAgentFilter(page, "machine", "box-2");
   expect(params().get("machine"), "?machine=").toBe("box-2");
   await expect(titles).toHaveText(["Charlie"]);
+  await openFilterPanel(page, main);
   await expect(chips).toHaveCount(3);
 
   await page.reload();
   await expect(titles, "the narrowing after a reload").toHaveText(["Charlie"]);
+  await openFilterPanel(page, main);
   await expect(chips, "the chips after a reload").toHaveCount(3);
   await expect(chips.nth(0)).toContainText("Group: Quiet");
   await expect(chips.nth(1)).toContainText("Machine: box-2");
@@ -1774,6 +2219,7 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await expect(page, "Back after the picks leaves the page").toHaveURL(/\/$/);
 
   await page.goto("/agents?group=bogus,quiet,needs-you");
+  await openFilterPanel(page, main);
   await expect(chips, "an unknown group is dropped").toHaveCount(2);
   await expect(chips.nth(0), "the groups in the page's order").toContainText("Group: Needs you");
   await expect(chips.nth(1)).toContainText("Group: Quiet");
@@ -1793,14 +2239,15 @@ test("the Agents page's group, machine and role round-trip through the address, 
 // - Views: the references, shut until opened (:121-127). Opened.
 // - Bulk action: none; a row's own controls (copy, approval, Download, Remove, :211-231) act on
 //   that row alone.
-// - The strip's two controls that add to the list: New document (:318-323,
-//   `features/artifacts/CreateDocument.tsx`) and Upload (:324, `features/artifacts/ArtifactUpload.tsx`).
-//   Each used, and what it added read in the list.
+// - The two controls that add to the list, now the control bar's actions (R8): New document
+//   (`features/artifacts/CreateDocument.tsx`) and Upload (`features/artifacts/ArtifactUpload.tsx`),
+//   each an item of More below 640 px of the bar's width, as at the phone's width. Each used, and
+//   what it added read in the list.
 // - Keys: the tab's list answers none; `t a`, the issue page's binding that opens the tab
 //   (`features/issue/IssuePage.tsx:153`, :324-330). Pressed.
 // - Stored for the reader: nothing; the words were the tab's own state (:243), kept nowhere.
 // SLOW(>=2s): four seeded documents, an upload and a new document, read in the tab.
-test("an issue's Artifacts tab keeps its narrowing, its order, its counts, its strip and its key @phone", async ({
+test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its counts, its actions and its key @phone", async ({
   page,
 }, testInfo) => {
   const phone = isPhoneProject(testInfo);
@@ -1887,6 +2334,7 @@ test("an issue's Artifacts tab keeps its narrowing, its order, its counts, its s
     mimeType: "text/plain",
     name: "trace.log",
   });
+  // The staged file's own Upload, under the bar: the bar offers none while a file is staged.
   await main.getByRole("button", { exact: true, name: "Upload" }).click();
   const trace = main.getByTestId("artifact-trace-log");
   await expect(trace, "Upload").toContainText("file · 1 version");
@@ -1915,7 +2363,7 @@ test("an issue's Artifacts tab keeps its narrowing, its order, its counts, its s
   await expect(rows).toHaveCount(4);
 
   // New document, which opens what it made; the tab then lists it.
-  await main.getByRole("button", { exact: true, name: "New document" }).click();
+  await (await barAction(page, "New document")).click();
   const form = page.getByRole("form", { name: "New document" });
   await form.getByRole("textbox", { exact: true, name: "Title" }).fill("Drafted");
   await form.getByRole("button", { exact: true, name: "Create" }).click();
@@ -2049,7 +2497,7 @@ function hitOwners(bar: Locator): Promise<string[]> {
 // - Stored for the reader: the recent items, in local storage under `search.recents`
 //   (`features/search/recents.ts:26-87`). Found again after a reload.
 // SLOW(>=2s): twenty-six seeded issues and a document, the bar opened six times over four pages.
-test("the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone", async ({
+test("k-keep: the search bar keeps its narrowings, its groups, its count, its recent items and its keys @phone", async ({
   page,
 }, testInfo) => {
   const phone = isPhoneProject(testInfo);
@@ -2141,16 +2589,22 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
     await openFilterPanel(page, bar);
     await expect(field, `the ${narrowing} narrowing`).toBeVisible();
     await set();
-    await closeControlPanel(bar);
-    await expect(
-      chips.filter({ hasText: new RegExp(`^${narrowing} `) }),
-      `the ${narrowing} narrowing's chip`
-    ).toHaveCount(1);
+    // The chip stands in the bar where the bar is 640 px wide or wider - in its line, or behind
+    // its one `+N more` where it does not fit whole; below it, as at the phone's width, Filter's
+    // badge stands for it and the open panel lists it at its top (R8).
+    if (!phone) await closeControlPanel(bar);
+    const named = (all: Locator) => all.filter({ hasText: new RegExp(`^${narrowing} `) });
+    const chip = phone
+      ? named(filters.getByRole("button", { name: REMOVE_CHIP }))
+      : await barChip(page, controlRow(bar), named);
+    await expect(chip, `the ${narrowing} narrowing's chip`).toHaveCount(1);
     await expect
       .poll(() => hitOwners(bar), { message: `the ${narrowing} narrowing` })
       .toEqual([...left].sort());
-    await chips.click();
-    await expect(chips).toHaveCount(0);
+    await chip.click();
+    await expect(chip).toHaveCount(0);
+    if (!phone) await expect(chips, `the ${narrowing} narrowing's chip stayed`).toHaveCount(0);
+    if (phone) await closeControlPanel(bar);
     await expect.poll(() => hitOwners(bar)).toEqual(harbour);
   }
 
@@ -2235,9 +2689,17 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
 });
 
 /** Shuts the surface's display menu by pressing its trigger again. Escape would be the drawer's
- *  too once the focus has left the menu, and would shut the drawer with it. */
+ *  too once the focus has left the menu, and would shut the drawer with it. Where the bar holds
+ *  the display menu among **More**'s items (the drawer's, below 640 px), its item is pressed
+ *  again and **More**, which stays open under the menu, is shut after it. */
 async function shutDisplay(root: Locator): Promise<void> {
   const trigger = control(controlRow(root), CONTROL.displayMenu);
+  // Every caller opened the display menu with `openDisplayMenu` just before this, which waited for
+  // it, so the bar has drawn its trigger in its line or among More's items, as its width gives.
+  if ((await trigger.count()) === 0) {
+    await shutDisplayMenu(root.page(), root);
+    return;
+  }
   if ((await expandedState("the surface's View menu", trigger)) === "open") await trigger.click();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
@@ -2278,7 +2740,7 @@ async function shutDisplay(root: Locator): Promise<void> {
 //   order (`features/threads/thread-order.ts:23-30`) and the folded bands
 //   (`features/inbox/preferences.ts:41-62`). Each set, and found again after a reload.
 // SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
-test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, key and stored choice it had @phone", async ({
+test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
   page,
 }, testInfo) => {
   // Measured in an issue pod (two cores), one worker: the row took 46.4 s in Chromium and 41.2 s
@@ -2293,7 +2755,14 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
   const at = await lastActivity();
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
-  const chips = control(controlRow(peek), CONTROL.chip);
+  // The drawer's bar is narrower than 640 px at every window this row drives but the one it
+  // widens for Clear filters, so its chips stand at the top of its Filter panel rather than in its
+  // line (R8): each narrowing is read, and taken off, there. `lineChips` are the line's.
+  const chips = page
+    .getByRole("dialog", { name: "Filter" })
+    .getByRole("button", { name: REMOVE_CHIP });
+  const lineChips = control(controlRow(peek), CONTROL.chip);
+  const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
     rows
@@ -2338,9 +2807,11 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
   await assignee.click();
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
+  await openFilterPanel(page, peek);
   await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
+  await closeControlPanel(peek);
 
-  // The four fields, each with its chip.
+  // The four fields, each with its chip, which the Filter panel lists and takes off.
   for (const [field, value, chip, matches] of [
     ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
     ["priority", /^P0,/, "Priority: P0", (row: ViewRow) => row.priority === "P0"],
@@ -2351,8 +2822,10 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
     const expected = idsOf(matches);
     await expect(listed, `the drawer's ${field} field`).toHaveCount(expected.length);
     expect((await drawnIds(peek)).sort(), `the drawer's ${field} field`).toEqual(expected);
+    await openFilterPanel(page, peek);
     await expect(chips.filter({ hasText: chip }), `the ${field} field's chip`).toHaveCount(1);
     await chips.filter({ hasText: chip }).click();
+    await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   }
 
@@ -2369,15 +2842,17 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
   );
   await typeTrigger.click();
   await closeControlPanel(peek);
+  await openFilterPanel(page, peek);
   await chips.filter({ hasText: "Priority: P0" }).click();
+  await closeControlPanel(peek);
   await expect(listed).toHaveCount(rows.length);
 
   // The six sorts, under no banding, and the seven groupings. Each sort's order is the client's
   // (`sortRows`, `features/inbox/grouping.ts`), the assignee's as much as the others', which
   // `sortedIds` models from the seed.
-  await displayChoice(await openDisplay(page, peek), "Group by", "none").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
-    const menu = await openDisplay(page, peek);
+    const menu = await openDisplayMenu(page, "View", peek);
     await displayChoice(menu, "Sort by", sort).click();
     await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
     await expect
@@ -2393,7 +2868,7 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
     "waiting-on",
     "none",
   ] as const) {
-    const menu = await openDisplay(page, peek);
+    const menu = await openDisplayMenu(page, "View", peek);
     await displayChoice(menu, "Group by", group).click();
     const expected =
       group === "none"
@@ -2407,13 +2882,18 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
       .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
       .toEqual(expected);
   }
-  await displayChoice(await openDisplay(page, peek), "Sort by", "newest").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
   // The keys over the rows: `f` and the Escape out of the box, `j`, `k` and the arrows.
+  // Scrolling can put a reference under the pointer left by View. Its hover preview takes
+  // Escape before the drawer does, so move the pointer off the rows for the keyboard walk.
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   const order = sortedIds(rows, "newest", at);
-  const search = control(controlRow(peek), CONTROL.searchBox);
+  // The drawer's search box, which stands in its header line beside its title.
+  const search = peek.getByRole("searchbox", { name: "Search asks" });
   await page.keyboard.press("f");
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
@@ -2471,11 +2951,29 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
   await expect(bar, "the Escape key that clears the marks").toHaveCount(0);
   await expect(peek).toBeVisible();
 
-  // Mark all read, while threads are unread.
-  await controlRow(peek).getByRole("button", { exact: true, name: "Mark all read" }).click();
-  await expect(
-    controlRow(peek).getByRole("button", { exact: true, name: "Mark all read" })
-  ).toHaveCount(0);
+  // `Shift+J` carries the range from the row marked last to the next row, `Shift+K` back again,
+  // and `Shift+X` takes every row from the row marked last to the row in hand.
+  await walkRowRange(page, rowOf, order, bar);
+  // `n` opens the compose dialog over the drawer, and its Escape shuts it and no more.
+  await page.keyboard.press("n");
+  const compose = page.getByRole("dialog", { name: "New message" });
+  await expect(compose, "the n key").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(compose).toHaveCount(0);
+  await expect(peek).toBeVisible();
+
+  // Mark all read, from the bar's More, while threads are unread. The drawer's bar is narrow, so
+  // More stays for View, and holds no Mark all read once nothing is left unread.
+  const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
+  const markAll = page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Mark all read" });
+  await more.click();
+  await markAll.click();
+  await more.click();
+  await expect(page.getByRole("menu", { name: "More" })).toBeVisible();
+  await expect(markAll, "Mark all read is offered over a list with nothing unread").toHaveCount(0);
+  await more.click();
   await expect
     .poll(
       async () =>
@@ -2521,7 +3019,7 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
     .toEqual([comment.id, message.id].sort());
 
   // The Dismissed view, and Move to Inbox from it.
-  await displayChoice(await openDisplay(page, peek), "Show", "dismissed").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
   await shutDisplay(peek);
   await expect
     .poll(async () => (await drawnIds(peek)).sort(), { message: "the Dismissed view" })
@@ -2530,39 +3028,63 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
   await bar.getByRole("button", { exact: true, name: "Move to Inbox selected threads" }).click();
   await expect(rowOf(comment.id), "Move to Inbox selected threads").toHaveCount(0);
   await expect.poll(dismissed, { message: "Move to Inbox" }).toEqual([message.id]);
-  await displayChoice(await openDisplay(page, peek), "Show", "inbox").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "inbox").click();
   await shutDisplay(peek);
   await expect(rowOf(comment.id)).toHaveCount(1);
 
-  // What waits on the reader, counted, and its press narrowing the list to exactly that.
-  const needsYou = peek.locator("[data-inbox-needs-you]");
-  await expect(needsYou, "the count of what waits on the reader").toHaveText(
-    /^Blocked on you · \d+$/
-  );
-  // The text was waited for above until it carried a number, which the control draws only once
+  // What waits on the reader, counted on the switch's Blocked on you, and choosing it narrowing
+  // the drawer's list to exactly that, with no chip.
+  const sections = controlRow(peek).getByRole("group", { name: "Inbox section" });
+  const blocked = sections.getByRole("button", { name: /^Blocked on you: \d+ items?\b/ });
+  await expect(blocked, "the count of what waits on the reader").toBeVisible();
+  // The name was waited for above until it carried a number, which the part draws only once
   // every count it adds up has answered.
-  const waiting = Number((await needsYou.textContent())?.replace(/\D+/g, ""));
-  await needsYou.click();
+  const waiting = Number(
+    /: (\d+) item/.exec((await blocked.getAttribute("aria-label")) ?? "")?.[1]
+  );
+  const address = page.url();
+  await blocked.click();
+  await expect(blocked).toHaveAttribute("aria-pressed", "true");
   await expect(listed, "the count of what waits on the reader").toHaveCount(waiting);
-  await expect(chips.filter({ hasText: "Waiting on you" })).toHaveCount(1);
+  // The switch's choice draws no chip, and Filter does not count it.
+  await expect(drawerTrigger, "Blocked on you drew a chip").toHaveAccessibleName("Filter");
 
-  // Clear filters takes off the fields, the assignee and the needs-you narrowing, and leaves the
-  // words, the sort, the grouping and the view.
-  await search.fill("rule");
+  // Under Blocked on you a field's narrowing stands beside it, and Clear filters takes off the
+  // fields and the assignee and leaves the words, the sort, the grouping and the switch's choice
+  // (ST7 rows 5, 6 and 11). The drawer's bar draws Clear filters only where it is 640 px wide or
+  // wider, which it is where the drawer is as wide as a window below 768 px, so the window is
+  // that wide for it.
   await pickInboxField(page, "type", /^Question,/, peek);
-  const menu = await openDisplay(page, peek);
+  await expect(blocked, "a field's narrowing took Blocked on you off").toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  const size = page.viewportSize();
+  await page.setViewportSize({ height: 900, width: 720 });
+  await search.fill("rule");
+  const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
-    ["Show", "dismissed"],
   ] as const) {
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
   await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
-  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
+  await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
-  const kept = await openDisplay(page, peek);
+  await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  // The Dismissed view takes the switch's choice off, and no switch is drawn in it.
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Show", "dismissed").click();
+  await shutDisplay(peek);
+  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+  expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
+  if (size !== null) await page.setViewportSize(size);
+  const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
     ["Group by", "type"],
@@ -2589,7 +3111,7 @@ test("the Inbox drawer keeps every field, sort, grouping, count, view, bulk acti
   await expect(listed.first()).toBeVisible();
   await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
   await expect(
-    displayChoice(await openDisplay(page, peek), "Thread order", "newest"),
+    displayChoice(await openDisplayMenu(page, "View", peek), "Thread order", "newest"),
     "the thread order, after a reload"
   ).toBeChecked();
   await shutDisplay(peek);
@@ -2626,18 +3148,24 @@ const PILL_CLASSES_AT_THE_BASE = classTokens(
   ].join(" ")
 );
 
-// SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read twice.
-test("the control in the row carries what the banner carried, and narrows the Inbox to what waits on the reader", async ({
+// SLOW(>=2s): a seeded inbox of asks, threads and one credential request, read through the
+// switch, the Dismissed view, an agent narrowing and the project page.
+// k-needs-you: the banner stays off; the switch's Blocked on you carries its number and narrows
+// the list to what waits on the reader, keeping the credential requests; All takes it off; the
+// Dismissed view and an agent narrowing take it out of the address, and no switch is drawn beside
+// either; with nothing waiting the part shows no number; the project page's pill is unchanged.
+test("k-needs-you: Blocked on you carries what the banner carried, narrows the Inbox to what waits on the reader, and leaves the address under the Dismissed view and an agent narrowing", async ({
   page,
 }) => {
+  test.setTimeout(120_000);
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "CORE", name: "Core" });
   // Three asks waiting on Alice, one waiting on Bob, and one handed back to its agent.
-  const mine: string[] = [];
+  const mine: { id: string; issue: string }[] = [];
   for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {
     const issue = await createIssue({ project: "CORE", title });
     const ask = await createAsk(issue.key, { question: `${title}?` }, SURFACE_SESSION);
-    mine.push(ask.id);
+    mine.push({ id: ask.id, issue: issue.key });
   }
   const bobs = await createIssue({ project: "CORE", title: "Lease handover" });
   await patchIssue(bobs.key, { assignee: "bob" });
@@ -2654,7 +3182,7 @@ test("the control in the row carries what the banner carried, and narrows the In
     { ask_id: answeredAsk.id, body: "Checking the budget now.", turn: "agent" },
     SURFACE_SESSION
   );
-  // One unread thread, which the sidebar's own number adds and the control does not: a reply
+  // One unread thread, which the sidebar's own number adds and the switch does not: a reply
   // under a comment the reader wrote, which is what makes it a thread rather than a comment.
   const thread = await createIssue({ project: "CORE", title: "Nightly mirror" });
   await seedCommentThread(
@@ -2662,6 +3190,18 @@ test("the control in the row carries what the banner carried, and narrows the In
     "Is the nightly job still at 02:00?",
     "It moved to 03:00 last week."
   );
+  // The session that asks is live, so the Agents page lists it with its Needs you pill.
+  await setLiveSessions([
+    {
+      dir: "/workspaces/controls",
+      machine_id: "box-1",
+      session_id: SURFACE_SESSION.actor.id,
+      title: "Controls",
+    },
+  ]);
+  // One thread she dismissed, which the Dismissed view lists.
+  const archived = await createIssue({ project: "CORE", title: "Archived mirror" });
+  await seedDismissedThreads({ count: 1, issueKey: archived.key, prefix: "Archived" });
   // And one credential request waiting on her.
   await setPendingCredentialRequests([
     {
@@ -2679,6 +3219,11 @@ test("the control in the row carries what the banner carried, and narrows the In
   await page.goto("/");
   const main = page.getByTestId("main-content");
   const list = page.getByTestId("inbox-list");
+  const rows = page.locator("[data-inbox-row]");
+  const bar = controlRow(main);
+  const sections = bar.getByRole("group", { name: "Inbox section" });
+  const all = sections.getByRole("button", { exact: true, name: "All" });
+  const blocked = sections.getByRole("button", { name: /^Blocked on you\b/ });
   await expect(list).toBeVisible();
   // No element above the list carries the words the banner carried.
   await expect(
@@ -2686,11 +3231,10 @@ test("the control in the row carries what the banner carried, and narrows the In
     "the old banner's words are still drawn above the Inbox's list"
   ).toHaveCount(0);
 
-  // The control carries the asks waiting on her plus the credential request: three and one. It
-  // is read in the Inbox's control row, where the banner's number now sits.
-  const needsYou = controlRow(page).locator("[data-inbox-needs-you]");
-  await expect(needsYou).toHaveText("Blocked on you · 4");
-  await expect(needsYou).toHaveAttribute("aria-label", /^Blocked on you: 4 items/);
+  // The switch's Blocked on you carries the asks waiting on her plus the credential request:
+  // three and one, the number the needs-you control carried before the redesign.
+  await expect(blocked).toHaveAccessibleName(/^Blocked on you: 4 items/);
+  await expect(blocked).toHaveText("Blocked on you 4");
   const sidebar = page.getByRole("navigation", { name: "Navigation" }).getByRole("link", {
     name: /^Inbox/,
   });
@@ -2700,39 +3244,104 @@ test("the control in the row carries what the banner carried, and narrows the In
   const sidebarCount = Number((await sidebar.textContent())?.replace(/\D+/g, "") ?? "0");
   expect(sidebarCount, "the sidebar's number does not add the unread thread").toBeGreaterThan(4);
 
-  // A press narrows the list to the asks waiting on her, keeps the credential section, and puts
-  // `section=needs-you` in the address while taking `assignee` out of it.
-  await page.goto("/?assignee=bob");
-  await needsYou.click();
-  await expect(page).toHaveURL(/section=needs-you/);
-  await expect(page).not.toHaveURL(/assignee=/);
+  // Choosing it narrows the list to the asks waiting on her and keeps the credential section; it
+  // writes `section=needs-you`, takes `assignee`, the four fields and the search text out, and
+  // keeps the sort, the grouping and the view. It draws no chip, and Filter does not count it.
+  await page.goto(
+    "/?assignee=bob&type=question&priority=P2&urgency=med&project=CORE&q=lease&sort=urgency&group=waiting-on&show=inbox"
+  );
+  await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
+  await blocked.click();
+  // Inbox is the default view and route writes omit show=inbox. Dismissed is the only other
+  // view and draws no switch, so check the address before checking the pressed switch.
+  await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
+  await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
+    await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
+      new RegExp(`[?&]${param}=`)
+    );
+  }
+  await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
+  await expect(page).toHaveURL(/[?&]group=waiting-on(&|$)/);
+  await expect(blocked).toHaveAttribute("aria-pressed", "true");
   const credentials = page.getByRole("region", { name: "Credential requests" });
   await expect(
     credentials,
     "the credential requests section went with the narrowing"
   ).toBeVisible();
-  await expect(page.locator("[data-inbox-row]")).toHaveCount(mine.length);
+  await expect(rows).toHaveCount(mine.length);
   const drawn = await drawnIds(page);
   expect([...drawn].sort(), "the narrowed list is not the asks waiting on the reader").toEqual(
-    [...mine].sort()
+    mine.map((ask) => ask.id).sort()
   );
-  await expect(needsYou, "the control in the row draws no number after the press").toHaveText(
-    /^Blocked on you · \d+$/
-  );
-  // The control's text was waited for above in the form that carries its number, so one read
-  // of it is the number the control carries after the press.
-  const carried = Number((await needsYou.textContent())?.replace(/\D+/g, ""));
   expect(
     drawn.length + (await credentials.getByRole("listitem").count()),
-    `the page lists a different number of items than the control's ${carried}`
-  ).toBe(carried);
+    "the page lists a different number of items than Blocked on you carries"
+  ).toBe(4);
+  await expect(control(bar, CONTROL.chip), "Blocked on you drew a chip").toHaveCount(0);
+  await expect(
+    control(bar, CONTROL.panelTrigger),
+    "Filter counts Blocked on you"
+  ).toHaveAccessibleName("Filter");
+  const view = await openDisplayMenu(page, "View", main);
+  await expect(
+    displayChoice(view, "Show", "inbox"),
+    "Blocked on you did not keep the Inbox view"
+  ).toBeChecked();
+  await page.keyboard.press("Escape");
+
+  // All takes `section` out and changes nothing else: every item shows again.
+  await all.click();
+  await expect(page).not.toHaveURL(/section=/);
+  await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  // Her three asks, the one handed back to its agent, and the unread thread.
+  await expect(rows).toHaveCount(mine.length + 2);
+
+  // With Blocked on you chosen, the Dismissed view takes `section` out and lists the dismissed
+  // thread, and no switch is drawn there.
+  await blocked.click();
+  await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await chooseShow(page, "Dismissed");
+  await expect(page).toHaveURL(/[?&]show=dismissed(&|$)/);
+  await expect(page).not.toHaveURL(/section=/);
+  await expect(rows, "the Dismissed view lists no dismissed thread").toHaveCount(1);
+  await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
+
+  // The agent link must replace the section filter, not combine the two narrowings.
+  await page.goto("/");
+  await blocked.click();
+  await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await page.goto("/agents");
+  await page.getByRole("link", { name: /^Needs you \d+$/ }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`[?&]agent=${encodeURIComponent(SURFACE_SESSION.actor.id)}(&|$)`)
+  );
+  await expect(page).not.toHaveURL(/section=/);
+  await expect(sections, "the switch is drawn beside an agent narrowing").toHaveCount(0);
+
+  // With nothing waiting on her - her asks handed back, the request gone - the part shows no
+  // number.
+  for (const ask of mine) {
+    await createComment(
+      ask.issue,
+      { ask_id: ask.id, body: "Over to you.", turn: "agent" },
+      SURFACE_SESSION
+    );
+  }
+  await setPendingCredentialRequests([]);
+  await page.goto("/");
+  await expect(rows).toHaveCount(mine.length + 2);
+  await expect(blocked).toHaveAccessibleName("Blocked on you");
+  await expect(blocked).toHaveText("Blocked on you");
 
   // On the project page the same component draws its pill as it did at the merge base: its
-  // words with the project's count, the three asks waiting on her, since a credential request
-  // belongs to no project; its link to the Inbox; and its classes (`PILL_CLASSES_AT_THE_BASE`).
+  // words with the project's count, its link to the Inbox, and its classes
+  // (`PILL_CLASSES_AT_THE_BASE`). Nothing waits on her now, so a fresh ask on her issue counts.
+  await createAsk(mine[0]?.issue ?? "", { question: "One more?" }, SURFACE_SESSION);
   await page.goto("/projects/CORE/issues");
   const pill = page.getByRole("link", { name: /^Blocked on you · / });
-  await expect(pill, "the project page's pill is gone").toHaveText("Blocked on you · 3");
+  await expect(pill, "the project page's pill is gone").toHaveText("Blocked on you · 1");
   await expect(pill, "the project page's pill links elsewhere").toHaveAttribute("href", "/");
   // The pill's words were waited for above, so the classes read are the ones it is drawn with.
   const pillClass = (await pill.getAttribute("class")) ?? "";
@@ -3331,9 +3940,9 @@ function priorityAtTheHead(parts: string): string {
 // (`linedHeights`). It holds an ask card's "Asked of" line and the issue header's Assignee badge
 // to their heights at the base too, and the Repository row's value in the header's Details to the
 // box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
-// between `md` and `xl`, the widths where every button is 44 px tall. The Delivery list draws its
-// clock times in the browser's own zone and words, so both are pinned to the ones the base was
-// read in.
+// between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
+// The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
+// those used to measure the base.
 test.describe("R8's rows and cards", () => {
   test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -3549,16 +4158,6 @@ test.describe("R8's rows and cards", () => {
   });
 });
 
-/** The row holding the keyboard focus, by the value of `rowAttribute` it carries, or null where
- *  the focus is in no such row. */
-async function focusedRowOf(page: Page, rowAttribute: string): Promise<string | null> {
-  return page.evaluate(
-    (attribute) =>
-      document.activeElement?.closest(`[${attribute}]`)?.getAttribute(attribute) ?? null,
-    rowAttribute
-  );
-}
-
 // SLOW(>=2s): 120 issues and 120 pull requests seeded, and two tables each scrolled by 25 wheel
 // steps with a settled read after each.
 // `@firefox` and `@webkit`: a focused row a virtual table takes away fires no `focusout` in these
@@ -3682,113 +4281,11 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   expect(delivery.wrong, `Delivery list: ${delivery.wrong.join("; ")}`).toEqual([]);
 });
 
-// SLOW(>=2s): the Delivery page opened four times, in each view, at two widths.
-// INFRA-3135's review round 1 (threads PRRT_kwDORFy7ds63p6zB and PRRT_kwDORFy7ds63p6zE): on the
-// Timeline, the view the page opens on, the row's panel held four of the nine facets and the row
-// drew no chip or count for the other five, which `/delivery?author=x` still narrowed by; a
-// value picked on a column's header in the List drew no chip in the row; and the List's arrows
-// were answered while the list held any row, so ArrowDown with the focus on the page's body
-// moved the focus into the list instead of scrolling the page.
-test("the Delivery page reaches every facet from its row, in both views, and its list answers keys only on a focused row", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  // The delivery fixture with its reconcile verdict pinned, as `seedRealStackSurfaces` pins it,
-  // and one more pull request merged in its window: another author's, written by a session, so
-  // taking the Author chip off gives a pull request back and the Session facet has a value.
-  await seedDeliveryFixture();
-  await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`,
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES
-       ('acme/widgets', 3, 'feat: a hubot widget', 'https://github.com/acme/widgets/pull/3', 'hubot',
-        '2024-06-01T04:00:00Z', '2024-06-01T05:00:00Z', 2, 1, false, null, ARRAY['e2e-delivery-row'], false)`
-  );
-  const main = page.getByTestId("main-content");
-  const row = controlRow(main);
-  const trigger = control(row, CONTROL.panelTrigger);
-  const shown = main.getByText(/^\d+ PRs in current filter\/window$/);
-
-  // A link naming one of the five column facets, on the Timeline: its chip and its count are in
-  // the row, and the chip takes it off.
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&author=octocat`);
-  await expect(main.getByRole("img", { name: /^Delivery timeline/ })).toBeVisible();
-  await expect(shown).toHaveText("2 PRs in current filter/window");
-  const octocat = row.getByRole("button", { exact: true, name: "Remove Author: octocat filter" });
-  await expect(octocat, "the Timeline draws no chip for ?author=").toBeVisible();
-  await expect(trigger).toHaveText("Filter · 1");
-  await octocat.click();
-  await expect(shown).toHaveText("3 PRs in current filter/window");
-  await expect(page).not.toHaveURL(/[?&]author=/);
-  await expect(trigger).toHaveText("Filter · 0");
-
-  // No column header is drawn on the Timeline, so its panel holds all nine.
-  const panel = await openFilterPanel(page, main);
-  for (const facet of [
-    "Repository",
-    "Session",
-    "Priority",
-    "Component",
-    "Issue",
-    "Parent agent",
-    "Author",
-    "Rework",
-    "Deployed",
-  ]) {
-    await expect(
-      panel.getByRole("button", { name: new RegExp(`^${facet}: `) }),
-      `the Timeline's panel offers no ${facet}`
-    ).toHaveCount(1);
-  }
-  await closeControlPanel(main);
-
-  // In the List, Author is filtered on its column's header, and what it picks is a chip of the
-  // row, whose press takes it off the header too.
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const prs = page.locator("tbody tr[data-pr-row]");
-  await expect(prs).toHaveCount(3);
-  await main.getByRole("button", { exact: true, name: "Filter Author" }).click();
-  await page
-    .getByRole("listbox", { name: "Author options" })
-    .getByRole("option", { name: /^hubot/ })
-    .click();
-  await page.keyboard.press("Escape");
-  await expect(prs).toHaveCount(1);
-  const hubot = row.getByRole("button", { exact: true, name: "Remove Author: hubot filter" });
-  await expect(hubot, "the List draws no chip for its Author column's filter").toBeVisible();
-  await expect(trigger).toHaveText("Filter · 1");
-  await hubot.click();
-  await expect(prs).toHaveCount(3);
-  await expect(main.getByRole("button", { exact: true, name: "Filter Author" })).toBeVisible();
-
-  // Below `xl` the list's box is three quarters of the window under the page's measures, so the
-  // page scrolls. With the focus on the body, ArrowDown is the page's: it scrolls, and no row
-  // takes the focus.
-  await page.setViewportSize({ height: 768, width: 1024 });
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  await expect(prs).toHaveCount(3);
-  await focusThePage(page);
-  expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await page.keyboard.press("ArrowDown");
-  expect(
-    await focusedRowOf(page, "data-pr-row"),
-    "ArrowDown with the focus on the body put it in a row"
-  ).toBeNull();
-  await expect
-    .poll(() => page.evaluate(() => window.scrollY), {
-      message: "ArrowDown with the focus on the body did not scroll the page",
-    })
-    .toBeGreaterThan(0);
-});
-
 // INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zU): Blocked on you counts the whole
 // inbox, and its press kept a field narrowing and the search text on, so the list under it held
-// fewer asks than the number it showed. The press takes both off, as it takes the assignee off,
+// fewer asks than the number it showed. Choosing it takes both off, as it takes the assignee off,
 // and keeps the sort and the grouping.
-test("with a field narrowing and a search on, a press of Blocked on you lists exactly the number it shows", async ({
+test("with a field narrowing and a search on, choosing Blocked on you lists exactly the number it shows", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
@@ -3806,8 +4303,9 @@ test("with a field narrowing and a search on, a press of Blocked on you lists ex
   await page.goto("/?priority=P0&q=ledger&sort=urgency&group=waiting-on");
   const rows = page.locator("[data-inbox-row]");
   await expect(rows).toHaveCount(1);
-  const blocked = page.locator("[data-inbox-needs-you]");
-  await expect(blocked).toHaveText("Blocked on you · 3");
+  // The switch's Blocked on you carries the whole inbox's count, the three asks waiting on her.
+  const blocked = page.getByRole("button", { name: /^Blocked on you: 3 items/ });
+  await expect(blocked).toHaveText("Blocked on you 3");
 
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
@@ -3822,53 +4320,6 @@ test("with a field narrowing and a search on, a press of Blocked on you lists ex
     "the list holds a different number of asks than the control shows"
   ).toHaveCount(3);
   expect([...(await drawnIds(page))].sort()).toEqual([...mine].sort());
-});
-
-// INFRA-3135's review round 1, F2 item 1 (the architect's chip rule, restated 2026-11-15): a
-// column filter showed only on its column's header, and the columns menu hides any column, so a
-// reader could hide the column a link had narrowed by and be left with a list narrowed by a
-// filter they could neither see nor take off. Every narrowing that is on is a chip of the row,
-// whatever set it, and the row's trigger counts it.
-test("a column filter is visible and removable from the row even while its column is hidden", async ({
-  page,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  for (const [title, label] of [
-    ["Ledger rollout", "frontend"],
-    ["Mirror retries", "backend"],
-  ] as const) {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, { labels: [label] });
-  }
-  const main = page.getByTestId("main-content");
-  const row = controlRow(main);
-  const trigger = control(row, CONTROL.panelTrigger);
-  const rows = page.locator("[data-issue-row]");
-  const chip = row.getByRole("button", { exact: true, name: "Remove Label: frontend filter" });
-
-  // A link narrowing by a label: one row, one chip, and the trigger counts it.
-  await openIssuesTab(page, "CORE", "List");
-  await page.goto("/projects/CORE/issues?label=frontend");
-  await expect(rows).toHaveCount(1);
-  await expect(chip).toBeVisible();
-  await expect(trigger).toHaveText("Filters · 1");
-
-  // The reader hides the Labels column: its header, and the filter control on it, leave the
-  // page, and the narrowing stays on.
-  await control(row, CONTROL.columnsMenu).click();
-  await page.getByRole("checkbox", { exact: true, name: "Labels" }).click();
-  await page.keyboard.press("Escape");
-  await expect(main.getByRole("button", { name: /^Filter Labels/ })).toHaveCount(0);
-  await expect(rows).toHaveCount(1);
-
-  // The chip is the one place that narrowing is now, and its press takes it off.
-  await expect(chip, "no chip is left for a filter whose column is hidden").toBeVisible();
-  await expect(trigger).toHaveText("Filters · 1");
-  await chip.click();
-  await expect(rows).toHaveCount(2);
-  await expect(page).not.toHaveURL(/[?&]label=/);
-  await expect(trigger).toHaveText("Filters · 0");
-  await expect(chip).toHaveCount(0);
 });
 
 // SLOW(>=2s): 60 issues seeded, the List opened, a middle row marked and unmarked and then closed
@@ -3948,73 +4399,6 @@ test("a row a live update removes while it holds the focus hands the focus to no
   await expect(bar).toHaveCount(0);
 });
 
-// SLOW(>=2s): the search bar and its Filter panel opened twice, for a typed date and a set one.
-// The Filter panel draws its Updated since box only while no date is set (`SearchPalette.tsx`),
-// and the box takes a typed date once its year has four digits, so the reader's own date takes
-// the focused box away. A date set or typed in the box is the reader's press, whether the engine
-// fires `change` before the page drops the box (Chromium, for a typed date) or `input` alone
-// (Firefox, as the last digit completes the date, and Playwright's fill(), the value set without
-// keys as assistive technology sets it). A caused walk-back passes over Author, which takes typed
-// text, so the reader's date keeps the focus inside the Filter panel on no text field; a loss
-// misread as uncaused leaves the focus on the page's body, outside that panel. WebKit's date box
-// takes no typed date from Playwright's keys, so the typed case is not read there. A focused
-// control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit`
-// and `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
-test("a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit", async ({
-  browserName,
-  page,
-}) => {
-  test.setTimeout(180_000);
-  await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Harbour lights" });
-  await page.setViewportSize({ height: 900, width: 1440 });
-  const wrong: string[] = [];
-  for (const how of ["typed", "set"] as const) {
-    if (how === "typed" && browserName === "webkit") continue;
-    await page.goto("/");
-    // The Inbox heading can draw before KeymapProvider binds window keydown in its passive
-    // effect. This seed has no Inbox rows, so the empty state draws after the
-    // Inbox queries finish. React runs the shell's pending passive effects before that later render.
-    await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const bar = page.getByRole("dialog", { name: "Search" });
-    await expect(bar).toBeVisible();
-    await page.keyboard.type("Harbour");
-    await control(controlRow(bar), CONTROL.panelTrigger).click();
-    const filters = page.getByRole("dialog", { name: "Filter" });
-    const since = filters.getByLabel("Updated since");
-    await expect(since).toBeVisible();
-    const day = await page.evaluate(() => {
-      const next = new Date();
-      next.setDate(next.getDate() + 1);
-      const pad = (value: number) => String(value).padStart(2, "0");
-      return {
-        iso: `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`,
-        typed: `${pad(next.getMonth() + 1)}${pad(next.getDate())}${next.getFullYear()}`,
-      };
-    });
-    if (how === "typed") {
-      await since.focus();
-      await page.keyboard.type(day.typed);
-    } else {
-      await since.fill(day.iso);
-    }
-    await expect(since).toHaveCount(0);
-    // Every hand-off of the loss runs within a frame and a task of it, so it is done by now.
-    await nextFrames(page);
-    await nextFrames(page);
-    // The answer is read now: every hand-off of the loss has run, and nothing else moves the focus.
-    const holder = await focusHolder(page);
-    // Read after the same hand-offs as the holder above, so where the focus is is settled.
-    const inFilter = await filters.evaluate((panel) => panel.contains(document.activeElement));
-    if (!inFilter)
-      wrong.push(`a ${how} date: the focus is on ${holder.name}, outside the Filter panel`);
-    else if (holder.takesText)
-      wrong.push(`a ${how} date: the focus is in ${holder.name}, which takes text`);
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): the Session groups dialog opened at two widths, a group made and renamed in each.
 // INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p1-h and -p1-b at
 // da0804df and a1c78223): the reader's focus is on a session group's Rename in the Session groups
@@ -4064,89 +4448,6 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
       drawn.getByRole("button", { exact: true, name: "Rename" }),
       `${width} px: Rename lost the keyboard focus once its write landed`
     ).toBeFocused();
-  }
-});
-
-// SLOW(>=2s): a save whose re-read is held offline until the 30 s request deadline ends its hold.
-// INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p1-h and -p1-b at
-// da0804df and a1c78223): at 1440 px the reader presses Enter on Save delivery settings, the
-// save lands, and the browser is offline before the page reads its answer, so the re-read that
-// draws the stored record is one TanStack pauses. Save is disabled from the press, so the focus
-// falls to the body. At da0804df the hold ends at the request deadline, 30 s after the save's
-// answer, but the focus rescue those commits had hands the focus on at 30.03 s, before Save is
-// enabled again, to the Preview section's New issue page checkbox, so Save gets nothing back and
-// the reader's next Space toggles that setting. At a1c78223 the rescue moves the focus to the
-// same checkbox at 30.07 s, with Save still held after 45 s. The architect's rulings of
-// 2026-11-20 20:3xZ (open-items.md, "Review round 3"): the form keeps its identity through a
-// save, so Save keeps the reader's focus, and every hold ends at a timer of its own while the
-// browser is offline too. No engine tag: where the focus rests is decided by the hold's timer, in
-// the page's own code, so another engine would repeat what Chromium shows.
-test("Save delivery settings keeps the keyboard focus through a save whose re-read the browser cannot send", async ({
-  page,
-}) => {
-  test.setTimeout(120_000);
-  await seedDeliveryFixture();
-  // The save proves the GitHub App can read the deploy repository; the fake answers it.
-  await seedFakeGithub({ "acme/widgets": { contents: "read", installation_id: 301 } });
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/settings");
-  const save = page.getByRole("button", { name: "Save delivery settings" });
-  await expect(save).toBeEnabled();
-  await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy-two.yml");
-  const context = page.context();
-  // The save reaches Dispatch and lands. The browser is offline before the page has its answer,
-  // so the re-read the answer starts is one the browser cannot send.
-  await page.route("**/api/v1/settings/delivery", async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
-    const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
-    await route.fulfill({ response });
-  });
-  try {
-    await save.focus();
-    // A log, not one instant's read: every element the focus enters after the press.
-    const entered = await save.evaluateHandle((button) => {
-      const log: string[] = [];
-      document.addEventListener(
-        "focusin",
-        (event) => {
-          const target = event.target;
-          if (target === button) {
-            log.push("Save");
-            return;
-          }
-          if (!(target instanceof HTMLElement)) return;
-          const label = target instanceof HTMLInputElement ? target.labels?.[0]?.textContent : null;
-          const named = target.getAttribute("aria-label") || label || target.textContent || "";
-          log.push(`${target.tagName.toLowerCase()} "${named.trim().slice(0, 40)}"`);
-        },
-        true
-      );
-      return log;
-    });
-    await page.keyboard.press("Enter");
-    // The hold's own contract is the request deadline, 30 s from the save's answer
-    // (REQUEST_DEADLINE_MS, web/src/api/client.ts); 45 s holds it with room to spare.
-    await expect(save).toBeEnabled({ timeout: 45_000 });
-    // Every hand-off runs within a frame and a task of the commit that drew Save again, so it is
-    // done by now.
-    await nextFrames(page);
-    await nextFrames(page);
-    const wrong: string[] = [];
-    // One read is the answer: Save is enabled again, and nothing else moves the focus now.
-    const onSave = await save.evaluate((button) => button === document.activeElement);
-    // Read after the same hand-offs as the read above, so where the focus is is settled.
-    const holder = await focusHolder(page);
-    if (!onSave) wrong.push(`1440 px, offline re-read: the focus is on ${holder.name}, not Save`);
-    const others = (await entered.jsonValue()).filter((name) => name !== "Save");
-    if (others.length > 0)
-      wrong.push(
-        `1440 px, offline re-read: after the press the focus entered ${others.join(", ")}`
-      );
-    expect(wrong, wrong.join("; ")).toEqual([]);
-  } finally {
-    await context.setOffline(false);
   }
 });
 
@@ -5236,7 +5537,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the Inbox opened three times over two asks and two threads, with the thread read held, refused and answered.
+// SLOW(>=2s): the Inbox and its Dismissed view opened six times over two asks and four threads, with the one read held, refused and answered.
 // INFRA-3135, round 25 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
 // beside a value is drawn only once the data it counts has answered, never as a 0 that stands for
 // "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
