@@ -355,7 +355,7 @@ done
 
 retry=false
 case "${GO_TEST_RETRY:-}" in
-  "") [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && retry=true ;;
+  "") { [ "${GITHUB_EVENT_NAME:-}" = merge_group ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; } && retry=true ;;
   on) retry=true ;;
   off) ;;
   *) usage "GO_TEST_RETRY is \"$GO_TEST_RETRY\": on, off, or unset for on in a merge group alone" ;;
