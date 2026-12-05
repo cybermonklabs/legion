@@ -56,10 +56,11 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // answers 201 the attempt as it settled, or the refusal. A bound of the server's that ends the
 // Retry before its attempt commits (recordPendingMessageDelivery) refuses it 503
 // DOC_SERVICE_UNAVAILABLE with nothing of it stored. A bound of the server's that ends a step
-// after the attempt committed - renewing or re-holding its claim, awaiting a role holder, or
-// waiting for the owner lock in completeMessageDelivery - answers 201 with the attempt as the
-// store holds it, and logs one WARN line naming the message and the attempt and nothing of the
-// error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended is
+// after the attempt committed - renewing or re-holding its claim, awaiting a role holder, giving up
+// its claim after a queued publish the exit deadline cut off, or waiting for the owner lock in
+// completeMessageDelivery or in the read that follows that cutoff - answers 201 with the attempt
+// as the store holds it, and logs one WARN line naming the message and the attempt and nothing of
+// the error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended is
 // finished by the server's background work once it can take the owner lock
 // (finishCutSettle); an attempt it ended before its send went out stays pending, and the
 // delivery sweep (delivery_sweep.go, resumeOwedDeliveries, owedMessageAttempt) sends it once its
@@ -971,15 +972,26 @@ func (s *server) deliverMessageResuming(
 			if cutoff != nil {
 				waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
 				if err != nil || released {
-					return waiting, err
+					return waiting, afterAttemptCommitted(pending.attempt, err)
 				}
 				// The row changed while the publish was in flight. Read it under the receipt's
-				// owner lock, without attempting to settle it using the publish result.
+				// owner lock, without attempting to settle it using the publish result. A read that
+				// a bound of the server's on the caller's wait ended is run again by the server's
+				// background work (finishCutSettle): the delivery sweep owes only a pending attempt,
+				// so nothing else would append a receipt the row still owes.
 				receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
 					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
 					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
 				}, pending.resolved.title)
-				return s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
+				settled, err := s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
+				if err != nil {
+					message, actor, pending, receipt := message, actor, pending, receipt
+					s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+						_, err := s.settleMessageDelivery(finishing, message, actor, pending, receipt, nil, nil)
+						return err
+					}, "message", message.ID, "attempt", pending.attempt)
+				}
+				return settled, afterAttemptCommitted(pending.attempt, err)
 			}
 		}
 	}

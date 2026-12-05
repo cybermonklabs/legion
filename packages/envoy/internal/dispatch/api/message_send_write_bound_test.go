@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +34,10 @@ import (
 // with the attempt as stored, still pending, and the server finishes that settle in the
 // background once the lock is free (finishCutSettle): the attempt reads sent with its one
 // receipt, and one its session answered meanwhile carries the one receipt that reply left owed,
-// which nothing else appends.
+// which nothing else appends. So is a message or a Retry whose queued publish the exit deadline
+// cut off after its session replied, whose read of the replied attempt the bound ends
+// (deliverMessageResuming): it is answered 201 with what is stored, and the server appends in
+// the background the one receipt that reply left owed.
 //
 // In each row another transaction holds the issue's owner lock past the bound, and the request
 // is marked as begun the bound less left ago (markedSince), so it queues on the lock with that
@@ -45,6 +50,9 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 	const left = 10 * time.Second
 	const messages = "POST /api/v1/issues/{key}/messages"
 	send := map[string]any{"body": "Status?", "target": "session:s1", "delivery": "steer"}
+	// A session no store of the listener's holds, so Dispatch queues the message itself
+	// (queueForUnknownSession).
+	queued := map[string]any{"body": "Can you pick up the deploy?", "target": "session:ghost", "delivery": "steer"}
 
 	t.Run("createStoredMessage: a message to a session on an issue", func(t *testing.T) {
 		t.Parallel()
@@ -234,6 +242,57 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 		awaitBackgroundWrites(t, rig.served)
 		requireCommentAttemptReceipt(t, rig.database, comment.ID, "session:s1", 2, "sent//"+comment.ID+"/s1")
 	})
+
+	t.Run("createStoredMessage: a message whose queued publish is cut off at exit, whose session replied, and whose settle the bound ends", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldPublishRig(t)
+		issue := createTestIssue(t, rig.handler, "SEND", "A queued message whose settle the bound ends")
+		response, reply, holder := rig.answerCutReplyRead(t, "the message", messages, issue, left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", queued, "alice"))
+		message := requireCreatedMessage(t, response)
+		if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 || got[0].State != model.DeliveryStateSent ||
+			deref(got[0].ReplyID) != reply.ID {
+			t.Errorf("the message answered the attempts %+v, want attempt 1 sent with the reply %s", got, reply.ID)
+		}
+		if receipts := messageDeliveryReceiptRows(t, rig.database, message.ID); len(receipts) != 0 {
+			t.Errorf("delivery receipts while the issue's owner lock is held = %#v, want none", receipts)
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let go of %s's owner lock: %v", issue, err)
+		}
+		// The server finishes the read the bound ended once the lock is free.
+		awaitBackgroundWrites(t, rig.served)
+		requireReplyReceipted(t, rig.database, message.ID, 1, reply.ID, []deliveryReceipt{{Attempt: 1, State: model.DeliveryStateSent}})
+	})
+
+	t.Run("retryMessageDelivery: a Retry whose queued publish is cut off at exit, whose session replied, and whose settle the bound ends", func(t *testing.T) {
+		t.Parallel()
+		rig := newHeldPublishRig(t)
+		issue := createTestIssue(t, rig.handler, "SEND", "A queued message Retry whose settle the bound ends")
+		// The publisher stores the message's first queued copy, so its first attempt settles queued.
+		message := createIssueMessage(t, rig.handler, issue, queued, "alice")
+		response, reply, holder := rig.answerCutReplyRead(t, "the message Retry", "POST /api/v1/messages/{id}/deliveries", issue, left,
+			newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with its attempt", response.Code, response.Body.String())
+		}
+		attempt := decodeBody[model.MessageDelivery](t, response)
+		if attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != model.DeliveryStateSent ||
+			deref(attempt.ReplyID) != reply.ID {
+			t.Errorf("the message Retry answered %+v, want message %s attempt 2 sent with the reply %s", attempt, message.ID, reply.ID)
+		}
+		first := deliveryReceipt{Attempt: 1, State: model.DeliveryStateQueued}
+		if receipts := messageDeliveryReceiptRows(t, rig.database, message.ID); !slices.Equal(receipts, []deliveryReceipt{first}) {
+			t.Errorf("delivery receipts while the issue's owner lock is held = %#v, want only %#v", receipts, first)
+		}
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let go of %s's owner lock: %v", issue, err)
+		}
+		// The server finishes the read the bound ended once the lock is free.
+		awaitBackgroundWrites(t, rig.served)
+		requireReplyReceipted(t, rig.database, message.ID, 2, reply.ID,
+			[]deliveryReceipt{first, {Attempt: 2, State: model.DeliveryStateSent}})
+	})
 }
 
 // heldSendRig is a server whose listener stub holds the one send to a session it is armed for
@@ -348,6 +407,77 @@ func (rig *heldSendRig) cutMentionRetry(
 		t.Errorf("the mention Retry answered %+v, want comment %s target session:s1 attempt 2 pending", attempt, comment.ID)
 	}
 	return issue, comment, attempt, holder
+}
+
+// heldPublishRig is a server whose sends to session:ghost find no live session, so Dispatch
+// queues each itself (queueForUnknownSession), and whose publisher stores every queued copy but
+// the one it is armed for: that one it hands the test (publishing) and holds until the test lets
+// it go (release), then answers cut off at the exit deadline (errQueuedPublishWaitAtExit).
+type heldPublishRig struct {
+	handler    http.Handler
+	database   *store.Store
+	served     *server
+	armed      atomic.Bool
+	publishing chan contracts.Envelope
+	release    func()
+}
+
+func newHeldPublishRig(t *testing.T) *heldPublishRig {
+	t.Helper()
+	rig := &heldPublishRig{publishing: make(chan contracts.Envelope, 1)}
+	released, release := heldUntilReleased(t)
+	rig.release = release
+	listener := stoppedAndLive(t)
+	rig.handler, rig.database, _, rig.served = newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: takeoverFirstBackoff / 2,
+		agentPublisher: agentPublisherFunc(func(_ context.Context, envelope contracts.Envelope) (bool, error) {
+			if !rig.armed.CompareAndSwap(true, false) {
+				return false, nil
+			}
+			rig.publishing <- envelope
+			<-released
+			return false, fmt.Errorf("queue publish: %w", errQueuedPublishWaitAtExit)
+		}),
+	})
+	return rig
+}
+
+// answerCutReplyRead serves request, what on issue, through route alone, its request marked as
+// begun the bound less left ago (markedSince), and holds its queued publish. While the publish is
+// held the session replies to the attempt it carries, through the reply route, and the test takes
+// issue's owner lock; then it lets the publish go cut off at exit, so the send reads the attempt
+// the reply changed under that lock and waits on it until the bound ends that read. It answers
+// what the request is answered while the lock is still held, no earlier than the bound
+// (answerWhileTheLockIsHeld), the session's reply and the transaction that holds the lock.
+func (rig *heldPublishRig) answerCutReplyRead(
+	t *testing.T, what, route, issue string, left time.Duration, request *http.Request,
+) (*httptest.ResponseRecorder, model.Message, pgx.Tx) {
+	t.Helper()
+	served := routeServed(t, rig.served, route, markedSince(docs.WriteRequestBound-left))
+	awaitNoSettlementOwed(t, rig.database)
+	awaitBackgroundWrites(t, rig.served)
+
+	rig.armed.Store(true)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	marking := time.Now()
+	serveInBackground(t, served, request, responses)
+	envelope := testwait.Until(t, what+"'s queued publish to reach the publisher", func() (contracts.Envelope, bool) {
+		select {
+		case early := <-responses:
+			t.Fatalf("%s was answered %d %s before its queued publish reached the publisher", what, early.Code, early.Body.String())
+		case envelope := <-rig.publishing:
+			return envelope, true
+		default:
+		}
+		return contracts.Envelope{}, false
+	})
+	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+	reply := requireCreatedMessage(t, bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+frame.Event.Payload.ID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt, "body": "Already on it.",
+	}))
+	holder := holdIssueOwnerLock(t, rig.database, issue)
+	rig.release()
+	return answerWhileTheLockIsHeld(t, rig.database, what+"'s read of the replied attempt", responses, marking, left), reply, holder
 }
 
 // serveInBackground serves request on handler from a goroutine of its own, on a context of the
@@ -491,6 +621,18 @@ func commitReplyUnderTheLock(t *testing.T, holder pgx.Tx, reply string, args ...
 	}
 	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the session's reply: %v", err)
+	}
+}
+
+// requireReplyReceipted fails t unless attempt of message is sent and holds reply, the session's,
+// and message carries exactly the message.delivery receipts want, in order.
+func requireReplyReceipted(t *testing.T, database *store.Store, message string, attempt int, reply string, want []deliveryReceipt) {
+	t.Helper()
+	if receipts := messageDeliveryReceiptRows(t, database, message); !slices.Equal(receipts, want) {
+		t.Errorf("delivery receipts of %s = %#v, want exactly %#v", message, receipts, want)
+	}
+	if replied := readMessageDelivery(t, database, message, attempt); replied.State != model.DeliveryStateSent || deref(replied.ReplyID) != reply {
+		t.Errorf("attempt %d of %s is %s with the reply %q, want sent with the session's %s", attempt, message, replied.State, deref(replied.ReplyID), reply)
 	}
 }
 

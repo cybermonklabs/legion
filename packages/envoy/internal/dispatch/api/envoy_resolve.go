@@ -553,7 +553,8 @@ func settleDeliveryAttempt[T any](
 // the owner lock, before it has written anything and after the send it records went out. Nothing
 // else would settle that attempt: the delivery sweep owes only a pending one, so an attempt the
 // session answered meanwhile would keep its reply and never carry its receipt. So finish, the same
-// settle again (completeMessageDelivery, completeCommentDelivery), runs on detachedFrom and a hold
+// settle again (completeMessageDelivery, completeCommentDelivery, or deliverMessageResuming's read
+// of an attempt after its queued publish's exit cutoff), runs on detachedFrom and a hold
 // mark of its own (store.ForConcurrentWorker, since the caller goes on reading), whose waits are
 // on its own context alone, and the caller is still handed the error, on which it answers what is
 // stored (answerCommittedAttemptCut, storedMessageSendCut). That context carries no caller's write
