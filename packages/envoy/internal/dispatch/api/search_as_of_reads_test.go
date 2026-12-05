@@ -196,10 +196,25 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 	return counts
 }()
 
+// cutReadsChangedIssuePerWindow is the blocks the comment and document arms at the cut may read
+// beyond their walk for each window their test checks, on the corpus of
+// TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows, where every issue changed after the
+// cut. Each window the test checks reads the post's present row, its version at the cut, its test
+// of a change and its node's visibility, as cutReadsPerWindow says of the ask and message arms, and
+// each issue of those windows is read once from the issues shadow, about 10 blocks an issue (524 for
+// the 52 issues each arm reads). Measured on this corpus in 30 runs: 13.58 to 13.63 blocks a window
+// for the comment arm and 12.54 to 12.59 for the document arm, beyond walks of 5,402 and 5,573
+// blocks. Each bound is the arm's larger measure with at most 20% on it, as cutReadsPerWindow's
+// are. With the 1,000 windows each arm checks, they let the comment arm read 21,702 blocks and the
+// document arm 20,673, under the 22,075 and 21,439 that cutReadsBound times the same arm at the
+// present allowed in the runs where that ratio held (INFRA-7949).
+var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 16.3, "document": 15.1}
+
 // TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows holds the comment and document arms
 // of a search at a past time, where every issue changed after the cut, to reading each issue as it
-// stood at the cut once, and not once for each window of it the arm checks, and so to
-// cutReadsBound times the same arm at the present.
+// stood at the cut once, and not once for each window of it the arm checks: each arm runs its issue
+// read at most once for each issue of the project searched, and reads at most
+// cutReadsChangedIssuePerWindow blocks beyond its walk for each window its test checks.
 //
 // On production most of the comment and document arms' windows belong to an issue whose
 // updated_at is after the cut, so asof.IssueUnchangedAfter fails for it and each read of such an
@@ -208,8 +223,14 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // (cutReadsSharedIssuesCounts), and every issue's updated_at set after the cut, which sends each
 // issue's read to the shadow (the shadow reads the events, none of which is after the cut, so the
 // issue at the cut is its present row's and every answer is as before). The issue read is the
-// scans of the issues table in the arm's plan other than its present row's (present_issue): each
-// arm may run them at most once for each issue of the project searched.
+// scans of the issues table in the arm's plan other than its present row's (present_issue).
+//
+// The bound is the arm's own reads at the cut, as cutReadsPerWindow's is for the ask and message
+// arms, and not a ratio with the same arm at the present, whose blocks move with its plan on this
+// corpus. The present comment arm tests each of the project's 1,741 comment windows for visibility
+// before its limit; it read 14,716 or 14,717 blocks in each of 30 runs and 9,494 in a CI run, 3
+// blocks fewer for each window it tested, while the arm at the cut read 18,977 in both. Held to
+// cutReadsBound times the present, the same tree passed at 1.29 and failed at 2.00 (INFRA-7949).
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -247,28 +268,25 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 
 	statements := &statementCounter{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
-	presentArms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, target, ""))
-	cutArms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, withAsOf(t, target, cut), cut.String()))
+	target := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode(), cut)
+	arms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, target, cut.String()))
 	for _, kind := range []string{"comment", "document"} {
-		window := searchMeaningArmKinds[kind]
-		now, then := presentArms[window], cutArms[window]
-		if now.blocks == 0 || then.checked == 0 {
-			t.Fatalf("the %s arm reads %.0f blocks at the present and checks %.0f windows at the cut: an arm the plans lack says nothing of its reads", kind, now.blocks, then.checked)
+		arm, bound := arms[searchMeaningArmKinds[kind]], cutReadsChangedIssuePerWindow[kind]
+		if arm.walk == 0 || arm.checked == 0 {
+			t.Fatalf("at the cut the %s arm's walk reads %.0f blocks and its test checks %.0f windows: an arm the plan lacks says nothing of its reads", kind, arm.walk, arm.checked)
 		}
-		ratio := then.blocks / now.blocks
-		t.Logf("the %s arm: %.0f blocks at the present, %.0f at the cut (%.2f times), %.0f windows checked, the issue read %.0f times; at the cut, by scan:\n%s",
-			kind, now.blocks, then.blocks, ratio, then.checked, then.issueReads, then.reads)
-		if then.issueReads > float64(issues) {
+		t.Logf("at the cut the %s arm read %.0f blocks, %.0f of them in its walk, for %.0f windows checked: %.2f blocks a window beyond its walk, bound %v; it read an issue as it stood then %.0f times, for the %d issues of %s; by scan:\n%s",
+			kind, arm.blocks, arm.walk, arm.checked, arm.perWindow(), bound, arm.issueReads, issues, project, arm.reads)
+		if arm.issueReads > float64(issues) {
 			t.Errorf("at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than the %d issues of %s: it read the issue once for each window",
-				kind, then.issueReads, then.checked, issues, project)
+				kind, arm.issueReads, arm.checked, issues, project)
 		}
-		if then.issueReads == 0 {
+		if arm.issueReads == 0 {
 			t.Errorf("at the cut the %s arm read no issue as it stood then for the %.0f windows it checked, though every issue of %s changed after the cut: it took each issue's present row",
-				kind, then.checked, project)
+				kind, arm.checked, project)
 		}
-		if ratio > cutReadsBound {
-			t.Errorf("at the cut the %s arm read %.2f times the blocks it reads at the present, over %v", kind, ratio, cutReadsBound)
+		if arm.perWindow() > bound {
+			t.Errorf("at the cut the %s arm read %.2f blocks beyond its walk for each of the %.0f windows it checked, over %v", kind, arm.perWindow(), arm.checked, bound)
 		}
 	}
 }
