@@ -9,6 +9,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import http, { type Server } from "node:http";
@@ -139,6 +140,9 @@ export class ClaudeHost {
   #started?: string;
   #closed = false;
   #tmuxStarted = false;
+  #transcriptPath?: string;
+  #transcriptBytes = -1;
+  #rows: NativeRow[] = [];
   #answerGate?: {
     literal: string;
     receive(answer: http.IncomingMessage, response: http.ServerResponse): void;
@@ -169,23 +173,34 @@ export class ClaudeHost {
   }
 
   transcriptPath(): string | undefined {
+    if (this.#transcriptPath && existsSync(this.#transcriptPath)) return this.#transcriptPath;
+    this.#transcriptPath = undefined;
+    this.#transcriptBytes = -1;
     const projects = join(this.config, "projects");
     if (!existsSync(projects)) return undefined;
     for (const project of readdirSync(projects)) {
       const file = join(projects, project, `${this.id}.jsonl`);
-      if (existsSync(file)) return file;
+      if (existsSync(file)) {
+        this.#transcriptPath = file;
+        return file;
+      }
     }
   }
 
   rows(): NativeRow[] {
     const file = this.transcriptPath();
     if (!file) return [];
-    // Do not parse an incomplete final write while Claude appends its JSONL.
-    return readFileSync(file, "utf8")
-      .split("\n")
-      .slice(0, -1)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as NativeRow);
+    const bytes = statSync(file).size;
+    if (bytes !== this.#transcriptBytes) {
+      // Do not parse an incomplete final write while Claude appends its JSONL.
+      this.#rows = readFileSync(file, "utf8")
+        .split("\n")
+        .slice(0, -1)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as NativeRow);
+      this.#transcriptBytes = bytes;
+    }
+    return this.#rows;
   }
 
   assistantText(from: number): string {
