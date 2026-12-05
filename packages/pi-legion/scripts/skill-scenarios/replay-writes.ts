@@ -65,8 +65,8 @@
  * holds none, the schema the parser's build embeds): a write that leaves a document's text (a
  * filing's spec, an upload, an edit) stores the text Dispatch stores, its rendering of what was
  * written, with the blocks and the block ids Dispatch gives it, and each read of the document's
- * blocks lists them, a table with its rows, with the comments the capture holds anchored to each
- * block; or the write is refused with the status and the body Dispatch answers, stores nothing,
+ * blocks lists them, a table with its rows, with the captured and run-written comments anchored
+ * to each block; or the write is refused with the status and the body Dispatch answers, stores nothing,
  * and its outcome names that refusal (`dispatchRefusal`: its status, code and words). A read of
  * the blocks of a document the case captured and the run has not written, which the CLI makes
  * before an edit or an approval request, is answered from the capture's text of it
@@ -86,6 +86,7 @@ import { goBlankPattern } from "@legion/contracts/go-blank";
 import { brokenPointers, type CheckedText } from "./block-pointers";
 import { type CaseBlockSchema, caseBlockSchema, stagedBlockSchema } from "./block-schema";
 import {
+  type AnchorPosition,
   type DispatchParser,
   isRefusal,
   type ListedBlock,
@@ -1091,21 +1092,55 @@ export class ReplayWrites {
     if (body === undefined || body.trim() === "")
       throw refusal(400, "INVALID_COMMENT", "body is required");
     const actor = actorOf(input);
+    const id = randomUUID();
     let anchor: Json | null = null;
     if (isJson(input.anchor)) {
-      const artifactId = String(input.anchor.artifact ?? "");
-      const quote = String(input.anchor.quote ?? "");
-      const doc = this.#documents.get(artifactId) ?? this.#capturedDocument(artifactId);
-      if (doc?.markdown !== undefined && !doc.markdown.includes(quote)) {
-        throw refusal(404, "TARGET_NOT_FOUND", "target not found; nearest blocks: none");
-      }
+      if (input.reply_to != null || input.ask_id != null)
+        throw refusal(400, "INVALID_COMMENT", "replies cannot carry anchors");
+      const artifactRef = String(input.anchor.artifact ?? "").trim();
+      if (artifactRef === "") throw refusal(400, "INVALID_ANCHOR", "anchor artifact is required");
+      const quote = text(input.anchor.quote);
+      const mark = text(input.anchor.mark_id);
+      const occurrence =
+        typeof input.anchor.occurrence === "number" ? input.anchor.occurrence : undefined;
+      const quotePath = quote !== undefined && mark === undefined;
+      const markPath = quote === undefined && mark !== undefined && occurrence === undefined;
+      if (!quotePath && !markPath)
+        throw refusal(
+          400,
+          "INVALID_ANCHOR",
+          "anchor must provide quote with optional occurrence or mark_id"
+        );
+      if (quote === "") throw refusal(400, "INVALID_ANCHOR", "anchor quote must not be empty");
+      if (mark !== undefined && mark.trim() === "")
+        throw refusal(400, "INVALID_ANCHOR", "anchor mark_id must not be empty");
+      if (quote === undefined)
+        throw new NotAnswered("the stand-in holds no browser marks to verify an anchor's mark_id");
+      // The document the anchor names on this issue, by id or slug (loadAnchorArtifact), read
+      // where the run holds it, else from the capture, which a comment takes into nothing.
+      const named = (artifact: Json) =>
+        artifact.id === artifactRef || artifact.slug === artifactRef;
+      const held = this.#heldNamed(key, named);
+      const artifact = held?.artifact ?? this.#capturedArtifact(named, key)?.artifact;
+      if (artifact !== undefined && artifact.kind !== "doc")
+        throw refusal(400, "NOT_DOCUMENT", "anchors require a document artifact");
+      const artifactId = String(artifact?.id ?? artifactRef);
+      const live = held === undefined ? this.#capturedParsed(artifactId).text : held.text;
+      const versions: readonly { readonly number?: unknown }[] =
+        held?.versions ??
+        (Array.isArray(artifact?.versions) ? artifact.versions.filter(isJson) : []);
+      const anchored =
+        live === undefined || isRefusal(live)
+          ? { quote, block_id: null }
+          : this.#parser.anchor(live, quote, occurrence, id, actor);
+      if (isRefusal(anchored)) throw parserRefused(anchored);
       anchor = {
         artifact_id: artifactId,
-        block_id: null,
-        mark_id: randomUUID(),
+        block_id: anchored.block_id,
+        mark_id: id,
         orphaned: false,
-        quote,
-        version: doc?.versions.at(-1)?.number ?? 0,
+        quote: anchored.quote,
+        version: Number(versions.at(-1)?.number ?? 0),
       };
     }
     const askId = text(input.ask_id) ?? null;
@@ -1113,7 +1148,9 @@ export class ReplayWrites {
     const comment: Json = {
       anchor,
       answers: null,
-      artifact_id: anchor === null ? null : anchor.artifact_id,
+      // The route of an issue's comments stores the comment under its issue alone: its
+      // artifact_id is the owning artifact's (owner.ArtifactID), which that route names none of.
+      artifact_id: null,
       ask_id: askId,
       author: actor,
       body,
@@ -1122,7 +1159,7 @@ export class ReplayWrites {
       deleted_by: null,
       deliveries: null,
       edited_at: null,
-      id: randomUUID(),
+      id,
       issue_key: key,
       mentions: Array.isArray(input.mentions)
         ? input.mentions.filter(isJson).map((mention) => ({
@@ -1147,18 +1184,6 @@ export class ReplayWrites {
       ...(askId === null ? {} : { ask_waiting_on: turn }),
       ...this.#advice(key),
     });
-  }
-
-  /** A captured document as the capture holds it, read but not taken into the run's memory. */
-  #capturedDocument(id: string): { markdown?: string; versions: { number: number }[] } | undefined {
-    const live = this.#captured(`/api/v1/artifacts/${id}/text`);
-    const captured = this.#capturedArtifact((artifact) => artifact.id === id);
-    if (captured === undefined && !isJson(live)) return undefined;
-    const versions = (Array.isArray(captured?.artifact.versions) ? captured.artifact.versions : [])
-      .filter(isJson)
-      .map((version) => ({ number: Number(version.number) }));
-    const markdown = isJson(live) ? text(live.markdown) : undefined;
-    return { versions, ...(markdown === undefined ? {} : { markdown }) };
   }
 
   #message(key: string, input: Json): Answer {
@@ -1532,7 +1557,8 @@ export class ReplayWrites {
    * list, and each list of it the writes hold nothing in, empty), the read of an issue whose
    * documents, comments, fields, claim or children the run wrote, laid over its capture, and each
    * read of a document the run uploaded or edited (its artifact, text, blocks and versions) or of
-   * a comment it wrote.
+   * a comment it wrote, with the position its anchor's block has in the live text
+   * (`#anchorPosition`).
    */
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const [api, v1, kind, id, sub, name, part, ...rest] = apiSegments(pathname);
@@ -1573,8 +1599,8 @@ export class ReplayWrites {
       if (sub === "comments") {
         if (filed) return json(state.comments);
         const captured = this.#captured(`/api/v1/issues/${id}/comments`);
-        return state !== undefined && state.comments.length > 0 && Array.isArray(captured)
-          ? json([...captured, ...state.comments])
+        return state !== undefined && state.comments.length > 0
+          ? json([...(Array.isArray(captured) ? captured : []), ...state.comments])
           : undefined;
       }
       if (sub === "artifacts") {
@@ -1620,9 +1646,25 @@ export class ReplayWrites {
       const comments = [...this.#issues.values()].flatMap((state) => state.comments);
       const comment = comments.find((entry) => entry.id === id);
       if (comment === undefined) return undefined;
-      return json({ comment, replies: comments.filter((entry) => entry.reply_to === id) });
+      return json({
+        comment: { ...comment, ...this.#anchorPosition(comment) },
+        replies: comments.filter((entry) => entry.reply_to === id),
+      });
     }
     return undefined;
+  }
+
+  /** The position GET /api/v1/comments/{id} gives the block of `comment`'s anchor in its
+   *  document's live text, computed at the read from the text the stand-in holds now, as
+   *  Dispatch's anchorBlock computes it from the live document (dispatch-blocks.ts `position`):
+   *  `anchor_block`, `anchor_block_error`, or neither. Nothing for a comment with no anchor, and
+   *  nothing where the stand-in holds no text of the document the case's parser reads, where the
+   *  comment's anchor names no block either (`#comment`), which Dispatch answers with nothing too. */
+  #anchorPosition(comment: Json): AnchorPosition {
+    if (!isJson(comment.anchor)) return {};
+    const id = String(comment.anchor.artifact_id);
+    const live = this.#documents.get(id)?.text ?? this.#capturedParsed(id).text;
+    return live === undefined || isRefusal(live) ? {} : this.#parser.position(live, comment.anchor);
   }
 
   /**
@@ -1657,7 +1699,7 @@ export class ReplayWrites {
 
   /** The blocks of document `id`, whose live text the case's parser reads as `text`, as Dispatch's
    *  blocks reads list them (api/artifacts.go getArtifactBlocks, describeBlocks): each block of
-   *  `text` (blocksOf), with the comments the capture holds anchored to it (`#anchoredComments`);
+   *  `text` (blocksOf), with captured and run-written anchored comments (`#anchoredComments`);
    *  undefined where the stand-in holds no text of it, or the parser refused the captured one. */
   #blocksOf(id: string, text: ParsedText | ParserRefusal | undefined): Json[] | undefined {
     return text === undefined || isRefusal(text)
@@ -1665,11 +1707,11 @@ export class ReplayWrites {
       : blocksOf(text, this.#anchoredComments(id));
   }
 
-  /** How many comments the capture holds anchored to each block of document `id`, by block id, as
+  /** How many captured and run-written comments anchor to each block of document `id`, as
    *  Dispatch's blocks read counts them (api/artifacts.go blockReferences): each comment, of any
    *  issue, thread or state, whose anchor names the document and a block, counted once however
-   *  many of the captured reads that hold comments hold it (an issue's comments, a comment's read).
-   *  The capture is the same all run, so it is counted once, for every document. */
+   *  many captured reads hold it. The capture is counted once; the run's comments are added on
+   *  each read, so a blocks read before a comment cannot leave its count stale. */
   #anchoredComments(id: string): ReadonlyMap<string, number> {
     if (this.#anchored === undefined) {
       const blockOf = new Map<string, { document: unknown; block: string }>();
@@ -1699,7 +1741,16 @@ export class ReplayWrites {
         this.#anchored.set(key, counts);
       }
     }
-    return this.#anchored.get(id) ?? new Map();
+    const counts = new Map(this.#anchored.get(id));
+    for (const state of this.#issues.values()) {
+      for (const comment of state.comments) {
+        const anchor = isJson(comment.anchor) ? comment.anchor : undefined;
+        const block = text(anchor?.block_id);
+        if (anchor?.artifact_id === id && block !== undefined && block !== "")
+          counts.set(block, (counts.get(block) ?? 0) + 1);
+      }
+    }
+    return counts;
   }
 
   /** A document's live text (ArtifactText), with its blocks for `?blocks=true` where the case's

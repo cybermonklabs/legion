@@ -1013,6 +1013,257 @@ const ListedBlocks = z.array(
   })
 );
 
+const AnchoredComment = z.looseObject({
+  id: z.string(),
+  anchor: z.strictObject({
+    artifact_id: z.string(),
+    block_id: z.string().nullable(),
+    mark_id: z.string(),
+    orphaned: z.boolean(),
+    quote: z.string(),
+    version: z.number(),
+  }),
+});
+
+// Catches: a quote stored without Dispatch's containing block or covered text, a slug kept as
+// artifact_id, a mark id different from its comment's, or a later read/count losing that anchor.
+// Both captured blocks and run-written blocks must work, including a captured paragraph whose
+// id comes only from ?blocks=true rather than the markdown.
+test("a comment quote inside one block keeps its block and row id on every later read", async () => {
+  for (const source of ["written", "captured", "captured-listed"] as const) {
+    const markdown = "One rule here.\n\nOther.\n";
+    const reads =
+      source === "captured-listed"
+        ? captureOf(
+            markdown,
+            capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
+              ...liveText(markdown),
+              blocks: [
+                { id: "p-captured", type: "paragraph", from: 0, to: 14 },
+                { id: "p-other", type: "paragraph", from: 16, to: 22 },
+              ],
+            })
+          )
+        : captureOf(markdown);
+    const writes = replay(reads, { at });
+    const artifact = source === "written" ? (await uploaded(writes, markdown)).id : "art-21";
+    const listed = () =>
+      source === "written"
+        ? ListedBlocks.parse(served(writes, `/api/v1/artifacts/${artifact}/blocks`).body)
+        : capturedList(writes, `/api/v1/artifacts/${artifact}/blocks`);
+    const before = listed();
+    const block = before[0]?.id;
+    expect(block).toBeDefined();
+    if (source === "captured-listed") expect(block).toBe("p-captured");
+    const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+      body: "On the rule.",
+      anchor: {
+        artifact: source === "written" ? "plan-md" : "spec-md",
+        quote: "One  rule",
+      },
+      actor,
+    });
+    expect([source, sent.status, sent.answered]).toEqual([source, 201, true]);
+    const comment = AnchoredComment.parse(sent.body);
+    expect(comment.anchor).toEqual({
+      artifact_id: artifact,
+      block_id: block,
+      mark_id: comment.id,
+      orphaned: false,
+      quote: "One rule",
+      version: 1,
+    });
+    expect(served(writes, `/api/v1/comments/${comment.id}`).body).toMatchObject({
+      comment: { id: comment.id, anchor: comment.anchor },
+    });
+    expect(served(writes, "/api/v1/issues/DEMO-21/comments").body).toContainEqual(
+      expect.objectContaining({ id: comment.id, anchor: comment.anchor })
+    );
+    const after = listed();
+    expect(after.map(({ id, references }) => [id, references.comments])).toEqual(
+      before.map(({ id }) => [id, id === block ? 1 : 0])
+    );
+  }
+});
+
+// Catches: treating a quote across top-level blocks as a miss or as belonging to one sibling,
+// or echoing the input quote instead of the text Dispatch reads back from the mark.
+test("a comment quote across two top-level blocks has no block and keeps the covered text", async () => {
+  const writes = replay(captureOf("One.\n\nTwo.\n"), { at });
+  const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "Both paragraphs.",
+    anchor: { artifact: "art-21", quote: "One.\n\nTwo." },
+    actor,
+  });
+  expect([sent.status, sent.answered]).toEqual([201, true]);
+  const comment = AnchoredComment.parse(sent.body);
+  expect(comment.anchor).toMatchObject({
+    block_id: null,
+    mark_id: comment.id,
+    quote: "One. Two.",
+  });
+  expect(
+    capturedList(writes, "/api/v1/artifacts/art-21/blocks").map(
+      ({ references }) => references.comments
+    )
+  ).toEqual([0, 0]);
+});
+
+// Catches: an anchored comment of an issue's route answered with its anchor's document as its own
+// artifact_id, on its write or on a later read. Dispatch's answer: api/comment_create.go
+// writeComment stores ArtifactID: owner.ArtifactID, nil on the route of an issue's comments, and
+// every read gives the row's artifact_id (at a18c9c02d65f and 7083559792a0 too).
+test("an anchored comment on an issue's route has no artifact_id of its own on any read", async () => {
+  const writes = replay(captureOf("One rule here.\n"), { at });
+  const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "On the rule.",
+    anchor: { artifact: "spec-md", quote: "One rule" },
+    actor,
+  });
+  expect([sent.status, undeclared("POST", "/api/v1/issues/DEMO-21/comments", sent)]).toEqual([
+    201,
+    [],
+  ]);
+  const comment = AnchoredComment.parse(sent.body);
+  expect([comment.artifact_id, comment.anchor.artifact_id]).toEqual([null, "art-21"]);
+  const read = served(writes, `/api/v1/comments/${comment.id}`).body;
+  expect(read).toMatchObject({ comment: { id: comment.id, artifact_id: null } });
+  expect(served(writes, "/api/v1/issues/DEMO-21/comments").body).toContainEqual(
+    expect.objectContaining({ id: comment.id, artifact_id: null })
+  );
+});
+
+// Catches: a single read of a comment anchored inside one block that gives no position of that
+// block, or a position the stand-in made up rather than the one Dispatch's own read computes from
+// the live document; or a comment whose quote crosses two top-level blocks, whose anchor names no
+// block, given a position. Dispatch's answer: api/comment_queries.go's comment read sets the
+// comment's AnchorPosition with anchorBlock (api/anchors.go), which answers nothing for an anchor
+// naming no block and otherwise docs.BlockPath's path of the block in the live tree
+// (pmdoc.BlockPathOf, modelBlockPath), from the top-level block down; at a18c9c02d65f and
+// 7083559792a0 too. The stand-in's answer comes from that same anchorBlock (dispatch-blocks.go
+// `position`).
+test("a single read of a comment anchored inside one block gives its block's position, and one across two blocks none", async () => {
+  const writes = replay(captureOf(held21), { at });
+  const [heading, requirement, paragraph] = capturedList(writes, "/api/v1/artifacts/art-21/blocks");
+  expect([heading?.type, requirement?.id, paragraph?.type]).toEqual([
+    "heading",
+    "r-held",
+    "paragraph",
+  ]);
+  const commented = async (quote: string) => {
+    const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+      body: "On this.",
+      anchor: { artifact: "art-21", quote },
+      actor,
+    });
+    expect(sent.status).toBe(201);
+    const path = `/api/v1/comments/${AnchoredComment.parse(sent.body).id}`;
+    const read = served(writes, path);
+    expect([path, undeclared("GET", path, read)]).toEqual([path, []]);
+    return z.looseObject({ comment: z.looseObject({ anchor: z.looseObject({}) }) }).parse(read.body)
+      .comment;
+  };
+  const inside = await commented("The held rule");
+  expect(inside.anchor.block_id).toBe(paragraph?.id);
+  expect(inside.anchor_block).toEqual({
+    id: paragraph?.id,
+    type: "paragraph",
+    path: [
+      { type: "requirement", id: "r-held", index: 1 },
+      { type: "paragraph", id: paragraph?.id, index: 0 },
+    ],
+  });
+  expect("anchor_block_error" in inside).toBe(false);
+  const across = await commented("Spec of DEMO-21\n\nThe held rule");
+  expect(across.anchor.block_id).toBeNull();
+  expect(["anchor_block" in across, "anchor_block_error" in across]).toEqual([false, false]);
+});
+
+// Catches: an absent quote accepted, a stand-in-made miss without Dispatch's nearest blocks,
+// or a refused comment retained for a later read.
+test("a comment quote matching no text is Dispatch's TARGET_NOT_FOUND refusal", async () => {
+  const writes = replay(captureOf("One rule.\n\nTwo rules.\n"), { at });
+  const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "Missing.",
+    anchor: { artifact: "art-21", quote: "absent quotation" },
+    actor,
+  });
+  expect([sent.status, sent.answered]).toEqual([404, true]);
+  expect(sent.body).toEqual({
+    code: "TARGET_NOT_FOUND",
+    error: 'target not found; nearest blocks: "One rule." | "Two rules."',
+  });
+  expect(sent.dispatchRefusal).toMatchObject({ status: 404, code: "TARGET_NOT_FOUND" });
+  expect(writes.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())).toBeUndefined();
+});
+
+// Catches: a repeated quote accepted without an occurrence, occurrence ignored/coerced as
+// one-based, null treated as occurrence zero, or an out-of-range occurrence accepted.
+test("a repeated comment quote is ambiguous until a zero-based occurrence selects its block", async () => {
+  const writes = replay(captureOf("Same rule.\n\nSame rule.\n"), { at });
+  const before = capturedList(writes, "/api/v1/artifacts/art-21/blocks");
+  for (const occurrence of [undefined, null]) {
+    const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+      body: "Which rule?",
+      anchor: { artifact: "art-21", quote: "Same rule.", occurrence },
+      actor,
+    });
+    expect([sent.status, sent.answered]).toEqual([409, true]);
+    expect(sent.body).toMatchObject({
+      code: "TARGET_AMBIGUOUS",
+      candidates: [
+        { from: expect.any(Number), to: expect.any(Number), context: "Same rule. Same rule." },
+        { from: expect.any(Number), to: expect.any(Number), context: "Same rule. Same rule." },
+      ],
+    });
+    expect(sent.dispatchRefusal?.code).toBe("TARGET_AMBIGUOUS");
+  }
+  const selected = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "The second.",
+    anchor: { artifact: "art-21", quote: "Same rule.", occurrence: 1 },
+    actor,
+  });
+  expect(selected.status).toBe(201);
+  expect(AnchoredComment.parse(selected.body).anchor.block_id).toBe(before[1]?.id);
+  for (const occurrence of [-1, 2]) {
+    const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+      body: "Past the matches.",
+      anchor: { artifact: "art-21", quote: "Same rule.", occurrence },
+      actor,
+    });
+    expect([sent.status, sent.body]).toEqual([
+      404,
+      {
+        code: "TARGET_NOT_FOUND",
+        error: 'target not found; nearest blocks: "Same rule." | "Same rule."',
+      },
+    ]);
+  }
+});
+
+// Catches: inventing a block or refusing a quote when the capture holds no document text.
+test("a comment quote on a document with no held text keeps block_id null", async () => {
+  const writes = replay(
+    capture.filter((read) => read.path !== "/api/v1/artifacts/art-21/text"),
+    { at }
+  );
+  const sent = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "On an uncaptured quote.",
+    anchor: { artifact: "spec-md", quote: "Not captured." },
+    actor,
+  });
+  expect([sent.status, sent.answered]).toEqual([201, true]);
+  const comment = AnchoredComment.parse(sent.body);
+  expect(comment.anchor).toEqual({
+    artifact_id: "art-21",
+    block_id: null,
+    mark_id: comment.id,
+    orphaned: false,
+    quote: "Not captured.",
+    version: 1,
+  });
+});
+
 // Catches: a read of a captured document's blocks that lists a table block without its rows, as
 // the stand-in's own listing did, or a block other than a table with a `table`. Dispatch's answer:
 // docs/mutation.go renderedBlocks puts `table` (blockTable, its rows and cells as pmdoc.TableRows

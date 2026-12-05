@@ -6,6 +6,7 @@
 // files of its own added to the docs and api packages (dispatch-blocks-docs.go, the form of the
 // docs glue whose names the checkout's docs package declares,
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
+// dispatch-blocks-docs-anchor.go,
 // dispatch-blocks-api.go, and the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go),
 // which reach the steps those packages keep unexported. One program serves each checkout's version
@@ -43,6 +44,13 @@
 //	         of the document and of each block, which also answers `applied`, `changed`,
 //	         `unchanged` and `written` as the route does (SkillScenariosEditInput,
 //	         SkillScenariosEdit)
+//	anchor   {schema, document, quote, occurrence, id, actor}: a comment's quote marked on a fork
+//	         of the held tree, as MarkQuote does (docs.SkillScenariosAnchor): {quote, block_id},
+//	         the covered text and the containing block's id, or null across top-level blocks
+//	position {schema, document, anchor}: the position GET /api/v1/comments/{id} gives anchor's
+//	         block in the held document, its anchored document's live text, by that read's own
+//	         step (api.SkillScenariosAnchorPosition, anchorBlock): `{position}`, with
+//	         `anchor_block` or `anchor_block_error` as anchorBlock answers them, or neither
 //	round-trip {schema, route, body}: one of Dispatch's two round trips, POST
 //	         /api/v1/markdown/round-trip or POST /api/v1/markdown/file-round-trip as route, given
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
@@ -69,7 +77,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | round-trip < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -77,14 +85,19 @@ var builtFrom string
 
 // request is every command's input; each command reads the members its line in the header names.
 type request struct {
-	Schema   json.RawMessage           `json:"schema"`
-	Markdown string                    `json:"markdown"`
-	IDs      []string                  `json:"ids"`
-	Listed   []listedBlock             `json:"listed"`
-	Document *document                 `json:"document"`
-	Body     string                    `json:"body"`
-	Route    string                    `json:"route"`
-	Tokens   docs.SkillScenariosTokens `json:"tokens"`
+	Schema     json.RawMessage           `json:"schema"`
+	Markdown   string                    `json:"markdown"`
+	IDs        []string                  `json:"ids"`
+	Listed     []listedBlock             `json:"listed"`
+	Document   *document                 `json:"document"`
+	Body       string                    `json:"body"`
+	Route      string                    `json:"route"`
+	Tokens     docs.SkillScenariosTokens `json:"tokens"`
+	Quote      string                    `json:"quote"`
+	Occurrence *int                      `json:"occurrence"`
+	ID         string                    `json:"id"`
+	Actor      model.Actor               `json:"actor"`
+	Anchor     *model.Anchor             `json:"anchor"`
 }
 
 // document is a document the stand-in holds: its stored text and the id of each of its blocks,
@@ -157,15 +170,22 @@ type response struct {
 	Body    string            `json:"body"`
 }
 
+type anchorAnswer struct {
+	Quote   string  `json:"quote"`
+	BlockID *string `json:"block_id"`
+}
+
 type answer struct {
-	Text      *text     `json:"text,omitempty"`
-	Refusal   *refusal  `json:"refusal,omitempty"`
-	Ops       []string  `json:"ops,omitempty"`
-	Applied   *int      `json:"applied,omitempty"`
-	Changed   *bool     `json:"changed,omitempty"`
-	Unchanged []int     `json:"unchanged,omitempty"`
-	Written   *string   `json:"written,omitempty"`
-	Response  *response `json:"response,omitempty"`
+	*anchorAnswer
+	Text      *text                 `json:"text,omitempty"`
+	Refusal   *refusal              `json:"refusal,omitempty"`
+	Ops       []string              `json:"ops,omitempty"`
+	Applied   *int                  `json:"applied,omitempty"`
+	Changed   *bool                 `json:"changed,omitempty"`
+	Unchanged []int                 `json:"unchanged,omitempty"`
+	Written   *string               `json:"written,omitempty"`
+	Response  *response             `json:"response,omitempty"`
+	Position  *model.AnchorPosition `json:"position,omitempty"`
 }
 
 func main() {
@@ -191,7 +211,7 @@ func main() {
 	}
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
-		"round-trip": roundTrip,
+		"anchor": anchor, "position": position, "round-trip": roundTrip,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -470,4 +490,40 @@ func edit(req request) (answer, error) {
 	}
 	result.Applied, result.Changed, result.Unchanged, result.Written = &outcome.Applied, &outcome.Changed, outcome.Unchanged, &outcome.Written
 	return result, nil
+}
+
+func anchor(req request) (answer, error) {
+	if req.Document == nil {
+		return answer{}, errors.New("an anchor names the document it marks")
+	}
+	live, err := heldTree(*req.Document)
+	if err != nil {
+		return answer{}, err
+	}
+	anchored, err := docs.SkillScenariosAnchor(live, docs.MarkSpec{
+		Kind: docs.MarkComment, ID: req.ID, By: req.Actor,
+	}, req.Quote, req.Occurrence)
+	if err != nil {
+		return refused(err), nil
+	}
+	var blockID *string
+	if anchored.BlockID != "" {
+		blockID = &anchored.BlockID
+	}
+	return answer{anchorAnswer: &anchorAnswer{Quote: anchored.Quote, BlockID: blockID}}, nil
+}
+
+func position(req request) (answer, error) {
+	if req.Document == nil {
+		return answer{}, errors.New("a position names the document its anchor is in")
+	}
+	live, err := heldTree(*req.Document)
+	if err != nil {
+		return answer{}, err
+	}
+	place, err := api.SkillScenariosAnchorPosition(live, req.Anchor)
+	if err != nil {
+		return answer{}, err
+	}
+	return answer{Position: &place}, nil
 }

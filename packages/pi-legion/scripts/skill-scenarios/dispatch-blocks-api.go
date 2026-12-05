@@ -5,8 +5,9 @@
 // with (SkillScenariosRefusal), through skillScenariosWriteHandlerError, which the form of the
 // glue that calls writeHandlerError as the checkout declares it defines
 // (dispatch-blocks-api-with-request.go, dispatch-blocks-api-without-request.go), added beside
-// this file, and answers Dispatch's two round trips through their own handlers
-// (SkillScenariosRoundTrip).
+// this file, answers Dispatch's two round trips through their own handlers
+// (SkillScenariosRoundTrip), and answers the position a single comment read gives its anchor's
+// block through that read's own step (SkillScenariosAnchorPosition).
 
 package api
 
@@ -18,7 +19,9 @@ import (
 	"net/http/httptest"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // SkillScenariosRefusal is the status and the body every /api/v1 route answers err with
@@ -132,4 +135,26 @@ func SkillScenariosReadBody(route string, body []byte) (int, []byte, error) {
 		return status, refusal, nil
 	}
 	return 0, nil, nil
+}
+
+// skillScenariosHeldDocument is the document service of a server whose one document is tree, a
+// document the stand-in holds: its BlockPath is docs.SkillScenariosBlockPath over tree. Every
+// other method is the nil docs.API's, which anchorBlock does not call.
+type skillScenariosHeldDocument struct {
+	docs.API
+	tree *pmdoc.Node
+}
+
+func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID string) (model.BlockPath, error) {
+	return docs.SkillScenariosBlockPath(held.tree, blockID)
+}
+
+// SkillScenariosAnchorPosition is the position GET /api/v1/comments/{id} gives anchor's block in
+// live, the anchored document's live tree: anchorBlock's own answer, from a server whose document
+// service holds live (skillScenariosHeldDocument): no position for no anchor or an anchor naming no
+// block, none for a block live no longer holds, else the block's path, or the code anchorBlock
+// names an error of the read by. Its error is anchorBlock's, a request gone away, which a
+// background context never is.
+func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
+	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
 }

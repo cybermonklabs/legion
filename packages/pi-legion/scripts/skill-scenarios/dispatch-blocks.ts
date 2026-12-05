@@ -50,6 +50,7 @@ export const KEPT_PARSERS = path.join(os.tmpdir(), "skill-scenarios-parsers");
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
   ["internal/dispatch/docs/skill_scenarios_blocks.go", "dispatch-blocks-docs.go"],
+  ["internal/dispatch/docs/skill_scenarios_anchor.go", "dispatch-blocks-docs-anchor.go"],
   ["internal/dispatch/api/skill_scenarios_blocks.go", "dispatch-blocks-api.go"],
   ["internal/dispatch/routes/skill_scenarios_blocks.go", "dispatch-blocks-routes.go"],
 ] as const;
@@ -210,6 +211,34 @@ export type ParserRefusal = z.infer<typeof ParserRefusal>;
 
 const Refused = z.strictObject({ refusal: ParserRefusal });
 const Stored = z.strictObject({ text: ParsedText });
+/** A quote marked on the held tree: the covered text and its containing block, null across
+ *  top-level blocks, as MarkQuote reads them back from the fork. */
+const ParsedAnchor = z.strictObject({ quote: z.string(), block_id: z.string().nullable() });
+export type ParsedAnchor = z.infer<typeof ParsedAnchor>;
+/** Where a block stands in its document (model.BlockPath): its id and type, each node on its path
+ *  from the top-level block down, and its place in the table holding it, if one does. */
+const BlockPath = z.strictObject({
+  id: z.string(),
+  type: z.string(),
+  path: z.array(z.strictObject({ type: z.string(), id: z.string(), index: z.number().int() })),
+  table: z
+    .strictObject({
+      id: z.string(),
+      row: z.number().int().nullable(),
+      column: z.number().int().nullable(),
+      header: z.string().nullable(),
+      cells: z.array(z.string()).nullable(),
+    })
+    .optional(),
+});
+/** The position a single comment read gives its anchor's block (model.AnchorPosition): the
+ *  block's path, or the code of an error of the document's read, or neither. */
+const AnchorPosition = z.strictObject({
+  anchor_block: BlockPath.optional(),
+  anchor_block_error: z.string().optional(),
+});
+export type AnchorPosition = z.infer<typeof AnchorPosition>;
+const Positioned = z.strictObject({ position: AnchorPosition });
 /** An edit body's operations, by name, as the edit route reads them. */
 const EditOps = z.strictObject({ ops: z.array(z.string()).default([]) });
 /** A body its route reads. */
@@ -541,6 +570,27 @@ export class DispatchParser {
     const answer = this.#call("edit", { document: held(document), body, tokens });
     const refused = Refused.safeParse(answer);
     return refused.success ? refused.data.refusal : Edited.parse(answer);
+  }
+
+  /** A comment's quote marked on a fork of the held document, as Dispatch's MarkQuote does:
+   *  its covered text and containing block, or Dispatch's refusal. */
+  anchor(
+    document: ParsedText,
+    quote: string,
+    occurrence: number | undefined,
+    id: string,
+    actor: Record<string, unknown>
+  ): ParsedAnchor | ParserRefusal {
+    const answer = this.#call("anchor", { document: held(document), quote, occurrence, id, actor });
+    const refused = Refused.safeParse(answer);
+    return refused.success ? refused.data.refusal : ParsedAnchor.parse(answer);
+  }
+
+  /** The position GET /api/v1/comments/{id} gives `anchor`'s block in `document`, the anchored
+   *  document's live text as the stand-in holds it, by that read's own step (dispatch-blocks.go
+   *  `position`, Dispatch's anchorBlock). */
+  position(document: ParsedText, anchor: Record<string, unknown>): AnchorPosition {
+    return Positioned.parse(this.#call("position", { document: held(document), anchor })).position;
   }
 
   /** What `route`, one of Dispatch's two round trips by its method and pattern (`POST
