@@ -160,7 +160,7 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
  * `followUp` is the ask that a second answer to an attempt already settled by the first is
  * posted rather than handed back (`?follow_up=true`). It travels as the route's query parameter,
  * never in the body. `command_outcome`, when supplied, is terminal metadata in the reply body
- * for the original session of an accepted direct command Send. `userAgent` names the host
+ * for the original session of an accepted direct command. `userAgent` names the host
  * program that answers (`DispatchClient`'s `userAgent`).
  */
 export async function postDeliveryReply(

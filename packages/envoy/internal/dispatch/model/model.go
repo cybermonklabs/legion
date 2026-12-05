@@ -3282,7 +3282,7 @@ type SessionAnswerAsk struct {
 	Question string `json:"question"`
 }
 
-// SessionAnswerCommandOutcome is the recorded outcome of a person's direct command Send.
+// SessionAnswerCommandOutcome is the recorded outcome of a person's direct command.
 type SessionAnswerCommandOutcome string
 
 const (
