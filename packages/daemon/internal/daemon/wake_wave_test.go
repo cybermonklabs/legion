@@ -2383,15 +2383,19 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	records := record.NewStore()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	clock := &waveClock{now: wakeOrigin}
-	// Jitter the first interval only. The pending turn already includes that jitter when the
-	// later notice reads its estimate, so the notice and catch-up are due in the same drain.
-	first := true
+	// A jitter whose mean is half an interval, as the limiter's contract states (wakepace.New),
+	// and which varies, as assertSpread asks: alternately a quarter and three quarters of an
+	// interval. The pending turn already includes its draw when the later notice reads the
+	// catch-up's estimate, and the eighteen turns ahead of the catch-up draw nine of each, so the
+	// catch-up runs at exactly the due time the notice read (Limiter.Pace), and the notice and the
+	// catch-up are due in the same drain.
+	draws := 0
 	limiter := wakepace.New(testWakeRate, testWakeBurst, func(interval time.Duration) time.Duration {
-		if first {
-			first = false
-			return interval / 2
+		draws++
+		if draws%2 == 0 {
+			return 3 * interval / 4
 		}
-		return 0
+		return interval / 4
 	})
 	pacing := testCatchUpPacing(t, pool, limiter, clock)
 	publisher := &holderPublisher{}

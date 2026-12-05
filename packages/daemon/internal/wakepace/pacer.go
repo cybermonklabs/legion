@@ -452,11 +452,11 @@ func (pl *Place) Waited() (passed, left int) {
 
 // Estimate is the moment the place is let out: its let-out moment once it is, and while it waits,
 // the pending turn plus what one turn of the limiter costs for each turn the share rule, played
-// over the queues as they stand, gives ahead of it. A turn costs the limiter's own pace, jitter
-// and all (Limiter.Pace), because the estimate is read by an operator as the moment a role
-// starts: counting the interval alone made every due time of a wave about a third early, so each
-// read of a waiting wake moved its due time later again with nothing in the daemon having
-// changed (dispatch://INFRA-8048).
+// over the queues as they stand, gives ahead of it. A turn costs the limiter's pace, the interval
+// and the mean of its jitter (Limiter.Pace), because the estimate is read by an operator as the
+// moment a role starts: counting the interval alone made every due time of a wave about a third
+// early, so each read of a waiting wake moved its due time later again with nothing in the daemon
+// having changed (dispatch://INFRA-8048).
 //
 // It holds while the queues stand; a Join, a Mark, a Leave or a late timer moves it, and each of
 // those is a move the daemon logs where it makes it (supervise's placeFor, markMessage,
