@@ -178,6 +178,7 @@ on stderr. Standard library only, and gh.
 """
 
 import argparse
+import bisect
 import calendar
 import json
 import os
@@ -1276,11 +1277,14 @@ def self_seconds(spans: list[dict]) -> dict[int, float]:
     out = {}
     for group in by_pid.values():
         group.sort(key=lambda span: (span["start"], -(span.get("seconds") or 0)))
+        starts = [span["start"] for span in group]
         for outer in group:
             a, b = outer["start"], span_end(outer)
             database = (outer.get("attrs") or {}).get("db")
             inner = []
-            for other in group:
+            # The group is sorted by start, so only the spans from the first that starts at a to
+            # the last that starts by b can lie inside the outer span.
+            for other in group[bisect.bisect_left(starts, a - 1e-6):bisect.bisect_right(starts, b + 1e-6)]:
                 if other is outer:
                     continue
                 if other["start"] < a - 1e-6 or span_end(other) > b + 1e-6:

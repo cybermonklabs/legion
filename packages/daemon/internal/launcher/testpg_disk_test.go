@@ -120,7 +120,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun()); err != nil {
 		t.Fatalf("the first ensure: %v\n%s", err, r.log)
 	}
-	server, read := testdb.ReadCounters(r.dsn)
+	server, read := testdb.ReadCounters(r.readingDSN())
 	testdbcost.ServerReading(t, server, "before", read)
 	if read.Unread == "" {
 		r.instanceID = server
@@ -134,7 +134,7 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		if r.instanceID == "" {
 			return
 		}
-		server, read := testdb.ReadCounters(r.dsn)
+		server, read := testdb.ReadCounters(r.readingDSN())
 		if read.Unread == "" && server != r.instanceID {
 			// Another run serves, one no check or script of the rig started: the run the rig knew
 			// is gone unread.
@@ -271,13 +271,13 @@ func (r *pgDiskRig) aroundServerChange(fn func()) {
 	var prevID string
 	var prevRead testdbcost.Counters
 	if known != "" {
-		prevID, prevRead = testdb.ReadCounters(r.dsn)
+		prevID, prevRead = testdb.ReadCounters(r.readingDSN())
 		if prevRead.Unread != "" {
 			prevID = known
 		}
 	}
 	fn()
-	postID, postRead := testdb.ReadCounters(r.dsn)
+	postID, postRead := testdb.ReadCounters(r.readingDSN())
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if prevID != "" && prevID == r.instanceID && (prevRead.Unread != "" || postRead.Unread != "" || postID != prevID) {
@@ -317,6 +317,13 @@ func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
 // superuserSocket is psql's connection arguments for the cluster's superuser over its socket.
 func (r *pgDiskRig) superuserSocket() []string {
 	return []string{"-h", filepath.Join(r.dir, "sockets"), "-p", strconv.Itoa(r.port), "-U", r.superuser, "-d", "postgres"}
+}
+
+// readingDSN is the connection the rig reads its server's checkpoint counters on: the cluster's
+// superuser over its socket, as superuserSocket, so a case that leaves the DSN's login without
+// connections still gets both readings of its run.
+func (r *pgDiskRig) readingDSN() string {
+	return fmt.Sprintf("host='%s' port=%d user='%s' dbname=postgres sslmode=disable", filepath.Join(r.dir, "sockets"), r.port, r.superuser)
 }
 
 // madeSQL lists the databases a case made, every one named tpg_…, by name.
@@ -735,11 +742,14 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 	if err != nil {
 		t.Fatalf("%s names no pid on its first line: %q", pidFile, first)
 	}
-	if err := syscall.Kill(postmaster, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
-		return !r.listening() && len(processesIn(t, data)) == 0
+	// The kill ends the run the rig read serving, so it is read right before it (aroundServerChange).
+	r.aroundServerChange(func() {
+		if err := syscall.Kill(postmaster, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
+			return !r.listening() && len(processesIn(t, data)) == 0
+		})
 	})
 	pid, release := r.foreignHolder(t)
 	defer release()
