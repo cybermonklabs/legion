@@ -1483,6 +1483,126 @@ echo "$classed" | sed 's/^/  /'
 check "finds the four writes among the calls, and classes every call as its file needs" \
   "$(contains "$classed" '^[0-9][0-9]* calls, 4 writes, 0 classed wrong$')"
 
+# registry_read and gh_read_registry_answer: stand-in crane and docker that replay the real
+# captured stderr fixtures under testdata/setup-fetch/ and log every call against the clock.
+reg_fixtures="$script_dir/testdata/setup-fetch"
+mkdir -p "$work/regbin" "$work/regstate"
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\ntool=$(basename "$0")\n' "$work/regstate"
+  cat <<'SH'
+now=$(date +%s)
+printf '%s %s %s\n' "$now" "$tool" "$*" >> "$state/log"
+line=$(head -n 1 "$state/plan")
+if [ "$(wc -l < "$state/plan")" -gt 1 ]; then
+  tail -n +2 "$state/plan" > "$state/plan.next"
+  mv "$state/plan.next" "$state/plan"
+fi
+case $line in
+  ok\ *) printf '%s\n' "${line#ok }" ;;
+  err\ *) cat "${line#err }" >&2; exit 1 ;;
+  outage\ *)
+    read -r _ secs fixture rest <<<"$line"
+    if [ ! -f "$state/outage-from" ]; then echo "$now" > "$state/outage-from"; fi
+    first=$(<"$state/outage-from")
+    if [ $((now - first)) -lt "$secs" ]; then
+      cat "$fixture" >&2
+      exit 1
+    fi
+    printf '%s\n' "$rest"
+    ;;
+  *) echo "bad registry plan: $line" >&2; exit 2 ;;
+esac
+SH
+} > "$work/regbin/crane"
+cp "$work/regbin/crane" "$work/regbin/docker"
+chmod +x "$work/regbin/crane" "$work/regbin/docker"
+reg_reset() { rm -f "$work/regstate"/*; : > "$work/regstate/log"; }
+reg_calls() { wc -l < "$work/regstate/log" | tr -d ' '; }
+reg_span() { awk 'NR == 1 { a = $1 } { b = $1 } END { print b - a }' "$work/regstate/log"; }
+
+echo "case: a registry read answered manifest unknown makes one request"
+reg_reset
+printf 'err %s\n' "$reg_fixtures/crane-manifest-unknown.stderr" > "$work/regstate/plan"
+drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read crane manifest ghcr.io/cybermonklabs/legion/ci@sha256:0000'
+check "crane manifest unknown fails after one request with no sleep" \
+  "$(is "$status|$(reg_calls)|$(slept)" '1|1|')"
+reg_reset
+printf 'err %s\n' "$reg_fixtures/buildx-manifest-unknown.stderr" > "$work/regstate/plan"
+drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read docker buildx imagetools inspect --raw ghcr.io/cybermonklabs/legion/ci@sha256:0000'
+check "buildx manifest unknown fails after one request with no sleep" \
+  "$(is "$status|$(reg_calls)|$(slept)" '1|1|')"
+
+echo "case: a registry read answered denied makes one request"
+reg_reset
+printf 'err %s\n' "$reg_fixtures/crane-manifest-no-package.stderr" > "$work/regstate/plan"
+drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read crane manifest ghcr.io/cybermonklabs/no-such-package@sha256:0000'
+check "crane denied fails after one request with no sleep" \
+  "$(is "$status|$(reg_calls)|$(slept)" '1|1|')"
+reg_reset
+printf 'err %s\n' "$reg_fixtures/buildx-no-package.stderr" > "$work/regstate/plan"
+drive_recording_sleep PATH="$work/regbin:$work/sleepbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read docker buildx imagetools inspect --raw ghcr.io/cybermonklabs/no-such-package@sha256:0000'
+check "buildx denied fails after one request with no sleep" \
+  "$(is "$status|$(reg_calls)|$(slept)" '1|1|')"
+
+echo "case: a registry read that fails with a 502 reads again"
+reg_reset
+printf 'err %s\nok {"mediaType":"application/vnd.oci.image.manifest.v1+json"}\n' \
+  "$reg_fixtures/crane-manifest-502.stderr" > "$work/regstate/plan"
+drive PATH="$work/regbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read crane manifest ghcr.io/cybermonklabs/legion/ci@sha256:1111'
+check "crane succeeds on its second request after a 502" \
+  "$(is "$status|$(reg_calls)|$out" '0|2|{"mediaType":"application/vnd.oci.image.manifest.v1+json"}')"
+reg_reset
+printf 'err %s\nok sha256:aaaa\n' "$reg_fixtures/buildx-502-default.stderr" > "$work/regstate/plan"
+drive PATH="$work/regbin:$PATH" JOB_TIMEOUT_MINUTES=5 -- \
+  'registry_read docker buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/cybermonklabs/legion/ci:latest'
+check "buildx succeeds on its second request after a 502" \
+  "$(is "$status|$(reg_calls)|$out" '0|2|sha256:aaaa')"
+
+echo "case: a registry read outlasts a 60-s outage"
+github never
+freeze_clock
+reg_reset
+printf 'outage 60 %s sha256:bbbb\n' "$reg_fixtures/crane-digest-502.stderr" > "$work/regstate/plan"
+drive_on_clock PATH="$work/regbin:$work/clockbin:$PATH" GH_RETRY_SECONDS=10 -- \
+  'registry_read crane digest ghcr.io/cybermonklabs/legion/ci:tag'
+check "succeeds on its fifth attempt at 75 stand-in seconds" \
+  "$(is "$status|$(reg_calls)|$(reg_span)|$out" '0|5|75|sha256:bbbb')"
+
+echo "case: gh_read_registry_answer reads each captured permanent answer as permanent and a 502, a reset and a timeout as network"
+reg_answers=$(
+  for f in \
+    crane-manifest-unknown.stderr crane-config-unknown.stderr crane-digest-unknown.stderr \
+    crane-manifest-no-package.stderr crane-config-no-package.stderr crane-manifest-badlogin.stderr \
+    crane-manifest-mismatch.stderr buildx-manifest-unknown.stderr buildx-format-unknown.stderr \
+    buildx-no-package.stderr buildx-badlogin.stderr \
+    skopeo-manifest-unknown.stderr skopeo-no-package.stderr skopeo-denied-creds.stderr; do
+    drive -- "gh_read_registry_answer $(printf '%q' "$reg_fixtures/$f")"
+    printf '%s=%s ' "$f" "$out"
+  done
+)
+perm_wrong=$(tr ' ' '\n' <<<"$reg_answers" | grep -v '^$' | grep -v '=permanent$' || true)
+check "every captured permanent answer reads permanent" "$(is "$perm_wrong" '')"
+printf 'Error: Get "https://ghcr.io/v2/": read tcp 127.0.0.1:43210->140.82.112.34:443: read: connection reset by peer\n' > "$work/reg-reset.stderr"
+printf 'Error: Get "https://ghcr.io/v2/": context deadline exceeded (Client.Timeout exceeded while awaiting headers)\n' > "$work/reg-timeout.stderr"
+net_answers=$(
+  for f in \
+    "$reg_fixtures/crane-manifest-502.stderr" "$reg_fixtures/crane-config-502.stderr" \
+    "$reg_fixtures/crane-digest-502.stderr" "$reg_fixtures/buildx-502-default.stderr" \
+    "$reg_fixtures/buildx-502-insecure.stderr" "$reg_fixtures/skopeo-502.stderr" \
+    "$work/reg-reset.stderr" "$work/reg-timeout.stderr"; do
+    drive -- "gh_read_registry_answer $(printf '%q' "$f")"
+    printf '%s=%s ' "$(basename "$f")" "$out"
+  done
+)
+net_wrong=$(tr ' ' '\n' <<<"$net_answers" | grep -v '^$' | grep -v '=network$' || true)
+check "every captured 502, reset and timeout reads network" "$(is "$net_wrong" '')"
+rm -f "$work/reg-reset.stderr" "$work/reg-timeout.stderr"
+
 echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
   # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
