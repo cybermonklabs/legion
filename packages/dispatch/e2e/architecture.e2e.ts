@@ -366,7 +366,7 @@ test("Refresh with a broken model keeps the last model up behind an error banner
     // The Issues tab lives at /issues now and keeps its filter parameters.
     await page.goto("/projects/CORE/issues?label=frontend");
     await expect(page).toHaveURL(/\/projects\/CORE\/issues\?label=frontend$/);
-    await expect(page.getByRole("tab", { name: "Issues" })).toHaveAttribute(
+    await expect(page.getByRole("tab", { name: "Issues", exact: true })).toHaveAttribute(
       "aria-selected",
       "true"
     );

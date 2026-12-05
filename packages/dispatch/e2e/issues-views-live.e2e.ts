@@ -930,10 +930,16 @@ function issueItems(at: number) {
 /** An issue of WIDGETS with no parent, no child and no phase observation, so no observation names
  *  it and the board never shows it, with an implementer's role event of 70 minutes ago and its
  *  facts row. Once that row is written, the items route of `legion-work-time` is read over a
- *  window that holds now, and the issue is closed at once. `page`'s first read of the items route
- *  after the close is answered from that earlier read, which lacks the issue, so only a later
- *  read can show it: the page's read 60 s after that answer (`CLOSE_ITEMS_AGAIN_MS`). */
-async function closeUnseen(page: Page, title: string): Promise<{ key: string; closedAt: number }> {
+ *  window that holds now, where the server serves that route (`served`), and the issue is closed
+ *  at once. `page`'s first read of the items route after the close is answered from that earlier
+ *  read, which lacks the issue, so only a later read can show it: the page's read 60 s after that
+ *  answer (`CLOSE_ITEMS_AGAIN_MS`). A server that serves no items route has no earlier answer to
+ *  give, and its page's reads of the route, if any, go to it. */
+async function closeUnseen(
+  page: Page,
+  title: string,
+  served: boolean
+): Promise<{ key: string; closedAt: number }> {
   let earlier: EvalItemsResponse | undefined;
   await page.route(
     `**/api/v1/projects/${WIDGETS}/evals/${legionWorkTimeEval}/items?**`,
@@ -950,20 +956,23 @@ async function closeUnseen(page: Page, title: string): Promise<{ key: string; cl
   await sql(`UPDATE issues SET created_at = now() - interval '2 hours' WHERE key = '${issue.key}'`);
   await writeRoleEvent(issue.key, "implementer", "70 minutes");
   await waitForIssueFacts([issue.key]);
-  earlier = await issueItems(Date.now());
+  if (served) earlier = await issueItems(Date.now());
   await patchIssue(issue.key, { status: "done" }, B);
   return { key: issue.key, closedAt: Date.now() };
 }
 
-/** Waits 135 s from the close, then reads `key`'s row in the items route over a window that holds
- *  the close and its Work time cell on `page`, which equals that row's `work_hours`. */
+/** Waits 135 s from the close, then reads `key`'s Work time cell on `page`, which draws a Work
+ *  time as `workWords` writes one, and `key`'s row in the items route over a window that holds
+ *  the close, whose `work_hours` that cell equals. */
 async function workFromItems(page: Page, key: string, closedAt: number): Promise<void> {
   // The span the check gives: 75 s for a facts consumer pass to store the close, then the page's
   // 60 s before it reads the items again. A read before then cannot show that the page read again.
   await page.waitForTimeout(Math.max(0, closedAt + 135_000 - Date.now()));
+  const drawn = await workText(page, key);
+  expect(drawn, `the Work time cell of ${key}`).toMatch(/^\d+ (?:m|h \d+ m|d \d+ h)$/);
   const row = ((await issueItems(closedAt)).items ?? []).find((one) => one.row_key === key);
   expect(row, `the items route's row of ${key}`).toBeDefined();
-  expect(await workText(page, key)).toBe(workWords(Number(row?.cols?.work_hours)));
+  expect(drawn).toBe(workWords(Number(row?.cols?.work_hours)));
 }
 
 /** Wakes a pass of the eval refresher, the pass that gives WIDGETS its eval. The fixture writes
@@ -983,12 +992,16 @@ test("the close of an issue the board never shows fills its Work time on an open
   try {
     await seedLegionFactsFixture(daemon.url);
     await wakeEvalRefresher();
-    await waitForLegionWorkTimeEval(WIDGETS);
+    const served = await waitForLegionWorkTimeEval(WIDGETS);
     const done = await countedPage(
       context,
       `/projects/${WIDGETS}/issues?view=done&cols=key,title,closed,work_hours`
     );
-    const { key, closedAt } = await closeUnseen(done.page, "Closed out of the board's sight");
+    const { key, closedAt } = await closeUnseen(
+      done.page,
+      "Closed out of the board's sight",
+      served
+    );
     await expect(issuesTable(done.page).locator(`tr[data-issue-row="${key}"]`)).toBeVisible();
     await workFromItems(done.page, key, closedAt);
     expect(done.loads.count).toBe(1);
@@ -1010,12 +1023,12 @@ test("the close of an issue the board never shows fills its Work time on an open
   try {
     await seedLegionFactsFixture(daemon.url);
     await wakeEvalRefresher();
-    await waitForLegionWorkTimeEval(WIDGETS);
+    const served = await waitForLegionWorkTimeEval(WIDGETS);
     const open = await countedPage(
       context,
       `/projects/${WIDGETS}/issues?view=open&status=done&cols=key,title,closed,work_hours`
     );
-    const { key, closedAt } = await closeUnseen(open.page, "Closed out of sight on Open");
+    const { key, closedAt } = await closeUnseen(open.page, "Closed out of sight on Open", served);
     await expect(issuesTable(open.page).locator(`tr[data-issue-row="${key}"]`)).toBeVisible();
     await workFromItems(open.page, key, closedAt);
     expect(open.loads.count).toBe(1);

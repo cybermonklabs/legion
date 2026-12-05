@@ -23,6 +23,7 @@ import {
   createAsk,
   createIssue,
   createProject,
+  fromItemsRoute,
   getLegionBoard,
   getLegionWorkTimeItems,
   getMyState,
@@ -228,7 +229,7 @@ test("a fresh load of Done reads the open count, one page of its rows, the board
   const context = await asUser(browser, "alice", LOS_ANGELES);
   try {
     await seedDoneCorpus();
-    await waitForLegionWorkTimeEval(ACME);
+    const served = await waitForLegionWorkTimeEval(ACME);
     const [open, done, board] = await Promise.all([
       listIssuesWhere({ open: true, project: ACME }),
       doneIssues(),
@@ -236,7 +237,7 @@ test("a fresh load of Done reads the open count, one page of its rows, the board
     ]);
     const firstPage = done.slice(0, 25);
     const windows = windowsOf(firstPage, board);
-    const reads = await itemsReadCount(windows);
+    const reads = await fromItemsRoute(served, () => itemsReadCount(windows));
     const openCount = `limit=1&open=true&project=${ACME}`;
     const donePage = `limit=25&offset=0&project=${ACME}&sort=-closed_at&status=done`;
 
@@ -262,7 +263,7 @@ test("a fresh load of Done reads the open count, one page of its rows, the board
       await expect.poll(() => rowKeys(table), { timeout: 30_000 }).toEqual(keysOf(firstPage));
       await expect
         .poll(() => itemsReads(requests.list).length, { timeout: 30_000 })
-        .toBeGreaterThanOrEqual(reads);
+        .toBeGreaterThanOrEqual(reads());
       await expect.poll(() => tabNames(page)).toEqual([...tabs]);
       // An absence window, not a wait for a state: every read the row expects has answered, and
       // a listing or items read the load must not make, which the checks below refuse, would go
@@ -294,7 +295,7 @@ test("a fresh load of Done reads the open count, one page of its rows, the board
         ),
         `${name}: it does not read the daemon setting`
       ).toBe(true);
-      expect(itemsReads(requests.list).length, `${name}: the items reads`).toBe(reads);
+      expect(itemsReads(requests.list).length, `${name}: the items reads`).toBe(reads());
       expect(itemsDiffer(requests.list, windows), name).toEqual([]);
       const snapshot = frames.find((frame) => frame.type === "snapshot");
       expect(
@@ -626,8 +627,9 @@ test("Done's next page, a Closed window picked in its panel and a 28-day window 
 
 /** A done root R with Legion work, closed two days ago, that no observation names and no tree of
  *  a card holds, so its facts come from the items route alone; waited until its facts row
- *  carries its close and the board's map holds no entry for it. */
-async function seedRoot(): Promise<string> {
+ *  carries its close and the board's map holds no entry for it. `served` says whether the server
+ *  serves the items route (`waitForLegionWorkTimeEval`). */
+async function seedRoot(): Promise<{ readonly root: string; readonly served: boolean }> {
   const root = `${ACME}-8`;
   await sql(
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank, created_at, closed_at) VALUES
@@ -635,7 +637,7 @@ async function seedRoot(): Promise<string> {
     ...settledCounters(ACME)
   );
   await writeRoleEvent(root, "architect", "3 days");
-  await Promise.all([
+  const [, served] = await Promise.all([
     waitForIssueFacts([root, `${ACME}-6`, `${ACME}-7`]),
     waitForLegionWorkTimeEval(ACME),
   ]);
@@ -649,7 +651,7 @@ async function seedRoot(): Promise<string> {
     )
     .toBe("t");
   expect((await getLegionBoard(ACME)).issues?.[root], "the board's map holds R").toBeUndefined();
-  return root;
+  return { root, served };
 }
 
 /** Holds, fails or passes every request to the items route of `page`, and counts them. */
@@ -704,11 +706,9 @@ test("while the items read of Done's rows is held or failing, Done narrowed to L
   const daemon = await seedAcme();
   const context = await asUser(browser, "alice");
   try {
-    const root = await seedRoot();
+    const { root, served } = await seedRoot();
     const done = await doneIssues();
-    const facts = await factsOf(done);
-    const roots = done.filter((issue) => legionPick(facts.get(issue.key)) === "root");
-    expect(keysOf(roots), "the done roots with Legion work").toContain(root);
+    const itemsFacts = await fromItemsRoute(served, () => factsOf(done));
     const message = "The items store did not answer.";
 
     // Done with f.legion=root: held, then failing, then let through with Retry.
@@ -743,6 +743,10 @@ test("while the items read of Done's rows is held or failing, Done narrowed to L
       contentType: "text/plain",
     });
     items.mode = "pass";
+    // The done roots with Legion work, by the routes, which the Retry's answer lists: R's facts
+    // come from the items route alone.
+    const roots = done.filter((issue) => legionPick(itemsFacts().get(issue.key)) === "root");
+    expect(keysOf(roots), "the done roots with Legion work").toContain(root);
     await page.getByRole("button", { exact: true, name: "Retry" }).click();
     await expect.poll(async () => (await rowKeys(table)).sort()).toEqual(keysOf(roots).sort());
     await expect.poll(() => tabCount(page, "Done")).toBe(roots.length);
@@ -934,12 +938,14 @@ test("each of today's addresses lists the rows the API gives, q=epic only the ro
 /** k9's done issues on ACME beside the metrics corpus's: X, closed 40 days ago, which no
  *  observation names and no tree of a card holds, and two closed around the end of D, a UTC day
  *  10 days back: one at 23:00Z on D and one at 00:00Z on D+1; each with Legion work, waited for
- *  with the eval refresher's pass. */
+ *  with the eval refresher's pass. `served` says whether the server serves the items route
+ *  (`waitForLegionWorkTimeEval`). */
 interface WindowCorpus {
   readonly d: number;
   readonly old: string;
   readonly late: string;
   readonly next: string;
+  readonly served: boolean;
 }
 
 async function seedWindowCorpus(): Promise<WindowCorpus> {
@@ -967,12 +973,12 @@ async function seedWindowCorpus(): Promise<WindowCorpus> {
            '{}'::jsonb, false, '${iso(row.closed - DAY)}'
          FROM next`
     );
-  await Promise.all([
+  const [, served] = await Promise.all([
     waitForIssueFacts([...rows.map((row) => row.key), `${ACME}-6`, `${ACME}-7`]),
     waitForLegionWorkTimeEval(ACME),
   ]);
   const [old, late, next] = rows.map((row) => row.key);
-  return { d, old: old ?? "", late: late ?? "", next: next ?? "" };
+  return { d, old: old ?? "", late: late ?? "", next: next ?? "", served };
 }
 
 /** Whether `keys` stand in the order `value` gives them, the empty values last. */
@@ -1003,7 +1009,7 @@ test("each parameter of an Evals link narrows Done to the rows the routes give: 
   try {
     const corpus = await seedWindowCorpus();
     const done = await doneIssues();
-    const facts = await factsOf(done);
+    const itemsFacts = await fromItemsRoute(corpus.served, () => factsOf(done));
     const page = await context.newPage();
     await page.setViewportSize(TALL);
     const table = issuesTable(page);
@@ -1029,7 +1035,7 @@ test("each parameter of an Evals link narrows Done to the rows the routes give: 
     await listed("view=done&f.closed=28d", closedIn(Date.now() - 28 * DAY, Date.now() + DAY));
     expect(await rowKeys(table)).not.toContain(corpus.old);
     const pick = (keep: (one: Facts | undefined) => boolean) =>
-      done.filter((issue) => keep(facts.get(issue.key)));
+      done.filter((issue) => keep(itemsFacts().get(issue.key)));
     await listed(
       "view=done&f.legion=root",
       pick((one) => legionPick(one) === "root")
@@ -1050,7 +1056,7 @@ test("each parameter of an Evals link narrows Done to the rows the routes give: 
     // The largest tree, left out, and its chip.
     const trees = new Map<string, string[]>();
     for (const issue of done) {
-      const tree = facts.get(issue.key);
+      const tree = itemsFacts().get(issue.key);
       if (tree === undefined) continue;
       const root = tree.tree_depth === 0 ? issue.key : tree.root_key;
       trees.set(root, [...(trees.get(root) ?? []), issue.key]);
@@ -1066,8 +1072,8 @@ test("each parameter of an Evals link narrows Done to the rows the routes give: 
     // Three sorts, each by its column.
     const sorts: readonly (readonly [string, (key: string) => number | undefined])[] = [
       ["closed", (key) => closeOf(done.find((issue) => issue.key === key) as IssueSummary)],
-      ["work_hours", (key) => facts.get(key)?.work_hours],
-      ["review_rounds", (key) => facts.get(key)?.review_rounds],
+      ["work_hours", (key) => itemsFacts().get(key)?.work_hours],
+      ["review_rounds", (key) => itemsFacts().get(key)?.review_rounds],
     ];
     for (const [sort, value] of sorts) {
       await listed(`view=done&sort=${sort}`, done);
@@ -1742,10 +1748,25 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
       node.scrollTop = 600;
     });
     await expect.poll(() => box.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-    const scroll = await box.evaluate((node) => node.scrollTop);
     const drawn = await settledValue("the scrolled rows before the hour moves", () =>
       rowKeys(table)
     );
+    // The reader's place, as R11 and k13 measure it: the row nearest the middle of the box, which
+    // `ViewportAnchor` keeps where it is on screen when a notice appears above the table, and its
+    // top in the window.
+    const reader = await box.evaluate((node) => {
+      const { top, bottom } = node.getBoundingClientRect();
+      const middle = (top + bottom) / 2;
+      let nearest = { key: "", top: Number.NaN, distance: Number.POSITIVE_INFINITY };
+      for (const row of node.querySelectorAll("tbody tr[data-issue-row]")) {
+        const rect = row.getBoundingClientRect();
+        const distance = Math.abs((rect.top + rect.bottom) / 2 - middle);
+        if (distance < nearest.distance)
+          nearest = { key: row.getAttribute("data-issue-row") ?? "", top: rect.top, distance };
+      }
+      return { key: nearest.key, top: nearest.top };
+    });
+    expect(reader.key, "the scrolled box draws a row at its middle").not.toBe("");
     await table.evaluate((node) => node.setAttribute("data-hour-fail-mark", ""));
     await page.clock.fastForward("15:00");
     await expect
@@ -1758,13 +1779,18 @@ test("a failed hourly Closed-window read keeps the table and the reader's scroll
       `Hourly failure: refused=${refused}, same table=${marked}, table count=${await table.count()}, row count=${await rowKeys(table).then((rows) => rows.length)}`
     );
     expect(marked, "the failed hourly read removed the existing table").toBe(1);
-    expect(await rowKeys(table), "the failed hourly read removed the existing rows").toEqual(
-      drawn
-    );
-    expect(
-      await box.evaluate((node) => node.scrollTop),
-      "the failed hourly read lost the reader's scroll"
-    ).toBe(scroll);
+    expect(await rowKeys(table), "the failed hourly read removed the existing rows").toEqual(drawn);
+    await expect
+      .poll(
+        async () =>
+          Math.abs(
+            (await page
+              .locator(`tr[data-issue-row="${reader.key}"]`)
+              .evaluate((row) => row.getBoundingClientRect().top)) - reader.top
+          ),
+        { message: "the failed hourly read moved the reader's row on screen" }
+      )
+      .toBeLessThanOrEqual(1);
     fail = false;
     await retry.click();
     await expect.poll(() => rowKeys(table)).toEqual(drawn);
