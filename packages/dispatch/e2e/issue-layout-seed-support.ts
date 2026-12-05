@@ -57,9 +57,6 @@ const PULL_NUMBER = 11;
 export const PLANNER = "issue-layout-planner";
 export const REVIEWER = "issue-layout-reviewer";
 export const TESTER = "issue-layout-tester";
-/** The sessions `seedIssueWithDocuments` subscribes to the seeded issue in the fake Envoy, reused
- *  when `seedWholeIssue` replays fake state after a SQL restore. */
-export const ISSUE_LAYOUT_SESSIONS = [PLANNER, REVIEWER, TESTER] as const;
 /** The title the planner's session stamps on what it writes, and the one the fake Envoy lists it
  *  under, so the page names it the same whichever it reads. */
 export const PLANNER_TITLE = "Planner (issue layout)";
@@ -97,7 +94,7 @@ export async function pause(milliseconds: number): Promise<void> {
  *  Dispatch cannot read is the one it can judge nothing of; with one installed, a result at a
  *  commit the default branch does not hold stands at another commit and reads `older` instead
  *  (results_comparison.go's `passStandsOf`). `no-control` is a pass like any other. */
-export function wantedState(state: SeededCheckState, repositoryInstalled: boolean): string {
+function wantedState(state: SeededCheckState, repositoryInstalled: boolean): string {
   if (state === "no-control") return "passed";
   return state === "unmarked" && repositoryInstalled ? "older" : state;
 }
@@ -106,13 +103,12 @@ export function wantedState(state: SeededCheckState, repositoryInstalled: boolea
  *  came out in four states fails here and not inside the test that reads the fifth. The state is
  *  read with the page's own rule (`checkStanding` in `web/src/features/issue-page/statement-rules.ts`), so
  *  the seed waits for what the page draws and never for a copy of that rule that has fallen
- *  behind it. With `only`, it waits for the checks seeded in that one state alone; it fails once
- *  `boundMs`, 20 s unless given, has passed. */
+ *  behind it. With `only`, it waits for the checks seeded in that one state alone. */
 export async function awaitSeededCheckStates(
   issueKey: string,
   checks: number,
   repositoryInstalled: boolean,
-  { only, boundMs = 20_000 }: { readonly only?: SeededCheckState; readonly boundMs?: number } = {}
+  only?: SeededCheckState
 ): Promise<void> {
   const wanted = new Map<string, string>();
   for (let index = 1; index <= checks; index += 1) {
@@ -120,7 +116,7 @@ export async function awaitSeededCheckStates(
     if (only !== undefined && state !== only) continue;
     wanted.set(checkBlockId(index), wantedState(state, repositoryInstalled));
   }
-  const deadline = Date.now() + boundMs;
+  const deadline = Date.now() + 20_000;
   for (;;) {
     const read = await getIssueResults(issueKey);
     const seen = new Map(
@@ -129,7 +125,7 @@ export async function awaitSeededCheckStates(
     if ([...wanted].every(([block, state]) => seen.get(block) === state)) return;
     if (Date.now() > deadline) {
       throw new Error(
-        `${issueKey}'s checks read ${JSON.stringify([...seen])}, want ${JSON.stringify([...wanted])} within ${boundMs} ms`
+        `${issueKey}'s checks read ${JSON.stringify([...seen])}, want ${JSON.stringify([...wanted])}`
       );
     }
     await pause(100);
@@ -262,7 +258,7 @@ async function recordSeededResults(
     if (state === "unmarked") unmarked.push(index);
     else await record(index, state);
   }
-  await awaitSeededCheckStates(issueKey, checks, true, { only: "no-control" });
+  await awaitSeededCheckStates(issueKey, checks, true, "no-control");
   for (const index of unmarked) await record(index, "unmarked");
 }
 
@@ -316,12 +312,10 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
   // The server keeps what it last read of a repository - its default branch, or that the App
   // cannot read it - for five minutes, across rows, and the after-merge checks stand on that
   // answer once the App is gone. A repository of this seed's own is read afresh here, while the
-  // App is installed, so no answer an earlier API-seeded row left behind decides them. A restored
-  // `seedWholeIssue` corpus repeats its snapshot's repository with the App uninstalled and stands
-  // on the restored `pull_request_heads` and `branch_commits` rows (`e2e/issue-layout-seed.ts`).
+  // App is installed, so no answer an earlier row left behind decides them.
   const repository = `${shape.repository}-${crypto.randomUUID().slice(0, 8)}`;
   await seedProjectSurroundings(issue.key, repository);
-  await seedSessions(issue.key, ISSUE_LAYOUT_SESSIONS);
+  await seedSessions(issue.key, [PLANNER, REVIEWER, TESTER]);
   await patchIssue(issue.key, {
     assignee: "alice",
     components: { ids: COMPONENT_IDS, mode: "explicit" },

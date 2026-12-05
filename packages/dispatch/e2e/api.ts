@@ -255,7 +255,8 @@ export async function issueStatus(key: string): Promise<number> {
 }
 
 /** `send` for each of `items`, ten requests at a time, each answer in its item's place: the bound
- *  the suite's bulk seeding writes in (`e2e/scale-seed.ts`, `e2e/bare-references.e2e.ts`). */
+ *  the suite's bulk seeding writes in (`tenAtATime` of `e2e/scale-seed.ts`), taken over the items
+ *  themselves rather than their indices. `e2e/bare-references.e2e.ts` writes in it. */
 export async function tenAtATime<Item, Answer>(
   items: readonly Item[],
   send: (item: Item) => Promise<Answer>
@@ -1422,42 +1423,6 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
  */
 export function quiesceDocuments(options: ApiOptions = {}) {
   return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
-}
-
-/**
- * Makes every process of the server drop the comment list and activity feed answers it keeps
- * under the ETag each answered with, and answers once every process has. Test-only endpoint
- * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh) that `e2e/corpus-snapshot.ts` calls
- * after each restore of a corpus: the restore repeats the `created_at` and the `last_seq` of every
- * issue it puts back, which an activity feed's ETag is made of, so without it a row that adds
- * events to a restored issue could be shown the feed a row before it kept at the same sequence.
- */
-export function forgetListAnswers(options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/_test/list-answers/forget", {}, { as: "agent", ...options });
-}
-
-/**
- * Makes the block index run one reconciliation pass now on every process, as its own next tick,
- * and answers once each has run one that began after the call: `true`. Answers `false` where the
- * hook's own bound, 10 s, ran out first (`504 TEST_HOOK_TIMEOUT`), which a pass already under way
- * or another process's hold of the block index's lease can take; the loop goes on ticking all the
- * same. Any other refusal throws. It sends its own fetch, as `postFile` does, because `request`
- * throws on every answer but a 2xx and a timeout is an answer here. Test-only endpoint (mounted
- * when DISPATCH_TEST_HOOKS=1, see run-server.sh) that `e2e/scale-seed.ts` calls before each read
- * of the block index's backlog, and the corpus snapshot's wait for a quiet server (`awaitQuiet`,
- * `e2e/corpus-snapshot.ts`) after each read that finds work owed, so each waits for a pass rather
- * than for the loop's next tick, up to 30 s away.
- */
-export async function runBlockIndexPass(): Promise<boolean> {
-  const path = routeUrl("/api/v1/artifacts/_test/block-index-pass" satisfies PathsOf<"post">, {});
-  const response = await fetch(new URL(path, baseUrl), {
-    headers: { Authorization: `Bearer ${e2eAgentToken}` },
-    method: "POST",
-  });
-  if (response.ok) return true;
-  const text = await response.text();
-  if (response.status === 504 && text.includes("TEST_HOOK_TIMEOUT")) return false;
-  throw new Error(`POST ${path} failed: ${response.status} ${text}`);
 }
 
 /**
