@@ -1387,12 +1387,12 @@ func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
 }
 
 // The adoption and the start at the branch are each awaited for the budget the shim is told and the
-// RPC timeout more, the round trip, and no longer: under a pane user the shim that answers them is
-// a process of that user's, which can read the frame and never answer. Each request returns
-// runtime.ErrNoAnswer once that sum has passed and not before, a failure that is no refusal of
-// either and no close, and the connection stays open: the shim's late answer reaches no request,
-// and the next request goes out on the same connection and takes its own answer. The budget and the
-// RPC timeout each fall short of the sum, so a wait for either alone fails the row.
+// RPC timeout more, the round trip: under a pane user the shim that answers them is a process of
+// that user's, which can read the frame and never answer. Each request returns runtime.ErrNoAnswer,
+// and not before that sum has passed: a failure that is no refusal of either and no close. The
+// connection stays open: the shim's late answer reaches no request, and the next request goes out
+// on the same connection and takes its own answer. The budget and the RPC timeout each fall short
+// of the sum, so a wait for either alone fails the row.
 func TestAnUnansweredAdoptionOrStartEndsAtItsBudgetAndTheRPCTimeout(t *testing.T) {
 	const timeout, rpcTimeout = 200 * time.Millisecond, 150 * time.Millisecond
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
@@ -1461,8 +1461,8 @@ func TestAnUnansweredAdoptionOrStartEndsAtItsBudgetAndTheRPCTimeout(t *testing.T
 			if err := awaitResult(t, result); err != nil {
 				t.Fatalf("%s after the unanswered one = %v, want the shim's answer on the same connection", row.name, err)
 			}
-			if found, ok := h.listener.Conn(testClaim); !ok || found != runtime.Conn(conn) {
-				t.Fatalf("the claim's connection after the unanswered request = %v, %v; want the same connection, still open", found, ok)
+			if h.conn() != conn {
+				t.Fatal("the claim's connection after the unanswered request is not the same open connection")
 			}
 		})
 	}

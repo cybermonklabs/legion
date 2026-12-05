@@ -49,7 +49,9 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
+	checker := config.Role{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement}
 	every := config.Config{
+		Roles:                []config.Role{checker},
 		EnvoyTokenFile:       "/run/legion/ENVOY_TOKEN",
 		PrivateNameRulesFile: "/run/legion/private-name-rules",
 		NatsNkeySeedFile:     "/run/legion/NATS_NKEY_SEED",
@@ -58,18 +60,11 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	for _, name := range launchSecretNames(every, environLookup(nil)) {
 		secrets[name] = "the secret's value"
 	}
-	checker := config.Role{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement}
 	repo := ghrepo.MustParse("acme/widgets")
 	bot := runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, secrets: secrets,
-		roleOf: func(name claim.Role) (config.Role, bool) {
-			if name == checker.Name {
-				return checker, true
-			}
-			return config.Role{}, false
-		},
-		deployed: deploymentApps([]config.Role{checker}),
+		roleOf: every.RoleOf, deployed: deploymentApps(every.Roles),
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},

@@ -2,7 +2,7 @@
 # -e pairs (panePairs): `env <NAME>` for each name of a spec's Env, which a pane is told as it
 # stands, a numbered name as its class (`GIT_CONFIG_KEY_*`), and `secret <NAME>` for each secret of
 # its Secrets, which a pane is told behind a `<NAME>_FILE` pointer to a file of the launch's own
-# (secretFiles). One a line, sorted.
+# (secretFiles). One a line.
 #
 # The check is in two halves, because the daemon builds the specs and this package tells a pane
 # what they carry, and no package's tests reach both. The daemon half is internal/daemon's
