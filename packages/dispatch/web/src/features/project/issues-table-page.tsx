@@ -1,4 +1,4 @@
-import type { Table } from "@tanstack/react-table";
+import type { SortingState, Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
@@ -219,11 +219,15 @@ type ToolbarPanel = "flags" | "view";
  * a priority's margin.
  */
 export function IssueTableToolbar({
+  defaultSorting,
   selection,
   stateKey,
   table,
   unclaimedUnchecked,
 }: {
+  /** The sort the table opens with (`useTableView`), which **Clear filters** reads an address
+   *  that names none as; unset is Queue, every table's but one read in pages. */
+  defaultSorting?: SortingState;
   /** The chip of the issues a link names, which the row draws first among its chips. */
   selection?: FilterChip;
   /** The prefix this table's view is written under (`useTableView`), which **Clear filters**
@@ -318,14 +322,15 @@ export function IssueTableToolbar({
       const next = writeUrl(
         current,
         {
-          ...readUrl(current, stateKey),
+          ...readUrl(current, stateKey, defaultSorting),
           // Back to the view the table opens with, not to no filter at all: an empty status pick
           // asks the server for every closed issue in the project.
           filters: defaultView.filters,
           search: "",
           page: 0,
         },
-        stateKey
+        stateKey,
+        defaultSorting
       );
       for (const flag of ["needs-you", "unread"]) next.delete(flag);
       return next;

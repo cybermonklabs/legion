@@ -160,8 +160,13 @@ function table(
     ),
   ].map((key) => issue(key, { status: "triage" }));
   // The listing route as the server answers it: `open` leaves the closed rows out, and
-  // `advances` keeps the issues that carry that relation, whichever project they are in.
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
+  // `advances` keeps the issues that carry that relation, whichever project they are in. It
+  // answers in the one turn the route's own stand-in always took, which the rows on the fake clock
+  // count on: a read whole hands it back as it is.
+  const answered = (options: {
+    open?: boolean;
+    advances?: string[];
+  }): IssueSummary[] | Promise<IssueSummary[]> => {
     if (!options.open && full) return full;
     if (options.open && open) return open;
     return [...issues, ...parents].filter(
@@ -170,6 +175,20 @@ function table(
         (options.advances === undefined ||
           (issue.advances ?? []).some((relation) => options.advances?.includes(relation.id)))
     );
+  };
+  const listing = spyOn(api, "listIssues").mockImplementation((options = {}) =>
+    Promise.resolve(answered(options))
+  );
+  // A priority's work is read a page at a time (`readsInPages`), answered from the same rows, cut
+  // where the request names.
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    const rows = await answered(options);
+    return {
+      issues: rows.slice(options.offset, options.offset + options.limit),
+      total: rows.length,
+      limit: options.limit,
+      offset: options.offset,
+    };
   });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const registry = spyOn(api, "listAgents").mockImplementation(async () => agents ?? []);
@@ -212,13 +231,14 @@ function table(
     view.unmount();
     client.clear();
     listing.mockRestore();
+    pages.mockRestore();
     state.mockRestore();
     registry.mockRestore();
     viewer.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   });
-  return { client, listing, registry, view };
+  return { client, listing, pages, registry, view };
 }
 
 /** Fills in the in-page dialog an epic is named or renamed through, once it opens. */
@@ -5551,8 +5571,8 @@ test("the List sorts an inherited P0 with its own P0s, above P2", async () => {
   expect(listedKeys(), "List sorted by Priority").toEqual(["ACME-1", "ACME-2", "ACME-3"]);
 });
 
-test("a scoped table lists the issues the server answers for the priority, over every project", async () => {
-  const { listing } = table(
+test("a scoped table lists the issues the server answers for the priority, over every project, a page at a time", async () => {
+  const { listing, pages } = table(
     [
       issue("CORE-1"),
       issue("CORE-2", { advances: [{ id: "PRI-7", inherited: false }] }),
@@ -5572,9 +5592,12 @@ test("a scoped table lists the issues the server answers for the priority, over 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  // The narrowing is the server's, and it names no project: a priority belongs to none.
-  expect(listing).toHaveBeenCalledWith({ advances: ["PRI-7"], open: true });
-  expect(listing.mock.calls.every(([options]) => options?.project === undefined)).toBe(true);
+  // The narrowing is the server's, and it names no project: a priority belongs to none. The
+  // priority's work is read a page at a time, in the server's order, and never whole.
+  expect(pages.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["PRI-7"], open: true, limit: 200, offset: 0 },
+  ]);
+  expect(listing).not.toHaveBeenCalled();
   // The table is named for what it lists rather than for a project it does not stand on.
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();

@@ -153,15 +153,28 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
+function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true, search = "") {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(BODY);
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
+  const listed = (advances: readonly string[] | undefined) =>
     issues.filter(
       (row) =>
-        options.advances === undefined ||
-        (row.advances ?? []).some((relation) => options.advances?.includes(relation.id))
-    )
+        advances === undefined ||
+        (row.advances ?? []).some((relation) => advances.includes(relation.id))
+    );
+  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
+    listed(options.advances)
   );
+  // The work table and the page's links read the priority's work a page at a time
+  // (`useIssuePages`), answered from the same rows, cut where the request names.
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    const rows = listed(options.advances);
+    return {
+      issues: rows.slice(options.offset, options.offset + options.limit),
+      total: rows.length,
+      limit: options.limit,
+      offset: options.offset,
+    };
+  });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   // A reader who may not write a priority is any principal that is not a person
@@ -222,7 +235,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
   // draws on the same page, and where any other link or key the page follows lands.
   const draw = (app: QueryClient) =>
     render(
-      <MemoryRouter initialEntries={[`/priorities/${id}`]}>
+      <MemoryRouter initialEntries={[`/priorities/${id}${search}`]}>
         <QueryClientProvider client={app}>
           <DocumentRuntime.Provider value={runtime}>
             <KeymapProvider>
@@ -248,7 +261,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     view.unmount();
     opening?.release();
     client.clear();
-    for (const spy of [priorities, listing, state, agents, viewer, patch, history])
+    for (const spy of [priorities, listing, pages, state, agents, viewer, patch, history])
       spy.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
@@ -276,6 +289,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     description,
     editors,
     listing,
+    pages,
     patch,
     priorities,
     reload,
@@ -592,15 +606,96 @@ test("one link out leaves the scope, naming the issues and why", async () => {
   await description();
 });
 
-test("the work under the priority is the issues table, scoped and under its own prefix", async () => {
-  const { description, listing } = page("rocq-lean", [
+test("the work under the priority is the issues table, scoped, under its own prefix and read a page at a time", async () => {
+  const { description, listing, pages } = page("rocq-lean", [
     issue("CORE-1", ["rocq-lean"]),
     issue("OPS-2"),
   ]);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
-  expect(listing).toHaveBeenCalledWith({ advances: ["rocq-lean"], open: true });
+  // The table and the page's links share one paged read of the open work, and the page sends no
+  // listing of it whole.
+  expect(pages.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["rocq-lean"], open: true, limit: 200, offset: 0 },
+  ]);
+  expect(listing.mock.calls.some(([options]) => options?.advances !== undefined)).toBe(false);
+  await description();
+});
+
+/** `count` issues advancing rocq-lean, CORE-1 first, in the order the server answers them. */
+const manyIssues = (count: number) =>
+  Array.from({ length: count }, (_, index) => issue(`CORE-${index + 1}`, ["rocq-lean"]));
+
+/** The keys of the rows the work table draws, top first: read off the rows' own attribute, which
+ *  a role query over hundreds of rows would take seconds to name. */
+const drawnKeys = (work: HTMLElement) =>
+  [...work.querySelectorAll("[data-issue-row]")].map((row) => row.getAttribute("data-issue-row"));
+
+// Way 2 of R5 (dispatch://INFRA-5609): the first page draws at once, in the server's order, and
+// the rest loads behind it, one page after another, while the table says how much is in.
+test("the work's first page draws at once in the server's order, and the rest loads behind it", async () => {
+  const { description, pages } = page("rocq-lean", manyIssues(450));
+  const answer = pages.getMockImplementation();
+  const held = Promise.withResolvers<void>();
+  pages.mockImplementation(async (options) => {
+    if (options.offset > 0) await held.promise;
+    return (await answer?.(options)) as never;
+  });
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  // The rows drawn are the first page's, in the server's order: consecutive keys, none past 200.
+  const numbers = () => drawnKeys(work).map((key) => Number(key?.slice("CORE-".length)));
+  await waitFor(() => expect(numbers().length).toBeGreaterThan(0), { timeout: 5000 });
+  const firstPage = numbers();
+  expect(firstPage).toEqual(firstPage.map((_, index) => (firstPage[0] ?? 0) + index));
+  expect(Math.max(...firstPage)).toBeLessThanOrEqual(200);
+  expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
+  // Each link out names every key of its project, so none is drawn before the last page.
+  expect(screen.queryByRole("link", { name: "Open in CORE" })).toBeNull();
+  await waitFor(() =>
+    expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0, 200])
+  );
+  await act(async () => held.resolve());
+  await waitFor(() =>
+    expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0, 200, 400])
+  );
+  await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
+  expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  await description();
+});
+
+// A sort the address names applies only once every page is in: until then the table draws no row
+// rather than the pages in so far, says why, and each sort and filter says when it applies.
+test("a sort of the work waits for every page, then applies to every issue", async () => {
+  const { description, pages } = page("rocq-lean", manyIssues(450), true, "?w.sort=-key");
+  const answer = pages.getMockImplementation();
+  const held = Promise.withResolvers<void>();
+  pages.mockImplementation(async (options) => {
+    if (options.offset > 0) await held.promise;
+    return (await answer?.(options)) as never;
+  });
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  expect(
+    await within(work).findByText("Filters and sorts apply once every issue is in.")
+  ).toBeDefined();
+  expect(drawnKeys(work)).toEqual([]);
+  expect(
+    within(work)
+      .getByRole("button", { name: /^Key\b/ })
+      .getAttribute("title")
+  ).toContain("Sort by Key once every issue is in");
+  expect(
+    within(work).getByRole("button", { name: /^Filter Status once every issue is in/ })
+  ).toBeDefined();
+  await act(async () => held.resolve());
+  // Sorted over all 450, not over the first page's 200: the rows drawn, wherever the unit DOM's
+  // window over them starts, are consecutive keys counting down from the last page's.
+  const numbers = () => drawnKeys(work).map((key) => Number(key?.slice("CORE-".length)));
+  await waitFor(() => expect(numbers().length).toBeGreaterThan(0), { timeout: 5000 });
+  const drawn = numbers();
+  expect(drawn).toEqual(drawn.map((_, index) => (drawn[0] ?? 0) - index));
+  expect(Math.min(...drawn)).toBeGreaterThan(200);
+  expect(within(work).queryByText("Filters and sorts apply once every issue is in.")).toBeNull();
   await description();
 });
 

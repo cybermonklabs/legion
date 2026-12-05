@@ -92,82 +92,19 @@ work_dir
 trap 'rm -rf "$work"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-now() { date -u +%s; }
-
-# fetch OUT URL [CURL-ARGS...]: one GET of URL, its body in OUT. Sets `code`, 000 where no answer
-# came, and `elapsed_us`, curl's time_total in microseconds, the whole --max-time where curl wrote
-# none.
-fetch() {
-  local out="$1" url="$2" total=''
-  shift 2
-  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
-    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
-  read -r code total <"$work/written" || true
-  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
-  if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-    local fraction="${BASH_REMATCH[2]}000000"
-    elapsed_us=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${fraction:0:6}))
-  elif [[ "$total" =~ ^[0-9]+$ ]]; then
-    elapsed_us=$((10#$total * 1000000))
-  else
-    elapsed_us=$((max_time_s * 1000000))
-  fi
-}
-
 # A look holds that the commit it measures carries MERGE_SHA, and BEFORE_DEPLOY=1 that it does not.
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
 
-if [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]]; then
+probe_inputs
+if ((replay)); then
   # A look that reads back an earlier probe: it sends nothing.
-  [[ -n "${PROBE_ID:-}" && -n "${PROBE_AT:-}" && -n "${PROBE_STOPPED:-}" ]] ||
-    cannot_measure "PROBE_ID, PROBE_AT and PROBE_STOPPED come together, as the line that ends a look prints them"
-  [[ "$PROBE_ID" =~ ^([0-9a-f]{40})/[0-9a-f]{16}$ ]] ||
-    cannot_measure "PROBE_ID is $PROBE_ID, not a commit's 40 hex digits, a slash and 16 hex digits"
-  probe_commit="${BASH_REMATCH[1]}"
-  probe_id="$PROBE_ID"
-  probe_at="$PROBE_AT"
-  epoch PROBE_AT
-  probe_at_s="$epoch_s"
-  stopped="$PROBE_STOPPED"
-  if [[ "$stopped" =~ ^(page|open|whole):([0-9]+)$ ]]; then
-    ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
-      cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
-  elif [[ "$stopped" != none ]]; then
-    cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as page:21"
-  fi
-  carries "$probe_commit"
-  if [[ "$carried" != "$wanted" ]]; then
-    if [[ "$carried" == yes ]]; then relation='carries'; else relation='does not carry'; fi
-    cannot_measure "probe $probe_id read $probe_commit, which $relation $merge (GitHub's compare: $compared)${BEFORE_DEPLOY:+ under BEFORE_DEPLOY=1}: it read another build"
-  fi
-  printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
+  probe_replays
 else
-  # First: the commit every live server process serves, and whether it carries the merge.
-  fetch "$work/healthz" "$base/healthz"
-  fleet_commit "$code"
+  # First and second: the commit every live server process serves carries the merge, and the fleet
+  # has served it for three hours, which BEFORE_DEPLOY=1 skips (`fleet_serves_merge`).
+  fleet_serves_merge "$fleet_wait_s"
   readonly fleet
-  carries "$fleet"
-  if [[ "$carried" != "$wanted" ]]; then
-    if [[ "$carried" == yes ]]; then
-      printf "production's fleet serves %s, which carries %s (GitHub's compare: %s), and BEFORE_DEPLOY=1 measures a fleet that does not\n" \
-        "$fleet" "$merge" "$compared"
-    else
-      printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s)\n" \
-        "$fleet" "$merge" "$compared"
-    fi
-    exit 3
-  fi
-
-  # Second: the fleet has served that commit for three hours, which BEFORE_DEPLOY=1 skips.
-  if ((before_deploy)); then
-    printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
-      "$fleet" "$merge" "$compared"
-  else
-    now_s="$(now)"
-    fleet_since "$now_s"
-    fleet_waits "$now_s" "$fleet_wait_s"
-  fi
 
   # Third: the priority with the most open issues, and the probe's reads of it.
   fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"

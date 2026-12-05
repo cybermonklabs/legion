@@ -18,6 +18,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import type {
   DeliveryLiveView,
@@ -26,6 +27,8 @@ import type {
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
+  IssueSummary,
+  IssueSummaryPage,
   LegionIssueResponse,
   MyRepliesResponse,
   ReferenceTarget,
@@ -497,6 +500,46 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
     queryFn: () => api.listIssues(advancesIssuesParams(listing, open)),
   });
 
+/** The pages of an advances listing, `ISSUE_PAGE_ROWS` issues each, in the order the server
+ *  answers the listing in: lifecycle status, then rank
+ *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=…`). Its key is the listing's own with
+ *  `pages` after it, under `["issues", "advances"]` as the listing's is, so the event feed's
+ *  refresh of that prefix reads every page it holds again. `useIssuePages` is its one reader. */
+export const advancesIssuePagesQuery = (listing: AdvancesListing, open = false) =>
+  infiniteQueryOptions({
+    queryKey: [...advancesIssuesQuery(listing, open).queryKey, "pages"],
+    queryFn: ({ pageParam }) =>
+      api.listIssuePage({
+        ...advancesIssuesParams(listing, open),
+        limit: ISSUE_PAGE_ROWS,
+        offset: pageParam,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (last: IssueSummaryPage) => nextOffsetPage({ ...last, rows: last.issues }),
+  });
+
+/** Every issue of an advances listing, closed ones included, read afresh a page of
+ *  `ISSUE_PAGE_ROWS` at a time until the count the pages carry is reached: the listing an issues
+ *  table action checks itself against (`listAll`, `issues-table-actions.ts`). Read whole, the
+ *  largest priority's 2,977 issues took 92 to 103 ms in the lab on `main`, over the 75 ms that
+ *  stands for production's 200 (build Job `infra-5609-cutbc-t2-zx5rs`); each page of 200 is a
+ *  read of its own within it. The pages are consecutive reads, not one snapshot: a row a write
+ *  moves across a page's edge between two of them is read twice, and the copy read last is kept
+ *  in the place of the first, as the unpaged read keeps each issue once. */
+export async function everyAdvancesIssue(listing: AdvancesListing): Promise<IssueSummary[]> {
+  const byKey = new Map<string, IssueSummary>();
+  for (let offset: number | undefined = 0; offset !== undefined; ) {
+    const page = await api.listIssuePage({
+      ...advancesIssuesParams(listing),
+      limit: ISSUE_PAGE_ROWS,
+      offset,
+    });
+    for (const issue of page.issues ?? []) byKey.set(issue.key, issue);
+    offset = nextOffsetPage({ ...page, rows: page.issues });
+  }
+  return [...byKey.values()];
+}
+
 /** Every live priority with the work under each and the two faults beside them
  *  (`GET /api/v1/priorities`), in rank order. `projects` narrows the counts to the work of those
  *  projects and nothing else: the rows are the deployment's whichever projects are named. Its
@@ -634,7 +677,8 @@ export const deliverySettingsQuery = () =>
 /** Where the next page of an offset-paged list starts, for an infinite query's
  *  `getNextPageParam`: after the rows this page answered, and nowhere once those reach the
  *  total the answer carries. `GET /api/v1/me/answers` and `GET /api/v1/people/{login}/nodes`
- *  both answer that shape (api.myAnswersQuery), so both pages read their next page from here. */
+ *  answer that shape (api.myAnswersQuery), and a page of `GET /api/v1/issues` answers it with its
+ *  rows under `issues` (`advancesIssuePagesQuery`), so each reads its next page from here. */
 export const nextOffsetPage = (last: {
   offset: number;
   rows?: readonly unknown[] | null;

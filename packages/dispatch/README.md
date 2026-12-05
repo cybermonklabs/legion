@@ -879,6 +879,42 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priority-list-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
+`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page` (INFRA-5609, R5):
+on R1's corpus of production's counts it measures the read the priority page draws its first rows
+from, which must be a page of at most 200 rows answered within 75 ms at p90, the lab's stand-in for
+production's 200 ms. It runs where Postgres, Go, Bun and Playwright's Chromium are installed, a
+build Job, with `DISPATCH_TEST_DATABASE_URL` naming a loopback Postgres server, from
+`packages/dispatch`:
+
+1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
+   and fills `priority_members` into a database of the run's own and leaves it there;
+2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
+   with the server's access log in a file of the run, and the last open issue of `priority-01` in
+   the server's order is given an assignee no other issue has;
+3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
+   the User-Agent `priority-page-lab/<n>`, records the reads the first rows come from, and reads
+   the whole result once every page is in: the Assignee filter and the Key sort, descending;
+4. the script sends the priorities page's two fault lists and the issues table's `listAll` 20 times
+   each, as the checkout's web app sends them (the in-flight fault list and `listAll` a page of
+   `ISSUE_PAGE_ROWS` at a time where `web/src/api/issue-pages.ts` holds it, else whole).
+
+It prints the check's eight lines and exits 0 when each holds, 1 when one misses, and 2 when it
+cannot measure.
+
+`e2e/acceptance/priority-page-production.sh` is the driver of the check
+`c-paged-page-production`: it loads the deployed priority page of the live priority with the most
+issues 200 times, one at a time, in fresh contexts of `e2e/priority-page-production.e2e.ts` that
+send the agent bearer as an `Authorization` header and the User-Agent
+`priority-page-production/<probe id>`, and reads back from the container logs the `elapsed_ms` of
+the read each load's first rows came from. It takes the inputs, waits and resumes of
+`priority-list-production.sh` above, whose fleet and probe steps it shares through
+`e2e/acceptance/lib.sh`; it stops after 21 loads took over 1,000 ms for that read by the
+browser's clock, exits 1 over 200 ms at p90 or on a read with no `limit` of at most 200, and 2
+where the page shows the sign-in screen (`the page is not signed in with the bearer`). A look that
+replays a probe prints `paged: not read back`, since the access log keeps no query.
+`cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
+stand-ins of `curl`, `gh`, `gcloud`, `sleep` and the browser run.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms` over three hours of production's own reads of

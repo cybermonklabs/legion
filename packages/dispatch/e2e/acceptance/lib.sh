@@ -204,14 +204,16 @@ hold_roles() {
   pass "$section" "gave the roles of $issue: $*"
 }
 
-# The two looks at production, priorities-production.sh and priority-list-production.sh, share
-# what follows: each reads Dispatch's access log in production's container logs, and only once
-# production's fleet serves a commit that carries MERGE_SHA. A look that cannot measure prints why
-# on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
-# exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
-# checked) and `work`, `container_log`, through which `access_log` reads, its `work` and
-# LOGGING_PROJECT, `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and
-# `fleet_waits` its `fleet`, `since_s` and `since` as the caller leaves them.
+# The looks at production, priorities-production.sh, priority-list-production.sh and
+# priority-page-production.sh, share what follows: each reads Dispatch's access log in
+# production's container logs, and only once production's fleet serves a commit that carries
+# MERGE_SHA. A look that cannot measure prints why on stderr and exits 2, as a refusal above does;
+# a look that waits prints its line on stdout and exits 3. `fetch` reads the caller's `max_time_s`
+# and `work`, `fleet_commit` its `base` and `work`, `carries` its `merge` (MERGE_SHA, checked) and
+# `work`, `container_log`, through which `access_log` reads, its `work` and LOGGING_PROJECT,
+# `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and `fleet_waits` its
+# `fleet`, `since_s` and `since` as the caller leaves them. The two probes of the issue list send
+# reads of their own, whose steps come last and name what they read of the look.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -367,4 +369,118 @@ fleet_waits() {
   printf "production's fleet serves %s, and its three hours start at %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
     "$fleet" "$since" "$(stamp $((since_s + wait_s)))" "$since" "$fleet"
   exit 3
+}
+
+# now: the host's clock, in seconds since the epoch. A clock that answers no count of seconds ends
+# the look, which cannot measure.
+now() {
+  local seconds
+  seconds="$(date -u +%s)"
+  [[ "$seconds" =~ ^[0-9]+$ ]] || cannot_measure "date -u +%s answered $seconds, not a count of seconds"
+  printf '%s' "$seconds"
+}
+
+# fetch OUT URL [CURL-ARGS...]: one GET of URL, its body in OUT and curl's stderr in $work/curl.
+# Sets `code`, 000 where no answer came, and `elapsed_us`, curl's time_total in microseconds, the
+# whole --max-time where curl wrote none.
+# shellcheck disable=SC2034 # $elapsed_us is this function's answer, read by its caller
+# shellcheck disable=SC2154 # max_time_s is set by the look that sources this file
+fetch() {
+  local out="$1" url="$2" total=''
+  shift 2
+  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
+    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+  read -r code total <"$work/written" || true
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    local fraction="${BASH_REMATCH[2]}000000"
+    elapsed_us=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${fraction:0:6}))
+  elif [[ "$total" =~ ^[0-9]+$ ]]; then
+    elapsed_us=$((10#$total * 1000000))
+  else
+    elapsed_us=$((max_time_s * 1000000))
+  fi
+}
+
+# The probes of the issue list, priority-list-production.sh's reads and priority-page-production.sh's
+# page loads, each named by its User-Agent, whose access log lines a look reads back. The probe id
+# is the fleet's commit, a slash and 16 random hex digits. A later look takes the probe's PROBE_ID,
+# PROBE_AT and PROBE_STOPPED, sends nothing, and reads that probe's lines back. The steps below
+# read what the look sets: `forms`, the forms in the order the probe sends them; `reads_per_form`
+# and `stop_after`; `wanted`, yes where the look measures a fleet that carries MERGE_SHA and no
+# where BEFORE_DEPLOY=1 measures one that does not, and `before_deploy`; `base`, `merge` and `work`.
+
+# fleet_serves_merge WAIT: the steps before a probe is sent. /healthz's `fleet_commit` must carry
+# MERGE_SHA by GitHub's compare (`wanted` yes), or with BEFORE_DEPLOY=1 must not (`wanted` no), and
+# the look waits otherwise (exit 3); then that commit must have served for WAIT seconds since
+# FLEET_SINCE (`fleet_since`, `fleet_waits`), which BEFORE_DEPLOY=1 skips. Sets `fleet`.
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+fleet_serves_merge() {
+  local now_s
+  fetch "$work/healthz" "$base/healthz"
+  fleet_commit "$code"
+  carries "$fleet"
+  if [[ "$carried" != "$wanted" ]]; then
+    if [[ "$carried" == yes ]]; then
+      printf "production's fleet serves %s, which carries %s (GitHub's compare: %s), and BEFORE_DEPLOY=1 measures a fleet that does not\n" \
+        "$fleet" "$merge" "$compared"
+    else
+      printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s)\n" \
+        "$fleet" "$merge" "$compared"
+    fi
+    exit 3
+  fi
+  if ((before_deploy)); then
+    printf "production's fleet serves %s, which does not carry %s (GitHub's compare: %s): BEFORE_DEPLOY=1 measures it\n" \
+      "$fleet" "$merge" "$compared"
+  else
+    now_s="$(now)"
+    fleet_since "$now_s"
+    fleet_waits "$now_s" "$1"
+  fi
+}
+
+# probe_inputs: an earlier look's probe, PROBE_ID, PROBE_AT and PROBE_STOPPED as the line that ends
+# a look prints them, all three or none. Sets `replay` to 1 where they are given, and then
+# `probe_id`, `probe_commit` (the commit inside the probe id), `probe_at`, `probe_at_s` (PROBE_AT
+# in seconds since the epoch) and `stopped`; and to 0 where none is. A value no look prints ends
+# the look, which cannot measure.
+# shellcheck disable=SC2034 # what this function sets is its answer, read by its caller
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_inputs() {
+  local names
+  replay=0
+  [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]] || return 0
+  [[ -n "${PROBE_ID:-}" && -n "${PROBE_AT:-}" && -n "${PROBE_STOPPED:-}" ]] ||
+    cannot_measure "PROBE_ID, PROBE_AT and PROBE_STOPPED come together, as the line that ends a look prints them"
+  [[ "$PROBE_ID" =~ ^([0-9a-f]{40})/[0-9a-f]{16}$ ]] ||
+    cannot_measure "PROBE_ID is $PROBE_ID, not a commit's 40 hex digits, a slash and 16 hex digits"
+  probe_commit="${BASH_REMATCH[1]}"
+  probe_id="$PROBE_ID"
+  probe_at="$PROBE_AT"
+  epoch PROBE_AT
+  probe_at_s="$epoch_s"
+  stopped="$PROBE_STOPPED"
+  printf -v names '%s|' "${forms[@]}"
+  if [[ "$stopped" =~ ^(${names%|}):([0-9]+)$ ]]; then
+    ((10#${BASH_REMATCH[2]} >= stop_after && 10#${BASH_REMATCH[2]} <= reads_per_form)) ||
+      cannot_measure "PROBE_STOPPED is $stopped: a probe stops after $stop_after to $reads_per_form reads of a form"
+  elif [[ "$stopped" != none ]]; then
+    cannot_measure "PROBE_STOPPED is $stopped, not none or a form and the reads sent of it, as ${forms[0]}:$stop_after"
+  fi
+  replay=1
+}
+
+# probe_replays: the step of a look that took an earlier probe (`replay`): the commit inside its
+# probe id must carry MERGE_SHA, or with BEFORE_DEPLOY=1 must not, else the probe read another
+# build and the look cannot measure.
+# shellcheck disable=SC2154 # what this reads the look sets, as the probes' steps above say
+probe_replays() {
+  local relation
+  carries "$probe_commit"
+  if [[ "$carried" != "$wanted" ]]; then
+    if [[ "$carried" == yes ]]; then relation='carries'; else relation='does not carry'; fi
+    cannot_measure "probe $probe_id read $probe_commit, which $relation $merge (GitHub's compare: $compared)${BEFORE_DEPLOY:+ under BEFORE_DEPLOY=1}: it read another build"
+  fi
+  printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
 }

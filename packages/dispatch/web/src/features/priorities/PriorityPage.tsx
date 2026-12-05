@@ -2,7 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -11,6 +11,7 @@ import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
+import { type AdvancesListing, useIssuePages } from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
@@ -93,24 +94,29 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  const work = useQuery({ ...advancesIssuesQuery({ advances: id }, true), enabled: id !== "" });
+  // The work under the priority, which its table lists, read a page at a time: the table's open
+  // read and this one are one read (`useIssuePages`), so the page sends each page once.
+  const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
+  const work = useIssuePages(listing, true, id !== "");
   // The keys every table is walked with (`j`, `k`, `x`, `o`, Enter), which a table registers
   // in the `project` scope: the work table is the one table this page draws, so they are its.
   useKeymapScope("project");
   // The way out of this scope, in the issue table's own shape: the issues advancing this
   // priority, project by project, each as that project's table narrowed to them. The chip the
   // address raises there names this priority and gives the whole table back when it is removed.
-  // Grouped once a read, not once a keystroke in the fields above.
+  // Grouped once a read, not once a keystroke in the fields above, and only once every page is
+  // in, since each link names every key of its project.
+  const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
     const grouped = new Map<string, string[]>();
-    for (const issue of work.data ?? []) {
+    for (const issue of workRows ?? []) {
       const project = issueProject(issue.key);
       const keys = grouped.get(project);
       if (keys === undefined) grouped.set(project, [issue.key]);
       else keys.push(issue.key);
     }
     return grouped;
-  }, [work.data]);
+  }, [workRows]);
   // Each priority's title by its id, which the work table's Advances column names every priority
   // a row advances by. Built once a read, so the table's columns are not rebuilt every render.
   const titles = useMemo(
@@ -139,7 +145,15 @@ function PriorityView({ id }: { id: string }): ReactNode {
       />
     );
   const owners = [...new Set(items.map(ownerOf))].sort((a, b) => a.localeCompare(b));
-  return <PriorityShown byProject={byProject} item={item} owners={owners} titles={titles} />;
+  return (
+    <PriorityShown
+      byProject={byProject}
+      item={item}
+      listing={listing}
+      owners={owners}
+      titles={titles}
+    />
+  );
 }
 
 /**
@@ -154,12 +168,15 @@ function PriorityView({ id }: { id: string }): ReactNode {
 function PriorityShown({
   byProject,
   item,
+  listing,
   owners,
   titles,
 }: {
   /** The keys of the work advancing the priority, by project. */
   byProject: ReadonlyMap<string, readonly string[]>;
   item: PriorityItem;
+  /** The work under the priority, which its table lists. */
+  listing: AdvancesListing;
   /** Every owner the priorities name, which the owner's field offers. */
   owners: readonly string[];
   titles: ReadonlyMap<string, string>;
@@ -290,7 +307,7 @@ function PriorityShown({
           )}
           <IssuesTable
             layout={WORK_LAYOUT}
-            listing={{ advances: id }}
+            listing={listing}
             priorityTitles={titles}
             stateKey={WORK_PREFIX}
           />

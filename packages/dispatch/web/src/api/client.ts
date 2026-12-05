@@ -60,6 +60,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -1355,6 +1356,23 @@ export class DispatchApiClient {
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
     const answer = await this.read("/api/v1/issues", {}, query);
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
+  }
+  /** One page of the issue list (`limit` 1 to `MAX_ISSUE_PAGE_LIMIT`, from `offset`), with the
+   *  count of every issue the filters match, which says where the next page starts
+   *  (`nextOffsetPage`). A server answers a request that names `limit` with the page object
+   *  alone; a plain list is read as one page that holds every row, so a caller pages on. */
+  async listIssuePage(
+    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
+  ): Promise<IssueSummaryPage> {
+    const answer = await this.read("/api/v1/issues", {}, query);
+    return Array.isArray(answer)
+      ? {
+          issues: answer,
+          total: query.offset + answer.length,
+          limit: query.limit,
+          offset: query.offset,
+        }
+      : answer;
   }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to

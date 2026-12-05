@@ -304,6 +304,8 @@ export const clockSpecNames: readonly string[] = [
   "agent-workspace-timing",
   "heavy-bodies",
   "nested-directive",
+  "priority-page-lab",
+  "priority-page-production",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in

@@ -51,6 +51,7 @@ import {
   answeredWhole,
   type IssueListing,
   listsQueued,
+  readsInPages,
   useIssueTableItems,
 } from "./issues-table-data";
 import {
@@ -69,7 +70,9 @@ import {
   NOBODY_FACET,
   narrowsNothing,
   PAGE_SIZES,
+  SERVER_ORDER,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
 } from "./issues-table-model";
 import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issues-table-page";
 import { GroupRow, IssueRow } from "./issues-table-rows";
@@ -80,6 +83,12 @@ import { issueIsUnread } from "./UnreadDot";
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
+/** The rows a table read in pages draws while the view asks for more than its read answers: none,
+ *  since a sort or a filter over the pages in so far would answer over part of the listing. */
+const NO_ITEMS: Item[] = [];
+/** When a table read in pages applies a sort or a filter, which its sorts and filters add to
+ *  their names while the rest of its pages load (`DataTable`'s `waits`). */
+const WAITS = "once every issue is in";
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags
  *  there are dragged once rather than once per priority. A priority's own page names its own
@@ -201,8 +210,12 @@ export function IssuesTable({
   // Whether the listing's one open read is every row it holds, so the table reads no closed
   // issue beside it (`answeredWhole`).
   const whole = answeredWhole(listing);
+  // Whether the listing is read a page at a time (`readsInPages`): the work under one priority, or
+  // in flight under none, which opens in the server's own order, the one its first page can be
+  // drawn in.
+  const paged = readsInPages(listing);
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableView(stateKey);
+    useTableView(stateKey, paged ? SERVER_ORDER : undefined);
   const address = usePageAddress();
   const navigate = useAddressNavigate();
   const { sorting, grouping, filters, search } = view;
@@ -276,6 +289,15 @@ export function IssuesTable({
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
+  // A listing read in pages draws its first rows as soon as they are in, in the server's order,
+  // while the rest load behind them (`useIssuePages`), as long as the view asks for nothing its
+  // read does not answer (`viewAnsweredByRead`). A view that sorts, filters, searches, groups or
+  // narrows the rows any other way waits for the last page and draws no row until then: it would
+  // otherwise answer over part of the listing. Every sort and filter of the table says it waits
+  // while the rest load (`WAITS`), and the notice under the toolbar says how much is in.
+  const loadingRest = paged && loaded && !issues.allIn;
+  const waitingForRows =
+    loadingRest && (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded));
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -309,9 +331,10 @@ export function IssuesTable({
   // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
   // state, so the chip counts what it shows only once the rows the table waits on are in: not
   // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for are still out, where it would count rows the table has not read. Until then it
-  // names its narrowing alone.
-  const counted = loaded && listingError === undefined && (!wantsDone || doneLoaded);
+  // asked for, or the later pages of a listing read in pages, are still out, where it would
+  // count rows the table has not read. Until then it names its narrowing alone.
+  const counted =
+    loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
   const pickedChip: FilterChip | undefined =
     picked === null
       ? undefined
@@ -337,7 +360,7 @@ export function IssuesTable({
   );
 
   const model = useDataTable<Item>({
-    rows: items,
+    rows: waitingForRows ? NO_ITEMS : items,
     columns,
     getRowId: (item) => item.issue.key,
     layout,
@@ -453,9 +476,10 @@ export function IssuesTable({
   // the Inbox's marks to, written against the table's own `rowSelection` rather than a second
   // selection beside it. Joined into a string, so the pruning runs when the keys change rather
   // than on every render that rebuilds the rows, and `undefined` while the listing is still out,
-  // which prunes nothing.
+  // or while a listing read in pages withholds its rows until its last page, which prunes
+  // nothing.
   const listedKeys =
-    issues.data === undefined
+    issues.data === undefined || waitingForRows
       ? undefined
       : table
           .getFilteredRowModel()
@@ -563,14 +587,18 @@ export function IssuesTable({
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
+  // Held until every page of a listing read in pages is in: a link to the table's tenth page of
+  // rows names rows the pages in so far may not reach yet.
+  const allIn = issues.allIn;
   useEffect(() => {
     if (
       (!wantsDone || everyIssue.data !== undefined) &&
       issues.data &&
+      allIn &&
       pagination.pageIndex >= Math.max(pageCount, 1)
     )
       table.setPageIndex(Math.max(pageCount - 1, 0));
-  }, [wantsDone, everyIssue.data, issues.data, pagination.pageIndex, pageCount, table]);
+  }, [wantsDone, everyIssue.data, issues.data, allIn, pagination.pageIndex, pageCount, table]);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
     [items, openFilter, filters, search]
@@ -650,6 +678,12 @@ export function IssuesTable({
                 Loading closed issues…
               </p>
             ) : null}
+            {loadingRest ? (
+              <p aria-live="polite" className={textMutedOnCanvas}>
+                Loading the rest of the issues… {issues.data?.length ?? 0} of {issues.total ?? 0}{" "}
+                in. Filters and sorts wait for every issue.
+              </p>
+            ) : null}
             {/* Issues by status: a click shows only that status, a second click every status. */}
             <IssueTableStatus
               epics={epics}
@@ -661,6 +695,7 @@ export function IssuesTable({
         ) : null}
 
         <IssueTableToolbar
+          defaultSorting={paged ? SERVER_ORDER : undefined}
           selection={pickedChip}
           stateKey={stateKey}
           table={table}
@@ -763,9 +798,11 @@ export function IssuesTable({
           <OpenedLabelsContext.Provider value={openedLabels}>
             <DataTable
               empty={
-                empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
-                  ? empty
-                  : "No issues match these filters."
+                waitingForRows
+                  ? "Filters and sorts apply once every issue is in."
+                  : empty !== undefined && narrowsNothing(view) && !flags.needsYou && !flags.unread
+                    ? empty
+                    : "No issues match these filters."
               }
               filterCounted={filterCounted}
               filterCounts={openFacets}
@@ -812,6 +849,7 @@ export function IssuesTable({
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
+              waits={loadingRest ? WAITS : undefined}
             />
           </OpenedLabelsContext.Provider>
 
