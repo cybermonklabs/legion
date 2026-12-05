@@ -65,7 +65,6 @@ class Scratch {
     return stdout.trim();
   }
 
-  /** Writes `files` and commits them on the current branch; returns the commit's oid. */
   async commit(message: string, files: Record<string, string>): Promise<string> {
     for (const [path, content] of Object.entries(files)) {
       await mkdir(dirname(join(this.dir, path)), { recursive: true });
@@ -76,7 +75,6 @@ class Scratch {
     return this.git(["rev-parse", "HEAD"]);
   }
 
-  /** Merges `rev` into the current branch, writing `resolution` over any conflicted file. */
   async merge(rev: string, message: string, resolution: Record<string, string> = {}) {
     await this.git(["merge", "-q", "--no-ff", "--no-commit", rev], [0, 1]);
     return this.commit(message, resolution);
@@ -129,8 +127,6 @@ function changelog(line3: string): string {
   return `# x\n\n${line3}\n\nline 5\n`;
 }
 
-/** Test 1's history: main A, B (changelog line 3), C (README only); `legion/T-1` from A changes
- * changelog line 3 (X), merges main at B resolving the conflict (M1), then merges main at C (M2). */
 async function changelogHistory() {
   const scratch = await Scratch.create();
   const a = await scratch.commit("A", {
@@ -158,7 +154,6 @@ function mergeOf(merges: MergeRecord[], oid: string): MergeRecord {
   return merge;
 }
 
-/** `merge` counted against the fix `commit` under `glob`, as `summarise` pairs them. */
 function pairOf(merge: MergeRecord, glob: string, commit: string): FixPair {
   const { oid, branch_parent, upstream_parent, conflicts } = merge;
   return { oid, glob, commit, branch_parent, upstream_parent, paths: conflicts ?? [] };
@@ -242,7 +237,6 @@ describe("analysePullRequest", () => {
     const x = await scratch.commit("X", { "mine.txt": "mine\n" });
     const m = await scratch.merge("feature/other", "M");
     await scratch.publishMain();
-    // The pull request's list holds its own line only, so the other branch's Y is outside it.
     const pr = await scratch.pullRequest("legion/T-3", [x, m]);
 
     const record = await analysePullRequest(scratch.repo(), pr, UPSTREAM);

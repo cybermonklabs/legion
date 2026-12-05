@@ -61,8 +61,6 @@ concurrency:
   group: codeql-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The analyze job declares every scope it needs in a block of its own; nothing runs under this
-# default.
 permissions: {}
 
 jobs:
@@ -78,7 +76,6 @@ jobs:
   analyze:
     name: Analyze
     runs-on: ubuntu-24.04-arm
-    # The four analyses run one after another in this job, where they ran side by side.
     timeout-minutes: 60
     # The starter workflow's least permissions: security-events: write uploads the results,
     # packages: read fetches CodeQL packs, actions: read and contents: read let the action read

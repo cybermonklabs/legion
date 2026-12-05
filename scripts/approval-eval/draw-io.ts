@@ -33,7 +33,6 @@ import type { NearDuplicateJoin, ParentChange, TreeOutcome } from "./trees";
  * scores are the same thing, so `run-round.ts` and `analyze.ts` take them from here as well.
  */
 
-/** One slice of the draw. */
 export type SliceName = "fit" | "report" | "anchor" | "reserve";
 
 /** The four slices, in the order a group is offered to them. */
@@ -55,19 +54,13 @@ export interface BacklogRoots {
   readAt: string;
   /** Where this run took it from: `dispatch`, or the file it was pinned from. */
   source: string;
-  /** One entry per issue: its key, and the facts the never-decide rule reads. */
   issues: Array<{ key: string } & IssueFacts>;
 }
 
-/**
- * What the never-decide rule was for one draw, what applying it cost, and what was checked of
- * the text it judged.
- */
 export interface DrawRule {
   model: string;
   /** The SHA-256 of the prose the rule applied: another definition is another reading. */
   definitionSha256: string;
-  /** The directory the rule's answers were kept in, and null where none was. */
   cache: string | null;
   asked: number;
   cached: number;
@@ -79,7 +72,6 @@ export interface DrawRule {
    * A draw written before draws recorded it has none.
    */
   servedModels?: Record<string, number>;
-  /** One line per case the rule read: where its answer came from and the model that served it. */
   answers?: { caseId: string; source: NeverDecideSource; servedModel: string | null }[];
   /**
    * What was done to the text the rule was handed, and the bound under which that stops
@@ -99,7 +91,6 @@ export interface DrawRule {
   renderingCheck: string;
 }
 
-/** What the draw left out, counted and listed by the rule that left it out. */
 export interface DrawExcluded {
   held: { total: number; byKind: Record<string, number>; cases: ExcludedCase[] };
   undrawable: {
@@ -238,31 +229,14 @@ export interface DrawFacts {
    * own, and `run-round.ts` refuses the draw where `strata.ts` reads the corpus whole.
    */
   cut?: string;
-  /** What the cases were grouped by. A draw made before this was recorded carries none. */
   groupKey?: string;
-  /**
-   * The roots the never-decide rule was handed, as the draw recorded them under
-   * `backlogLegionRoots`. A draw recording none carries none. The reading time and the source
-   * that record carries are provenance no reader of a draw reads, and are not read here.
-   */
   roots?: ReadonlyArray<{ key: string } & IssueFacts>;
-  /**
-   * The eligible trees of a draw under a registered read, as `finalTest.trees` records them. A
-   * draw that read no reserve, or one made before the trees were recorded, carries none.
-   */
   finalTestTrees?: readonly FinalTestTree[];
-  /** The reference `finalTest` records, for a draw under a registered read of the reserve. */
   finalTestReference?: string;
-  /**
-   * Whether the draw applied the never-decide rule, where the draw records it, which is never
-   * other than whether it records the rule, the roots it was handed and how many it read.
-   */
   neverDecideApplied?: boolean;
-  /** The claim run and the build a draw under a registered read records. */
   claimRun?: BuildChain;
 }
 
-/** What one draw recorded of itself, which is what `draw.json` holds. */
 export interface DrawRecord {
   /** The corpus the draw was made over, resolved. */
   corpus: string;
@@ -278,9 +252,7 @@ export interface DrawRecord {
   groups: Record<CaseKind, number>;
   postCutCases: number;
   documentsUnread: number;
-  /** How many roots the never-decide rule was handed; null where the draw applied no rule. */
   backlogLegionRootsRead: number | null;
-  /** The roots the never-decide rule was handed; null where the draw applied no rule. */
   backlogLegionRoots: BacklogRoots | null;
   /** What the never-decide rule was for this draw; null where the draw applied no rule. */
   rule: DrawRule | null;
@@ -315,22 +287,18 @@ export interface DrawRecord {
  */
 export type DrawnSlices = Record<SliceName, string[]>;
 
-/** Where a draw writes its record, in the directory holding the slices it drew. */
 export function drawPath(slices: string): string {
   return join(slices, "draw.json");
 }
 
-/** Where a corpus carries the draw made over it, which is the `slices` directory beside it. */
 export function corpusDrawPath(corpus: string): string {
   return drawPath(join(corpus, "slices"));
 }
 
-/** Where a draw writes the case ids it drew, in the directory holding the slices. */
 export function slicesPath(slices: string): string {
   return join(slices, "slices.json");
 }
 
-/** Where a corpus carries the slices drawn over it, which is that same directory beside it. */
 export function corpusSlicesPath(corpus: string): string {
   return slicesPath(join(corpus, "slices"));
 }
@@ -347,10 +315,6 @@ function stringFault(record: Record<string, unknown>, name: string): string | nu
   return typeof value === "string" ? null : `holds a ${name} that is no string`;
 }
 
-/**
- * One field read as a string, null where the record holds none at all, and a refusal where it
- * holds something that is no string: the fault `stringFault` reads, in this reader's words.
- */
 function stringAt(record: Record<string, unknown>, name: string, where: string): string | null {
   const fault = stringFault(record, name);
   if (fault !== null) throw new CorpusError(`${where} ${fault}`);
@@ -383,28 +347,23 @@ function stringAt(record: Record<string, unknown>, name: string, where: string):
  * `DrawError` naming the status it came back under. One reading of the shape, three wordings.
  */
 export interface RootReading {
-  /** The root, and null where the entry is malformed. */
   root: ({ key: string } & IssueFacts) | null;
   /**
    * Which root it is, where the entry names a key that is a string, so that a refusal can name
    * it; null where it does not, and the caller then says which entry of the list it was.
    */
   key: string | null;
-  /** What is malformed, and null where nothing is. */
   fault: string | null;
 }
 
-/** One entry of a list of roots, read under the one policy `RootReading` states. */
 export function rootReadingOf(value: unknown): RootReading {
   const issue = recordOf(value);
   if (issue === null) return { root: null, key: null, fault: "is no issue" };
   const key = stringOf(issue.key);
   const status = stringOf(issue.status);
   if (key === null || status === null) {
-    // Which of the two it is: a key or a status of the wrong type, or neither named at all.
     const fault =
       stringFault(issue, "key") ?? stringFault(issue, "status") ?? "names no key or no status";
-    // The key where the entry names one, which is null exactly where the key is the bad field.
     return { root: null, key, fault };
   }
   const held = issue.labels;
@@ -441,14 +400,12 @@ export function rootReadingOf(value: unknown): RootReading {
   };
 }
 
-/** One entry of a draw's roots, whose every fault is the file being no draw. */
 function rootAt(value: unknown, at: number, path: string): { key: string } & IssueFacts {
   const read = rootReadingOf(value);
   if (read.root === null) throw new CorpusError(`${path} root ${read.key ?? at + 1} ${read.fault}`);
   return read.root;
 }
 
-/** The roots a draw recorded, read entry by entry, which is what a reader is handed. */
 function rootsAt(value: unknown, path: string): Array<{ key: string } & IssueFacts> {
   const record = recordOf(value);
   if (record === null) throw new CorpusError(`${path} holds backlogLegionRoots that are no record`);
@@ -513,10 +470,6 @@ function finalTestTreesAt(value: unknown, path: string): FinalTestTree[] | null 
   });
 }
 
-/**
- * The reference of the registered read a draw's final test records, and none where the draw
- * recorded no final test. A reference that is there and is no string is the file being no draw.
- */
 function finalTestReferenceAt(value: unknown, path: string): string | null {
   const record = recordOf(value);
   if (record === null) return null;
@@ -606,8 +559,6 @@ export function drawFactsOf(text: string, path: string): DrawFacts {
   if (applied !== undefined && typeof applied !== "boolean") {
     throw new CorpusError(`${path} holds a neverDecideApplied that is no boolean`);
   }
-  // One fact written in four fields: a draw that says it applied the rule records the rule, the
-  // roots and how many it read, and one that says it applied none records none of them.
   const ruled = [record.rule, record.backlogLegionRoots, record.backlogLegionRootsRead].map(
     (one) => one !== null && one !== undefined
   );
@@ -624,15 +575,6 @@ export function drawFactsOf(text: string, path: string): DrawFacts {
   return facts;
 }
 
-/**
- * The slices at `path`, and null where there is none there.
- *
- * One policy for both readers, and the same one the draw's own record is read under: a
- * directory holding no `slices.json` carries no slices, and a `slices.json` that is not the
- * case ids a draw writes stops the reading. A case id that is no string is that second thing:
- * one reader dropped it and the other took it as the empty id and then refused the corpus for
- * not holding a case of that name, and both read a corrupt file as a shorter draw.
- */
 export async function readSlices(path: string): Promise<DrawnSlices | null> {
   let text: string;
   try {
