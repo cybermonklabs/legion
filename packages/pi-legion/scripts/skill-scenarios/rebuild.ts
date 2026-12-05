@@ -18,6 +18,7 @@ import { outage } from "@legion/contracts/http-status";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
+import { blockPointers } from "./block-pointers";
 import { applyRebuildPatch, caseGit } from "./case-patch";
 import { dispatchGet, outRefusal, parseInstant, resolveDispatch } from "./production-dispatch";
 import { commitId, GhRoute, issueKey, nonEmpty, OwnWorkEvidence } from "./scored-runs-contracts";
@@ -199,7 +200,12 @@ type Staging = {
 };
 
 export type CaseScanDependencies = {
-  dispatch: (env: Environment, paths: readonly string[], at: string) => Promise<RecordedRead[]>;
+  dispatch: (
+    env: Environment,
+    paths: readonly string[],
+    at: string,
+    issue: string
+  ) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
 };
@@ -316,7 +322,8 @@ export async function prepareCase(
     dispatch = await deps.dispatch(
       env,
       [...new Set([issue, comments, ...input.dispatchReads])],
-      input.at
+      input.at,
+      input.issue.key
     );
     const issueRead = dispatch.find((read) => read.path === issue);
     if (issueRead === undefined)
@@ -586,6 +593,19 @@ function newestVersionRead(route: string, list: RecordedRead, segment: string): 
     : `/api/v1/artifacts/${encodeURIComponent(document.id)}/versions/${newest}`;
 }
 
+/** A document's version, as `GET /api/v1/artifacts/{id}/versions/{n}` answers it. */
+const DOCUMENT_VERSION = /^\/api\/v1\/artifacts\/[^/?]+\/versions\/\d+$/;
+const DocumentVersion = z.object({ markdown: z.string() });
+
+/** The text of `read`, a document's version that Dispatch answered with 200. */
+function versionText(read: RecordedRead): string {
+  try {
+    return DocumentVersion.parse(JSON.parse("body" in read ? read.body : "")).markdown;
+  } catch {
+    throw new DispatchRefusal(`GET ${read.path} answered no document text`);
+  }
+}
+
 /**
  * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
  * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
@@ -600,11 +620,20 @@ function newestVersionRead(route: string, list: RecordedRead, segment: string): 
  * recorded in place of the text path, which is not requested. A document the list does not hold,
  * or that holds no version at the cut, did not exist then: it gives no read, and nothing is
  * recorded for it.
+ *
+ * The rig seeds a case's Dispatch from the bundle alone and refuses a document whose block pointer
+ * names a document the bundle does not hold. So each captured document's text is read for its
+ * block pointers (`blockPointers`), and for each document of an issue of `issue`'s project that a
+ * pointer names and the capture does not hold, the target issue's read, its document list and the
+ * document's newest version at the cut are recorded, by the rule above; the documents so added
+ * are read in turn, until no new target remains. A pointer at a project's document, or at an issue
+ * of another project, is not followed: the rig seeds neither.
  */
 export async function captureDispatch(
   env: Environment,
   paths: readonly string[],
-  at: string
+  at: string,
+  issue: string
 ): Promise<RecordedRead[]> {
   const cut = parseInstant(at);
   if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
@@ -659,6 +688,31 @@ export async function captureDispatch(
         ? route
         : newestVersionRead(route, await read(`/api/v1/issues/${key}/artifacts`), segment);
     if (target !== undefined) answers.set(target, await read(target));
+  }
+  // The case's project key and its dash, which begins each key of the project's issues.
+  const project = issue.slice(0, issue.lastIndexOf("-") + 1);
+  const followed = new Set<string>();
+  // A Set's iteration also visits the documents added to it while it runs.
+  const documents = new Set(
+    [...answers.values()].filter(
+      (answer) => answer.status === 200 && DOCUMENT_VERSION.test(answer.path)
+    )
+  );
+  for (const document of documents) {
+    for (const pointer of blockPointers(versionText(document))) {
+      if (!pointer.issue?.startsWith(project)) continue;
+      const named = `${pointer.issue}/${pointer.document}`;
+      if (followed.has(named)) continue;
+      followed.add(named);
+      const issuePath = `/api/v1/issues/${pointer.issue}`;
+      const list = await read(`${issuePath}/artifacts`);
+      const text = `${issuePath}/artifacts/${pointer.document}/text`;
+      const version = newestVersionRead(text, list, pointer.document);
+      if (version === undefined || answers.has(version)) continue;
+      for (const route of [issuePath, list.path, version]) answers.set(route, await read(route));
+      const added = answers.get(version);
+      if (added?.status === 200) documents.add(added);
+    }
   }
   return [...answers.values()];
 }

@@ -12,6 +12,11 @@ It refuses a case if the issue returns 404, but keeps a 404 for any other read.
 It records outages as `unavailable` and refuses other unsuccessful statuses.
 Dispatch's document text route (`/api/v1/issues/{key}/artifacts/{slug}/text`) holds no past answer, so the tool reads a document's text at the cut as its newest version at the cut:
 it finds the document in the issue's document list at the cut and records `/api/v1/artifacts/{id}/versions/{n}` in place of the text path, and a document the issue did not hold at the cut gives no read.
+The rig seeds a case's Dispatch from the bundle alone and refuses a case whose document points at a document the bundle lacks.
+The tool reads each captured document for block pointers in typed blocks' `block[]` attributes, using `block-pointers.ts`.
+For each target document on an issue in the case's project, it captures that issue, its document list, and the document's newest version at the cut.
+It reads the added documents for pointers in turn, until no new target remains.
+It does not follow pointers to project-scope documents or issues in other projects, because the rig seeds neither.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 The repository contains no defaults for those inputs.

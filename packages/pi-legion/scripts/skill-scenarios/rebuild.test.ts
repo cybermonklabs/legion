@@ -1378,6 +1378,129 @@ test("rebuild refuses a document version that does not name the cut", async () =
   ]);
 });
 
+/** Dispatch at the cut answering each route of `world` with its JSON body and any other with 404,
+ * logging each route it is asked. */
+function servedAtCut(dir: string, requests: string[], world: ReadonlyMap<string, unknown>) {
+  return brokerDispatchFixture(dir, (route, headers) => {
+    requests.push(route);
+    const body = world.get(route);
+    return body === undefined
+      ? new Response(null, { status: 404 })
+      : Response.json(body, { headers: { ...headers, "content-type": "application/json" } });
+  });
+}
+
+/** A document as an issue's document list at the cut lists it, with the versions made by then. */
+function listed(id: string, slug: string, versions: number[]) {
+  return { id, slug, name: slug, kind: "doc", versions: versions.map((number) => ({ number })) };
+}
+
+const parentPath = "/api/v1/issues/DEMO-20";
+const grandparentPath = "/api/v1/issues/DEMO-19";
+const verificationVersion = documentVersion("verification-21", 1);
+/** The case's Verification check serves its parent's spec, a project's document, an issue of
+ * another project, a document of the parent made after the cut and an issue made after the cut;
+ * the parent's spec serves the grandparent's, and points back at the case's check. */
+const pointedWorld = new Map<string, unknown>([
+  [issuePath, issue],
+  [commentsPath, [before]],
+  [documentList, [listed("verification-21", "verification-md", [1])]],
+  [
+    verificationVersion,
+    {
+      markdown: [
+        "```",
+        ':::check{#c-fenced serves="dispatch://DEMO-18/spec#b-r-fenced"}',
+        "```",
+        ':::check{#c-unit serves="dispatch://DEMO-20/spec#b-r-parent dispatch://DEMO/artifact/guide#b-g dispatch://OTHER-3/spec#b-o dispatch://DEMO-20/artifact/later#b-l dispatch://DEMO-17/spec#b-r-gone"}',
+        "Run the unit test.",
+        ":::",
+      ].join("\n"),
+    },
+  ],
+  [parentPath, { key: "DEMO-20", resolved_repo: kase.issue.repository }],
+  [`${parentPath}/artifacts`, [listed("spec-20", "spec", [1, 2]), listed("later-20", "later", [])]],
+  [
+    documentVersion("spec-20", 2),
+    {
+      markdown: [
+        ':::plan_task{#t-root serves="dispatch://DEMO-19/spec#b-r-root" parent="dispatch://DEMO-21/artifact/verification-md#b-c-unit"}',
+        "Serve the root.",
+        ":::",
+      ].join("\n"),
+    },
+  ],
+  [grandparentPath, { key: "DEMO-19", resolved_repo: kase.issue.repository }],
+  [`${grandparentPath}/artifacts`, [listed("spec-19", "spec", [1])]],
+  [documentVersion("spec-19", 1), { markdown: "The root's requirement." }],
+]);
+
+test("rebuild captures at the cut each document of the case's project that a captured document points at", async () => {
+  const requests: string[] = [];
+  const { dir, deps, objects } = fixture();
+  const env = await servedAtCut(dir, requests, pointedWorld);
+  let staged: StagedRead[] = [];
+  await rebuild({ ...kase, dispatchReads: [documentText("verification-md")] }, dir, env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      const bundle: { dispatch: StagedRead[] } = JSON.parse(stagedObject(objects, object));
+      staged = bundle.dispatch;
+    },
+  });
+  const parentSpec = documentVersion("spec-20", 2);
+  const grandparentSpec = documentVersion("spec-19", 1);
+  // The fenced pointer, the project's document and the other project's issue are never asked;
+  // the parent's later document and the later issue are looked up and give no read.
+  expect(requests).toEqual([
+    issuePath,
+    commentsPath,
+    documentList,
+    verificationVersion,
+    `${parentPath}/artifacts`,
+    parentPath,
+    parentSpec,
+    "/api/v1/issues/DEMO-17/artifacts",
+    `${grandparentPath}/artifacts`,
+    grandparentPath,
+    grandparentSpec,
+  ]);
+  expect(staged.map((read) => read.path)).toEqual([
+    issuePath,
+    commentsPath,
+    verificationVersion,
+    parentPath,
+    `${parentPath}/artifacts`,
+    parentSpec,
+    grandparentPath,
+    `${grandparentPath}/artifacts`,
+    grandparentSpec,
+  ]);
+  expect(staged.find((read) => read.path === parentSpec)).toEqual({
+    path: parentSpec,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(pointedWorld.get(parentSpec)),
+  });
+});
+
+test("rebuild refuses a document version that holds no document text", async () => {
+  const { dir, deps, uploads } = fixture();
+  const world = new Map(pointedWorld).set(verificationVersion, { text: "no markdown" });
+  const env = await servedAtCut(dir, [], world);
+  const reason = `GET ${verificationVersion} answered no document text`;
+  await expect(
+    rebuild({ ...kase, dispatchReads: [documentText("verification-md")] }, dir, env, {
+      ...deps,
+      dispatch: captureDispatch,
+    })
+  ).rejects.toThrow(reason);
+  expect(uploads).toEqual([]);
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: kase.id, event: "dispatch", result: "refused", reason },
+  ]);
+});
+
 test("rebuild requires a broker cut at the schema", () => {
   for (const at of ["2026-01-01T00:00:00.1234567Z", "0001-01-01T00:00:00Z"]) {
     expect(() => RebuildCase.parse({ ...kase, at })).toThrow();
