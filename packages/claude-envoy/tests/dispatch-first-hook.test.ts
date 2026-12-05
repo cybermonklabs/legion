@@ -34,7 +34,6 @@ async function runHook(
   return { exitCode, stdout, stderr }
 }
 
-/** The Dispatch token the hook is handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 const withDispatch = { DISPATCH_URL: "http://127.0.0.1:9", DISPATCH_TOKEN }
 
@@ -48,10 +47,6 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
     expect(output.hookSpecificOutput.hookEventName).toBe("SessionStart")
     const context: string = output.hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    // The skill arrives whole from the plugin's own skills/ link, frontmatter dropped. The
-    // frontmatter is cut by its syntax — the `---` block the file opens with — so this reads no
-    // word of the skill: the block must be found and must not arrive, and the bytes after it must
-    // arrive whole.
     const skill = await readFile(join(packageRoot, "skills", "dispatch-first", "SKILL.md"), "utf8")
     const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(skill)?.[0] ?? ""
     expect(frontmatter).not.toBe("")
