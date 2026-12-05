@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,150 @@
+@@ -21,83 +21,160 @@
   * any app-shell singleton.
   */
  
@@ -131,7 +131,8 @@
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
-+import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from "./ask-content";
++import { relaxAskContentCheck } from "./ask-content";
++import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
  import {
 -  dispatchMarkPlugins,
 -  remarkDispatchMarksPlugin,
@@ -159,15 +160,15 @@
 +import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 +import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 +import { registerPopoverHookInstance } from "./dispatch-popover-hook";
++import type { BlockMark, ChangeDecorations } from "./display-decorations";
 +import { type DocumentJSON, documentFromJSON } from "./document-json";
-+import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from "./editor/schema/block-ids";
++import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
++import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 +import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-+import type { ChangeDecorations } from "./editor-change-decorations";
 +import {
 +  setChangeDecorations as applyChangeDecorations,
 +  editorChangeDecorationsPlugin,
 +} from "./editor-change-decorations";
-+import type { BlockMark } from "./editor-highlights";
 +import {
 +  setBlockMarks as applyBlockMarks,
 +  editorHighlightsPlugin,
@@ -209,11 +210,20 @@
 +import { keepTheEditableInItsBox } from "./view-container";
  
 -export type { MarkAction, SelectionBarActionKind, PopoverActionKind } from "./dispatch-marks";
++export { TextSelection } from "@milkdown/kit/prose/state";
++export type {
++  EditorView,
++  NodeView,
++  NodeViewConstructor,
++  ViewMutationRecord,
++} from "@milkdown/kit/prose/view";
 +export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
++export type { Doc as YDoc } from "yjs";
++export { holdEditsToBlock } from "./block-edit-hold";
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +172,56 @@ export type {
+@@ -105,22 +182,72 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -225,6 +235,13 @@
 +  RecordMarkPlacement,
 +  SelectionBarActionKind,
 +} from "./dispatch-marks";
++export { DOMSerializer, type ProseMirrorNode } from "./display";
++export type {
++  BlockMark,
++  BlockWidget,
++  ChangeDecorations,
++  TextDecoration,
++} from "./display-decorations";
 +export type { DocumentJSON, DocumentMarkJSON } from "./document-json";
  export {
    BLOCK_ID_ATTR,
@@ -234,8 +251,7 @@
 -  setBlockIdGenerator,
  } from "./editor/schema/block-ids";
 -export { createTypedBlockCommands } from "./typed-block-commands";
-+export type { BlockWidget, ChangeDecorations, TextDecoration } from "./editor-change-decorations";
-+export type { BlockMark } from "./editor-highlights";
++export { createProofDoc } from "./proof-doc";
 +export type {
 +  RemarkOutcome,
 +  RemarkRefusal,
@@ -263,6 +279,16 @@
    TypedBlockMenuItem,
  } from "./typed-block-commands";
 +export { createTypedBlockCommands } from "./typed-block-commands";
++export {
++  type AnchoredBlock,
++  type AnchoredBlockHost,
++  AnchoredBlockView,
++  type AskStateOf,
++  askBlockEditingPlugin,
++  editingAskBlockPos,
++  readingsInOpenAsks,
++  readingsInOpenAsksPlugin,
++} from "./typed-block-views";
 +
 +/** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
 + *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
@@ -274,7 +300,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +238,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +264,16 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -294,7 +320,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +263,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +289,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -387,7 +413,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +354,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +380,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -475,7 +501,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +446,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +472,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -489,7 +515,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +477,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +503,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -506,7 +532,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +491,260 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +517,260 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -780,7 +806,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +752,13 @@ export async function createProofEditor(
+@@ -285,16 +778,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -800,7 +826,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +768,37 @@ export async function createProofEditor(
+@@ -304,24 +794,37 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -840,11 +866,11 @@
 +    .use(referencePickerPlugin)
 +    .use(listTabPlugin)
      .use(placeholderPlugin)
-+    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
++    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +813,26 @@ export async function createProofEditor(
+@@ -336,17 +839,26 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -861,7 +887,7 @@
 -  const setReadOnly = (readOnly: boolean) => {
 -    currentReadOnly = readOnly;
 -    view.setProps({ editable: () => !currentReadOnly });
-+  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
++  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts)
 +  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
 +  const applyAccess = (access: ProofEditorAccess) => {
 +    currentAccess = access;
@@ -876,7 +902,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +840,99 @@ export async function createProofEditor(
+@@ -354,53 +866,99 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -970,21 +996,22 @@
 +              }
 +            : { mode: "none" },
 +        }) as never
-+      );
+       );
+-      const parsed = importParser(markdown);
 +      // This parser is its own, so the shared parserCtx's rule is applied here too: no inline
 +      // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts).
 +      const parsed = withoutLeafMarks(importParser(markdown));
 +      if (opts.blockSchema && currentAccess === "edit")
 +        assertCreatable(opts.blockSchema, parsed.content);
-+      const { state } = view;
+       const { state } = view;
+-      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
 +      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
 +      // (./table-editing.ts).
 +      view.dispatch(
 +        state.tr
 +          .replaceWith(0, state.doc.content.size, parsed.content)
 +          .setMeta(DOCUMENT_LOAD_META, true)
-       );
--      const parsed = importParser(markdown);
++      );
 +    },
 +    setDocumentJSON(tree: DocumentJSON): void {
 +      // No parser runs: the tree is a document already, and this only rebuilds it against this
@@ -992,8 +1019,7 @@
 +      // every import seam applies holds here too: no inline leaf of the document carries a mark
 +      // (./editor/schema/leaf-marks.ts).
 +      const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
-       const { state } = view;
--      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
++      const { state } = view;
 +      // A load too, which repairs no table (./table-editing.ts).
 +      view.dispatch(
 +        state.tr
@@ -1003,7 +1029,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +943,86 @@ export async function createProofEditor(
+@@ -411,34 +969,86 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1101,7 +1127,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1032,143 @@ export async function createProofEditor(
+@@ -448,16 +1058,143 @@ export async function createProofEditor(
        }
        return null;
      },

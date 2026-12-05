@@ -66,10 +66,9 @@ PROGRAMS = [
     ("dispatch_ui", "packages/dispatch/web/tsconfig.test.json", DASHBOARD_TYPECHECK),
     ("dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json", DASHBOARD_TYPECHECK),
     ("dispatch_ui", "packages/dispatch/e2e/tsconfig.json", DASHBOARD_TYPECHECK),
-    # The proof editor's and the docs site's steps run the same `bun run typecheck`, whose recipe
-    # names a project file of its own rather than the directory's tsconfig.json.
-    ("dispatch_ui", "packages/proof-editor/tsconfig.check.json",
-     at("dispatch-ui", "Typecheck proof editor (bun run typecheck: bunx tsc --noEmit -p tsconfig.check.json)")),
+    ("dispatch_ui", "packages/proof-editor", at("dispatch-ui", "Typecheck proof editor (bun run typecheck: bunx tsc --noEmit)")),
+    # The docs site's step runs `bun run typecheck`, whose recipe names a project file of its own
+    # rather than the directory's tsconfig.json.
     ("docs", "docs/site/tsconfig.tools.json",
      "docs-site.yaml's build job: Typecheck the docs site (bun run typecheck: tsc --noEmit -p tsconfig.tools.json), "
      "which ci.yaml's docs job calls"),
@@ -130,10 +129,9 @@ BUNDLES = [
 LISTED = [
     ("dispatch_ui", "packages/contracts/src", ("dispatch_ui",),
      "the dashboard's and the proof editor's typechecks, tests and SPA build compile the contracts modules "
-     'their five programs import and what those import, and no other: `packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`, '
-     '`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-tools"`, `packages/dispatch/web/vite.config.ts#"@legion/contracts/http-status"` '
-     'and `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias four of the entries the dashboard imports to the same sources, '
-     "and the dashboard imports a fifth, ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
+     "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "
+     "through the package's own exports, whose `packages/contracts/package.json#browser` condition names the same sources, "
+     "and the dashboard imports ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
      "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
     # The browser suite has no tsc program of its own. Its rows drive the SPA built from
     # packages/dispatch, which bundles the proof editor, and the Playwright config and the e2e
@@ -146,8 +144,8 @@ LISTED = [
     # the union of the two sets: a module only the command loads is one the suite loads too.
     # Its jobs' `Build contracts for dispatch e2e` step runs packages/contracts' `build:dispatch`,
     # which bundles the entries packages/dispatch imports
-    # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
-    # ./legion-api, whose types the SPA's sources import and whose
+    # (`packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds the script to every
+    # one of them, ./legion-api among them, whose types the SPA's sources import and whose
     # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
     # value, read from dist/legion-api.js by Playwright's Node run); the dashboard's tsc programs
     # compile every one of them, and so the build compiles nothing outside dispatch_ui's set. A

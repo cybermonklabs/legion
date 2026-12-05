@@ -17,7 +17,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; `packages/dispatch/web/vite.config.ts#alias`, whose @legion/proof-editor entries resolve into it; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
                                           f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
@@ -40,6 +40,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/**", "`packages/dispatch/web/src/features/doc/schema.ts#manifest`, `packages/dispatch/web/src/features/refs/markdown-engine.test.ts#manifest` and `packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx#manifest` import blocks.json, and `packages/proof-editor/tests/manifest-schema.test.ts#manifest`, `packages/proof-editor/tests/block-schema-fixture.ts#serverBlockSchema` and `packages/proof-editor/tests/nested-directive.test.ts#serverBlockSchema` read it; `packages/proof-editor/tests/ask-concurrent-edit.test.ts#serverBlockNodeTypes` reads block-node-types.json of the same directory"),
     (f"{ENVOY}/internal/dispatch/pmdoc/testdata/fixtures.json", "read by `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#pmdocFixtures` and `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#TABLE_PATH`, the second the new URL of its path, for the three suites this job runs over the one table: features/refs/fixture-table-readings.test.ts, markdown-engine.test.ts and markdown-surfaces.test.tsx; "
      f"and by `packages/proof-editor/tests/live-headless-parity.test.ts#fixtures` at a new URL, the live editor's `setMarkdown` held to each reading of the table, which {at('dispatch-ui', 'Test proof editor')} runs"),
+    (f"{ENVOY}/internal/dispatch/pmdoc/gen/tsconfig.json", f"`packages/dispatch/e2e/__tests__/manifest-resolution.test.ts#tsconfigs` reads it as tsc does, which holds the generator's program to no path map of a package it resolves through that package's manifest, and {DISPATCH_UI_HARNESS} runs that suite"),
     (f"{FIX}/short-thumbprint.json", f"`packages/dispatch/web/src/features/credentials/logic/signins.test.ts#fixturePath` reads the key labels shared with the CLI, and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),
     (f"{ENVOY}/internal/dispatch/pmdoc/heavybodies/testdata/shared-bodies.json", f"`packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts#TABLE_PATH` reads it, and {DISPATCH_UI_HARNESS} runs that suite: the digest table holding e2e/heavy-bodies.ts's bodies to the Go shapes that spell the same bytes"),
     (f"{ENVOY}/internal/dispatch/specgraph/schema/**", f"`packages/dispatch/e2e/__tests__/spec-node-schema.test.ts#validate` compiles spec-node.schema.json under it, at the URL of `packages/dispatch/e2e/__tests__/spec-node-schema.test.ts#specgraphPath`, and {DISPATCH_UI_HARNESS} runs that suite"),
@@ -57,6 +58,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{ENVOY}/going/testdata/**", "`packages/proof-editor/tests/going-answer-no-link.test.ts#fixturePath`"),
     ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt); "
                                        f"packages/dispatch/web/tsconfig.scripts.json lists it in its files, so {DISPATCH_UI_TYPECHECK} compiles it"),
+    ("biome.json", "`packages/dispatch/e2e/__tests__/editor-import-rule.test.ts#BIOME_CONFIG` copies it into each tree the editor import rule's rows lint, "
+                   f"and {DISPATCH_UI_HARNESS} runs that suite"),
     ("scripts/e2e/lib/process-tree.sh", "`packages/dispatch/e2e/acceptance/replace-blocks.sh#$repo_root/scripts/e2e/lib/process-tree.sh` sources it, and "
                                         f"e2e/__tests__/replace-blocks-guard.test.ts, which {DISPATCH_UI_HARNESS} runs, runs that script"),
     (f"{ENVOY}/internal/dispatch/githubapi/testdata/proxy-contract.json",

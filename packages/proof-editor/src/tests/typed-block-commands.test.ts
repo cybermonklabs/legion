@@ -1,10 +1,7 @@
 import { history, undo } from "@milkdown/kit/prose/history";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-import {
-  blockIdOf,
-  createBlockIdsPlugin,
-  setBlockIdGenerator,
-} from "../editor/schema/block-ids.js";
+import { blockIdOf, setBlockIdGenerator } from "../editor/schema/block-ids.js";
+import { createBlockIdsPlugin } from "../editor/schema/block-ids-plugin.js";
 import { createTypedBlockCommands } from "../lib.js";
 import { createHeadlessProof } from "../lib-headless.js";
 import { test } from "./harness.js";

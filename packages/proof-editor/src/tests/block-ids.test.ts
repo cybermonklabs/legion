@@ -4,11 +4,11 @@ import { ySyncPluginKey } from "y-prosemirror";
 import {
   BLOCK_ID_ATTR,
   blockIdOf,
-  createBlockIdsPlugin,
   isIdentifiedBlock,
   setBlockIdGenerator,
   withBlockIds,
 } from "../editor/schema/block-ids.js";
+import { createBlockIdsPlugin } from "../editor/schema/block-ids-plugin.js";
 
 import { createHeadlessProof } from "../lib-headless.js";
 import { test } from "./harness.js";

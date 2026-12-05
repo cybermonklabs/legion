@@ -1,6 +1,5 @@
-import type { NodeView } from "@milkdown/kit/prose/view";
+import { type NodeView, type ProseMirrorNode, Schema } from "@legion/proof-editor/testing";
 import { act } from "@testing-library/react";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 import type { RequirementCoverage } from "../api/types";
 import type { FakeEditor } from "./document-runtime";

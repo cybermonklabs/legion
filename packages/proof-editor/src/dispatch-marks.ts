@@ -27,8 +27,8 @@ import type { ParserState } from "@milkdown/kit/transformer";
 import { $markAttr, $markSchema } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
-import { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
+import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 
 // ============================================================================
 // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)

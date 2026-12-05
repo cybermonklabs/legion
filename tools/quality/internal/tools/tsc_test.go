@@ -165,26 +165,25 @@ func TestTscExcludedProgramsCarryTheirReasons(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	if want := []string{"docs/site/tsconfig.json", "packages/dispatch/tsconfig.base.json", "packages/proof-editor/tsconfig.json"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"docs/site/tsconfig.json", "packages/dispatch/tsconfig.base.json"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("excluded programs %v, want %v", names, want)
 	}
 	// packages/dispatch/tsconfig.json stays a program by path, as does another tsconfig.base.json:
 	// only the package's options-only base is excluded.
 	repo := testgit.Init(t, map[string]string{
-		"docs/site/tsconfig.json":                   "{}\n",
-		"docs/site/tsconfig.tools.json":             "{}\n",
-		"packages/dispatch/tsconfig.base.json":      "{}\n",
-		"packages/dispatch/tsconfig.json":           "{}\n",
-		"packages/proof-editor/tsconfig.json":       "{}\n",
-		"packages/proof-editor/tsconfig.check.json": "{}\n",
-		"tsconfig.base.json":                        "{}\n",
-		"src/a.ts":                                  "export const a = 1;\n",
+		"docs/site/tsconfig.json":              "{}\n",
+		"docs/site/tsconfig.tools.json":        "{}\n",
+		"packages/dispatch/tsconfig.base.json": "{}\n",
+		"packages/dispatch/tsconfig.json":      "{}\n",
+		"packages/proof-editor/tsconfig.json":  "{}\n",
+		"tsconfig.base.json":                   "{}\n",
+		"src/a.ts":                             "export const a = 1;\n",
 	})
 	got, err := tscPrograms(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"docs/site/tsconfig.tools.json", "packages/dispatch/tsconfig.json", "packages/proof-editor/tsconfig.check.json", "tsconfig.base.json"}
+	want := []string{"docs/site/tsconfig.tools.json", "packages/dispatch/tsconfig.json", "packages/proof-editor/tsconfig.json", "tsconfig.base.json"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("programs %v, want %v", got, want)
 	}

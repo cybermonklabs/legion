@@ -3,44 +3,43 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -20,36 +20,75 @@ import {
-   nodesCtx,
-   remarkStringifyOptionsCtx,
- } from "@milkdown/core";
+@@ -13,43 +13,43 @@
+  * `createProofEditor`'s own shape.
+  */
+ 
+-import {
+-  Editor,
+-  editorViewCtx,
+-  marksCtx,
+-  nodesCtx,
+-  remarkStringifyOptionsCtx,
+-} from "@milkdown/core";
 -import { schema as commonmarkSchema } from "@milkdown/preset-commonmark";
-+import { schema as commonmarkSchema, linkSchema } from "@milkdown/preset-commonmark";
-+import { schema as gfmSchema } from "@milkdown/preset-gfm";
-+import { type Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
-+import { ParserState, SerializerState } from "@milkdown/transformer";
-+import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext.js";
-+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter.js";
-+import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks.js";
-+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
-+import remarkParse from "remark-parse";
-+import type { Options as RemarkStringifyOptions } from "remark-stringify";
-+import remarkStringify from "remark-stringify";
-+import { unified } from "unified";
-+import { relaxAskContentCheck } from "./ask-content.js";
-+import { type BlockSchema, blockSchemaPlugins, type HostBlockRenderer } from "./block-schema.js";
-+import { configureDispatchLinks } from "./dispatch-links.js";
-+import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks.js";
- import {
-   type BlockIdGenerator,
-   blockIdSchemas,
-   mintBlockId,
-   withBlockIds,
- } from "./editor/schema/block-ids";
+-import {
+-  type BlockIdGenerator,
+-  blockIdSchemas,
+-  mintBlockId,
+-  withBlockIds,
+-} from "./editor/schema/block-ids";
 -import { blockSchemaPlugins, remarkTypedBlocks, type BlockSchema } from "./block-schema.js";
 -import { configureDispatchLinks } from "./dispatch-links.js";
 -import { schema as gfmSchema } from "@milkdown/preset-gfm";
 -import { Schema, type Node as ProseMirrorNode } from "@milkdown/prose/model";
--import { ParserState, SerializerState } from "@milkdown/transformer";
++import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
+ import { ParserState, SerializerState } from "@milkdown/transformer";
 -import remarkFrontmatter from "remark-frontmatter";
 -import remarkGfm from "remark-gfm";
--import remarkParse from "remark-parse";
--import remarkStringify from "remark-stringify";
--import { unified } from "unified";
++import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+ import remarkParse from "remark-parse";
++import type { Options as RemarkStringifyOptions } from "remark-stringify";
+ import remarkStringify from "remark-stringify";
+ import { unified } from "unified";
++import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
++import { dispatchMarkHandler } from "./dispatch-marks.js";
++import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 +import { withoutLeafMarks } from "./editor/schema/leaf-marks";
++import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
++import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 +import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 +import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
  
@@ -51,29 +50,7 @@
 -import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from "./dispatch-marks.js";
 -import { remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 -import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
-+/**
-+ * What a single newline inside a paragraph (a CommonMark soft break) becomes. `'space'`, the
-+ * default, is what a document means by it: agents hard-wrap Markdown at a column, and the
-+ * lines are one paragraph (`remarkSoftBreakAsSpace`). `'line'` keeps it as a line break, for
-+ * text whose author meant the lines as lines: a model's streamed turn in the live view, where
-+ * `First, check the config.\nThen, verify the credentials.` is two lines, and joining them
-+ * reads as the one run-on line the document default would make of it.
-+ */
-+export type SoftBreaks = "space" | "line";
-+
-+/**
-+ * What raw HTML in the source becomes. Neither policy throws over it and neither draws it as
-+ * HTML: the schema has no node for a block of raw HTML, so the parse draws that block as a
-+ * paragraph of the same characters (`remarkHtmlBlockParagraphs`, ./html-blocks.ts), and an
-+ * inline tag-shaped span stays the commonmark preset's `html` atom, whose DOM is a span of its
-+ * own value as text. The two differ in the HTML comment alone. `'refuse'`, the default, is what
-+ * a document means by it: a comment is kept as the characters its author wrote, which is how a
-+ * document writes one back byte for byte. `'text'` is what a comment, message or reply body
-+ * means by it: an HTML comment draws as nothing, as GitHub draws it (`remarkRawHtmlAsText`), so
-+ * the `<!-- legion: … -->` footer an agent appends is not read back to a reader, while every
-+ * other raw HTML still reads as the literal text its author typed.
-+ */
-+export type RawHtml = "refuse" | "text";
++export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
  
  export interface HeadlessProofEditor {
    schema: Schema;
@@ -99,7 +76,7 @@
    serializeMarkdown(doc: ProseMirrorNode): string;
  }
  
-@@ -59,6 +98,71 @@ export interface HeadlessProofOptions {
+@@ -59,85 +59,142 @@ export interface HeadlessProofOptions {
    blockId?: BlockIdGenerator;
    /** Typed block schema fetched from the document service before construction. */
    blockSchema?: BlockSchema;
@@ -150,10 +127,6 @@
 +  };
 +}
 +
-+type MarkdownParsedSpec = {
-+  readonly parseMarkdown?: { readonly runner: (...args: never[]) => void };
-+};
-+
 +function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
 +  const parse = spec.parseMarkdown;
 +  if (parse === undefined) return spec;
@@ -171,50 +144,51 @@
  }
  
  export async function createHeadlessProof(
-@@ -71,7 +175,7 @@ export async function createHeadlessProof(
-   // context for schema plugins to materialize their node/mark specs.
-   ctx.inject(nodesCtx, []);
-   ctx.inject(marksCtx, []);
+   options: HeadlessProofOptions = {}
+ ): Promise<HeadlessProofEditor> {
+-  const editor = Editor.make();
+-  const ctx = editor.ctx;
+-
+-  // These slices are normally injected by Milkdown's init plugin. We only need enough
+-  // context for schema plugins to materialize their node/mark specs.
+-  ctx.inject(nodesCtx, []);
+-  ctx.inject(marksCtx, []);
 -  ctx.inject(remarkStringifyOptionsCtx, { handlers: {}, encode: [] });
-+  ctx.inject(remarkStringifyOptionsCtx, { handlers: {}, encode: [] } as RemarkStringifyOptions);
- 
-   // Some schema serializers reference the editor view (e.g. paragraph serialization
-   // checks if the node is the last block). Provide a minimal stub updated per
-@@ -86,19 +190,28 @@ export async function createHeadlessProof(
-   } as never);
- 
-   const plugins = [
-+    // First, as the live editor uses it (./lib.ts), so `link` is the first mark the schema ranks.
-+    // ProseMirror nests a text's marks in the order the schema ranks them, so with `link` first a
-+    // link whose words hold emphasis, strong, code or strikethrough is one link mark around them,
-+    // drawn as one anchor, rather than an anchor for each run. Go's markdown writer ranks `link` 0
-+    // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
-+    ...linkSchema,
-     ...commonmarkSchema,
-     ...gfmSchema,
-     // Frontmatter must be registered after commonmark so `---` parses as YAML.
-     ...frontmatterSchema,
-     ...codeBlockExtPlugins,
+-
+-  // Some schema serializers reference the editor view (e.g. paragraph serialization
+-  // checks if the node is the last block). Provide a minimal stub updated per
+-  // serialization run to avoid ctx lookup errors in headless mode.
+   let currentDoc: ProseMirrorNode | null = null;
+-  ctx.inject(editorViewCtx, {
+-    state: {
+-      get doc() {
+-        return currentDoc;
+-      },
+-    },
+-  } as never);
+-
+-  const plugins = [
+-    ...commonmarkSchema,
+-    ...gfmSchema,
+-    // Frontmatter must be registered after commonmark so `---` parses as YAML.
+-    ...frontmatterSchema,
+-    ...codeBlockExtPlugins,
 -    ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema) : []),
-+    ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema, options.renderBlock) : []),
-     ...blockIdSchemas,
-     // Some schema nodes reference proof marks (e.g. code_block allows them).
-     ...proofMarkPlugins,
-     ...dispatchMarkPlugins,
-   ].flat();
- 
+-    ...blockIdSchemas,
+-    // Some schema nodes reference proof marks (e.g. code_block allows them).
+-    ...proofMarkPlugins,
+-    ...dispatchMarkPlugins,
+-  ].flat();
+-
 -  for (const plugin of plugins) {
-+  // Each plugin runs once, at its first place, as the live editor's `use` keeps a plugin used
-+  // twice: the preset's own `linkSchema` in `commonmarkSchema` registers nothing new, and `link`
-+  // keeps rank 0.
-+  for (const plugin of new Set(plugins)) {
-     const runner = plugin(ctx);
-     if (typeof runner === "function") {
-       // Schema plugins are async but typically complete synchronously.
-@@ -107,37 +220,85 @@ export async function createHeadlessProof(
-   }
- 
-   configureDispatchLinks(ctx);
+-    const runner = plugin(ctx);
+-    if (typeof runner === "function") {
+-      // Schema plugins are async but typically complete synchronously.
+-      await runner();
+-    }
+-  }
+-
+-  configureDispatchLinks(ctx);
 -  const nodes = Object.fromEntries(ctx.get(nodesCtx) as never);
 -  const marks = Object.fromEntries(ctx.get(marksCtx) as never);
 -  const schema = new Schema({ nodes, marks });
@@ -233,22 +207,12 @@
 -  const parse = ParserState.create(schema as never, parseProcessor as never) as unknown as (
 -    markdown: string
 -  ) => ProseMirrorNode;
-+  const nodes = Object.fromEntries(
-+    (ctx.get(nodesCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [
-+      name,
-+      withCountedRunner(spec),
-+    ])
-+  );
-+  const marks = Object.fromEntries(
-+    (ctx.get(marksCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [
-+      name,
-+      withCountedRunner(spec),
-+    ])
-+  );
-+  const schema = new Schema({ nodes: nodes as never, marks: marks as never });
-+  // An ask or a decision a live document holds off its content rule is built, not refused
-+  // (./ask-content.ts).
-+  relaxAskContentCheck(schema);
++  const schema = await createProofSchema({
++    blockSchema: options.blockSchema,
++    renderBlock: options.renderBlock,
++    viewDoc: () => currentDoc,
++    wrapSpec: withCountedRunner,
++  });
 +
 +  // The parse registers the one list of remark plugins the live editor registers too
 +  // (./remark-plugins.ts), in its order, so a body reads here as it reads in the page. The schema
@@ -321,7 +285,7 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -150,18 +311,19 @@ export async function createHeadlessProof(
+@@ -150,18 +207,19 @@ export async function createHeadlessProof(
    return { schema, parseMarkdown, serializeMarkdown };
  }
  

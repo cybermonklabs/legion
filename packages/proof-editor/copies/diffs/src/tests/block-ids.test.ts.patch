@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/tests/block-ids.test.ts
 +++ b/src/tests/block-ids.test.ts
-@@ -1,8 +1,6 @@
+@@ -1,33 +1,19 @@
 -import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
  import { splitBlock } from "@milkdown/kit/prose/commands";
 +import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
@@ -13,9 +13,12 @@
  import {
    BLOCK_ID_ATTR,
    blockIdOf,
-@@ -12,22 +10,10 @@ import {
+-  createBlockIdsPlugin,
+   isIdentifiedBlock,
+   setBlockIdGenerator,
    withBlockIds,
  } from "../editor/schema/block-ids.js";
++import { createBlockIdsPlugin } from "../editor/schema/block-ids-plugin.js";
  
 -let passed = 0;
 -let failed = 0;

@@ -31,7 +31,6 @@ var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 var tscExcluded = map[string]string{
 	"docs/site/tsconfig.json":              "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
 	"packages/dispatch/tsconfig.base.json": "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
-	"packages/proof-editor/tsconfig.json":  "it opens the upstream sources, which do not type-check; packages/proof-editor/tsconfig.check.json is that package's program",
 }
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count

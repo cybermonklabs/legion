@@ -1,5 +1,5 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks.js";
+import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { dispatchActionBarPlugin, positionBar, setAccess } from "../dispatch-action-bar.js";
 import { test } from "./harness.js";
 

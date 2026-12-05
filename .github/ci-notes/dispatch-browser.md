@@ -225,10 +225,10 @@ single build, uploaded and downloaded once for one reader, with its minute in fr
 that waits for this one.
 
 No contracts build before the build step, where every job that runs Playwright carries one:
-packages/dispatch/web/vite.config.ts resolves each `@legion/contracts` and `@legion/proof-editor`
-import to that package's `src/` through its `alias` block, so this build reads no built dist/ at
-all. .github/workflows/docs-site.yaml builds this same SPA without one, and so does
-`packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
+own `exports` to its `src/` (contracts by `packages/contracts/package.json#browser`), so this
+build reads no built dist/ at all. .github/workflows/docs-site.yaml builds this same SPA without
+one, and so does `packages/envoy/docker/Dockerfile#RUN bun run build:web`.
 
 ## The dashboard job's budget
 
@@ -1701,7 +1701,7 @@ lower one moving the read back included, is stopped. The editor's own stamps as 
 document - a heading's id, an ordered list item's label, which Milkdown derives from the text and
 no rendering carries - are dropped without failing the row: the guard reads each frame against the
 server's document as the page was sent it and drops one that changes only those
-(`changesOnlyDerived`, web/src/features/doc/derived-attributes.ts, the classifier the editor's own
+(`changesOnlyDerived`, packages/proof-editor/src/sync-wire.mjs, the classifier the editor's own
 pending-edit store reads). The first run of the guard stopped an update of 34 to 54 bytes that each
 of four documents sent as it loaded, with no person typing (job 137537803811).
 

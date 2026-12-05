@@ -1,8 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
-import type { NodeView } from "@milkdown/kit/prose/view";
+import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 

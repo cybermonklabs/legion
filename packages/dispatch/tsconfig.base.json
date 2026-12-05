@@ -11,7 +11,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["bun", "vite/client"],
     "paths": {
-      "proof-sdk-upstream/src/*": ["../proof-editor/upstream/*"],
       // The harness's package name names the e2e program's own files, so an app file or a unit
       // test that imports it is refused (TS6307) as a relative import is. Read through
       // node_modules, the harness would be an outside library, which tsc refuses nowhere.

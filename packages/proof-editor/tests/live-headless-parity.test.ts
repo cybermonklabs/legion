@@ -21,7 +21,7 @@ import { EditorState, NodeSelection, type Transaction } from "@milkdown/kit/pros
 import { tableEditingKey } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { type DocumentReading, readDocument } from "../src/document-reading";
-import { blockIdsPluginKey } from "../src/editor/schema/block-ids";
+import { blockIdsPluginKey } from "../src/editor/schema/block-ids-plugin";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { DOCUMENT_LOAD_META } from "../src/table-editing";
 import { serverBlockSchema } from "./block-schema-fixture";

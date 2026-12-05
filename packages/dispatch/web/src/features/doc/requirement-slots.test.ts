@@ -1,6 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
-import { DOMSerializer, type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import {
+  DOMSerializer,
+  type EditorView,
+  type NodeView,
+  type ProseMirrorNode,
+  Schema,
+} from "@legion/proof-editor/testing";
 
 import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

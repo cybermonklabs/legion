@@ -97,7 +97,8 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { brokenAskInputGuards, keepUnselectedAskBlocks, relaxAskContentCheck } from "./ask-content";
+import { relaxAskContentCheck } from "./ask-content";
+import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import {
   assertCreatable,
   type BlockSchema,
@@ -115,15 +116,15 @@ import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler, dispatchMarkPlugins } from "./dispatch-marks";
 import { registerPopoverHookInstance } from "./dispatch-popover-hook";
+import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
-import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from "./editor/schema/block-ids";
+import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import type { ChangeDecorations } from "./editor-change-decorations";
 import {
   setChangeDecorations as applyChangeDecorations,
   editorChangeDecorationsPlugin,
 } from "./editor-change-decorations";
-import type { BlockMark } from "./editor-highlights";
 import {
   setBlockMarks as applyBlockMarks,
   editorHighlightsPlugin,
@@ -164,7 +165,16 @@ import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
 
+export { TextSelection } from "@milkdown/kit/prose/state";
+export type {
+  EditorView,
+  NodeView,
+  NodeViewConstructor,
+  ViewMutationRecord,
+} from "@milkdown/kit/prose/view";
 export type { StoredMark } from "proof-sdk-upstream/src/editor/plugins/marks";
+export type { Doc as YDoc } from "yjs";
+export { holdEditsToBlock } from "./block-edit-hold";
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
@@ -179,6 +189,13 @@ export type {
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
+export { DOMSerializer, type ProseMirrorNode } from "./display";
+export type {
+  BlockMark,
+  BlockWidget,
+  ChangeDecorations,
+  TextDecoration,
+} from "./display-decorations";
 export type { DocumentJSON, DocumentMarkJSON } from "./document-json";
 export {
   BLOCK_ID_ATTR,
@@ -186,8 +203,7 @@ export {
   blockIdOf,
   isIdentifiedBlock,
 } from "./editor/schema/block-ids";
-export type { BlockWidget, ChangeDecorations, TextDecoration } from "./editor-change-decorations";
-export type { BlockMark } from "./editor-highlights";
+export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
   RemarkRefusal,
@@ -214,6 +230,16 @@ export type {
   TypedBlockMenuItem,
 } from "./typed-block-commands";
 export { createTypedBlockCommands } from "./typed-block-commands";
+export {
+  type AnchoredBlock,
+  type AnchoredBlockHost,
+  AnchoredBlockView,
+  type AskStateOf,
+  askBlockEditingPlugin,
+  editingAskBlockPos,
+  readingsInOpenAsks,
+  readingsInOpenAsksPlugin,
+} from "./typed-block-views";
 
 /** How `focusMark` and `focusBlock` bring their target into view. The scroll does not animate:
  *  a script scroll during a smooth one cuts it short, and the host corrects the landing as the
@@ -798,7 +824,7 @@ async function theConstruction(
     .use(referencePickerPlugin)
     .use(listTabPlugin)
     .use(placeholderPlugin)
-    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
+    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
@@ -821,7 +847,7 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
+  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;

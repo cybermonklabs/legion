@@ -33,7 +33,7 @@
 # dispatch_ui (the dashboard's four programs, packages/dispatch/web/tsconfig.app.json,
 # packages/dispatch/web/tsconfig.test.json, packages/dispatch/web/tsconfig.scripts.json and
 # packages/dispatch/e2e/tsconfig.json, which the dispatch-ui-harness job builds with `tsc -b`
-# over their solution, and the proof editor's packages/proof-editor/tsconfig.check.json; the
+# over their solution, and the proof editor's packages/proof-editor; the
 # scripts program also lists scripts/third-party-notices.ts at the repository's root, which is
 # held to the filter as every listed file inside the repository is), docs (docs/site, in the
 # docs-site.yaml job ci.yaml's docs job calls), conflicts_script (scripts/conflicts) and

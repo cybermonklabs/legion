@@ -22,8 +22,8 @@
 -import { generateMarkId } from "./formats/marks.js";
 -import { proofMarkHandler } from "./formats/remark-proof-marks.js";
 -import type { MarkRange } from "./editor/plugins/marks";
-+import { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
-+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
++import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
++import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
  
  // ============================================================================
  // Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)

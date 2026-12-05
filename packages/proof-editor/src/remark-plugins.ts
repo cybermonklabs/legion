@@ -34,7 +34,7 @@ import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
 import { $remark } from "@milkdown/kit/utils";
 import type { Schema } from "@milkdown/prose/model";
-import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
+import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";
