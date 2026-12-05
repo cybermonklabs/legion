@@ -24,10 +24,13 @@ const markedReceipt = address.extend({
     "shell-too-late",
   ]),
 });
-const answeredReceipt = address.extend({
-  state: z.literal("answered"),
+const succeededReceipt = address.extend({
   // A silent command ran without writing a user row or posting a reply.
-  written: z.literal(true),
+  state: z.literal("succeeded"),
+});
+const replyPendingReceipt = address.extend({
+  state: z.literal("reply-pending"),
+  body: z.string(),
 });
 const receipt = z.union([
   address.extend({
@@ -36,7 +39,8 @@ const receipt = z.union([
     mode: z.enum(["aside", "steer"]),
     confirmed_at_ms: z.number().int().nonnegative(),
   }),
-  answeredReceipt,
+  succeededReceipt,
+  replyPendingReceipt,
   markedReceipt,
 ]);
 export type CommandAddress = z.infer<typeof address>;
@@ -60,13 +64,13 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
 }
 
 const lateReceipt = z.union([
-  answeredReceipt,
+  succeededReceipt,
+  replyPendingReceipt,
   markedReceipt.extend({ state: z.enum(["refuse", "spent", "answered", "shell-too-late"]) }),
 ]);
 
-// Moved or expired commands and their answers go to the addressed session's private state,
-// even if its transcript is open. Pi also writes spent and answered markers here when their
-// transcript is closed. These markers cannot authorize execution and never hold command text.
+// Outcomes belong to the addressed session even while its transcript is closed.
+// Private records can retain a result to post, but cannot authorize command execution.
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");

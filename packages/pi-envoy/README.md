@@ -266,9 +266,20 @@ reads the `message.created` event and names that attempt first can prevent the p
 
 Acceptance reserves the attempt but does not prove that Pi wrote it.
 New plugins request optional write receipts.
-For a prompt or skill, only the native tagged `message_end`, or that exact tagged row read during restore, confirms a write.
+For a prompt or skill, only the native tagged `message_end`, or a tagged row in the restored live context, confirms a write.
 The pre-accept handled marker and a successful typed-input queue call do not confirm one.
 A slash command that ran and printed nothing confirms delivery without a native user row or reply.
+`src/native-write-receipts.ts` binds that evidence to an accepted attempt, not every handled attempt of the same message.
+Restore reads custom receipt records on both sides of a compaction cut without opening old message bodies.
+Old transcripts with only a tag and a reservation must first recover that exact accepted attempt from Dispatch.
+A refused attempt that kept its card cannot become a user turn through a later frame.
+An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
+After restart, that handled attempt uses only the dedicated recovery route, never a fresh accept.
+A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
+Pi uses the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
+Pi persists that card boundary separately from retiring a reservation.
+Pi persists successful confirmations and starts at most four confirmations at once.
+A heartbeat, session switch or restart retries only unfinished work.
 
 Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
 It never expires a live or unresponsive session during a long model step.
@@ -304,14 +315,15 @@ Dispatch returns an existing stored reply instead of posting a second one.
 
 A successful slash prompt or skill with no reply records local completion without confirming a native write.
 Its tracker waits for the tagged row.
-A slash command that ran and printed nothing records an `answered` command receipt with `written: true`.
+A slash command that ran and printed nothing records a `succeeded` command receipt.
 Pi stores that positive outcome atomically in the original session's private state before it posts the write receipt.
 It also appends the marker to that session's transcript if the transcript is still open.
 Heartbeat and restart recovery retry the write receipt, never the command.
 Dispatch shows the command as delivered while the host lives and after the listener declares it gone.
 Completion belongs only to the original session, even when the command changes sessions.
 A non-prompt input with a reply releases its native tracker only after Dispatch stores that reply.
-A failed reply post keeps the command recoverable.
+A failed reply post keeps its actual text in a `reply-pending` command receipt for heartbeat or restart recovery.
+If private persistence fails, Pi retains the original-session outcome, attempts the transcript fallback and retries private persistence without running the command again.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
