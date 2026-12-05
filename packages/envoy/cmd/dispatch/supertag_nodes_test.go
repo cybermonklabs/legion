@@ -119,6 +119,58 @@ func openAtTheBackfill(t *testing.T) *store.Store {
 	})
 }
 
+// openAsTheReleasesLeftIt is a store of the v34.11.x releases' migrations alone: this tree's
+// runner applies every migration numbered at or below backfillVersion but those of
+// unreleasedVersionsBelowTheBackfill, which it finds recorded and passes over, and the store then
+// forgets them, so it records exactly what such a release recorded and holds no table, index,
+// function or trigger a forgotten version builds. That is the store whose census a deployment of
+// those releases reads when it meets the forgotten versions. The backfilled store cannot stand in
+// for it there: openAtTheBackfill applied the forgotten versions before the backfill, so a census
+// over it reads a table such a version creates as one that stands already, and an index the version
+// builds on that table as a build on an existing table, which the census does not exempt from the
+// limit (20261116114515_message_nodes, whose foreign key then reads as a change of graph_nodes
+// that refuses every later bounded write of it). Its graph_nodes and graph_tuples hold the rows
+// the releases' type migrations seed, so both stand above censusLimit.
+func openAsTheReleasesLeftIt(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFrom(t, fmt.Sprintf("the v34.11.x releases' migrations through %d (openAsTheReleasesLeftIt)", backfillVersion), func(databaseURL string) error {
+		ctx := context.Background()
+		migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+		if err != nil {
+			return fmt.Errorf("load the store's migrations: %w", err)
+		}
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		defer database.Pool.Close()
+		// The first migration makes the version table the runner records in; it is no forgotten
+		// version, since unreleasedVersionsBelowTheBackfill starts long after it.
+		if err := database.MigrateThrough(ctx, migrations[0].Version); err != nil {
+			return fmt.Errorf("apply the first migration: %w", err)
+		}
+		conn, err := pgx.Connect(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("connect to record the forgotten versions: %w", err)
+		}
+		defer conn.Close(context.Background())
+		for _, migration := range migrations {
+			if slices.Contains(unreleasedVersionsBelowTheBackfill, migration.Version) {
+				if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
+					return err
+				}
+			}
+		}
+		if err := database.MigrateThrough(ctx, backfillVersion); err != nil {
+			return fmt.Errorf("apply the releases' migrations through %d: %w", backfillVersion, err)
+		}
+		if _, err := conn.Exec(ctx, "delete from schema_migrations where version = any($1)", unreleasedVersionsBelowTheBackfill); err != nil {
+			return fmt.Errorf("forget the versions no release holds: %w", err)
+		}
+		return nil
+	})
+}
+
 // storeMigrationsDir holds the migrations this binary embeds (store's migrationFiles), read from
 // disk as typeMigrations are; pgmigratetest.CheckEmbedsEveryFile holds the two to one set.
 const storeMigrationsDir = "../../internal/dispatch/store"
@@ -230,7 +282,8 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 // (censusLimit), the store census tests' size fixture, under which every table that holds a row is
 // above the limit, so an admission here holds at any size: in every step it must admit each
 // pending migration that writes graph_nodes, for bounded writes of graph_nodes and graph_tuples,
-// with no refusal. Then the runner applies the step, with the step's forgotten rows put back
+// with no refusal. The first step's census reads a store of the releases' own migrations
+// (openAsTheReleasesLeftIt), since the backfilled store holds what the forgotten versions built. Then the runner applies the step, with the step's forgotten rows put back
 // rather than applied again (runTheDeploySteps). Once the last step is applied, the store is held
 // to the file as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one, and to
 // leaving every node and tuple the backfill wrote as it was.
@@ -245,7 +298,7 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
 	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
-	runTheDeploySteps(t, ctx, database, held)
+	runTheDeploySteps(t, ctx, database, openAsTheReleasesLeftIt(t), held)
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -488,9 +541,13 @@ func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held s
 // through its end judges each type migration among them
 // (requireTheCensusAdmitsEachTypeMigrationAboveTheLimit); then the forgotten rows of the step are
 // put back (putVersionsBack), since those migrations applied before the backfill
-// (openAtTheBackfill), and the runner applies the rest of the step. It fails unless some step
+// (openAtTheBackfill), and the runner applies the rest of the step. The first step's census reads
+// released, the store of the releases' migrations alone (openAsTheReleasesLeftIt), where the
+// forgotten versions are pending as they are over such a release's store; every forgotten version
+// is numbered below the first step's end, so that step puts them all back, and each later step's
+// census reads the backfilled store, where nothing pending has applied. It fails unless some step
 // judged a type migration, since a run that judged none proved nothing.
-func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
+func runTheDeploySteps(t *testing.T, ctx context.Context, database, released *store.Store, held string) {
 	t.Helper()
 	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
 	if err != nil {
@@ -499,8 +556,12 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	steps := deploySteps(t, ctx, database.Pool, migrations)
 	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s), through each of %v", len(steps), steps)
 	judged := 0
-	for _, through := range steps {
-		judged += requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, database.Pool, migrations, through)
+	for i, through := range steps {
+		census := database.Pool
+		if i == 0 {
+			census = released.Pool
+		}
+		judged += requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, census, migrations, through)
 		putVersionsBack(t, ctx, database.Pool, held, through)
 		if err := database.MigrateThrough(ctx, through); err != nil {
 			t.Fatalf("apply the migrations through %d over the backfilled store: %v", through, err)

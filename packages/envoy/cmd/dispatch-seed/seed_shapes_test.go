@@ -12,10 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// shapeCount is one shape of a seeded data set and the rows the seed wrote of it.
+// shapeCount is one shape of a seeded data set and the rows the seed wrote of it. storeArm marks
+// an arm of graph_edges the view keeps to the rows of its table the store does not hold
+// (armGatedPerRow).
 type shapeCount struct {
-	name  string
-	count int
+	name     string
+	count    int
+	storeArm bool
 }
 
 // seedShapes is the census of a seeded database: one count for each shape a test of the seed
@@ -43,7 +46,7 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 		t.Fatal(err)
 	}
 	for table, count := range counts {
-		shapes = append(shapes, shapeCount{"table " + table, count})
+		shapes = append(shapes, shapeCount{name: "table " + table, count: count})
 	}
 
 	for index, arm := range graphEdgeArms(t, database) {
@@ -51,7 +54,7 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 		if kind, toKind, ok := armPair(arm); ok {
 			name += " " + kind + "->" + toKind
 		}
-		shapes = append(shapes, shapeCount{name, armRows(t, database, index, arm)})
+		shapes = append(shapes, shapeCount{name, armRows(t, database, index, arm), armGatedPerRow.MatchString(arm)})
 	}
 
 	bands := slices.Clone(sizeBands)
@@ -61,7 +64,7 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 		}
 	}
 	for _, band := range bands {
-		shapes = append(shapes, shapeCount{"size band " + band, run.bands[band]})
+		shapes = append(shapes, shapeCount{name: "size band " + band, count: run.bands[band]})
 	}
 
 	anchored := run.plan.documents[run.plan.anchored].ID
@@ -78,7 +81,7 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 			`, block, anchored, shape.anchoredDocument).Scan(&count); err != nil {
 				t.Fatalf("count the %s anchored on %s: %v", table, shape.name, err)
 			}
-			shapes = append(shapes, shapeCount{"anchor " + shape.name + " " + table, count})
+			shapes = append(shapes, shapeCount{name: "anchor " + shape.name + " " + table, count: count})
 		}
 	}
 
@@ -88,7 +91,9 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 
 // assertSeedKeepsItsShapes holds the census of t's seed (seedShapes) to a row of every shape its
 // seed at 0.01 held: each name testdata/seed-shapes-<t.Name()>.txt lists, the census of that seed
-// on the commit its head names, is a shape of shapes with a count above zero. A name the census no
+// on the commit its head names, is a shape of shapes with a count above zero, but an arm of
+// graph_edges the view now keeps to the rows its table holds outside the store (storeArm), whose
+// rows the store's own arm answers. A name the census no
 // longer holds fails as well, since the file then names a part of the seed that nothing reads; a
 // change of the schema or the seed that drops one captures the file again, as its head says. On a
 // failure the whole census is logged, so the reader sees what the smaller data set does hold.
@@ -100,9 +105,9 @@ func assertSeedKeepsItsShapes(t *testing.T, shapes []shapeCount) {
 	if err != nil {
 		t.Fatalf("read the census of %s's seed at testScale: %v", test, err)
 	}
-	counts := make(map[string]int, len(shapes))
+	counts := make(map[string]shapeCount, len(shapes))
 	for _, shape := range shapes {
-		counts[shape.name] = shape.count
+		counts[shape.name] = shape
 	}
 	names, lost := 0, false
 	for line := range strings.Lines(string(base)) {
@@ -112,13 +117,18 @@ func assertSeedKeepsItsShapes(t *testing.T, shapes []shapeCount) {
 		}
 		names++
 		name, _, _ := strings.Cut(line, "\t")
-		count, named := counts[name]
+		shape, named := counts[name]
 		switch {
 		case !named:
 			t.Errorf("%s's data set lost a shape its base seed held: its census no longer names %q (%s)",
 				test, name, path)
 			lost = true
-		case count == 0:
+		case shape.count == 0 && shape.storeArm:
+			// The base seed's rows of the arm are the store's now: the seed writes every row into the
+			// store, whose own arm answers it, as assertEveryGraphArmHoldsRows says of the same arm,
+			// and that test holds each pair the view's arms name to the rows graph_edges answers of it.
+			t.Logf("%q holds no rows: it answers the rows of its table the store does not hold, and the seed writes every row into the store", name)
+		case shape.count == 0:
 			t.Errorf("%s's data set lost a shape its base seed held: %q holds no rows (%s)", test, name, path)
 			lost = true
 		}
