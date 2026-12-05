@@ -1253,7 +1253,24 @@ scenario("first-prompt", () =>
     const b = await startThread(home)
     const firstA = await idle(a)
     await listed(a.id, firstA.at)
-    await absent(a.id, await ended(home, a))
+    const aServer = await a.server()
+    const endedAt = await ended(home, a)
+    await absent(a.id, endedAt)
+    // B's first prompt must not reuse A's MCP server or an earlier standby.
+    await until(
+      "A's MCP server and all earlier standby processes to exit",
+      endedAt + bound,
+      () =>
+        [aServer, ...launches(true)].every(({ pid }) => {
+          try {
+            return !processCommand(pid).includes("envoy-channel.js")
+          } catch {
+            return true
+          }
+        }) || undefined,
+    )
+    expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
+    console.log(`A's MCP server and all earlier standbys stopped after ${elapsed(endedAt)} s`)
     expect((await roster()).listener.some(({ session_id }) => session_id === b.id)).toBe(false)
 
     const firstB = await idle(b)
