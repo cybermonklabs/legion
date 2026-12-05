@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -47,6 +48,13 @@ const RECORD = { id: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13", version: 3, body: b
 
 const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: ISSUE };
 
+/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
+function daemonFixture(name: string): Record<string, unknown> {
+  return JSON.parse(
+    readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")
+  );
+}
+
 /** A jj that answers the report's commands — the commit the workspace stands on, `STANDING`, and
  * the branch's tip at origin, `TIP`, when the branch carries `STANDING`, which it does unless
  * `pushed` is false — and records each call's args. */
@@ -86,10 +94,8 @@ test("the implementer's round reports the newest implement record and the pushed
   ]);
 });
 
-test("the step's working copy agrees with the daemon fixture", async () => {
-  const { cases } = (await Bun.file(
-    new URL("../../contracts/fixtures/daemon-api/task-dirs.json", import.meta.url)
-  ).json()) as {
+test("the step's working copy agrees with the daemon fixture", () => {
+  const { cases } = daemonFixture("task-dirs.json") as {
     cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];
   };
   for (const row of cases) {
@@ -1179,7 +1185,7 @@ test.skipIf(withoutJj)(
     expect(taskHead).not.toBe(issueHead);
     const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
     const record = LegionIssueRecordResponse.parse({
-      ...await Bun.file(new URL("../../contracts/fixtures/daemon-api/issue-task-record.json", import.meta.url)).json(),
+      ...daemonFixture("issue-task-record.json"),
       phase: "implementing",
       tasks: [
         { state: "running", phase: "implementing", branch: own, agent: "implementer" },
