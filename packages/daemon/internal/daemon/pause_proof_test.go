@@ -29,10 +29,10 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	holds, err := rig.s.podPauseHolds(rig.ctx, claims, rig.clock.Now())
-	if err != nil || len(holds[podUpdateIssue]) != 1 {
+	if err != nil || len(holds[podUpdateIssue].holds) != 1 {
 		t.Fatalf("round's pause holds = %+v, %v", holds, err)
 	}
-	if h := holds[podUpdateIssue][0]; h.End != "" || !h.EndedAt.IsZero() || h.UnusedSince.IsZero() {
+	if h := holds[podUpdateIssue].holds[0]; h.End != "" || !h.EndedAt.IsZero() || h.UnusedSince.IsZero() {
 		t.Fatalf("unused round hold = %+v, want its durable end unchanged", h)
 	}
 	for _, tc := range []struct {

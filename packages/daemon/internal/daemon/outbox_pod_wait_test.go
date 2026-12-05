@@ -28,19 +28,22 @@ import (
 // or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
 // pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), and slotsDrift, where a test
 // sets it, is the pod's drift from the slots the issue's plan names (runtime.PlanSlotsDrift); nil
-// answers nothing, which every sweep test that sets no slots reads. The zero value is a pod built
-// with every role and with task-branch adoption.
+// answers nothing, which every sweep test that sets no slots reads. disk, where a test sets it, is
+// what the disks of the issue's pods hold that only the launcher's read of every head counts, and
+// when the API server made each pod (podDisk). The zero value is a pod built with every role and
+// with task-branch adoption.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
 	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
+	disk            *podDisk
 }
 
 // over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
-// no pod that lacks task-branch adoption and no plan-slot drift. newPodUpdateRigWith and the rig's
-// restart both read it, so the two build the sweep's runtime the one way.
+// no pod that lacks task-branch adoption, no plan-slot drift and no disk. newPodUpdateRigWith and
+// the rig's restart both read it, so the two build the sweep's runtime the one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.lacksTaskBranch == "" && f.slotsDrift == nil {
+	if f.lacks == nil && f.lacksTaskBranch == "" && f.slotsDrift == nil && f.disk == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
