@@ -214,8 +214,8 @@ export interface ModSession {
    *  what it did: the value it put in force, or why it refused the value (`deny`). */
   setModel(model: string): Promise<ModCallResults["config.set"]>
   /** The session's `/config` rows (`$.config.list()`), whose `model` row lists the models a
-   *  pick may name. */
-  listConfig(): Promise<readonly ModConfigRow[]>
+   *  pick may name, or a rejection once `timeoutMs` passes with no answer. */
+  listConfig(timeoutMs: number): Promise<readonly ModConfigRow[]>
   setEffort(effort: ModEffort | null): Promise<ModEffort | null>
 }
 
@@ -442,8 +442,8 @@ export function modSession(options: ModSessionOptions): ModSession {
     async setModel(model) {
       return await link.request("config.set", { key: MODEL_CONFIG_KEY, value: model })
     },
-    async listConfig() {
-      return await link.request("config.list", undefined)
+    async listConfig(timeoutMs) {
+      return await link.request("config.list", undefined, { timeoutMs })
     },
     async setEffort(effort) {
       const result = await link.request("set-effort", { effort })

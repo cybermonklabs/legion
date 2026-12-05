@@ -37,6 +37,7 @@ import {
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
+import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import type { ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
@@ -91,10 +92,9 @@ export function modelPicked(model: string): string {
 
 /**
  * What a person is told of a pick of `model` Claude Code did not set: what it said of the pick,
- * and the models this session offers, as the live view's picker lists them (`listedModels`), or
- * why that list could not be read.
+ * and the models this session offers, or why that list could not be read.
  */
-function modelNotSet(
+export function modelNotSet(
   model: string,
   said: string,
   offered: readonly string[] | { readonly error: string },
@@ -110,16 +110,20 @@ function modelNotSet(
 }
 
 /**
- * What Claude Code's own `/model <name>` prints when it put the model in force, and only then.
- * Measured on 2.1.310 in a `claude -p` session through this pod's model gateway (LINUX-2789):
+ * How Claude Code's own `/model <name>` starts the line that says it put a model in force.
+ * Measured on 2.1.310 in a `claude -p` session through a Legion pod's model gateway:
  * `/model haiku` printed "Set model to `Haiku 5.5` for this session only", and
  * `/model claude-haiku-4-5` "Set model to `Haiku 4.5` for this session only". The command takes an
  * alias at once and probes any other name with a one-token request to the model API before it
  * changes anything, so a name the API does not serve is answered with the refusal alone, the model
  * left as it was: `/model probe-missing-model` printed "API error: 403 The requested model
  * 'probe-missing-model' is not available for this API key, or the model name is invalid. Check the
- * models available to you and try again · model not changed". The words are the constant both
- * 2.1.310 and 2.1.311 build that line from.
+ * models available to you and try again · model not changed". A refusal repeats the name it was
+ * given, which can hold these words, so only a line that starts with them says the model was set.
+ * Where an organization's restriction made it put another model in force, a line of its own comes
+ * first: `Model "<asked>" is restricted by your organization's settings. Using <other> instead.`
+ * (read from the 2.1.310 binary). The words are the constant both 2.1.310 and 2.1.311 build that
+ * line from.
  */
 const CLAUDE_MODEL_SET = "Set model to "
 
@@ -468,10 +472,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * live view draws no row of a run of this session's at all, so their own line reaches the
    * page as the message Dispatch stored and nothing beside it.
    *
-   * Which names a session can use is Claude Code's to say, and it says so before any turn, so a
-   * pick is answered as set only when Claude Code set it, and otherwise with what it said and
-   * the models the session offers, read then so the list is the live view's picker
-   * (`modelNotSet`): the person's next turn runs on the model the session had.
+   * Which names a session can use is Claude Code's to say, and it says so before any turn.
    */
   const pickModel = async (value: string): Promise<string> => {
     const model = value.startsWith(`${CLAUDE_PROVIDER}/`)
@@ -483,18 +484,24 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     // value with its reason (`$.config.set`, measured on 2.1.310).
     let refused: string
     if (inPane) {
-      const printed = await session.runCommand("model", model)
-      if (printed.includes(CLAUDE_MODEL_SET)) return modelPicked(`${CLAUDE_PROVIDER}/${model}`)
+      const printed = (await session.runCommand("model", model)).trim()
+      const lines = printed.split("\n")
+      if (lines.some((line) => line.startsWith(CLAUDE_MODEL_SET))) {
+        // More than the one line is Claude Code saying which model it put in force instead of
+        // the one asked for, which only its own words name.
+        return lines.length === 1 ? modelPicked(`${CLAUDE_PROVIDER}/${model}`) : printed
+      }
       refused = printed
     } else {
       const set = await session.setModel(model)
       if (set.deny === undefined) return modelPicked(`${CLAUDE_PROVIDER}/${String(set.value)}`)
       refused = set.deny
     }
-    // A list that could not be read is named so, and the refusal still goes out.
+    // The models the live view's picker lists, bounded as the live view bounds the same read.
     const offered = await session
-      .listConfig()
-      .then(listedModels, (error: unknown) => ({ error: messageFor(error) }))
+      .listConfig(AGENT_STREAM_CALL_TIMEOUT_MS)
+      .then(listedModels)
+      .catch((error: unknown) => ({ error: messageFor(error) }))
     throw new Error(modelNotSet(`${CLAUDE_PROVIDER}/${model}`, refused, offered))
   }
 
