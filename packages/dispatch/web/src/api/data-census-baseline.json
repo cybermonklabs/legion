@@ -21,6 +21,6 @@
     "api-imports-feature": 11,
     "event-head-read": 1,
     "shared-worker": 0,
-    "timer-read": 10
+    "timer-read": 9
   }
 }

@@ -6,6 +6,7 @@ import {
   type CrashWhere,
   crashWords,
   cutByCrash,
+  eventOwnerOf,
   type GroupVerdict,
   type HiddenTab,
   isOwnersRead,
@@ -29,6 +30,7 @@ import {
   ownerOfRead,
   type RendererCrash,
   type RequestsWindow,
+  readJudgment,
   SIGNED_OUT_CLOCK_MS,
   TAB_WORK_GROUPS,
   type TabCrash,
@@ -55,6 +57,28 @@ const ISSUE_A = "GET /api/v1/issues/SHAPE-1";
 const COMMENTS_A = "GET /api/v1/issues/SHAPE-1/comments?limit=50";
 const INBOX = "GET /api/v1/inbox";
 const ASK_1 = "GET /api/v1/asks/ask-1";
+
+/** The session a session-addressed event names, reads of sessions, the roster, and a read of a
+ *  priority. */
+const SESSION = "sess-1";
+const MESSAGES_S = `GET /api/v1/agents/${SESSION}/messages`;
+const OTHER_SESSION_MESSAGES = "GET /api/v1/agents/sess-2/messages";
+const ROSTER = "GET /api/v1/agents";
+const PRIORITY_HISTORY = "GET /api/v1/priorities/prio-1/history";
+
+/** An event the broker writes with no issue, document or project, as a frame carries it: its
+ *  `project` empty (`model.Event.Project`, which no owner row fills for it). */
+const ownerless = (type: string, payload: Readonly<Record<string, unknown>>): EventReading => ({
+  ...onA(type),
+  issueKey: null,
+  payload,
+  projectKey: "",
+});
+
+/** A message addressed to session `SESSION`, on no issue. */
+const TO_SESSION = ownerless("message.created", { target: `session:${SESSION}` });
+const OF_PRIORITY = ownerless("priority.updated", { change: "changed", id: "prio-1" });
+const OF_GROUP = ownerless("access_group.changed", { change: "updated", name: "ops" });
 
 /** No ask or document resolved to an issue. */
 const NONE: OwnerIssues = new Map();
@@ -193,6 +217,59 @@ describe("the owner of a read", () => {
     expect(reads.filter((key) => isOwnersRead(key, ofA, NONE))).toEqual([]);
     expect(isOwnersRead("GET /api/v1/asks/ask-2", ofA, IN_A)).toBe(false);
   });
+
+  test("a path parameter after agents names a session, after priorities a priority; the roster, the agents' states and the priorities are whole lists", () => {
+    expect(ownerOfRead(MESSAGES_S)).toEqual({ ownerKey: SESSION, ownerKind: "session" });
+    expect(ownerOfRead(`GET /api/v1/agents/${SESSION}/answers`)).toEqual({
+      ownerKey: SESSION,
+      ownerKind: "session",
+    });
+    expect(ownerOfRead(PRIORITY_HISTORY)).toEqual({ ownerKey: "prio-1", ownerKind: "priority" });
+    expect(ownerOfRead(ROSTER)).toEqual({ ownerKind: "list" });
+    expect(ownerOfRead("GET /api/v1/me/agents/state")).toEqual({ ownerKind: "list" });
+    expect(ownerOfRead("GET /api/v1/priorities")).toEqual({ ownerKind: "list" });
+  });
+
+  test("an event's owner is the one the broker gives it: its issue, else its document, else its project, else its priority, its access group or the session it addresses", () => {
+    expect(eventOwnerOf(onA("comment.created"))).toEqual({
+      ownerKey: "SHAPE-1",
+      ownerKind: "issue",
+    });
+    expect(
+      eventOwnerOf({ ...onA("artifact.version"), artifactId: "doc-1", issueKey: null })
+    ).toEqual({ ownerKey: "doc-1", ownerKind: "artifact" });
+    expect(eventOwnerOf({ ...onA("project.updated"), issueKey: null })).toEqual({
+      ownerKey: "SHAPE",
+      ownerKind: "project",
+    });
+    expect(eventOwnerOf(OF_PRIORITY)).toEqual({ ownerKey: "prio-1", ownerKind: "priority" });
+    expect(eventOwnerOf(OF_GROUP)).toEqual({ ownerKey: "ops", ownerKind: "access_group" });
+    expect(
+      eventOwnerOf(ownerless("user_agent_state.updated", { login: "alice", session_id: SESSION }))
+    ).toEqual({ ownerKey: SESSION, ownerKind: "session" });
+    expect(eventOwnerOf(TO_SESSION)).toEqual({ ownerKey: SESSION, ownerKind: "session" });
+    // A message to a role, and a target that is no session route, have no owner: the broker
+    // refuses them.
+    expect(eventOwnerOf(ownerless("message.created", { target: "role:architect" }))).toBeNull();
+    expect(eventOwnerOf(ownerless("message.created", { target: "session:a b" }))).toBeNull();
+  });
+
+  test("a read of the session or the priority an ownerless event names is the event's own; another session's read and a whole list are not", () => {
+    expect(isOwnersRead(MESSAGES_S, TO_SESSION, NONE)).toBe(true);
+    expect(isOwnersRead(OTHER_SESSION_MESSAGES, TO_SESSION, NONE)).toBe(false);
+    expect(isOwnersRead(ROSTER, TO_SESSION, NONE)).toBe(false);
+    expect(isOwnersRead("GET /api/v1/me/agents/state", TO_SESSION, NONE)).toBe(false);
+    // A message on an issue is the issue's, so a read of the session it targets is not its own.
+    expect(isOwnersRead(MESSAGES_S, { ...TO_SESSION, issueKey: "SHAPE-1" }, NONE)).toBe(false);
+    expect(isOwnersRead(PRIORITY_HISTORY, OF_PRIORITY, NONE)).toBe(true);
+    expect(isOwnersRead("GET /api/v1/priorities/prio-2/history", OF_PRIORITY, NONE)).toBe(false);
+    expect(isOwnersRead("GET /api/v1/priorities", OF_PRIORITY, NONE)).toBe(false);
+    expect(isOwnersRead(PRIORITY_HISTORY, TO_SESSION, NONE)).toBe(false);
+    // No route reads one access group, so no read is its event's own.
+    expect(
+      [MESSAGES_S, ROSTER, PRIORITY_HISTORY].filter((key) => isOwnersRead(key, OF_GROUP, NONE))
+    ).toEqual([]);
+  });
 });
 
 describe("requests", () => {
@@ -328,6 +405,59 @@ describe("requests", () => {
     ]);
   });
 
+  test("hook window: one request to a read of the session a session-addressed event names, its answer unchanged, is counted with no verdict and no breach", () => {
+    const read = { answer: "unchanged", key: MESSAGES_S, requests: 1 } as const;
+    const hook = window({
+      classType: "message.created",
+      event: TO_SESSION,
+      page: "agents",
+      reads: [read],
+      source: "hook",
+    });
+    expect(readJudgment(hook, read)).toBe("owner");
+    expect(judgeRequests([hook]).breaches).toEqual([]);
+  });
+
+  test("hook window: two requests to that session's read breach the bound of one", () => {
+    const hook = window({
+      classType: "message.created",
+      event: TO_SESSION,
+      page: "agents",
+      reads: [{ answer: "unchanged", key: MESSAGES_S, requests: 2 }],
+      source: "hook",
+    });
+    expect(judgeRequests([hook]).breaches).toEqual([
+      {
+        classType: "message.created",
+        count: 2,
+        group: "requests",
+        hookWindow: true,
+        page: "agents",
+        read: MESSAGES_S,
+        why: "more than one request to a read of the published event's owner",
+      },
+    ]);
+  });
+
+  test("hook window: one request to the roster, or to another session's read, breaches in a session-addressed event's window", () => {
+    const hook = window({
+      classType: "message.created",
+      event: TO_SESSION,
+      page: "agents",
+      reads: [
+        { answer: "unchanged", key: ROSTER, requests: 1 },
+        { answer: "unchanged", key: OTHER_SESSION_MESSAGES, requests: 1 },
+      ],
+      source: "hook",
+    });
+    expect(
+      judgeRequests([hook]).breaches.map((item) => [item.read, item.why, item.hookWindow])
+    ).toEqual([
+      [ROSTER, "a request to a read that a published event did not change", true],
+      [OTHER_SESSION_MESSAGES, "a request to a read that a published event did not change", true],
+    ]);
+  });
+
   test("control: in a product-write window, one request to the same read with the same unchanged answer breaches", () => {
     const write = window({
       reads: [{ answer: "unchanged", key: COMMENTS_A, requests: 1 }],
@@ -376,6 +506,20 @@ describe("requests", () => {
         /^broad rule a window the test hook makes is judged by the owner its event names: a hook event changes no row/u
       ),
     ]);
+  });
+
+  test("the hook-window rule's printed line names each owner the broker gives an event, and the roster as a whole list", () => {
+    const line = broadRuleLines().at(-1) ?? "";
+    for (const owner of ["issue", "document", "project", "priority", "access group", "session"]) {
+      expect(line).toContain(owner);
+    }
+    expect(line).toContain("the roster");
+  });
+
+  test("a change of access names a session's read and a priority's read, as it named them as whole lists", () => {
+    const access = { ...onA("project.access_changed"), issueKey: null };
+    expect(BROAD_RULES.some((rule) => rule.names(access, MESSAGES_S))).toBe(true);
+    expect(BROAD_RULES.some((rule) => rule.names(access, PRIORITY_HISTORY))).toBe(true);
   });
 });
 

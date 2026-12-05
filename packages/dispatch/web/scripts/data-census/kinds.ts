@@ -75,7 +75,8 @@ export const CENSUS_KINDS: readonly CensusKindSpec[] = [
   { group: "reads", id: "event-head-read", role: "breach" },
   // A use of SharedWorker in a production file.
   { group: "reads", id: "shared-worker", role: "breach" },
-  // A read that refetches on a timer (refetchInterval, or a timer callback starting a read),
+  // A read that refetches on a timer (refetchInterval, or a timer callback starting a read: a call
+  // of a client method whose every request is a GET, so a timer that starts only a write is none),
   // with its route.
   { group: "reads", id: "timer-read", role: "inventory" },
 ];
@@ -1729,8 +1730,55 @@ const QUERY_READ_METHODS: Record<string, true> = {
   refetchQueries: true,
 };
 
-function buildClientMethodRoutes(tree: CensusTree): Map<string, string> {
-  const routes = new Map<string, string>();
+/** What the census reads of a method of `DispatchApiClient`. */
+interface ClientRoute {
+  /** The route the method's body names, where it names one. */
+  readonly route: string | undefined;
+  /** Whether the method sends a request and each request it sends is a GET, so that a call of it
+   *  starts a read. */
+  readonly read: boolean;
+}
+
+/** The request helpers of `DispatchApiClient` (web/src/api/client.ts), by the verb they send:
+ *  `read` sends a GET; `post`, `put`, `patch` and `remove` write by their verb, through `send`,
+ *  the one path every write takes. `json`, `response` and `exchange` send the `method` of their
+ *  `init`, their second argument (`initSendsGet`). */
+const CLIENT_REQUEST_HELPERS: Readonly<Record<string, "get" | "write" | "init">> = {
+  exchange: "init",
+  json: "init",
+  patch: "write",
+  post: "write",
+  put: "write",
+  read: "get",
+  remove: "write",
+  response: "init",
+  send: "write",
+};
+
+/** Whether `init`, the `RequestInit` a request helper sends, sends a GET: it is absent, or names no
+ *  `method`, or names GET. An object literal is read by its `method` property and its spreads, any
+ *  other `init` by whether its type has a `method`. */
+function initSendsGet(checker: ts.TypeChecker, init: ts.Expression | undefined): boolean {
+  if (init === undefined) return true;
+  const literal = unwrapAssertions(init);
+  if (!ts.isObjectLiteralExpression(literal)) {
+    return checker.getTypeAtLocation(literal).getProperty("method") === undefined;
+  }
+  return literal.properties.every((property) => {
+    if (ts.isSpreadAssignment(property)) return initSendsGet(checker, property.expression);
+    const name = property.name;
+    if (!(ts.isIdentifier(name) || ts.isStringLiteral(name)) || name.text !== "method") return true;
+    if (!ts.isPropertyAssignment(property)) return false;
+    const value = unwrapAssertions(property.initializer);
+    return ts.isStringLiteralLike(value) && value.text.toUpperCase() === "GET";
+  });
+}
+
+/** Each method of `DispatchApiClient` that names a route or sends a request: its route, and
+ *  whether each of its requests is a GET, by the request helper it calls (`this.read`,
+ *  `this.post`, ...: `CLIENT_REQUEST_HELPERS`). */
+function buildClientMethodRoutes(tree: CensusTree): Map<string, ClientRoute> {
+  const routes = new Map<string, ClientRoute>();
   const clientFile = tree.productionFiles.find((f) => f.rel === "web/src/api/client.ts");
   if (clientFile === undefined) return routes;
 
@@ -1741,21 +1789,41 @@ function buildClientMethodRoutes(tree: CensusTree): Map<string, string> {
         if (!ts.isIdentifier(member.name)) continue;
         const methodName = member.name.text;
         let foundRoute: string | undefined;
-        const findRoute = (inner: ts.Node): void => {
-          if (foundRoute !== undefined) return;
+        let requests = 0;
+        let allGet = true;
+        const readBody = (inner: ts.Node): void => {
           if (
-            ts.isStringLiteral(inner) ||
-            ts.isNoSubstitutionTemplateLiteral(inner) ||
-            ts.isTemplateHead(inner)
+            ts.isCallExpression(inner) &&
+            ts.isPropertyAccessExpression(inner.expression) &&
+            inner.expression.expression.kind === ts.SyntaxKind.ThisKeyword
           ) {
-            if (inner.text.startsWith("/api/") || inner.text.startsWith("/auth/")) {
-              foundRoute = inner.text;
+            const name = inner.expression.name.text;
+            if (Object.hasOwn(CLIENT_REQUEST_HELPERS, name)) {
+              const helper = CLIENT_REQUEST_HELPERS[name];
+              requests += 1;
+              if (
+                helper === "write" ||
+                (helper === "init" && !initSendsGet(tree.checker, inner.arguments[1]))
+              ) {
+                allGet = false;
+              }
             }
           }
-          ts.forEachChild(inner, findRoute);
+          if (
+            foundRoute === undefined &&
+            (ts.isStringLiteral(inner) ||
+              ts.isNoSubstitutionTemplateLiteral(inner) ||
+              ts.isTemplateHead(inner)) &&
+            (inner.text.startsWith("/api/") || inner.text.startsWith("/auth/"))
+          ) {
+            foundRoute = inner.text;
+          }
+          ts.forEachChild(inner, readBody);
         };
-        findRoute(member.body);
-        if (foundRoute !== undefined) routes.set(methodName, foundRoute);
+        readBody(member.body);
+        if (foundRoute !== undefined || requests > 0) {
+          routes.set(methodName, { read: requests > 0 && allGet, route: foundRoute });
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -1827,7 +1895,7 @@ function findObjectLiteralReturnedBy(
 function extractRouteFromSubtree(
   checker: ts.TypeChecker,
   node: ts.Node,
-  clientRoutes: ReadonlyMap<string, string>,
+  clientRoutes: ReadonlyMap<string, ClientRoute>,
   depth = 0,
   seen = new Set<ts.Node>()
 ): string | undefined {
@@ -1838,7 +1906,7 @@ function extractRouteFromSubtree(
     if (route !== undefined) return;
     if (ts.isCallExpression(n)) {
       if (ts.isPropertyAccessExpression(n.expression)) {
-        route = clientRoutes.get(n.expression.name.text);
+        route = clientRoutes.get(n.expression.name.text)?.route;
         if (route !== undefined) return;
       } else if (ts.isIdentifier(n.expression) && depth < 2) {
         const decl = resolveIdentifierDecl(checker, n.expression);
@@ -1891,7 +1959,7 @@ function hasGithubMeta(obj: ts.ObjectLiteralExpression): boolean {
 function extractRouteFromQueryObject(
   checker: ts.TypeChecker,
   obj: ts.ObjectLiteralExpression,
-  clientRoutes: ReadonlyMap<string, string>,
+  clientRoutes: ReadonlyMap<string, ClientRoute>,
   depth = 0
 ): { route?: string; isGithub: boolean } {
   let isGithub = hasGithubMeta(obj);
@@ -1965,7 +2033,7 @@ function isTimerCall(node: ts.CallExpression): string | undefined {
 function analyzeCallbackForRead(
   checker: ts.TypeChecker,
   node: ts.Node,
-  clientRoutes: ReadonlyMap<string, string>,
+  clientRoutes: ReadonlyMap<string, ClientRoute>,
   depth = 0,
   seen = new Set<ts.Node>()
 ): { kind: string; route?: string } | undefined {
@@ -2024,12 +2092,16 @@ function analyzeCallbackForRead(
     if (match !== undefined) return;
     if (ts.isCallExpression(n)) {
       const callee = n.expression;
-      // 1. `api.<method>(...)`
+      // 1. `api.<method>(...)` of a method whose every request is a GET: a call of a write starts
+      //    no read, and the walk goes on into its arguments.
       if (ts.isPropertyAccessExpression(callee)) {
         const mName = callee.name.text;
         if (ts.isIdentifier(callee.expression) && callee.expression.text === "api") {
-          match = { kind: `api.${mName}`, route: clientRoutes.get(mName) };
-          return;
+          const method = clientRoutes.get(mName);
+          if (method?.read === true) {
+            match = { kind: `api.${mName}`, route: method.route };
+            return;
+          }
         }
         if (QUERY_READ_METHODS[mName] === true) {
           let route: string | undefined;

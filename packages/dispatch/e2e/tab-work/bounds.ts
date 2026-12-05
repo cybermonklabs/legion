@@ -23,24 +23,38 @@
  * a named crash of the UNKNOWN's own page exit 1.
  *
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
- * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c). The owner
- * of an event is its issue (`issue_key`) where it names one, else its project; an event of neither
- * has no owner. The owner of a read is read off its route (`ownerOfRead`). The first path parameter
- * of the template that follows an `issues`, `projects`, `artifacts` or `asks` segment names an
- * issue, a project, a document or an ask (`/api/v1/issues/{key}/comments` is a read of issue `key`,
- * `/api/v1/asks/{id}` a read of ask `id`). A template with none is narrowed by its query's `issue`,
- * `project` or `artifact` where it carries one. Else a query of one `id` and of `kind` `artifact`
- * or `issue` names that document or that issue (`/api/v1/references/questions?id=X&kind=artifact`
- * is a read of document `X`). Every other read is a whole list, such as the Inbox, the roster, or an
- * issues list narrowed to no owner. The spec reads, once for each id, the issue that holds each ask
- * and each document a hook window's reads name, from the server as the reader (`ownerIssueRead`):
- * an id the server does not answer, or that no issue holds, stays unresolved. A read is the event's
- * own when it names the event's issue. It is the event's own when it names the document the event
- * names (`artifact_id`). It is the event's own when it names an ask or a document that the server
- * placed in the event's issue. For an event of a project and no issue, it is the event's own when
- * it names that project. A read of an unresolved ask or document is another owner's read. So an
- * issues list of P is no read of an event of issue A: it is a list wider than A. A whole list is
- * always another owner's read.
+ * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c): the owner
+ * that Dispatch's broker gives the event (`EventOwnerKey`,
+ * `packages/envoy/internal/dispatch/events/broker.go`;
+ * dispatch://INFRA-7690/comment/c8081488-6909-46f6-ac44-0aab5c7f22c9), which `eventOwnerOf` reads
+ * off the frame. It is the event's issue (`issue_key`) where it names one, else its document
+ * (`artifact_id`), else its project. An event of none of them is owned by its priority (the
+ * payload's `id` of `priority.updated`), by its access group (the payload's `name` of
+ * `access_group.changed`), or else by the session it addresses: the payload's `target` in the
+ * route form `session:<id>`, or the `session_id` of `user_agent_state.updated`. A message to a
+ * role has no owner. The owner of a read is read off its route (`ownerOfRead`). The first path
+ * parameter of the template that follows an `issues`, `projects`, `artifacts`, `asks`, `agents` or
+ * `priorities` segment names an issue, a project, a document, an ask, a session or a priority
+ * (`/api/v1/issues/{key}/comments` is a read of issue `key`, `/api/v1/asks/{id}` a read of ask
+ * `id`, `/api/v1/agents/{session_id}/messages` a read of session `session_id`,
+ * `/api/v1/priorities/{id}/history` a read of priority `id`). A template with none is narrowed by
+ * its query's `issue`, `project` or `artifact` where it carries one. Else a query of one `id` and
+ * of `kind` `artifact` or `issue` names that document or that issue
+ * (`/api/v1/references/questions?id=X&kind=artifact` is a read of document `X`). Every other read
+ * is a whole list, such as the Inbox, the roster (`/api/v1/agents`), the agents' states
+ * (`/api/v1/me/agents/state`), the priorities (`/api/v1/priorities`), or an issues list narrowed
+ * to no owner. The OpenAPI documents hold no GET route of one access group, so no read is a
+ * group's: every read of an `access_group.changed` window is another owner's. The spec reads, once
+ * for each id, the issue that holds each ask and each document a hook window's reads name, from
+ * the server as the reader (`ownerIssueRead`): an id the server does not answer, or that no issue
+ * holds, stays unresolved. A read is the event's own when it names the event's issue. It is the
+ * event's own when it names the document the event names (`artifact_id`). It is the event's own
+ * when it names an ask or a document that the server placed in the event's issue. For an event of
+ * a project and no issue, it is the event's own when it names that project. For an event of a
+ * session or of a priority, it is the event's own when it names that session or that priority, so
+ * a read of another session is another owner's read. A read of an unresolved ask or document is
+ * another owner's read. So an issues list of P is no read of an event of issue A: it is a list
+ * wider than A. A whole list is always another owner's read.
  */
 
 import { type EventType, isEventType } from "@legion/contracts";
@@ -163,15 +177,21 @@ function breach(
 // ---------------------------------------------------------------------------------------------
 // Owners
 
-/** Whose a read is: an issue's, a project's, a document's, an ask's, or a whole list's. */
+/** Whose a read is: an issue's, a project's, a document's, an ask's, a session's, a priority's,
+ *  or a whole list's. No route of the OpenAPI documents reads one access group. */
 export type ReadOwner =
-  | { readonly ownerKind: "issue" | "project" | "artifact" | "ask"; readonly ownerKey: string }
+  | {
+      readonly ownerKind: "issue" | "project" | "artifact" | "ask" | "session" | "priority";
+      readonly ownerKey: string;
+    }
   | { readonly ownerKind: "list" };
 
-const OWNER_SEGMENTS: Readonly<Record<string, "issue" | "project" | "artifact" | "ask">> = {
+const OWNER_SEGMENTS: Readonly<Record<string, Exclude<ReadOwner["ownerKind"], "list">>> = {
+  agents: "session",
   artifacts: "artifact",
   asks: "ask",
   issues: "issue",
+  priorities: "priority",
   projects: "project",
 };
 
@@ -213,6 +233,56 @@ export function ownerOfRead(key: string): ReadOwner {
     return { ownerKey, ownerKind: kind };
   }
   return { ownerKind: "list" };
+}
+
+/** The owner Dispatch's broker gives an event (`EventOwnerKey`,
+ *  `packages/envoy/internal/dispatch/events/broker.go`). */
+export interface EventOwner {
+  readonly ownerKind: "issue" | "artifact" | "project" | "priority" | "access_group" | "session";
+  readonly ownerKey: string;
+}
+
+/** A session's route (`model.ParseRoute`'s `sessionRoutePattern`): `session:<id>`. */
+const SESSION_ROUTE = /^session:([A-Za-z0-9_-]+)$/u;
+
+/** `value` where it is a text that is not empty, else null. */
+function nonEmpty(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** The route an ownerless event addresses: its payload's `target`, or the session of
+ *  `user_agent_state.updated`'s `session_id`. */
+function addressedRoute(event: EventReading): string | null {
+  if (event.eventType !== "user_agent_state.updated") {
+    return nonEmpty(field(event.payload, "target"));
+  }
+  const sessionId = nonEmpty(field(event.payload, "session_id"));
+  return sessionId === null ? null : `session:${sessionId}`;
+}
+
+/** The owner the broker gives `event`, as `EventOwnerKey` does: its issue, else its document
+ *  (`artifact_id`), else its project. An event of none of them is owned by its priority (the
+ *  payload's `id` of `priority.updated`), its access group (the payload's `name` of
+ *  `access_group.changed`), or else the session it addresses (`addressedRoute` in the route form
+ *  `session:<id>`). Null where the broker gives it no owner, as a message to a role. A frame
+ *  carries an empty `project` for an event of no project. */
+export function eventOwnerOf(event: EventReading): EventOwner | null {
+  const issue = nonEmpty(event.issueKey);
+  if (issue !== null) return { ownerKey: issue, ownerKind: "issue" };
+  const artifact = nonEmpty(event.artifactId);
+  if (artifact !== null) return { ownerKey: artifact, ownerKind: "artifact" };
+  const project = nonEmpty(event.projectKey);
+  if (project !== null) return { ownerKey: project, ownerKind: "project" };
+  if (event.eventType === "priority.updated") {
+    const id = nonEmpty(field(event.payload, "id"));
+    return id === null ? null : { ownerKey: id, ownerKind: "priority" };
+  }
+  if (event.eventType === "access_group.changed") {
+    const name = nonEmpty(field(event.payload, "name"));
+    return name === null ? null : { ownerKey: name, ownerKind: "access_group" };
+  }
+  const session = SESSION_ROUTE.exec(addressedRoute(event) ?? "")?.[1];
+  return session === undefined ? null : { ownerKey: session, ownerKind: "session" };
 }
 
 /** The issue that holds each ask and document the reads of hook windows name, as the server
@@ -266,11 +336,17 @@ export function issueOfOwnerAnswer(kind: "ask" | "artifact", answer: TabAnswer):
   return typeof held === "string" && held !== "" ? held : null;
 }
 
-/** Whether the read `key` is a read of `event`'s own issue, document or project, with the issue
- *  `ownerIssues` places each ask and document in. */
+/** Whether the read `key` is a read of `event`'s own issue, document, project, session or
+ *  priority, with the issue `ownerIssues` places each ask and document in. A read of a session or
+ *  of a priority is the event's own when it names the owner the broker gives the event
+ *  (`eventOwnerOf`). */
 export function isOwnersRead(key: string, event: EventReading, ownerIssues: OwnerIssues): boolean {
   const owner = ownerOfRead(key);
   if (owner.ownerKind === "list") return false;
+  if (owner.ownerKind === "session" || owner.ownerKind === "priority") {
+    const eventOwner = eventOwnerOf(event);
+    return eventOwner?.ownerKind === owner.ownerKind && eventOwner.ownerKey === owner.ownerKey;
+  }
   if (owner.ownerKind === "project") {
     return (
       event.issueKey === null && event.projectKey !== null && owner.ownerKey === event.projectKey
@@ -307,6 +383,10 @@ export const BROAD_RULES: readonly BroadRule[] = [
       const owner = ownerOfRead(key);
       return (
         owner.ownerKind === "list" ||
+        // A session's read and a priority's read belong to no one project, so a change of access
+        // names them as it names a whole list.
+        owner.ownerKind === "session" ||
+        owner.ownerKind === "priority" ||
         (owner.ownerKind === "project" && owner.ownerKey === event.projectKey) ||
         (owner.ownerKind === "issue" && projectOfIssue(owner.ownerKey) === event.projectKey) ||
         owner.ownerKind === "artifact" ||
@@ -337,7 +417,7 @@ export const BROAD_RULES: readonly BroadRule[] = [
 /** The hook-window rule, which the printed list of broad rules holds beside them. */
 export const HOOK_WINDOW_RULE = {
   reason:
-    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: a request to a read of the event's own issue or project is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list counts against the bound as in any window",
+    "a hook event changes no row, so the server's answers cannot say which reads of its owner it would change: the owner is the one Dispatch's broker gives the event (its issue, else its document, else its project; else its priority, its access group or the session it addresses), and a request to a read of that owner (no route reads one access group) is counted and printed, not judged changed or unchanged, and still at most one for each shown read; a request to another owner's read or to a whole list, the roster among them, counts against the bound as in any window",
   rule: "a window the test hook makes is judged by the owner its event names",
 } as const;
 
