@@ -390,40 +390,12 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead reads the head of the pull request the reviewer is working on: where the issue's run
-// has plan rows (record.Store.Plan), the row of the task whose step the claim's agent runs as
-// reviewer (record.PullRequest.Task). Every other reviewer reads the issue's merge pull request:
-// one with no delivered task, and the reviewer of a run with no plan rows, whose one step is of the
-// task default (record.RunningOf) while its pull request is of the task "".
+// reviewHead reads the head of the pull request the reviewer is working on (reviewedPullRequest),
+// "" where the record holds none.
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token claim.Token) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if _, agent, ok := token.Cut(); ok {
-			held, err := w.records.Issue(ctx, tx, issue)
-			if err != nil || held == nil {
-				return err
-			}
-			if step, ok := held.StepOfAgent(agent); ok && step.Role == claim.RoleReviewer {
-				stored, err := w.records.Plan(ctx, tx, issue, held.Generation)
-				if err != nil {
-					return err
-				}
-				if stored != nil {
-					pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
-					if err != nil {
-						return err
-					}
-					for _, pull := range pulls {
-						if pull.Task == step.Task {
-							head = pull.HeadSHA
-							break
-						}
-					}
-					return nil
-				}
-			}
-		}
-		pr, err := w.records.MergePullRequestRow(ctx, tx, issue)
+		pr, err := w.reviewedPullRequest(ctx, tx, issue, token)
 		if err != nil || pr == nil {
 			return err
 		}
@@ -433,6 +405,61 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token cl
 		return "", fmt.Errorf("read the pull request head of %s: %w", issue, err)
 	}
 	return head, nil
+}
+
+// reviewedPullRequest is the row of the pull request the reviewer of token works on, nil for none:
+// where claims go by task (record.Issue.ClaimsByTask: a plan of several tasks), the row of the
+// reviewer's task (reviewedTask, record.PullRequest.Task), nil where that task has none, since the
+// merge pull request is then another task's. Every other reviewer reads the issue's merge pull
+// request: a token that names no agent; a reviewer of a plan of one task, whose one task's pull
+// request is the merge's (record.StoredPlan.MergingTask); a reviewer of a run with no plan rows,
+// whose one step is of the task default (record.RunningOf) while its pull request is of the task
+// ""; and, where claims go by task, an agent whose claim no phases row names a step for. An issue
+// the record does not hold has none.
+func (w *workflowRuntime) reviewedPullRequest(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (*record.PullRequest, error) {
+	_, agent, named := token.Cut()
+	if !named {
+		return w.records.MergePullRequestRow(ctx, tx, issue)
+	}
+	held, err := w.records.Issue(ctx, tx, issue)
+	if err != nil || held == nil {
+		return nil, err
+	}
+	task, err := w.reviewedTask(ctx, tx, *held, agent, token)
+	if err != nil {
+		return nil, err
+	}
+	if task == "" {
+		return w.records.MergePullRequestRow(ctx, tx, issue)
+	}
+	pulls, err := w.records.TaskPullRequestRows(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if at := slices.IndexFunc(pulls, func(pull record.PullRequest) bool { return pull.Task == task }); at >= 0 {
+		return &pulls[at], nil
+	}
+	return nil, nil
+}
+
+// reviewedTask is the task of issue whose pull request agent, whose claim is token, reviews where
+// claims go by task (record.Issue.ClaimsByTask): the task of the reviewer's step the agent runs
+// (record.Issue.StepOfAgent), else, for an agent that runs no reviewer step, the task of the step
+// it ran last (record.LatestStepTask over the issue's phases rows), "" where no row names its
+// claim for a step. Where claims do not go by task it is "": the plan of one task and the run with
+// no plan rows each review the merge pull request.
+func (w *workflowRuntime) reviewedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, agent claim.Agent, token claim.Token) (string, error) {
+	if !issue.ClaimsByTask {
+		return "", nil
+	}
+	if step, ok := issue.StepOfAgent(agent); ok && step.Role == claim.RoleReviewer {
+		return step.Task, nil
+	}
+	rows, err := w.records.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	return record.LatestStepTask(rows, token), nil
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

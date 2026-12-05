@@ -98,6 +98,28 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
 }
 
+// LatestStepTask is the task of the step the latest row of rows that names token runs
+// (PhaseRow.StepTask), by the moment its entry was raised and then by its entry: "" where no row
+// names token, and where the latest one names no step, as a row raised before the plan does.
+// Where claims go by task each agent runs in a claim of its own (PlanAgentClaim), so it is the
+// task of the step that agent ran last: the task of a completion that arrives after its step ended
+// (api's completingTask), and the task whose pull request a reviewer that runs no reviewer step
+// reviews (the daemon's reviewHead).
+func LatestStepTask(rows []PhaseRow, token claim.Token) string {
+	var latest *PhaseRow
+	for at := range rows {
+		row := &rows[at]
+		if row.Claim == token && (latest == nil || row.EntryRaisedAt.After(latest.EntryRaisedAt) ||
+			row.EntryRaisedAt.Equal(latest.EntryRaisedAt) && row.Entry > latest.Entry) {
+			latest = row
+		}
+	}
+	if latest == nil {
+		return ""
+	}
+	return latest.StepTask
+}
+
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
 // steps are steps: its steps, and where merges is true the retro, the implementer's
 // (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the retro and the merge

@@ -178,36 +178,19 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 // completingTask is the task of stored, the plan of issue's run, whose step the claim completing
 // completes: the task of the running step the claim's agent works (record.Issue.StepOfAgent); for
 // an agent that works none, the task of the step the latest phases row of rows that names the claim
-// runs (latestStepTask), which a completion reports that arrives after its step ended or its task
-// was stopped, or before its start was delivered; and for a claim that no row names a step for, the
-// task that merges (record.StoredPlan.MergingTask), whose work a row raised before the plan is of.
+// runs (record.LatestStepTask), which a completion reports that arrives after its step ended or
+// its task was stopped, or before its start was delivered; and for a claim that no row names a step
+// for, the task that merges (record.StoredPlan.MergingTask), whose work a row raised before the
+// plan is of.
 // ok is false where none of these is a task of stored: the completion is of no step of the plan.
 func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, bool) {
 	_, agent, _ := completing.Cut()
 	if step, running := issue.StepOfAgent(agent); running {
 		return stored.TaskOf(step.Task)
 	}
-	id := latestStepTask(rows, completing)
+	id := record.LatestStepTask(rows, completing)
 	if id == "" {
 		id, _ = stored.MergingTask()
 	}
 	return stored.TaskOf(id)
-}
-
-// latestStepTask is the task of the step the latest row of rows that names token runs
-// (record.PhaseRow.StepTask), by the moment its entry was raised and then by its entry: "" where no
-// row names token, and where the latest one names no step, as a row raised before the plan does.
-func latestStepTask(rows []record.PhaseRow, token claim.Token) string {
-	var latest *record.PhaseRow
-	for at := range rows {
-		row := &rows[at]
-		if row.Claim == token && (latest == nil || row.EntryRaisedAt.After(latest.EntryRaisedAt) ||
-			row.EntryRaisedAt.Equal(latest.EntryRaisedAt) && row.Entry > latest.Entry) {
-			latest = row
-		}
-	}
-	if latest == nil {
-		return ""
-	}
-	return latest.StepTask
 }
