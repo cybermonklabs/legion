@@ -6,6 +6,11 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  // biome-ignore lint/style/noRestrictedImports: timing names the live route, not a link to it.
+  AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
+} from "../app-route-paths";
+import {
   BrowserDraws,
   boundedDraw,
   DRAW_ATTRIBUTES,
@@ -55,6 +60,8 @@ interface RouteVisit {
   readonly pattern: string;
   readonly issueKey: string | undefined;
   readonly screen: BrowserScreen | undefined;
+  /** The start of this visit's first screen, while its first-screen watcher runs. */
+  firstScreenStart: number | undefined;
 }
 
 interface EventPaint extends PerformanceEntry {
@@ -85,7 +92,9 @@ const liveTimings = createLiveTimings(draws, (sessionId) => {
 export const { recordSendPress, trackLiveDisplay } = liveTimings;
 
 export function observeBrowserTimings(): void {
+  // A page starts here: its next visit is its first.
   initialPath = location.pathname;
+  firstVisit = true;
   window.addEventListener("click", trackRoutePress, true);
   window.addEventListener("keydown", trackRoutePress, true);
   window.addEventListener("popstate", (event) => {
@@ -166,6 +175,30 @@ export function identifyBrowserUser(login: string | undefined, signingOut?: stri
   liveTimings.cancelLiveDraws();
 }
 
+/** The time a new visit's first screen is measured from, or undefined when nothing times it. */
+function visitStart(
+  path: string,
+  pattern: string,
+  previous: RouteVisit | undefined
+): number | undefined {
+  if (firstVisit && initialPath === path) return 0;
+  // The workspace can replace its own address before the app starts its visit. So a press counts
+  // for the workspace even when the address already names the live view.
+  const arrived = location.pathname === path || pattern === AGENT_WORKSPACE_PATH;
+  if (
+    navigationPress !== undefined &&
+    (navigationPress.path === path || (navigationPress.path === previous?.path && arrived))
+  ) {
+    return navigationPress.at;
+  }
+  // The workspace replaces its address with the live view it opens. That live view draws the
+  // first screen the workspace waits for, so it takes the workspace's start.
+  if (previous?.pattern === AGENT_WORKSPACE_PATH && pattern === AGENT_LIVE_PATH) {
+    return previous.firstScreenStart;
+  }
+  return undefined;
+}
+
 export function startBrowserVisit(
   path: string,
   pattern: string,
@@ -173,23 +206,18 @@ export function startBrowserVisit(
   issueKey: string | undefined
 ): void {
   if (!rumTracking() || visit?.path === path) return;
-  const start =
-    firstVisit && initialPath === path
-      ? 0
-      : navigationPress?.path === path ||
-          (navigationPress?.path === visit?.path && location.pathname === path)
-        ? navigationPress?.at
-        : undefined;
+  const start = visitStart(path, pattern, visit);
   firstVisit = false;
   navigationPress = undefined;
   cancelFirstScreen?.();
   clearNamedPresses("view");
   liveTimings.cancelLiveDraws();
-  const route = { issueKey, path, pattern, screen };
+  const route: RouteVisit = { firstScreenStart: undefined, issueKey, path, pattern, screen };
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
   if (screen === undefined || start === undefined || main === null || document.hidden) return;
+  route.firstScreenStart = start;
   cancelFirstScreen = draws.waitForFirstScreen(
     (visibility) => stillHere(route, visibility),
     start,
@@ -205,6 +233,7 @@ export function startBrowserVisit(
       live: screen === "live",
       stopped: () => {
         cancelFirstScreen = undefined;
+        route.firstScreenStart = undefined;
       },
     }
   );
