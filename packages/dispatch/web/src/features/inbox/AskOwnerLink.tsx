@@ -72,6 +72,7 @@ export function AskOwnerLink({
   fitStrip = false,
   inboxOwner = false,
   owner,
+  sizedByKey = false,
 }: {
   askId?: string;
   /** Flex sizing from the host's line, e.g. `grow`. */
@@ -81,6 +82,8 @@ export function AskOwnerLink({
   /** Marks the link an Inbox row's `o` binding follows; a group header's link is never one. */
   inboxOwner?: boolean;
   owner: OpenAskOwner;
+  /** In a wrapping line, only the issue key counts toward the link's preferred width. */
+  sizedByKey?: boolean;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
@@ -105,7 +108,7 @@ export function AskOwnerLink({
         ) : (
           <>
             <span className="shrink-0 font-semibold">{key}</span>
-            <TruncatedText>{title}</TruncatedText>
+            <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
           </>
         )}
       </Link>
@@ -122,7 +125,7 @@ export function AskOwnerLink({
   const label = `${project} · ${name}`;
   const link = (
     <Link
-      className={`${minWidth} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
       title={fitStrip ? label : undefined}
       to={buildProjectPath({
@@ -146,10 +149,12 @@ export function InboxOwnerLink({
   ask,
   fitStrip,
   rowOwner,
+  sizedByKey = false,
 }: {
   ask: InboxRow;
   fitStrip?: boolean;
   rowOwner: boolean;
+  sizedByKey?: boolean;
 }): ReactNode {
   const key = askIssueKey(ask);
   const owner: OpenAskOwner | null =
@@ -177,6 +182,7 @@ export function InboxOwnerLink({
       fitStrip={fitStrip}
       inboxOwner={rowOwner}
       owner={owner}
+      sizedByKey={sizedByKey}
     />
   );
 }
@@ -189,10 +195,12 @@ export function InboxOwnerLink({
  *  way. */
 export function ThreadOwnerLine({
   className,
+  sizedByKey = false,
   thread,
 }: {
   /** The classes the host's line gives the session's name. */
   className: string;
+  sizedByKey?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
   const row = inboxThreadRow(thread);
@@ -205,5 +213,7 @@ export function ThreadOwnerLine({
     );
   }
   const owner = threadOwner(thread);
-  return owner === null ? null : <AskOwnerLink className="grow" owner={owner} />;
+  return owner === null ? null : (
+    <AskOwnerLink className="grow" owner={owner} sizedByKey={sizedByKey} />
+  );
 }

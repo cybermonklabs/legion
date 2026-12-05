@@ -24212,6 +24212,35 @@
         ],
         "type": "object"
       },
+      "ApprovalGateLine": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "approval"
+        ],
+        "type": "object"
+      },
       "ApprovalRequestInput": {
         "properties": {
           "actor": {
@@ -24920,6 +24949,61 @@
           "not_architectural",
           "components_without_work",
           "retired_links"
+        ],
+        "type": "object"
+      },
+      "ArtifactApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "content_sha256": {
+            "type": "string"
+          },
+          "content_sha256_source": {
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/AskApprovalDocument"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "waiting_on": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "latest_version"
         ],
         "type": "object"
       },
@@ -37984,6 +38068,12 @@
         "properties": {
           "anchor": {
             "$ref": "#/components/schemas/Anchor"
+          },
+          "approval_gate": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalGateLine"
+            },
+            "type": "array"
           },
           "deleted_at": {
             "format": "date-time",

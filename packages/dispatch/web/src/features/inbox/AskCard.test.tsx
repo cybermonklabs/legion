@@ -1563,3 +1563,31 @@ test("the answer box lists the session a pick names, and Answer sends the refere
     getIssueCollaborators.mockRestore();
   }
 });
+
+test("an answer to an ask block outside an Inbox hands the focus to the form's nearest focusable ancestor, as before", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { view } = renderCard(
+    <div data-testid="document-ask-block" tabIndex={-1}>
+      <AskCard
+        answerAsk={() => out.promise}
+        ask={open}
+        frame="block"
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+        onAnswered={() => {}}
+      />
+    </div>
+  );
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    const send = view.getByRole("button", { name: "Answer" });
+    await user.click(send);
+    await act(async () => out.resolve(answeredAsk()));
+    await waitFor(() => expect(send).not.toBeInTheDocument());
+    expect(view.getByTestId("document-ask-block")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});

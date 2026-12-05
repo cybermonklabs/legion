@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -514,6 +515,74 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	}
 	dismissRanAndLeftTheThread(t, seed, response, 2, seed.agent,
 		agentThreadDismissal(t, database, "alice", seed.agent))
+}
+
+// The own reply and Dismiss take the same root lock before writing the person's marks.
+// Force each to wait for the other at the root in turn; both requests must commit.
+func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *testing.T) {
+	t.Parallel()
+	notAnswered := func(t *testing.T, dismiss, reply <-chan *httptest.ResponseRecorder) func() {
+		return func() {
+			select {
+			case response := <-dismiss:
+				t.Fatalf("Dismiss answered %d %s before both requests queued", response.Code, response.Body.String())
+			case response := <-reply:
+				t.Fatalf("the own reply answered %d %s before it queued", response.Code, response.Body.String())
+			default:
+			}
+		}
+	}
+	t.Run("the dismiss holds the root first", func(t *testing.T) {
+		seed := seedHeldInboxRead(t)
+		body := dismissBody(t, seed.database, "alice", []string{
+			inboxDismissReplyPrefix + seed.document, inboxDismissAgentPrefix + seed.agent,
+		})
+		held := holdGateThread(t, seed.database, seed.document)
+		dismiss := make(chan *httptest.ResponseRecorder, 1)
+		go func() { dismiss <- postInboxDismiss(t, seed.handler, "alice", body) }()
+		// When Dismiss queues on the Reply mark, it already holds the Agent root.
+		storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
+		reply := startOwnAgentReply(t, seed.handler, seed.agentReply)
+		awaitWaitersBehind(t, held.tx, 2, "Dismiss and the own reply", "the Reply mark", notAnswered(t, dismiss, reply))
+		held.release()
+
+		response := testwait.Receive(t, "Dismiss to answer", dismiss)
+		requireOwnWriteStatus(t, response, http.StatusOK)
+		if changed := dismissedBy(t, response); changed != 2 {
+			t.Fatalf("Dismiss changed %d threads, want both", changed)
+		}
+		response = testwait.Receive(t, "the own reply to answer", reply)
+		requireOwnWriteStatus(t, response, http.StatusCreated)
+		written := decodeBody[model.Message](t, response)
+		if mark := agentThreadDismissal(t, seed.database, "alice", seed.agent); mark == nil || !mark.Equal(written.CreatedAt) {
+			t.Errorf("after the own reply committed last, the mark is %v, want the reply's time %s", mark, written.CreatedAt)
+		}
+	})
+	t.Run("the reply holds the root first", func(t *testing.T) {
+		seed := seedHeldInboxRead(t)
+		body := dismissBody(t, seed.database, "alice", []string{inboxDismissAgentPrefix + seed.agent})
+		held := holdGateRow(t, seed.database, "the session reply alice answers",
+			`select 1 from messages where id = $1 for update`, seed.agentReply)
+		reply := startOwnAgentReply(t, seed.handler, seed.agentReply)
+		// The insert's foreign key waits at the parent, after the write has locked the root.
+		awaitWaitersBehind(t, held.tx, 1, "the own reply", "its parent", notAnswered(t, nil, reply))
+		dismiss := make(chan *httptest.ResponseRecorder, 1)
+		go func() { dismiss <- postInboxDismiss(t, seed.handler, "alice", body) }()
+		awaitWaitersBehind(t, held.tx, 2, "the own reply and Dismiss", "the reply's parent", notAnswered(t, dismiss, reply))
+		held.release()
+
+		response := testwait.Receive(t, "the own reply to answer", reply)
+		requireOwnWriteStatus(t, response, http.StatusCreated)
+		written := decodeBody[model.Message](t, response)
+		response = testwait.Receive(t, "Dismiss to answer", dismiss)
+		requireOwnWriteStatus(t, response, http.StatusOK)
+		if changed := dismissedBy(t, response); changed != 1 {
+			t.Fatalf("Dismiss changed %d threads, want the Agent thread", changed)
+		}
+		if mark := agentThreadDismissal(t, seed.database, "alice", seed.agent); mark == nil || !mark.After(written.CreatedAt) {
+			t.Errorf("after Dismiss committed last, the mark is %v, want it later than the reply's time %s", mark, written.CreatedAt)
+		}
+	})
 }
 
 // The writer first, on the Agent half, with its transaction begun before the dismiss was sent:

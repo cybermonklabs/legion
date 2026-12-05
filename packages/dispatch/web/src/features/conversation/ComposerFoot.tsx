@@ -8,6 +8,7 @@ export function ComposerFoot({
   compact,
   footId,
   footTone,
+  held,
   hint,
   pills,
   sendBusy,
@@ -18,6 +19,8 @@ export function ComposerFoot({
   readonly compact: boolean;
   readonly footId: string;
   readonly footTone: string;
+  /** Holds Send while the draft is held: its send is out, or an Inbox reply's read after it. */
+  readonly held: boolean;
   /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
@@ -38,6 +41,7 @@ export function ComposerFoot({
       {children}
       <RefusableButton
         busy={sendBusy}
+        held={held}
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

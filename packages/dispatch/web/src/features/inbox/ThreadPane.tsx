@@ -159,7 +159,6 @@ function ThreadDocumentBody({
       item={thread.thread_id}
       label="Selected thread"
       loadingName={loadingName}
-      onAskAnswered={noAnswer}
       paneBody={body}
     />
   );
@@ -256,7 +255,3 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     />
   );
 }
-
-/** A thread's document answers nothing of the column's: an ask answered in one of its blocks is
- *  the block's own business, and the list reads its rows again on the event. */
-function noAnswer(): void {}

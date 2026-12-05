@@ -60,6 +60,8 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
+import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
+import { useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
@@ -801,8 +803,11 @@ export function MentionComposer({
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
     landed: (sent, answer) => landed(sent, answer),
-    refused: (held) => replaceDraft(held.draft.draft),
+    refused: (held) => {
+      replaceDraft(held.draft.draft);
+    },
   });
+  const inInbox = outgoing.inboxThreadId !== undefined;
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
@@ -838,7 +843,7 @@ export function MentionComposer({
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const formRef = useRef<HTMLFormElement>(null);
+  const [formRef, trackForm] = useSendFormRef();
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -986,9 +991,15 @@ export function MentionComposer({
     standing,
   });
 
-  const { refusal, sending } = outgoing;
-  // Release the focus hand-off when the send becomes late, without releasing the draft.
-  useHeldThroughAnswer(heldThroughAnswer(heldSend, sending, outgoing.held));
+  const { refusal } = outgoing;
+  const inboxReadHeld = inInbox && outgoing.readHeld;
+  const sending = outgoing.sending || inboxReadHeld;
+  // Inbox replies keep the captured press through their read. Compose's focus hold ends when
+  // its send becomes late, without releasing its draft or adding an Inbox read.
+  useHeldThroughAnswer(
+    (inInbox && sending) || heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
+    inInbox ? (outgoing.held?.focus ?? null) : undefined
+  );
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, endTarget, closeOrAsk } = useComposerMoves({
     askOptions,
@@ -1187,6 +1198,7 @@ export function MentionComposer({
     onSent,
     outgoing,
     outlined,
+    sending,
   });
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
@@ -1283,6 +1295,20 @@ export function MentionComposer({
       words={deliveryWords}
     />
   );
+  // An Inbox reply holds Send through the read after its send lands: the line says the message is
+  // sent, and a read that does not settle says the Inbox was not refreshed.
+  const inboxReadBack = inInbox ? (
+    <>
+      {inboxReadHeld && !outgoing.sending ? (
+        <p className={`text-sm ${quietTone}`} role="status">
+          Your message is sent.
+        </p>
+      ) : null}
+      {outgoing.unsettled === undefined ? null : (
+        <QueryError message={`${INBOX_NOT_REFRESHED} ${outgoing.unsettled}.`} />
+      )}
+    </>
+  ) : null;
   const sendState = (
     <ComposerSendStateSection
       anchor={anchor}
@@ -1299,6 +1325,7 @@ export function MentionComposer({
       outline={outline}
       outlineReason={outlineReason}
       quietTone={quietTone}
+      readBack={inboxReadBack}
       refusal={refusal}
       refusedKind={refusedKind}
       send={send}
@@ -1317,7 +1344,8 @@ export function MentionComposer({
       setKindRefusal={setKindRefusal}
     />
   );
-  const sendBusy = composerSendBusy(sending, upload.pending, outline);
+  // Send's busy word is for the send alone: an Inbox reply's read after it holds Send without it.
+  const sendBusy = composerSendBusy(outgoing.sending, upload.pending, outline);
   const controls: SharedControls = {
     body,
     bodyLabel,
@@ -1376,10 +1404,11 @@ export function MentionComposer({
   return (
     <ComposerForm
       {...formPresentation}
-      formRef={formRef}
+      formRef={trackForm}
       frame={frame}
       frameRef={frameRef}
       heldSend={heldSend}
+      inInbox={inInbox}
       outlined={outlined}
       submit={submit}
     >
@@ -1499,13 +1528,14 @@ function ComposerSendStateSection({
   outline,
   outlineReason,
   quietTone,
+  readBack,
   refusal,
   refusedKind,
   send,
   sending,
 }: Pick<
   ComponentProps<typeof ComposerSendState>,
-  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone"
+  "footId" | "keptWithLine" | "notice" | "outlineReason" | "quietTone" | "readBack"
 > & {
   readonly anchor: ComposerAnchor | undefined;
   readonly anchorRefusal: AnchorRefusal | undefined;
@@ -1561,6 +1591,7 @@ function ComposerSendStateSection({
         )
       }
       quietTone={quietTone}
+      readBack={readBack}
       sendRefusal={
         refusalText === undefined ? null : outline === undefined ? (
           <QueryError message={refusalText} onRetry={retry} retrying={sending} />
@@ -2034,6 +2065,7 @@ function ComposerControls({
         compact={compact}
         footId={controls.footId}
         footTone={tones.foot}
+        held={controls.sending}
         hint={
           <ComposerSendHint
             footId={controls.footId}

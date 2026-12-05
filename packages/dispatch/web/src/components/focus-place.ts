@@ -602,7 +602,7 @@ function showWhole(element: HTMLElement, clips: Map<Element, boolean>, onlyCut: 
 /** Lands the first of `candidates`, in their order, that the reader can see now (`inSightNow`)
  *  and that takes the focus (`land`): a component's hand-off lands so (`useFocusPlace`,
  *  `walkBackInRegion`). Answers whether one took it. */
-function landFirstInSight(candidates: readonly HTMLElement[]): boolean {
+export function landFirstInSight(candidates: readonly HTMLElement[]): boolean {
   // One read of each box's style for the whole hand-off (`clippingBoxes`).
   const clips = new Map<Element, boolean>();
   return candidates.some(
@@ -631,9 +631,8 @@ export function landWhole(element: HTMLElement): boolean {
  *  `foot`, if given, is its mirror at the bottom edge, as the selection bar stands at the foot of
  *  the screen (`SelectionBar`'s `barAtFoot`): the window, and each box whose scrollport the bar
  *  stands over - the Inbox's list column from 1280 px - shows `element` whole above the bar's top
- *  edge (`aboveFoot`), so a mark partly under the bar is scrolled wholly above it. A bar that
- *  stands beside `element` rather than under it, below a box's scrollport, or with no box covers
- *  nothing there.
+ *  edge (`aboveFoot`), so a mark partly under the bar is scrolled wholly above it. A bar beside
+ *  the mark, below a box's scrollport, or with no box covers nothing there.
  *  When `origin` is given, its box moves to `origin.top` where `element` lies whole in sight
  *  there, else to the closest position to it that brings `element` into the room, rather than
  *  anchoring to an approximate virtual jump. */
@@ -671,8 +670,8 @@ export function scrollToNearest(
 /** Lands the selection bar's target at its nearest visible edge, inside the room of each box
  *  that must scroll and by the cut alone in the window, below `over` and above `foot` there if
  *  given (`scrollToNearest`). The table can supply the scroll position before it had to draw a
- *  virtual row: show the measured checkbox at the closest position to that starting point, not
- *  to the draw's jump. */
+ *  virtual row: show the measured checkbox at the closest position to that starting point, not to
+ *  the draw's jump. */
 export function landNearest(
   element: HTMLElement,
   head: Element | null = null,
@@ -774,9 +773,9 @@ function belowHead(edges: Edges, head: Element | null): Edges {
 }
 
 /** The part of `edges` above `foot`, an element fixed over the bottom edge of the window
- *  (`scrollToNearest`'s `foot`), where it stands under `drawn`: where its box meets `drawn`'s
- *  columns and its top edge stands inside `edges`. A foot with no box, one beside `drawn`, and one
- *  wholly below or above `edges` take nothing off them. */
+ *  (`scrollToNearest`'s `foot`), where its box meets the columns of `drawn` and its top edge stands
+ *  inside `edges`. A foot with no box, one beside those columns, and one wholly below or above
+ *  `edges` take nothing off them. */
 function aboveFoot(edges: Edges, foot: Element | null, drawn: Edges): Edges {
   if (foot === null) return edges;
   const cover = foot.getBoundingClientRect();

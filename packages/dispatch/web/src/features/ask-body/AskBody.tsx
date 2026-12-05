@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from 
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
-import { firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -205,6 +205,7 @@ export function AskBody({
     answerRefusal,
     answers,
     answerText,
+    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -216,8 +217,10 @@ export function AskBody({
     displayedAsk,
     edits,
     formRefusal,
+    inInbox,
     isApproval,
     mutation,
+    onFormAttached,
     otherSelected,
     reasonFieldShownBefore,
     reasonRequired,
@@ -270,6 +273,7 @@ export function AskBody({
   // the form (`useAnswerFormFocus`).
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
+    onFormAttached,
     pending: mutation.isPending,
     takeFormRefusalFocus,
   });
@@ -317,13 +321,14 @@ export function AskBody({
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
   /** What Answer says while it is busy: this body's own send, or an upload the draft is waiting
    *  on, which keeps the label while the picture lands. */
-  const answerBusy = mutation.isPending
-    ? changing
-      ? ASK_FORM_WORDS.saving
-      : ASK_FORM_WORDS.answering
-    : uploading
-      ? answerLabel
-      : undefined;
+  const answerBusy =
+    refusing && answerWriting
+      ? changing
+        ? ASK_FORM_WORDS.saving
+        : ASK_FORM_WORDS.answering
+      : uploading
+        ? answerLabel
+        : undefined;
   // Each `RefusableButton` send refuses the draft as it stands with its reason, as its accessible
   // description and, once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box.
   // Every one of them is held while the form refuses (`held={refusing}`), and its own send in
@@ -356,7 +361,7 @@ export function AskBody({
         </button>
         <RefusableButton
           busy={
-            mutation.isPending
+            refusing && answerWriting
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -647,6 +652,7 @@ export function AskBody({
       ) : null}
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
         className="mt-3 space-y-3"
         // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
         // option, still reaches it then (`refusing`).

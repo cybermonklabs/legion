@@ -15,6 +15,8 @@ const NO_THREADS: readonly MyReplyRow[] = [];
 /** The thread side of the Inbox: the rows it lists, the mark a write over that list carries, and
  *  the page behind **Show more** where the list is paged. */
 export interface InboxThreadRows {
+  /** Whether pointer motion is still holding back the latest list response. */
+  readonly adopting: boolean;
   /** The read mark of the list read these rows came from, which **Mark all read** and a
    *  **Select all** dismiss both carry. */
   readonly asOf: string | undefined;
@@ -33,6 +35,8 @@ export interface InboxThreadRows {
    *  list holds none of its rows. */
   readonly ready: boolean;
   readonly rows: readonly InboxListRow[];
+  /** The next Dismissed cursor, exposed to automatic paging once its rows are in the list. */
+  readonly nextCursor: string | undefined;
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
    *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
   readonly showMore: (() => void) | undefined;
@@ -44,9 +48,10 @@ export interface InboxThreadRows {
  * The reader's own threads as Inbox rows: the unpaged read of their Inbox, the paged read of what
  * they have dismissed out of it, and the pointer hold over whichever is showing.
  *
- * A thread stays in the Inbox, read or not, until it is dismissed, so the Inbox read answers for
- * every row the list draws and reading one takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and **Show more** follows its cursor.
+ * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
+ * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
+ * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time. Scrolling near the end or pressing
+ * **Show more** follows its cursor.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -91,6 +96,7 @@ export function useInboxThreadRows({
   const reads = human && !asksOnly;
   const shownRead = show === "dismissed" ? dismissed : threads;
   return {
+    adopting: read !== adopted,
     answered: asksOnly || adopted !== undefined,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
     // one snapshot its cursor walks on from.
@@ -102,6 +108,10 @@ export function useInboxThreadRows({
       !reads ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
     rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
+    nextCursor:
+      show === "dismissed" && read === adopted && !dismissed.isFetching
+        ? (pages?.at(-1)?.next_cursor ?? undefined)
+        : undefined,
     showMore:
       show === "dismissed" && dismissed.hasNextPage
         ? () => void dismissed.fetchNextPage()
