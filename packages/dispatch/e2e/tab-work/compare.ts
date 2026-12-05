@@ -6,7 +6,13 @@
  * positions differ between two runs of one shape); the named breach keeps its real read.
  */
 
-import { type Breach, isTabWorkGroup, TAB_WORK_GROUPS, type TabWorkGroup } from "./bounds";
+import {
+  type Breach,
+  type GroupUnknown,
+  isTabWorkGroup,
+  TAB_WORK_GROUPS,
+  type TabWorkGroup,
+} from "./bounds";
 import { LINE_PREFIX, type PageTotalsInput, pageTotalsLine, unknownLines } from "./line";
 import { isTabWorkPage } from "./pages";
 import { plainObject } from "./reads";
@@ -374,12 +380,28 @@ function primaryPreamble(
   if (verdict.unknowns.length === 0) {
     out.push("unknowns: 0");
   } else {
-    out.push(`unknowns (${verdict.unknowns.length}):`);
-    for (const line of unknownLines(verdict.unknowns)) {
+    out.push(`unknowns (${verdict.unknowns.length}), grouped:`);
+    for (const line of groupedUnknownLines(verdict.unknowns)) {
       out.push(`  ${line}`);
     }
   }
   return out;
+}
+
+/** Every UNKNOWN by name, one line for each group, page and cause, with the classes it holds on
+ *  that line: a crashed tab's UNKNOWNs share one cause across every class it could not measure. */
+export function groupedUnknownLines(unknowns: readonly GroupUnknown[]): string[] {
+  const groups = new Map<string, { item: GroupUnknown; classes: string[] }>();
+  for (const item of unknowns) {
+    const key = JSON.stringify([item.group, item.page, item.why]);
+    const entry = groups.get(key) ?? { classes: [], item };
+    if (item.classType !== null) entry.classes.push(item.classType);
+    groups.set(key, entry);
+  }
+  return [...groups.values()].map(({ classes, item }) => {
+    const head = unknownLines([{ ...item, classType: null }])[0] ?? "";
+    return classes.length === 0 ? head : `${head}: ${classes.join(", ")}`;
+  });
 }
 
 function formatCountDiffLine(diff: CountDiff): string {

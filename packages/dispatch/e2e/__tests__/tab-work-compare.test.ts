@@ -12,6 +12,7 @@ import {
   compareBreaches,
   compareRunsLines,
   groupedBreachLines,
+  groupedUnknownLines,
   normalizeRead,
   parseCompareArgs,
   singleRunLines,
@@ -313,7 +314,7 @@ test("singleRunLines prints per-page entry chunks when pages disagree, plus UNKN
   expect(lines).toContain(`  issue: entry /assets/a.js (${"11".repeat(32)})`);
   expect(lines).toContain(`  inbox: entry /assets/b.js (${"22".repeat(32)})`);
   expect(lines).toContain("shape: production; check: requests,polls; exit: 2");
-  expect(lines).toContain("unknowns (1):");
+  expect(lines).toContain("unknowns (1), grouped:");
   expect(lines).toContain(`  UNKNOWN polls: issue: ${unknown.why}`);
 });
 
@@ -455,4 +456,24 @@ test("CLI exits 2 with UNKNOWN for missing file, non-verdict file, and empty lin
   const compareResult = runCompareCli([validA, "--against", validB]);
   expect(compareResult.status).toBe(0);
   expect(compareResult.stdout.split("\n")[0]).toBe(COMPARE_IDENTITY_RULE);
+});
+
+test("a crashed tab's UNKNOWNs print as one line naming every class it could not measure", () => {
+  const crashed = (classType: string | null, group: "requests" | "live" = "requests") => ({
+    classType,
+    group,
+    page: "board" as const,
+    why: "the renderer crashed at architecture.sync_failed",
+  });
+  const lines = groupedUnknownLines([
+    crashed("architecture.sync_failed"),
+    crashed("architecture.synced"),
+    crashed(null, "live"),
+    { classType: "ask.opened", group: "requests", page: "inbox", why: "the page made no request" },
+  ] as Parameters<typeof groupedUnknownLines>[0]);
+  expect(lines).toEqual([
+    "UNKNOWN requests: board: the renderer crashed at architecture.sync_failed: architecture.sync_failed, architecture.synced",
+    "UNKNOWN live: board: the renderer crashed at architecture.sync_failed",
+    "UNKNOWN requests: inbox: the page made no request: ask.opened",
+  ]);
 });
