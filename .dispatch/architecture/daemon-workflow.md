@@ -55,6 +55,9 @@ Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue
 Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
 A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").
 
+`message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
+The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
+
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
 in `workflow`, one `Engine.sameRepository` compares two names without regard to case and takes the two names of a configured pair as one repository (`ghrepo.Renames.Same`), at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, `noteOnce` and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.

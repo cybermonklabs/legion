@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch live view can stop a running agent turn.
+  During graceful shutdown, Dispatch keeps the five-second reply window for a Stop it has already admitted.
+  Dispatch commits withdrawals from an in-time reply before returning it.
+  If Stop times out, the turn may still stop.
+  While serving, Dispatch records withdrawals from valid late replies received before the one-minute cutoff after the timeout.
+  Shutdown cancels late collection, late withdrawal writes and registry lookups for late replies.
+time: 2026-12-03T07:29:12Z
+custom:
+    Issue: pr6904

@@ -254,7 +254,7 @@ func TestRequestsRacingTheWithholdOnFreshSessions(t *testing.T) {
 	if err := m.Store.Pool.QueryRow(ctx, `select count(*) from grants g
 		join request_secrets rs on rs.request_id=g.request_id and rs.name='AUTO_TOKEN' and rs.decision='automatic'
 		join withheld_secrets w on w.enrollment_id=g.enrollment_id and w.name='AUTO_TOKEN'
-		where g.revoked_at is null and `+grantUnexpired("g")).Scan(&survivors); err != nil {
+		where g.revoked_at is null and (g.expires_at is null or g.expires_at > now())`).Scan(&survivors); err != nil {
 		t.Fatal(err)
 	}
 	if survivors > 0 {
