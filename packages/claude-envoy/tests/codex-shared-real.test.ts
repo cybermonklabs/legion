@@ -1624,7 +1624,24 @@ scenario("ephemeral-first", () =>
       await Bun.sleep(Math.min(250, Math.max(0, watchEnd - Date.now())))
     }
     await delivery(a.id, "after-ephemeral-unload")
-    await absent(a.id, await ended(home, a))
+    const endedAt = await ended(home, a)
+    await absent(a.id, endedAt)
+    await until(
+      "all MCP and standby processes to exit",
+      endedAt + bound,
+      () =>
+        [...launches(), ...launches(true)].every(({ pid }) => {
+          try {
+            return !processCommand(pid).includes("envoy-channel.js")
+          } catch {
+            return true
+          }
+        }) || undefined,
+    )
+    expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
+    console.log(
+      `all MCP and standby processes stopped after ${elapsed(endedAt)} s, before teardown`,
+    )
   }),
 )
 

@@ -5,6 +5,7 @@ body: |-
   When Codex unloads a thread, its registration ends. Resuming the thread restores its registration.
   Unloading an ephemeral first thread no longer removes a recorded thread that is still loaded: a standby keeps its registration and messages.
   Ephemeral-first checks cover all five versions and reject the ephemeral thread in either roster, including its initial turn.
+  They also require every observed MCP and standby process to exit after A unloads, before teardown stops any process.
   Failed cleanup retries wait longer after each failure, up to one minute per registration instance.
   Detached standbys keep recent diagnostics in standby.log within 1 MiB throughout their lifetime.
   Transcript readiness waits remove callbacks after timeout or cancellation and skip timers once replay completes.

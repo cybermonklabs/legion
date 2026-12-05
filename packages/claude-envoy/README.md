@@ -395,6 +395,8 @@ checks concurrent nonce delivery only to each target, and checks B's listing and
 The `ephemeral-first` case starts an ephemeral thread E before the recorded thread A.
 It checks that E never appears in either roster, including during E's initial turn.
 When E unloads and its MCP server exits, A must stay listed once in both rosters and receive its nonce.
+After A unloads, every observed plugin process, including standbys, must exit within ten seconds of
+its `SessionEnd` hook, before teardown stops any process.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
@@ -403,6 +405,9 @@ The `own-process` case also checks interactive Codex 0.154.0.
 Every own-process launch must receive its nonce in the original tool turn's first request
 containing the completed `sleep 4` tool output, including interactive launches.
 For `codex agents`, the terminal check waits for the active composer to show the complete prompt before it presses Enter.
+If a terminal row exceeds its ten-second bound on a node with other workloads, rerun the case once
+in an isolated Job.
+Record the original run and its load beside that rerun; a second result over the bound fails the check.
 
 Terminals can create hidden title threads that copy user messages, including nonces.
 The stand-in model returns valid title JSON and waits for registration only before an actual standalone tool call.
