@@ -608,13 +608,12 @@ const BoardLineView = memo(function BoardLineView({
 
 /**
  * The control bar above the Board (`ControlRow`), handed each control as its props: the view's
- * search, the page's switch, the Filters panel with the Labels picker (which writes `label=`, as
- * the table's Labels column filter does) and the three flags, Clear filters while a narrowing
- * differs from the view's own, a chip for each such narrowing (the page's `chips`, since the
- * Board has no header to show a column's filter), which the panel lists at its top too, the
- * page's actions and hint and, in a project with a Legion daemon, the Group by menu that picks
- * the Board's columns. The bar is one line that never wraps, so nothing pressed in it moves a
- * card.
+ * search, the Filters panel with the Labels picker (which writes `label=`, as the table's Labels
+ * column filter does) and the three flags, Clear filters while a narrowing differs from the
+ * view's own, a chip for each such narrowing (the page's `chips`, since the Board has no header
+ * to show a column's filter), which the panel lists at its top too, the page's actions and hint
+ * and, in a project with a Legion daemon, the Group by menu that picks the Board's columns. The
+ * bar is one line that never wraps, so nothing pressed in it moves a card.
  *
  * The saved preference `project.issue-filters` is the only owner of the panel's open state: the
  * row reads it when it mounts, when the signed-in identity resolves and when another browser tab
@@ -641,8 +640,7 @@ export function BoardControlRow({
   /** Every narrowing of the view that differs from the view's own, the chip of the issues a
    *  link names aside, which the trigger does not count. */
   chips: readonly FilterChip[];
-  /** The page's own controls (`IssuePageControls`): the layout switch, the Board's toggles and
-   *  Save view, and the (i) hint. */
+  /** The page's own controls (`IssuePageControls`): Save view, and the (i) hint. */
   controls: IssuePageControls;
   /** The Board's grouping and the way to change it, in a project with a Legion daemon; unset,
    *  no Group by menu draws, since Status would be its one choice. */
@@ -721,7 +719,6 @@ export function BoardControlRow({
           placeholder: "Search issues",
           value: search,
         }}
-        switch={controls.switch}
         trigger={{
           children: () => (
             <>

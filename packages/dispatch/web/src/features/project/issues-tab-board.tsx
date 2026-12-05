@@ -4,7 +4,6 @@ import type { FilterChip } from "../../components/filter-chips";
 import type { TableAddress } from "../../lib/page-address";
 import { type BoardBy, boardColumns, rankRefusal } from "./board-model";
 import { BoardControlRow, IssueBoard } from "./IssueBoard";
-import { boardToggle } from "./IssueViewTabs";
 import type { IssueFiltersState } from "./issue-filters";
 import type { LegionPhaseColumn } from "./issues-legion";
 import { type OwnNarrowings, viewChips } from "./issues-table-chips";
@@ -12,7 +11,8 @@ import type { Item, View } from "./issues-table-model";
 import type { IssuePageControls } from "./issues-table-page";
 import { type IssueTableState, picksOf } from "./issues-table-state";
 
-/** The Board's own toggles, which are the reader's picks for every view of the project. */
+/** The Board's own toggles, which are the reader's picks for every view of the project: the
+ *  project header draws them beside the layout switch (`IssueLayoutControls`). */
 export interface BoardToggles {
   readonly showIcebox: boolean;
   readonly setShowIcebox: (shown: boolean) => void;
@@ -34,6 +34,7 @@ export interface BoardToggles {
 export function IssuesTabBoard({
   address,
   allItems,
+  by,
   controls,
   excluded,
   flags,
@@ -56,9 +57,11 @@ export function IssuesTabBoard({
   address: TableAddress<View>;
   /** Every row the view has read, whose labels the Labels picker offers. */
   allItems: readonly Item[];
-  /** The view's own controls in the control bar, as the table's bar has them: the layout switch,
-   *  Save view while the view is changed, and in a project with a Legion daemon the (i) hint. The
-   *  Board adds its toggles before Save view. */
+  /** What the Board's columns are: Legion phases in a project with a Legion daemon whose view
+   *  groups by them, else statuses. */
+  by: BoardBy;
+  /** The view's own controls in the control bar, as the table's bar has them: Save view while
+   *  the view is changed, and in a project with a Legion daemon the (i) hint. */
   controls: IssuePageControls;
   /** The trees the view leaves out (`exclude_tree`), each a chip, which the Filters panel lists
    *  too. */
@@ -79,6 +82,7 @@ export function IssuesTabBoard({
   project: string;
   readStates: ReactNode;
   state: IssueTableState;
+  /** The reader's Show Icebox and Lanes, which the project header's toggles set. */
   toggles: BoardToggles;
   userState: UserState | undefined;
   /** The view the reader picked, and whether its first draw is whole (`useTabReads`). */
@@ -86,8 +90,7 @@ export function IssuesTabBoard({
 }): ReactNode {
   const { table } = state;
   const { view, setGrouping, setSearch } = address;
-  const { filters, grouping, search, sorting } = view;
-  const by: BoardBy = hasLegion && grouping[0] === "legion_phase" ? "legion_phase" : "status";
+  const { filters, search, sorting } = view;
   const sortedRows = table.getSortedRowModel();
   const rows = useMemo(() => sortedRows.rows.map((row) => row.original), [sortedRows]);
   // The labels the Labels picker offers: every label of the rows the view has read.
@@ -129,18 +132,7 @@ export function IssuesTabBoard({
           ...searched,
           ...viewChips({ columns: table.getAllLeafColumns(), flags, narrowings: excluded, own }),
         ]}
-        controls={{
-          ...controls,
-          actions: [
-            // Icebox and Done are the status Board's own: by Legion phase no drop changes a
-            // status, so it draws neither the Icebox rail nor the Done rail.
-            ...(by === "status"
-              ? [boardToggle("Show Icebox", toggles.showIcebox, toggles.setShowIcebox)]
-              : []),
-            boardToggle("Lanes", toggles.lanes, toggles.setLanes),
-            ...(controls.actions ?? []),
-          ],
-        }}
+        controls={controls}
         groupBy={
           hasLegion
             ? {

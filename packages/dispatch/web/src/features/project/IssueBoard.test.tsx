@@ -68,6 +68,7 @@ import { useBoardMoves } from "./board-moves";
 import { IssuesTable } from "./IssuesTable";
 import { LEGION_PHASES, type LegionPhase } from "./issues-legion";
 import { MEASURE_METHODS } from "./issues-table-model";
+import { InProjectHeader } from "./view-header-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -162,9 +163,10 @@ const DAEMON: LegionSetting = {
 
 /**
  * Draws the Issues tab of CORE at `/projects/CORE/issues<search>` over `issues`, as the listing
- * route answers them: `open` leaves the closed rows out and `status` keeps the rows in those
- * statuses. `daemon` is the project's Legion daemon setting, none by default. `inMain` draws the
- * tab inside the shell's main content, as `app.tsx` does.
+ * route answers them, under the project header that holds its layout switch and the Board's
+ * toggles (`InProjectHeader`): `open` leaves the closed rows out and `status` keeps the rows in
+ * those statuses. `daemon` is the project's Legion daemon setting, none by default. `inMain` draws
+ * the header and the tab inside the shell's main content, as `app.tsx` does.
  */
 function board(
   issues: IssueSummary[],
@@ -209,10 +211,14 @@ function board(
           <Route />
           {inMain ? (
             <main>
-              <IssuesTable project="CORE" />
+              <InProjectHeader>
+                <IssuesTable project="CORE" />
+              </InProjectHeader>
             </main>
           ) : (
-            <IssuesTable project="CORE" />
+            <InProjectHeader>
+              <IssuesTable project="CORE" />
+            </InProjectHeader>
           )}
         </KeymapProvider>
       </QueryClientProvider>
@@ -385,8 +391,8 @@ test("Open's Board draws the open statuses, the Icebox rail with its count and t
   expectNoFullListing(listing);
   expect(listing.mock.calls.every(([options]) => options?.open === true)).toBe(true);
 
-  // Show Icebox, a check item of the bar's More, turns the rail into the Icebox column, with its
-  // cards.
+  // Show Icebox, the header's toggle beside the layout switch, turns the rail into the Icebox
+  // column, with its cards.
   await pressToggle(user, "Show Icebox");
   expect(cardKeys(within(region).getByRole("region", { name: "Icebox" }))).toEqual(["CORE-2"]);
   expect(within(region).queryByRole("region", { name: "Icebox (collapsed)" })).toBeNull();
@@ -456,11 +462,12 @@ test("by Legion phase the Board draws the board's phases and the None rail, and 
     "2None"
   );
   expect(within(region).queryByRole("region", { name: "Done (collapsed)" })).toBeNull();
-  // The bar's More holds Lanes, and no Show Icebox.
-  await userEvent.setup().click(within(bar()).getByRole("button", { name: "More" }));
-  const more = screen.getByRole("menu", { name: "More" });
-  expect(within(more).queryByRole("menuitemcheckbox", { name: "Show Icebox" })).toBeNull();
-  expect(within(more).getByRole("menuitemcheckbox", { name: "Lanes" })).toBeDefined();
+  // The header holds Lanes beside the layout switch, and no Show Icebox.
+  const view = await screen.findByRole("group", { name: "Layout" });
+  const pageHeader = view.closest("header");
+  if (pageHeader === null) throw new Error("The layout switch is in no header");
+  expect(within(pageHeader).queryByRole("button", { name: "Show Icebox" })).toBeNull();
+  expect(within(pageHeader).getByRole("button", { name: "Lanes" })).toBeDefined();
   expectNoFullListing(listing);
 });
 
@@ -1307,15 +1314,16 @@ test("a move writes every listing that holds the card at once, and two moves go 
   expect(hook.result.current.error).toBeUndefined();
 });
 
-/** Flips the Board's check item `name`, which its bar keeps in More (`BarAction`'s `checked`), and
- *  shuts More again by Escape, as a reader does: a check item leaves the menu open. */
+/** Flips the Board's toggle `name`, a pressed button of the project header beside the layout
+ *  switch, and waits until it says the other state. */
 async function pressToggle(user: UserEvent, name: "Lanes" | "Show Icebox"): Promise<void> {
-  await user.click(within(bar()).getByRole("button", { name: "More" }));
-  await user.click(
-    within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", { name })
+  const toggle = await screen.findByRole("button", { name });
+  const pressed = toggle.getAttribute("aria-pressed");
+  await user.click(toggle);
+  expect(screen.getByRole("button", { name })).toHaveAttribute(
+    "aria-pressed",
+    pressed === "true" ? "false" : "true"
   );
-  await user.keyboard("{Escape}");
-  expect(screen.queryByRole("menu", { name: "More" })).toBeNull();
 }
 
 /** The Board's control bar itself: a chip is drawn there and, while the filter panel is open,

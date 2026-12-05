@@ -1,6 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { CONTROL } from "../web/src/components/control-names";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
 import {
@@ -11,7 +10,6 @@ import {
   pickFilterOption,
   pickFromList,
   setBoardToggle,
-  shutMore,
 } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -29,8 +27,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
-import { expandedState, settledValue } from "./settled";
-import { expectControlSizes, readBar } from "./table-controls";
+import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
@@ -144,20 +141,18 @@ test("the board is the kanban: whole-card drag orders Table and Board alike, Ice
     await expect.poll(() => getIssue(third.key)).toMatchObject({ status: "done" });
     expect((await getIssue(third.key)).closed_at).not.toBeNull();
 
-    // Show Icebox, a check item of the bar's More, opens the Icebox rail into a column, and
-    // persists per login across a reload...
-    const showIcebox = await boardToggle(page, "Show Icebox");
-    await expect(showIcebox).toHaveAttribute("aria-checked", "false");
+    // Show Icebox, the header's toggle beside the Table and Board switch, opens the Icebox rail
+    // into a column, and persists per login across a reload...
+    const showIcebox = boardToggle(page, "Show Icebox");
+    await expect(showIcebox).toHaveAttribute("aria-pressed", "false");
     await showIcebox.click();
-    await expect(showIcebox).toHaveAttribute("aria-checked", "true");
-    await shutMore(page);
+    await expect(showIcebox).toHaveAttribute("aria-pressed", "true");
     await expect(board.getByTestId("board-column-header")).toHaveCount(8);
     await expect(board.getByTestId("board-column-rail")).toHaveCount(1);
     const iceboxColumn = page.getByRole("region", { name: "Icebox", exact: true });
     await expect(iceboxColumn).toBeVisible();
     await page.reload();
-    await expect(await boardToggle(page, "Show Icebox")).toHaveAttribute("aria-checked", "true");
-    await shutMore(page);
+    await expect(showIcebox).toHaveAttribute("aria-pressed", "true");
     await expect(iceboxColumn).toBeVisible();
 
     // ...a view that lists done issues opens the Done rail into the Done column with their
@@ -1037,16 +1032,15 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board", exact: true }).click();
 
-    // Off by default: one flat Todo column holding every card. Lanes is a check item of the
-    // bar's More.
-    const lanesToggle = await boardToggle(page, "Lanes");
-    await expect(lanesToggle).toHaveAttribute("aria-checked", "false");
+    // Off by default: one flat Todo column holding every card. Lanes is the header's toggle
+    // beside the Table and Board switch.
+    const lanesToggle = boardToggle(page, "Lanes");
+    await expect(lanesToggle).toHaveAttribute("aria-pressed", "false");
     const flatTodo = page.getByRole("region", { name: "Todo" });
     await expect(flatTodo.getByRole("article")).toHaveCount(3);
 
     await lanesToggle.click();
-    await expect(lanesToggle).toHaveAttribute("aria-checked", "true");
-    await shutMore(page);
+    await expect(lanesToggle).toHaveAttribute("aria-pressed", "true");
 
     const p0Lane = page.getByRole("region", { name: "P0 lane" });
     const p3Lane = page.getByRole("region", { name: "P3 lane" });
@@ -1063,8 +1057,7 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
 
     // The choice persists per signed-in user, not the URL: a reload keeps it.
     await page.reload();
-    await expect(await boardToggle(page, "Lanes")).toHaveAttribute("aria-checked", "true");
-    await shutMore(page);
+    await expect(lanesToggle).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("region", { name: "P0 lane" })).toBeVisible();
 
     // Dragging the no-priority card into the P0 lane's Todo column reassigns its priority -
@@ -1098,11 +1091,9 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
   }
 });
 
-// The board's own toggles are controls a finger presses. On a phone the bar draws each control
-// of its line 36 px high with a 44×44 px touch area (R8): the Table and Board switch, in the
-// table's bar and in the Board's, and the Board's More, which holds Lanes and Show Icebox as
-// check items, each a 44 px row of its menu. What the toggles do is the two walks above, which
-// assert it at any width.
+// The board's own toggles are controls a finger presses, so on a phone each holds the 44 px touch
+// target, as the header's Table and Board switch beside them does; what the toggles do is the two
+// walks above, which assert it at any width.
 test("the board's view, lanes and edge toggles keep touch-sized targets @phone @phone-only", async ({
   browser,
 }) => {
@@ -1112,25 +1103,16 @@ test("the board's view, lanes and edge toggles keep touch-sized targets @phone @
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const bar = controlRow(page.getByTestId("main-content"));
-    const toggles = async (where: string, wanted: readonly string[]) => {
-      const reading = await settledValue(`${where}: the bar`, () => readBar(bar, true));
-      const drawn = reading.controls.filter((one) => wanted.includes(one.control));
-      expect(
-        drawn.map((one) => one.control),
-        `${where}: the bar draws ${wanted.join(", ")}`
-      ).toEqual(expect.arrayContaining([...wanted]));
-      expectControlSizes(drawn, `${where}: the bar's toggles`, true);
-    };
     await page.goto("/projects/CORE");
-    await toggles("the table", [CONTROL.segmentedControl]);
-    await page.getByRole("button", { name: "Board", exact: true }).click();
+    const boardSwitch = page
+      .getByRole("group", { name: "Layout" })
+      .getByRole("button", { name: "Board", exact: true });
+    await expect(boardSwitch).toHaveCSS("min-height", "44px");
+    await boardSwitch.click();
     await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
-    await toggles("the Board", [CONTROL.segmentedControl, CONTROL.moreMenu]);
     for (const name of ["Lanes", "Show Icebox"] as const) {
-      await expect(await boardToggle(page, name)).toHaveCSS("min-height", "44px");
+      await expect(boardToggle(page, name)).toHaveCSS("min-height", "44px");
     }
-    await shutMore(page);
   } finally {
     await context.close();
   }

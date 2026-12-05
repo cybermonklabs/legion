@@ -19,9 +19,10 @@ import {
 import { useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import type { BoardBy } from "./board-model";
 import {
+  IssueLayoutControls,
   IssueViewTabs,
-  layoutSwitch,
   type ReadFailure,
   saveViewAction,
   useDaemonHint,
@@ -423,7 +424,7 @@ function IssuesTabView({
   );
   // Save view, an action of the control bar while the view is changed: the view as the address
   // has it, with the columns it shows and its layout, under a name the reader gives. The (i) hint
-  // follows it, in a project with a Legion daemon; the bar leads with the layout switch.
+  // follows it, in a project with a Legion daemon.
   const active = tab.active;
   const daemonHint = useDaemonHint(header, board.isPending);
   const controls: IssuePageControls = {
@@ -445,8 +446,19 @@ function IssuesTabView({
         ]
       : [],
     hint: hasLegion ? daemonHint : undefined,
-    switch: layoutSwitch(tab.layout, tab.setLayout),
   };
+  // The Board's columns: Legion phases in a project with a Legion daemon whose view groups by
+  // them, else statuses, whose Board alone has the Icebox rail that Show Icebox opens.
+  const by: BoardBy = hasLegion && view.grouping[0] === "legion_phase" ? "legion_phase" : "status";
+  // The Table and Board switch and the Board's toggles, in the project header: drawn here, above
+  // both layouts, so the switch stays in the page as the layout changes under it.
+  const layoutControls = (
+    <IssueLayoutControls
+      layout={tab.layout}
+      onLayout={tab.setLayout}
+      toggles={onBoard ? { ...tab.toggles, icebox: by === "status" } : undefined}
+    />
+  );
   // What the listing reads say over the rows, in both layouts, once the rows are in. Done's page
   // read that failed on an answer the server did not sort says so in place of a failed read's
   // words, and keeps its Retry.
@@ -494,28 +506,32 @@ function IssuesTabView({
 
   if (onBoard)
     return (
-      <IssuesTabBoard
-        address={address}
-        allItems={reads.allItems}
-        controls={controls}
-        excluded={excludedChips}
-        flags={flags}
-        hasLegion={hasLegion}
-        header={tabs}
-        listsDone={done !== undefined}
-        loaded={reads.loaded}
-        name={NAME}
-        notices={notices}
-        onClear={narrowed ? clearView : undefined}
-        own={own}
-        phases={phases}
-        project={project}
-        readStates={readStates}
-        state={state}
-        toggles={tab.toggles}
-        userState={userState.data}
-        viewKey={reads.viewKey}
-      />
+      <>
+        {layoutControls}
+        <IssuesTabBoard
+          address={address}
+          allItems={reads.allItems}
+          by={by}
+          controls={controls}
+          excluded={excludedChips}
+          flags={flags}
+          hasLegion={hasLegion}
+          header={tabs}
+          listsDone={done !== undefined}
+          loaded={reads.loaded}
+          name={NAME}
+          notices={notices}
+          onClear={narrowed ? clearView : undefined}
+          own={own}
+          phases={phases}
+          project={project}
+          readStates={readStates}
+          state={state}
+          toggles={tab.toggles}
+          userState={userState.data}
+          viewKey={reads.viewKey}
+        />
+      </>
     );
 
   // The bar of the rows the table lists by status, once they are in; a server's page of done
@@ -544,22 +560,25 @@ function IssuesTabView({
       />
     ) : null;
   return (
-    <IssueTableFrame
-      actions={actions}
-      closedUnloaded={!reads.doneLoaded}
-      controls={controls}
-      header={tabs}
-      legionQueue
-      loaded={reads.loaded}
-      name={NAME}
-      narrowings={excludedChips}
-      notices={notices}
-      onClear={narrowed ? clearView : undefined}
-      own={own}
-      readStates={readStates}
-      rowActions
-      state={state}
-      strip={bar}
-    />
+    <>
+      {layoutControls}
+      <IssueTableFrame
+        actions={actions}
+        closedUnloaded={!reads.doneLoaded}
+        controls={controls}
+        header={tabs}
+        legionQueue
+        loaded={reads.loaded}
+        name={NAME}
+        narrowings={excludedChips}
+        notices={notices}
+        onClear={narrowed ? clearView : undefined}
+        own={own}
+        readStates={readStates}
+        rowActions
+        state={state}
+        strip={bar}
+      />
+    </>
   );
 }

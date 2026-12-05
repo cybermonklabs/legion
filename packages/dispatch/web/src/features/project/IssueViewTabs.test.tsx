@@ -4,16 +4,17 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import type { LegionBoardHeader } from "../../api/types";
 import { BarAction } from "../../components/BarAction";
-import { ControlRow } from "../../components/ControlRow";
 import { ViewPanel } from "../../components/ViewPanel";
 import {
-  boardToggle,
+  IssueLayoutControls,
   IssueViewTabs,
-  layoutSwitch,
+  LayoutSwitch,
   saveViewAction,
+  ToggleButton,
   useDaemonHint,
 } from "./IssueViewTabs";
 import { BUILT_IN_VIEWS, checkViewName, type SavedView } from "./issues-views";
+import { InProjectHeader } from "./view-header-fixture";
 
 afterEach(() => cleanup());
 
@@ -238,32 +239,78 @@ test("Save view opens its panel from the bar, and checks a name before it saves"
   expect(screen.queryByRole("textbox", { name: "Name of the view" })).toBeNull();
 });
 
-// The layout switch is the bar's switch, and a Board toggle a check item of its More.
+// The layout switch and a Board toggle are the project header's pressed buttons, as `main` draws
+// List and Board.
 test("the layout switch and a Board toggle say which choice is pressed", async () => {
   const user = userEvent.setup();
   const onLayout = mock((_layout: string) => {});
   const onToggle = mock((_pressed: boolean) => {});
   render(
-    <ControlRow
-      actions={[boardToggle("Show Icebox", false, onToggle)]}
-      switch={layoutSwitch("table", onLayout)}
-    />
+    <>
+      <LayoutSwitch layout="table" onLayout={onLayout} />
+      <ToggleButton onChange={onToggle} pressed={false}>
+        Show Icebox
+      </ToggleButton>
+    </>
   );
-  expect(screen.getByRole("group", { name: "Layout" })).toHaveAttribute(
-    "data-control",
-    "segmented-control"
+  const group = screen.getByRole("group", { name: "Layout" });
+  expect(within(group).getByRole("button", { name: "Table" })).toHaveAttribute(
+    "aria-pressed",
+    "true"
   );
-  expect(screen.getByRole("button", { name: "Table" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("button", { name: "Board" })).toHaveAttribute("aria-pressed", "false");
+  expect(within(group).getByRole("button", { name: "Board" })).toHaveAttribute(
+    "aria-pressed",
+    "false"
+  );
   await user.click(screen.getByRole("button", { name: "Board" }));
   expect(onLayout).toHaveBeenCalledWith("board");
-  await user.click(screen.getByRole("button", { name: "More" }));
-  const toggle = within(screen.getByRole("menu", { name: "More" })).getByRole("menuitemcheckbox", {
-    name: "Show Icebox",
-  });
-  expect(toggle).toHaveAttribute("aria-checked", "false");
+  const toggle = screen.getByRole("button", { name: "Show Icebox" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
   await user.click(toggle);
   expect(onToggle).toHaveBeenCalledWith(true);
+});
+
+// The layout controls stand in the project header: the switch alone over the table, and on the
+// Board its toggles beside it, Show Icebox only where the Board has the Icebox rail (by Status).
+test("the layout controls stand in the header, with the Board's toggles while it is drawn", async () => {
+  const toggles = {
+    lanes: true,
+    setLanes: mock((_shown: boolean) => {}),
+    setShowIcebox: mock((_shown: boolean) => {}),
+    showIcebox: false,
+  };
+  const controls = (props: ComponentProps<typeof IssueLayoutControls>) => (
+    <InProjectHeader>
+      <main>
+        <IssueLayoutControls {...props} />
+      </main>
+    </InProjectHeader>
+  );
+  const onLayout = mock((_layout: string) => {});
+  const view = render(controls({ layout: "table", onLayout, toggles: undefined }));
+  const banner = screen.getByRole("banner");
+  expect(
+    (await within(banner).findAllByRole("button")).map((button) => button.textContent)
+  ).toEqual(["Table", "Board"]);
+  expect(within(screen.getByRole("main")).queryByRole("button")).toBeNull();
+
+  view.rerender(controls({ layout: "board", onLayout, toggles: { ...toggles, icebox: true } }));
+  expect(
+    within(banner)
+      .getAllByRole("button")
+      .map((button) => [button.textContent, button.getAttribute("aria-pressed")])
+  ).toEqual([
+    ["Table", "false"],
+    ["Board", "true"],
+    ["Show Icebox", "false"],
+    ["Lanes", "true"],
+  ]);
+  await userEvent.setup().click(within(banner).getByRole("button", { name: "Lanes" }));
+  expect(toggles.setLanes).toHaveBeenCalledWith(false);
+
+  view.rerender(controls({ layout: "board", onLayout, toggles: { ...toggles, icebox: false } }));
+  expect(within(banner).queryByRole("button", { name: "Show Icebox" })).toBeNull();
+  expect(within(banner).getByRole("button", { name: "Lanes" })).toBeDefined();
 });
 
 /** The board's header after a good read five minutes ago: 3 issues run of a cap of 4, 2 trees. */

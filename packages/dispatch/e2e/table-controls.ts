@@ -29,7 +29,7 @@ import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { expandedState, settledState, settledValue } from "./settled";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -75,11 +75,13 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  * draws the priorities table's bar, with no trigger, and the project List's bar above each issues
  * table; a priority's own page draws the project List's bar above its issues table.
  *
- * The project pages are read in a project with no Legion daemon, as the seed's is. Both lead
- * their bar with the Table and Board switch (`segmented-control`) and draw Save view while the
- * view differs from its own, and the Board's **More** holds Show Icebox and Lanes at every width;
- * neither draws the (i) hint or, on the Board, the Group by menu (`surfaceControls` names those,
- * and `projectBarControls` what Save view and **More** draw at each width).
+ * The project pages are read in a project with no Legion daemon, as the seed's is. Both draw
+ * `main`'s project List bar, the List's with its columns menu and its display menu, which this
+ * page names Group by, and both draw Save view while the view differs from its own; neither draws
+ * the (i) hint or, on the Board, the Group by menu (`surfaceControls` names those, and
+ * `projectBarControls` what Save view and **More** draw at each width). Their Table and Board
+ * switch and the Board's Show Icebox and Lanes are the project header's pressed buttons, as
+ * `main` draws List and Board, and no control of the vocabulary.
  *
  * The Delivery page's measures table, which R8 keeps and which draws the shared table markup,
  * is not here and is no exception to it: that table is inside a fold the page opens shut
@@ -113,7 +115,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   "project List": [
     CONTROL.controlRow,
     CONTROL.searchBox,
-    CONTROL.segmentedControl,
     CONTROL.panelTrigger,
     CONTROL.chip,
     CONTROL.viewPanel,
@@ -128,7 +129,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   "project Board": [
     CONTROL.controlRow,
     CONTROL.searchBox,
-    CONTROL.segmentedControl,
     CONTROL.panelTrigger,
     CONTROL.chip,
     CONTROL.viewPanel,
@@ -183,22 +183,18 @@ export function surfaceControls(name: SurfaceName, daemon = false): readonly Con
 /** What a project page's bar draws of `SURFACE_CONTROLS`' list by its own width, beyond the chips
  *  and the selection bar every page draws only under a narrowing or a selection. Save view shows
  *  only while the view differs from its own, so once a reading has narrowed it: a `view-panel`
- *  where the bar is 640 px wide or wider, and below that an item of **More**, which the List
- *  then draws for it alone. The Board's **More** holds Show Icebox and Lanes at every width.
- *  `absent` is what the bar never draws at that width, and `narrowed` what it draws only once the
- *  view is narrowed. Every other page draws its list whatever its view. */
+ *  where the bar is 640 px wide or wider, and below that an item of **More**, which the bar then
+ *  draws for it alone, on the List and on the Board alike. `absent` is what the bar never draws
+ *  at that width, and `narrowed` what it draws only once the view is narrowed. Every other page
+ *  draws its list whatever its view. */
 export function projectBarControls(
   name: SurfaceName,
   narrow: boolean
 ): { readonly absent: readonly ControlName[]; readonly narrowed: readonly ControlName[] } {
-  if (name === "project List")
+  if (name === "project List" || name === "project Board")
     return narrow
       ? { absent: [CONTROL.viewPanel], narrowed: [CONTROL.moreMenu] }
       : { absent: [CONTROL.moreMenu], narrowed: [CONTROL.viewPanel] };
-  if (name === "project Board")
-    return narrow
-      ? { absent: [CONTROL.viewPanel], narrowed: [] }
-      : { absent: [], narrowed: [CONTROL.viewPanel] };
   return { absent: [], narrowed: [] };
 }
 
@@ -962,7 +958,7 @@ async function openInbox(page: Page): Promise<Surface> {
 }
 
 /** Opens the project's Issues tab, Open, in the layout named, whichever of the two Open's stored
- *  layout was left on by an earlier surface: the control row's Table and Board switch. */
+ *  layout was left on by an earlier surface: the project header's Table and Board switch. */
 export async function openIssuesTab(
   page: Page,
   project: string,
@@ -1036,7 +1032,7 @@ async function openProjectList(page: Page, scene: SurfaceScene): Promise<Surface
   };
 }
 
-/** The project's Board, reached by the control row's Table and Board switch. */
+/** The project's Board, reached by the project header's Table and Board switch. */
 async function openProjectBoard(page: Page, scene: SurfaceScene): Promise<Surface> {
   const root = page.getByTestId("main-content");
   await openIssuesTab(page, scene.project, "Board");
@@ -2012,8 +2008,10 @@ export async function expectOneBarOn(
 /** The controls the Design's table gives each page's bar with no narrowing on, each by what it is
  *  and its name, in the bar's order, in the layout its width gives it: an action - the priorities
  *  table's **New priority**, the Artifacts tab's **New document** and **Upload** - is a button of
- *  the line in the wide layout and an item of **More** in the narrow one. `designOf` reads a bar
- *  in these words. */
+ *  the line in the wide layout and an item of **More** in the narrow one. The display menu of the
+ *  project pages and the priority pages is named Group by (`displayLabel`). The project pages'
+ *  Table and Board switch stands in the project header, in no bar. `designOf` reads a bar in
+ *  these words. */
 export function barDesign(name: SurfaceName, narrow: boolean, phone = false): string[] {
   switch (name) {
     case "Inbox":
@@ -2051,7 +2049,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
         'search-box "Search priorities"',
         ...(narrow ? [] : ['bar-action "New priority"']),
         ...(phone ? [] : ['columns-menu "Columns"']),
-        'display-menu "View"',
+        'display-menu "Group by"',
         ...(narrow ? ['more-menu "More"'] : []),
       ];
     default:
@@ -2059,7 +2057,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
         'search-box "Search issues"',
         'panel-trigger "Filters"',
         'columns-menu "Columns"',
-        'display-menu "View"',
+        'display-menu "Group by"',
       ];
   }
 }
@@ -2247,7 +2245,8 @@ async function expectNarrowingsListed(
   count: number,
   at: string
 ): Promise<void> {
-  const many = await readBar(bar);
+  // The bar as it settled, two reads a poll apart agreeing, since its width picks the layout read.
+  const many = await settledValue(`${at}: the bar`, () => readBar(bar));
   if (many.width < NARROW_BELOW) {
     expect(
       many.controls.find((each) => each.control === CONTROL.panelTrigger)?.words,

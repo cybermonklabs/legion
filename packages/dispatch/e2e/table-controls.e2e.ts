@@ -86,7 +86,6 @@ import {
   pickFilterOption,
   pickFromList,
   shutDisplayMenu,
-  shutMore,
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -1539,18 +1538,17 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Show Icebox, a check item of the bar's More.
-  const icebox = await boardToggle(page, "Show Icebox");
-  const iceboxChecked = await icebox.getAttribute("aria-checked");
+  // The Board's other disclosure, Show Icebox, the header's toggle beside the Table and Board
+  // switch.
+  const icebox = boardToggle(page, "Show Icebox");
+  const iceboxPressed = await icebox.getAttribute("aria-pressed");
   await icebox.click();
-  await expect(icebox).not.toHaveAttribute("aria-checked", iceboxChecked ?? "");
-  await shutMore(page);
+  await expect(icebox).not.toHaveAttribute("aria-pressed", iceboxPressed ?? "");
   await page.reload();
-  await expect(
-    await boardToggle(page, "Show Icebox"),
-    "the Board's Show Icebox is not as it was left"
-  ).not.toHaveAttribute("aria-checked", iceboxChecked ?? "");
-  await shutMore(page);
+  await expect(icebox, "the Board's Show Icebox is not as it was left").not.toHaveAttribute(
+    "aria-pressed",
+    iceboxPressed ?? ""
+  );
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");
   const card = page.locator("[data-board-card]").first();

@@ -161,22 +161,22 @@ export function IssueTableStatus({
 type ToolbarPanel = "flags" | "view";
 
 /** A page's own controls in the List's or the Board's control bar, each as the props of its
- *  slot (`ControlRow`): the Issues tab's Table and Board switch (`switch`), its actions - Save
- *  view while the view is changed, and on the Board the Show Icebox and Lanes check items - and
- *  its (i) hint (`hint`). A priority page's table gives none. */
-export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint" | "switch">;
+ *  slot (`ControlRow`): the Issues tab's actions - Save view while the view is changed - and its
+ *  (i) hint (`hint`). The tab's Table and Board switch and the Board's toggles stand in the
+ *  project header instead (`IssueLayoutControls`). A priority page's table gives none. */
+export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint">;
 
 /**
  * The control bar the List's controls sit in (`ControlRow`), handed each control as its props:
- * the search box, the page's switch where it gives one, **Filters** over the three flags (Needs
- * you, Unread and Unclaimed), with **Clear filters** beside it where the page gives it
- * (`onClear`), the chips of every narrowing that differs from the view's own - the issues a link
- * names (`only=`) first, then the chips of `viewChips`, which the Board draws too - the page's
- * actions and hint, the columns menu, and the display menu, named Group by for the grouping it
- * holds. The trigger's panel lists those chips at its top, the narrowings that are no column
- * (`exclude_tree`) among them, each with its remove. A column's filter is set on that column's
- * header, where `ColumnFilter` draws it, and its chip is drawn here as well, whether its column
- * is shown or hidden, so a column the reader hid keeps its narrowing in sight.
+ * the search box, **Filters** over the three flags (Needs you, Unread and Unclaimed), with
+ * **Clear filters** beside it where the page gives it (`onClear`), the chips of every narrowing
+ * that differs from the view's own - the issues a link names (`only=`) first, then the chips of
+ * `viewChips`, which the Board draws too - the page's actions and hint, the columns menu, and
+ * the display menu, named Group by for the grouping it holds. The trigger's panel lists those
+ * chips at its top, the narrowings that are no column (`exclude_tree`) among them, each with its
+ * remove. A column's filter is set on that column's header, where `ColumnFilter` draws it, and
+ * its chip is drawn here as well, whether its column is shown or hidden, so a column the reader
+ * hid keeps its narrowing in sight.
  *
  * Use the short placeholder `Search issues` so it stays legible on a phone or beside
  * a priority's margin.
@@ -271,7 +271,6 @@ export function IssueTableToolbar({
           value: search,
         }}
         size="toolbar"
-        switch={controls?.switch}
         trigger={{
           children: () => (
             <>

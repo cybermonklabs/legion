@@ -3931,7 +3931,9 @@ interface TableRead {
 
 /** Every table of the page: its headers with their widths, its rows, its strip with each
  *  status's fill beside the fill `issueStatusScale` gives that status, any tab in its section,
- *  its pager and its display menu's words. */
+ *  its pager and its display menu's name as a screen reader hears it: its `aria-label`, which a
+ *  bar under 640 px wide keeps while it draws the menu's glyph alone (`ControlRow`), else its
+ *  words. */
 function readTables(page: Page): Promise<TableRead[]> {
   return page.evaluate((scale: Record<string, string>) => {
     const text = (node: Element | null | undefined) =>
@@ -3951,6 +3953,7 @@ function readTables(page: Page): Promise<TableRead[]> {
       const box = table.closest('[data-control="data-table"]') as HTMLElement;
       const scope = box.closest("section[aria-label]") ?? box.parentElement;
       const strip = scope?.querySelector('[aria-label="Issues by status"]');
+      const menu = scope?.querySelector('button[data-control="display-menu"]');
       return {
         label: table.getAttribute("aria-label") ?? "",
         box: Math.round(box.getBoundingClientRect().width),
@@ -3986,7 +3989,7 @@ function readTables(page: Page): Promise<TableRead[]> {
         stripText: text(strip),
         tabs: scope?.querySelectorAll('[role="tablist"], [role="tab"]').length ?? 0,
         pager: text(scope?.querySelector('[data-control="pager"]')),
-        menu: text(scope?.querySelector('button[data-control="display-menu"]')),
+        menu: menu?.getAttribute("aria-label")?.trim() ?? text(menu),
       };
     });
   }, issueStatusScale);

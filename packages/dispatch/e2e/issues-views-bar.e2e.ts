@@ -27,7 +27,7 @@ import {
   listIssuesWhere,
   patchIssue,
 } from "./api";
-import { boardToggle, control, controlRow, listTrigger, setBoardToggle, shutMore } from "./filters";
+import { boardToggle, control, controlRow, listTrigger, setBoardToggle } from "./filters";
 import {
   ACME,
   BOARD_COLUMNS,
@@ -692,14 +692,10 @@ test("the Board of a view draws the table's rows in the view's sort, its status 
     expect(phases.at(-1)?.count, "the None rail's count").toBe(
       open.filter((issue) => !cards.has(issue.key)).length
     );
-    // By Legion phase the Board's More holds Lanes and no Show Icebox.
-    await expect(await boardToggle(page, "Lanes")).toBeVisible();
-    await expect(
-      page
-        .getByRole("menu", { name: "More" })
-        .getByRole("menuitemcheckbox", { exact: true, name: "Show Icebox" })
-    ).toHaveCount(0);
-    await shutMore(page);
+    // By Legion phase the header holds Lanes beside the Table and Board switch, and no Show
+    // Icebox.
+    await expect(boardToggle(page, "Lanes")).toBeVisible();
+    await expect(boardToggle(page, "Show Icebox")).toHaveCount(0);
     expect(phases.some((column) => column.id === "done")).toBe(false);
 
     // f.legion_phase=implementing: Implementing alone.

@@ -61,6 +61,7 @@ import { issueTableLayout } from "./issues-table-columns";
 import { type AdvancesListing, CLOSE_ITEMS_AGAIN_MS } from "./issues-table-data";
 import { ALL_ROWS, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
 import { ListingTable } from "./ListingTable";
+import { InProjectHeader } from "./view-header-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -159,9 +160,10 @@ afterEach(() => {
  *  it in the answer, which a server older than `sort` does not; `retries` makes that plain
  *  client read a failed read again as the app's shared policy does (`queryRetry`), with no wait
  *  between the reads. With no `props` the List is CORE's Issues tab, as the project page draws
- *  it; `props` draws the table a priority page draws instead (`ListingTable`): its listing, the
- *  priorities' titles, the layout it keeps and the prefix its view is written under. `daemon` is
- *  the project's Legion daemon setting, none by default. */
+ *  it, under the header that holds its layout switch (`InProjectHeader`); `props` draws the table
+ *  a priority page draws instead (`ListingTable`): its listing, the priorities' titles, the layout
+ *  it keeps and the prefix its view is written under. `daemon` is the project's Legion daemon
+ *  setting, none by default. */
 function table(
   issues: IssueSummary[],
   search = "",
@@ -249,7 +251,13 @@ function table(
   });
   client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
   const list =
-    props.listing === undefined ? <IssuesTable project="CORE" /> : <ListingTable {...props} />;
+    props.listing === undefined ? (
+      <InProjectHeader>
+        <IssuesTable project="CORE" />
+      </InProjectHeader>
+    ) : (
+      <ListingTable {...props} />
+    );
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
       <QueryClientProvider client={client}>

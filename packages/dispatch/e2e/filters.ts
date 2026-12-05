@@ -113,32 +113,27 @@ export async function shutMore(within: Locator | Page): Promise<void> {
   await expect(more).toHaveAttribute("aria-expanded", "false");
 }
 
-/** The Board's check item `name` - **Show Icebox** or **Lanes** - which its control bar keeps in
- *  **More** at every width (`BarAction`'s `checked`), with **More** opened unless it is open
- *  already. A press on the item flips it and leaves **More** open. */
-export async function boardToggle(page: Page, name: "Lanes" | "Show Icebox"): Promise<Locator> {
-  const more = control(controlRow(page), CONTROL.moreMenu);
-  if ((await expandedState("the bar's More", more)) === "shut") await more.click();
-  return page
-    .getByRole("menu", { name: "More" })
-    .getByRole("menuitemcheckbox", { exact: true, name });
+/** The Board's toggle `name` - **Show Icebox** or **Lanes** - a button of the project header that
+ *  stays pressed, beside its Table and Board switch, as `main` draws the Board's two header
+ *  buttons; its `aria-pressed` says whether the choice is on. */
+export function boardToggle(page: Page, name: "Lanes" | "Show Icebox"): Locator {
+  return page.getByRole("button", { exact: true, name });
 }
 
-/** Sets the Board's check item `name` to `on`, whichever state the reader's stored choice left it
- *  in, waits until the item says so, and shuts **More** again. */
+/** Sets the Board's toggle `name` to `on`, whichever state the reader's stored choice left it in,
+ *  and waits until the toggle says so. */
 export async function setBoardToggle(
   page: Page,
   name: "Lanes" | "Show Icebox",
   on: boolean
 ): Promise<void> {
-  const item = await boardToggle(page, name);
-  const now = await settledState(`the Board's ${name} item`, [
-    ["on", item.and(page.locator('[aria-checked="true"]'))],
-    ["off", item.and(page.locator('[aria-checked="false"]'))],
+  const toggle = boardToggle(page, name);
+  const now = await settledState(`the Board's ${name} toggle`, [
+    ["on", toggle.and(page.locator('[aria-pressed="true"]'))],
+    ["off", toggle.and(page.locator('[aria-pressed="false"]'))],
   ]);
-  if ((now === "on") !== on) await item.click();
-  await expect(item).toHaveAttribute("aria-checked", String(on));
-  await shutMore(page);
+  if ((now === "on") !== on) await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", String(on));
 }
 
 /**

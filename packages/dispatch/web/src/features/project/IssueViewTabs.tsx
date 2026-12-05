@@ -1,27 +1,30 @@
-import { type ReactNode, useId, useState } from "react";
+import { createContext, type ReactNode, useContext, useId, useState } from "react";
+import { createPortal } from "react-dom";
 import type { LegionBoardHeader } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { QueryError } from "../../components/QueryError";
-import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import type { ViewPanelProps } from "../../components/ViewPanel";
-import { surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
+import { surfaceMutedHoverBg, surfaceMutedStrongBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   focusVisibleRing,
   surfaceBg,
+  surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
+import type { BoardToggles } from "./issues-tab-board";
 import type { ActiveView, BuiltInView, SavedView, ViewLayout, ViewNameCheck } from "./issues-views";
 
 /**
  * The Issues tab's own parts above the table: the row of view tabs with their counts and the
- * alert line under it, and the page's own controls, which it hands the control bar as their
- * props (`ControlRow`): Save view, an action with a panel; the (i) hint; the Table and Board
- * switch; and the Board's toggles, check items of **More**. None of them narrows the rows.
+ * alert line under it; the page's own controls of the control bar, which it hands the bar as
+ * their props (`ControlRow`): Save view, an action with a panel, and the (i) hint; and the
+ * layout controls in the project page's header: the Table and Board switch and the Board's
+ * toggles. None of them narrows the rows.
  */
 
 /** What the view tabs' ids start with, so a view tab's button is found by its view
@@ -370,30 +373,101 @@ export function useDaemonHint(
   };
 }
 
-/** The layout control, the control bar's switch (`SegmentedControl`): the table or the Board, of
- *  the same view. */
-export function layoutSwitch(
-  layout: ViewLayout,
-  onLayout: (layout: ViewLayout) => void
-): SegmentedControlProps {
-  return {
-    label: "Layout",
-    onChange: (value) => onLayout(value === "board" ? "board" : "table"),
-    parts: [
-      { label: "Table", value: "table" },
-      { label: "Board", value: "board" },
-    ],
-    value: layout,
-  };
+/**
+ * The layout switch: the table or the Board, of the same view. It is drawn as `main` draws the
+ * project header's List and Board: a group named Layout (`fieldset`, whose legend a screen reader
+ * alone reads) of two buttons whose `aria-pressed` says which one is chosen, 44 px where a finger
+ * is the pointer and 36 px from `md`.
+ */
+export function LayoutSwitch({
+  layout,
+  onLayout,
+}: {
+  layout: ViewLayout;
+  onLayout: (layout: ViewLayout) => void;
+}): ReactNode {
+  return (
+    <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
+      <legend className="sr-only">Layout</legend>
+      {(["table", "board"] as const).map((option) => (
+        <button
+          aria-pressed={layout === option}
+          className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${layout === option ? surfaceMutedStrongBg : surfaceMutedBg} ${textSecondaryOnCanvas}`}
+          key={option}
+          onClick={() => onLayout(option)}
+          type="button"
+        >
+          {option === "table" ? "Table" : "Board"}
+        </button>
+      ))}
+    </fieldset>
+  );
 }
 
-/** A choice of how the Board draws (Show Icebox, Lanes), which narrows nothing: a check item of
- *  the control bar's **More** at every width (`BarAction`'s `checked`), and no chip, since a chip
- *  of the bar stands for a narrowing. */
-export function boardToggle(
-  label: string,
-  checked: boolean,
-  onChange: (checked: boolean) => void
-): BarActionProps {
-  return { checked, icon: null, label, onPress: () => onChange(!checked) };
+/** A choice of how the Board draws (Show Icebox, Lanes), which narrows nothing: a button that
+ *  stays pressed, beside the layout switch and drawn like it, as `main` draws the Board's two
+ *  header buttons, and no chip, since a chip of the control bar stands for a narrowing. Its name
+ *  stays; `aria-pressed` says whether the choice is on. */
+export function ToggleButton({
+  children,
+  onChange,
+  pressed,
+}: {
+  children: ReactNode;
+  onChange: (pressed: boolean) => void;
+  pressed: boolean;
+}): ReactNode {
+  return (
+    <button
+      aria-pressed={pressed}
+      className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${pressed ? surfaceMutedStrongBg : surfaceMutedBg} ${textSecondaryOnCanvas}`}
+      onClick={() => onChange(!pressed)}
+      type="button"
+    >
+      {children}
+    </button>
+  );
+}
+
+/** The project page header's View group, where the Issues tab draws its layout controls
+ *  (`IssueLayoutControls`): set by `ProjectPage` once its header is drawn, and null before that
+ *  and wherever no project header draws the tab. */
+export const IssueViewHeader = createContext<HTMLElement | null>(null);
+
+/**
+ * The Issues tab's layout controls, in the project page's header beside its tabs, where `main`
+ * draws List and Board (`IssueViewHeader`): the Table and Board switch (`LayoutSwitch`) and, on
+ * the Board, its toggles drawn like it, Show Icebox on the Board by Status alone, which has the
+ * Icebox rail, and Lanes. The control bar under the tabs holds none of them. They are drawn
+ * through a portal from the view, above its table and its Board alike, so a press on the switch
+ * leaves the focus on the button it pressed.
+ */
+export function IssueLayoutControls({
+  layout,
+  onLayout,
+  toggles,
+}: {
+  layout: ViewLayout;
+  onLayout: (layout: ViewLayout) => void;
+  /** The Board's toggles, while the Board is drawn, and whether it draws Show Icebox. */
+  toggles: (BoardToggles & { readonly icebox: boolean }) | undefined;
+}): ReactNode {
+  const header = useContext(IssueViewHeader);
+  if (header === null) return null;
+  return createPortal(
+    <>
+      <LayoutSwitch layout={layout} onLayout={onLayout} />
+      {toggles?.icebox ? (
+        <ToggleButton onChange={toggles.setShowIcebox} pressed={toggles.showIcebox}>
+          Show Icebox
+        </ToggleButton>
+      ) : null}
+      {toggles === undefined ? null : (
+        <ToggleButton onChange={toggles.setLanes} pressed={toggles.lanes}>
+          Lanes
+        </ToggleButton>
+      )}
+    </>,
+    header
+  );
 }

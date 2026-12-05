@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -22,6 +22,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { DocumentList } from "./DocumentList";
 import { IssuesTable } from "./IssuesTable";
+import { IssueViewHeader } from "./IssueViewTabs";
 
 type ProjectTab = "architecture" | "issues" | "documents";
 
@@ -33,19 +34,22 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
 
 /**
  * A project's page. Its header's groups, in this order: Identity (the project's name and its
- * key), Attention (the questions on this project that wait on the reader) and Navigation (the
- * tabs, and beside them, while the read of the project's architecture sources is pending or
- * failed, that read's state, since the Architecture tab exists only once it says there is a
- * source). The Issues tab draws its views, its layout and the Board's toggles under the header
- * (`IssueViewTabs`). Identity takes the width its whole name needs; the title truncates, with its
- * whole name as `title`, only when it alone outgrows the row. A row too narrow for them all moves
- * the last group that does not fit to the next line whole. Below `md` Identity and Attention
- * share the first line and Navigation starts the next; from `md` Attention goes last, after the
- * tabs.
+ * key), Attention (the questions on this project that wait on the reader), Navigation (the tabs,
+ * and beside them, while the read of the project's architecture sources is pending or failed,
+ * that read's state, since the Architecture tab exists only once it says there is a source) and,
+ * on the Issues tab, View: the Table and Board switch and the Board's two toggles, which the tab
+ * draws there (`IssueLayoutControls`, through `IssueViewHeader`), as `main` draws List and Board.
+ * The tab draws its views and its control bar under the header (`IssueViewTabs`). Identity takes
+ * the width its whole name needs; the title truncates, with its whole name as `title`, only when
+ * it alone outgrows the row. A row too narrow for them all moves the last group that does not
+ * fit to the next line whole. Below `md` Identity and Attention share the first line and the rest
+ * start the next; from `md` Attention goes last, after the view controls.
  */
 export function ProjectPage(): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
+  // The header's View group, once it is drawn, where the Issues tab draws its layout controls.
+  const [viewGroup, setViewGroup] = useState<HTMLDivElement | null>(null);
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
   const inbox = useQuery({
@@ -187,6 +191,11 @@ export function ProjectPage(): ReactNode {
             </span>
           ) : null}
         </div>
+        {activeTab === "issues" ? (
+          // View: the Issues tab draws its Table and Board switch here, and on the Board its two
+          // toggles beside it (`IssueLayoutControls`).
+          <div className="flex flex-wrap items-center gap-2 md:ml-auto" ref={setViewGroup} />
+        ) : null}
       </header>
       {hasSource ? (
         <div
@@ -212,7 +221,9 @@ export function ProjectPage(): ReactNode {
           // The Issues tab's views, in the table or the Board, with their controls. Keyed by the
           // project: the Board holds what became of its last move, and a refusal of one project's
           // move names that project's issue, so another project's Board is drawn with none of it.
-          <IssuesTable key={route.project} project={route.project} />
+          <IssueViewHeader.Provider value={viewGroup}>
+            <IssuesTable key={route.project} project={route.project} />
+          </IssueViewHeader.Provider>
         ) : null}
       </div>
       <div
