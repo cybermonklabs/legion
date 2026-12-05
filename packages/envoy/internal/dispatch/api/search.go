@@ -1010,28 +1010,27 @@ func searchHeldAccess(project, owner, viewerParam string) string {
 
 // searchMeaningCandidateAccess is the rule of project access each meaning arm binds inside its
 // candidate CTE, beside its kind's visibility predicate and before its limit, over the rows that
-// CTE joins under the aliases every meaning arm gives them, of the present and at a cut alike: an
-// issue i, a document a in its project p, an ask k, a comment c and a message m, each with its
-// issue i and its document a. A candidate the reader may not read would otherwise take a place
+// CTE joins under the aliases every meaning arm gives them: a document a in its project p,
+// an ask k, a comment c and a message m. issueProject is the issue's project column: i.project_key
+// except in the comment walk at a cut, which holds the present issue as present_issue.
+// A candidate the reader may not read would otherwise take a place
 // in the cut and hide one the reader may, as a node the reader may not see would
 // (searchMeaningArms). An ask or a comment held in no project is held by its document's row a,
 // a file of an agent's conversation (access.DocumentClause), and one on no document passes
 // nobody. The comment arm that joins its comment above its limit binds this over the joined
 // comment above that limit, and only the window's own project inside it
 // (searchMeaningCommentArm).
-func searchMeaningCandidateAccess(kind int, viewerParam string) string {
+func searchMeaningCandidateAccess(kind int, issueProject, viewerParam string) string {
 	conversation := `(a.id is not null and ` + access.DocumentClause("a", viewerParam) + `)`
 	switch kind {
 	case searchIssueKind:
-		return access.ProjectClause("i.project_key", viewerParam)
+		return access.ProjectClause(issueProject, viewerParam)
 	case searchDocumentKind:
 		return access.DocumentClause("a", viewerParam)
-	case searchCommentKind:
-		return searchHeldAccess(searchMeaningCommentProject, conversation, viewerParam)
-	case searchAskKind:
-		return searchHeldAccess("coalesce(i.project_key, p.key)", conversation, viewerParam)
+	case searchCommentKind, searchAskKind:
+		return searchHeldAccess("coalesce("+issueProject+", p.key)", conversation, viewerParam)
 	case searchMessageKind:
-		return access.ProjectClause("i.project_key", viewerParam)
+		return access.ProjectClause(issueProject, viewerParam)
 	}
 	return "false"
 }
@@ -1768,7 +1767,7 @@ func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int,
     from embeddings e
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
-     and ` + refs.VisibleKind("issue", "i.key", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchIssueKind, searchSees(seen)) +
+     and ` + refs.VisibleKind("issue", "i.key", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchIssueKind, "i.project_key", searchSees(seen)) +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
    order by distance
    limit $7
@@ -1784,7 +1783,7 @@ func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int,
     join projects p on p.key = a.project_key
     join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
    where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchDocumentKind, searchSees(seen)) +
+     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchDocumentKind, "i.project_key", searchSees(seen)) +
 		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
    order by distance
    ` + searchWindowLimit + `
@@ -1802,7 +1801,7 @@ func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int,
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11` + scope.candidateProject("coalesce(i.project_key, p.key)") + `
-     and ` + refs.VisibleKind("ask", "k.id::text", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchAskKind, searchSees(seen)) +
+     and ` + refs.VisibleKind("ask", "k.id::text", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchAskKind, "i.project_key", searchSees(seen)) +
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window) + `
    order by distance
    ` + searchWindowLimit + `
@@ -1815,7 +1814,7 @@ func searchMeaningArms(scope meaningProjectScope, window searchWindow, seen int,
     join messages m on m.id = ` + windowItemUUID + `
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
-     and ` + refs.VisibleKind("message", "m.id::text", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchMessageKind, searchSees(seen)) +
+     and ` + refs.VisibleKind("message", "m.id::text", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchMessageKind, "i.project_key", searchSees(seen)) +
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window) + `
    order by distance
    ` + searchWindowLimit + `
@@ -2047,7 +2046,7 @@ meaning_comment as (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchMeaningCandidateAccess(searchCommentKind, searchSees(seen)) +
+   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchMeaningCandidateAccess(searchCommentKind, "i.project_key", searchSees(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
@@ -2077,7 +2076,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
     left join projects p on p.key = a.project_key, q
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchCommentKind, searchSees(seen)) +
+     and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) + ` and ` + searchMeaningCandidateAccess(searchCommentKind, "i.project_key", searchSees(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance
    ` + searchWindowLimit + `
@@ -2103,21 +2102,23 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // no embedder answered, and the three meaning shapes name meaningStatementFor's three statements.
 // A search at a cut names the same two keyword shapes for the keyword statement at the cut
 // (searchAsOfQuery), keyword too where an embedder is configured and the query holds no plain
-// word to embed, and meaning-as-of for searchAsOfMeaningQuery, the one meaning statement it runs
-// in place of meaningStatementFor's three. A broadened second run names its shape followed by
+// word to embed, and for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped
+// for searchAsOfMeaningScopedQuery. A broadened second run names its shape followed by
 // searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone, or
 // a full search of the present whose query holds no plain word, runs no statement and names
 // searchShapeNone. A request refused before taking a meaning slot names searchShapeBusy.
 const (
-	searchShapeKeyword         = "keyword"
-	searchShapeKeywordDegraded = "keyword-degraded"
-	searchShapeMeaningEvery    = "meaning-every"
-	searchShapeMeaningScoped   = "meaning-scoped"
-	searchShapeMeaningJoined   = "meaning-joined"
-	searchShapeMeaningAsOf     = "meaning-as-of"
-	searchShapeNone            = "none"
-	searchShapeBusy            = "busy"
-	searchShapeBroadened       = "+broadened"
+	searchShapeKeyword           = "keyword"
+	searchShapeKeywordDegraded   = "keyword-degraded"
+	searchShapeMeaningEvery      = "meaning-every"
+	searchShapeMeaningScoped     = "meaning-scoped"
+	searchShapeMeaningJoined     = "meaning-joined"
+	searchShapeMeaningAsOf       = "meaning-as-of"
+	searchShapeMeaningAsOfScoped = "meaning-as-of-scoped"
+	searchShapeNone              = "none"
+	searchShapeBusy              = "busy"
+	searchShapeBroadened         = "+broadened"
 )
 
 // The values a search's request line names as search_fallback (accesslog.NoteSearchFallback),
@@ -3043,8 +3044,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // whichever it is, $2 among them: the keyword legs read it in all three. A search naming the date
 // window's end is filtered, and runs the joined shape's Until form with a twentieth (searchWindow).
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
-// parameter compose. A search at a cut runs searchAsOfMeaningQuery, of one shape for each answer
-// of searchParameters.ranksFirstAtACut and held to those same kinds, with the same arguments.
+// parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
+// each answer of searchParameters.ranksFirstAtACut and held to those same kinds, with the same
+// arguments.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningScan), under the
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
@@ -3060,8 +3062,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
 	if parameters.versions != nil {
-		statement = searchAsOfMeaningQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
-		shape = searchShapeMeaningAsOf
+		// The flag is read only where it can change the statement, a search naming one project,
+		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
+		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
+		statement, shape = meaningStatementAtACut(parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3158,6 +3162,37 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 	return statements.meaningSeveralJoined, searchShapeMeaningJoined
 }
 
+// meaningStatementAtACut is the meaning statement a search at the cut of parameters.versions runs,
+// and the shape that names it on the search's request line (noteShape), filled being what
+// embeddingProjectKeysFilled answered in that search's own transaction. A search naming one
+// project once the fill has labelled every window takes searchAsOfMeaningScopedQuery, whose walks
+// read that project's windows alone by `x.project_key = $2`, as meaningStatementFor gives an
+// unfiltered search of the present meaningScoped. A search naming no project, and one naming a
+// project while the fill runs, take searchAsOfMeaningQuery, whose walks read every project's
+// windows: until the fill is done, `null = $2` would leave out each window it has not labelled
+// (meaningProjectScope).
+//
+// A filtered search takes the scoped statement as an unfiltered one does, where at the present it
+// takes the joined statement whatever the fill has reached. The present takes the joined one
+// because the comment arm of its other two statements applies q's three filters above its
+// candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
+// limit. No arm at a cut does that: in both statements each walk's test applies the project and
+// the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
+// walk's project predicate leaves out only windows that test refuses. So the scoped statement
+// keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
+//
+// A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
+// search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
+// /api/v2/search-results holds no history (the search handler), and every statement at a cut
+// reads $2 as one project or none. So neither statement has a several-projects form.
+func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
+	if parameters.project != "" && filled {
+		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
+	}
+	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
+}
+
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every
 // embeddings row stored before migration 20261109120000 added project_key: the done of the one
 // row 20261109120100 creates for that pass to record its place in, read on the caller's own
@@ -3204,7 +3239,8 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
 // the lock bound and the rollback - for every search that reads it: a project-scoped meaning
-// search narrowing by none of q's filters, and the related-item check of one project, which
+// search narrowing by none of q's filters, a project-scoped meaning search at a cut, filtered or
+// not (meaningStatementAtACut), and the related-item check of one project, which
 // narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
 // before beginMeaningScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment

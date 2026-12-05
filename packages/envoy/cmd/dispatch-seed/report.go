@@ -233,7 +233,7 @@ var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 1
 // and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
 // a medium one and a common one. The counts are measured rather than assumed: the English
 // stemmer, not the draw, decides what a tsvector finally holds. On a schema that carries the
-// search table (schemaCarriesSearchItems) they count its document rows, one for each document at
+// search table (seedRun.searchItems) they count its document rows, one for each document at
 // its latest version with markdown, which every keyword reader reads
 // (store.SearchItemsDocumentsMatching); on the schema of a release before it, each artifact's
 // latest version's own vector (artifact_versions.search), as the report counted the words before
@@ -243,16 +243,12 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	for index, rank := range wordRanks {
 		words[index] = r.plan.vocabulary.wordAtRank(rank)
 	}
-	searchItems, err := r.schemaCarriesSearchItems(ctx)
-	if err != nil {
-		return err
-	}
 	type hit struct {
 		word string
 		docs int
 	}
 	var hits []hit
-	if searchItems {
+	if r.searchItems {
 		counts, err := r.database.SearchItemsDocumentsMatching(ctx, words)
 		if err != nil {
 			return fmt.Errorf("count the candidate words: %w", err)

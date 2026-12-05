@@ -318,12 +318,6 @@ check "names the Go the row's bytes carry" \
 check "and copies the row" "$(contains "$out" "copied $REGISTRY:golang-1.27.1-alpine-3d4e5f60 $GOLANG")"
 
 echo "case: a library/golang row whose upstream names a host with a port"
-# One parser: ci_images.py's upstream_parts reads the repository off the host, as rules 3 and 7
-# of check-ci-images.sh do, so this row is a library/golang row to the gate and to this script
-# alike. The hand-written split this script carried before read the host as part of the
-# repository, so `registry.example.com:5000/library/golang` was not library/golang to it and the
-# row went past the Go check and into the package. Its bytes carry Go 1.26.3 and its tag names
-# 1.27.1, and the stand-in can copy it, so a run that skipped the check would pass.
 root=$(fixture golang-host-with-port)
 cat >> "$root/.github/ci-images.yaml" <<YAML
   - upstream: registry.example.com:5000/library/golang:1.27.1-alpine

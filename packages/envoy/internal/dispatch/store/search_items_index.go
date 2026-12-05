@@ -332,6 +332,7 @@ var searchItemsUnchangingTypes = map[string]string{
 	"suggestion.rejected":                       "the comment's body does not change",
 	"message.delivery":                          "a message's delivery carries no text",
 	"message.accepted":                          "a message's acceptance carries no text",
+	"message.withdrawn":                         "a message's withdrawal carries no text",
 	"role.undelivered":                          "a role's delivery carries no text",
 	"result.recorded":                           "a result is not an issue, document, comment, ask or message",
 	"result.retracted":                          "a result is not an issue, document, comment, ask or message",
