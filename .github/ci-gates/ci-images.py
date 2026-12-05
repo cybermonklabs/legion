@@ -7,16 +7,20 @@ GATE = gate("ci_images", "ci-images", reads=reads(
                                f"{at('ci-images', PACKAGE_STEP)} reads each row's digest"),
     (".github/scripts/mirror-ci-images.sh", f"{at('ci-images', COPY_STEP)} runs it"),
     (".github/scripts/check-ci-images.sh", f"{at('ci-images', PACKAGE_STEP)} runs it"),
+    (EDITED_MIGRATIONS_BASE, f"{at('ci-images', PACKAGE_STEP)} runs it for the commit rule 10 "
+                             f"hashes the recipe at"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at('ci-images', PACKAGE_STEP)}: edited-migrations-base.sh fetches the base through it"),
     (".github/scripts/ci_images.py", "every reader of a row goes through it, the recipe hash "
                                      "rule 10 compares among them"),
     (".github/docker/**", f"{at('ci-images', PACKAGE_STEP)} hashes every file of the build "
                           f"context, which is this directory, and refuses the built row whose "
-                          f"published image carries another recipe's sha256 in its "
+                          f"pinned image carries another recipe's sha256 in its "
                           f"legion.browser-image.source-sha256 label"),
     (".github/workflows/browser-image.yaml", f"the other half of that recipe: "
                                              f"{at('ci-images', PACKAGE_STEP)} hashes this file "
                                              f"too, since its labels, outputs, platforms and "
-                                             f"action pins decide the bytes the build pushes"),
+                                             f"action pins decide the bytes the build produces"),
     (".github/ci-tools.yaml", f"{at('ci-images', TOOL_COPY_STEP)} fills the copy of every ghcr-mirror row it holds"),
     (".github/scripts/mirror-ci-tools.sh", f"{at('ci-images', TOOL_COPY_STEP)} runs it"),
     (".github/scripts/ci-tools.sh", f"{at('ci-images', TOOL_COPY_STEP)}: the filler reads a row's fields and "

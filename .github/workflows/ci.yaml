@@ -336,6 +336,7 @@ jobs:
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
   tool-fallback:
@@ -964,11 +965,8 @@ jobs:
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
-      packages: write
       actions: read
       checks: write
-      id-token: write
-      attestations: write
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 

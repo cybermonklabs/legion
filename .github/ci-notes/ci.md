@@ -1009,31 +1009,27 @@ here matches nothing.
 Every file the browser image's build reads, for the browser-image job
 (.github/workflows/browser-image.yaml, which the build reads too): that build's
 context is .github/docker, so every file under it reaches the build, and the
-Dockerfile it builds is the only file there today.
+Dockerfile it builds is the only file there today. The job builds the image and
+probes it and pushes nothing; .github/workflows/browser-image-publish.yaml builds
+the same recipe on main and publishes it, and its push paths name these files too.
 .github/ci-images.yaml is deliberately not named. The build does read that file:
-its `row` step reads the registry and the digest of the row built from that
-Dockerfile out of it at run time, and its publish decision is that digest and the
-label the image at it carries. But .github/scripts/check-image-trigger-paths.sh
+its `row` step reads the package's name out of it at run time, which only the
+publisher's push uses. But .github/scripts/check-image-trigger-paths.sh
 reads what a build reads from its context and its Dockerfile alone, and it
 refuses a path matched by a filter that decides nothing but an image build and
 that no build reads by that reading: "browser_image matches
 .github/ci-images.yaml, which no image build reads, so a pull request touching
 only that builds an image for nothing; narrow the filter". The worker_image filter
 leaves .github/scripts/repo-paths.sh out for that same reason, though its build
-job runs that script. That refusal does not reach this filter today: the steps of
-browser-image.yaml's build job are in no BUILD_PLUMBING_STEPS entry of that check
-and its `attest` job is in none either, so the check reads the browser-image job
-as doing more than build an image and leaves this filter's breadth unjudged
-("not checked for files no image build reads"). The file stays out all the same:
-the argument below is why, and a filter narrowed by hand needs no refusal to
-keep it narrow.
-Nothing is lost by leaving it out. A change to the row alone builds nothing, and
-the digest a row names is one the package already holds: the ci-images job, whose
-filter does name that file, is what reads whether it does
-(.github/scripts/check-ci-images.sh package), and the push that writes the row
-needs no build of its own: the image that row names was built and pushed by the
-earlier push, the one that changed the Dockerfile under .github/docker, which
-this filter does name. The `container:` jobs that run the image are in
+job runs that script. That refusal does not reach this filter today: the run
+steps of browser-image.yaml's build job are in no BUILD_PLUMBING_STEPS entry of
+that check, so the check reads the browser-image job as doing more than build an
+image and leaves this filter's breadth unjudged ("not checked for files no image
+build reads"). The file stays out all the same: a change to the row alone
+changes no byte of the image, and the ci-images job, whose filter does name that
+file, reads whether the package holds the row's digest and holds the image there
+to this tree's recipe (.github/scripts/check-ci-images.sh package).
+The `container:` jobs that run the image are in
 .github/workflows/dispatch-browser.yaml, and this file declares no `container:`.
 That check also fails the build when this list misses a file the image build reads;
 it reads this filter only as a flat list, so the one anchor it names is ci_router,
@@ -1042,12 +1038,10 @@ which stands for a single glob and leaves the list flat.
 not read as a file: the build's `labels:` is
 legion.browser-image.source-sha256=<the row step's source output>, and that step
 computes the output with that file's recipe_sha256, so the file's own bytes
-decide a label of the image this build pushes. Without it a change to the rule
-that defines the hash selected the ci-images job, whose rule 10 then refused the
-published image for carrying a hash this tree no longer computes, while no build
-ran and no row could move. check-image-trigger-paths.sh reads it as an input of
-this build for that reason, from the COMPUTED_BUILD_INPUTS entry that writes the
-argument down, and that entry is what refuses this filter if it stops naming it.
+decide a label of the image this build makes. check-image-trigger-paths.sh reads
+it as an input of this build for that reason, from the COMPUTED_BUILD_INPUTS
+entry that writes the argument down, and that entry is what refuses this filter if
+it stops naming it.
 
 ## ci_filters: The directory rather than the workflows the check names one by one
 
@@ -1581,6 +1575,10 @@ workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the
 scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
 schedule arm, which keys a scheduled run on its commit.
 
+The browser image pin is a separate cause of failure: the daily run can fail after a new
+recipe merges and before the reviewed pin update merges. See
+[the browser image publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image).
+
 Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
 so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
 head to this job's conclusion" runs, exactly as on the bypass check's dispatch of main
@@ -2101,10 +2099,8 @@ that selects every job, on a fall-open run and when changes did not succeed.
 
 ## Why the browser image's build carries no label term
 
-The browser image's build. No label term, and none is wanted: the image is what the
-shard and alone jobs of .github/workflows/dispatch-browser.yaml pin, so gating its build behind a label would leave a pull request that edits
-the Dockerfile writing a row whose digest the package does not hold, which the
-ci-images job then refuses.
+The browser image build has no label gate.
+A label gate could let a recipe change merge without a build or probe, leaving the main-only publisher to build it for the first time.
 
 ## The browser suite's two outputs, one per lane
 
@@ -2885,6 +2881,14 @@ The copy of every tool asset is filled here too, in the step after the image hal
 (.github/scripts/mirror-ci-tools.sh): it is the same package, under the same login, and the
 tool-fallback and tool-fallback-arm jobs read what this step filled, so that copy must
 land before them.
+The package read is handed the commit this change lands onto, which
+.github/scripts/edited-migrations-base.sh picks and fetches (on a dispatch, the
+`.github/workflows/ci.yaml#migration-base` input): rule 10 of .github/scripts/check-ci-images.sh
+hashes the browser image's recipe there, with that commit's own hash rule, and in this tree, and
+admits the row behind the tree's recipe only where the two differ, that is, only on the change
+that edits the recipe, since such a change cannot pin an image only main publishes. Where the
+script names no base, the read runs with none: a current pin passes, a pin behind is refused, and
+the tool copy after it runs.
 
 ## Why the ci-images job holds packages write
 
@@ -4316,21 +4320,18 @@ step) and its `attest` job's id-token and attestations: write. A pull request ru
 
 ## Why the browser image's build runs on a merge group too
 
-The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile and
-pushes it when the package does not already hold an image built from it. Unlike the worker-image
-job, this job has no `pull_request` term: it runs on a merge group too, so the image a
-merged head's `container:` jobs pin — the shard and alone jobs of
-.github/workflows/dispatch-browser.yaml — is built from that head.
+The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile, probes
+the image and pushes nothing. Unlike the worker-image job, this job has no `pull_request` term:
+it runs on a merge group too, so the recipe a merged head carries is built and probed before it
+reaches main, where .github/workflows/browser-image-publish.yaml builds it again and publishes it.
 
 ## Why the browser-image job grants every scope the called workflow declares
 
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
-whatever their `if:`: its workflow-level block (the build's packages: write, and the
-actions: read and checks: write of its ci-ok-report step) and its `attest` job's id-token
-and attestations: write. That `attest` job runs whenever the build pushed, whatever the
-event, a pull request's run included, because the two-push order .github/ci-images.yaml's
-header describes has a pull request's run push the image the rows then pin
-(`.github/workflows/browser-image.yaml#attest` job says why).
+whatever their `if:`: its workflow-level block, contents: read for the checkouts and the
+actions: read and checks: write of its ci-ok-report step. It declares no packages, id-token
+or attestations scope: it pushes and attests nothing, and only
+.github/workflows/browser-image-publish.yaml, on a push to main, holds those.
 
 ## The merge window worker's image is built on every change to what it builds from
 
