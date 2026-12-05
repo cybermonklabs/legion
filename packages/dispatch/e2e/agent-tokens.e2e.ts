@@ -1,3 +1,4 @@
+/** @stack real token mint, attribution, privacy between two contexts, revoke */
 import { mkdirSync, writeFileSync } from "node:fs";
 
 import {
