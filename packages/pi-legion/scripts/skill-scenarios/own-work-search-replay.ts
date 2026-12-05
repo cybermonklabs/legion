@@ -30,8 +30,11 @@ import {
   validateCase,
 } from "./own-work-search-model";
 import {
+  type Comment,
   type Compare,
+  commentAt,
   findings,
+  type IssueComment,
   type Pull,
   type PullSnapshot,
   pullBodyAt,
@@ -39,6 +42,7 @@ import {
   type Review,
   reviewFooter,
   reviewTurn,
+  type Sources,
   type StepTask,
   type Transcript,
   type Turn,
@@ -62,6 +66,48 @@ function inReviewWindow(step: Step, submitted: number) {
 function testerCandidate(facts: CaseFacts): Candidate {
   const evidence = testerEvidence(ownCheck(facts), facts.head);
   return { facts, role: "tester", evidence: evidence ? [evidence] : [] };
+}
+
+type Editable = {
+  id: number;
+  node_id: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** A comment as it read at the cut. A body edited after the cut comes from GitHub's edit history,
+ * with the time of the edit that wrote it as its update time. */
+async function commentAtCut<T extends Editable>(sources: Sources, row: T, at: string): Promise<T> {
+  if (Date.parse(row.updated_at) <= Date.parse(at)) return row;
+  const edits = await sources.commentEdits(row.node_id);
+  // A comment never edited keeps its creation body, whatever else moved its update time.
+  if (!edits.length) return { ...row, updated_at: row.created_at };
+  const revision = commentAt(edits, at);
+  if (!revision)
+    throw new Error(`GitHub's edit history gives no body of comment ${row.id} at the cut`);
+  return { ...row, body: revision.body, updated_at: revision.editedAt };
+}
+
+/** The reviews as they read at the cut. GitHub's REST reviews hold no edit time, so GraphQL gives
+ * each review's last edit, and a body edited after the cut comes from its edit history. */
+async function reviewsAtCut(sources: Sources, number: number, rows: Review[], at: string) {
+  if (!rows.length) return rows;
+  const cut = Date.parse(at);
+  const edited = new Map(
+    (await sources.reviewEdits(number)).map((node) => [node.databaseId, node])
+  );
+  return Promise.all(
+    rows.map(async (row) => {
+      const node = edited.get(row.id);
+      if (!node) throw new Error(`GitHub's GraphQL reviews of PR ${number} omit review ${row.id}`);
+      if (!node.lastEditedAt || Date.parse(node.lastEditedAt) <= cut) return row;
+      const revision = commentAt(await sources.commentEdits(node.id), at);
+      if (!revision)
+        throw new Error(`GitHub's edit history gives no body of review ${row.id} at the cut`);
+      return { ...row, body: revision.body };
+    })
+  );
 }
 
 export class Replay {
@@ -146,7 +192,7 @@ export class Replay {
       baseCommit =
         typeof recordedBaseCommit === "string" && RECORD_HEAD.test(recordedBaseCommit)
           ? recordedBaseCommit
-          : await baseAt(`${base}\0${turn.at}`);
+          : (await baseAt(`${base}\0${turn.at}`))?.sha;
       if (baseCommit && RECORD_HEAD.test(baseCommit))
         compare = await readCompare(`${baseCommit}...${head}`);
     } catch (error) {
@@ -297,14 +343,15 @@ export class Replay {
       );
       return false;
     }
-    const baseCommit = facts.baseCommit;
-    if (!RECORD_HEAD.test(baseCommit)) {
+    const baseMissing = () => {
       note(
         "base-commit-at-cut",
         `${issue} #${pull.number} ${turn.at}: no commit of ${pull.base.ref} could be read at the cut.`
       );
       return false;
-    }
+    };
+    const baseCommit = facts.baseCommit;
+    if (!RECORD_HEAD.test(baseCommit)) return baseMissing();
     const [allReviews, allComments, allIssueRows, handoffReads, github] = await Promise.all([
       reviews(pull.number),
       comments(pull.number),
@@ -312,11 +359,33 @@ export class Replay {
       this.handoffsAt(issue, turn.at),
       githubReads(this.index, facts, facts.changedFiles ?? facts.anchors),
     ]);
-    const reviewRows = allReviews.filter(
-      (row) => row.submitted_at && Date.parse(row.submitted_at) <= cut
-    );
-    const commentRows = allComments.filter((row) => Date.parse(row.created_at) <= cut);
-    const issueRows = allIssueRows.filter((row) => Date.parse(row.created_at) <= cut);
+    if (!github) return baseMissing();
+    let reviewRows: Review[];
+    let commentRows: Comment[];
+    let issueRows: IssueComment[];
+    try {
+      [reviewRows, commentRows, issueRows] = await Promise.all([
+        reviewsAtCut(
+          sources,
+          pull.number,
+          allReviews.filter((row) => row.submitted_at && Date.parse(row.submitted_at) <= cut),
+          turn.at
+        ),
+        Promise.all(
+          allComments
+            .filter((row) => Date.parse(row.created_at) <= cut)
+            .map((row) => commentAtCut(sources, row, turn.at))
+        ),
+        Promise.all(
+          allIssueRows
+            .filter((row) => Date.parse(row.created_at) <= cut)
+            .map((row) => commentAtCut(sources, row, turn.at))
+        ),
+      ]);
+    } catch (error) {
+      note("comment-at-cut", `${issue} #${pull.number} ${turn.at}: ${String(error)}`);
+      return false;
+    }
     facts.handoffReads = handoffReads;
     facts.policy = github.policy;
     const routes: PullSnapshot["routes"] = [

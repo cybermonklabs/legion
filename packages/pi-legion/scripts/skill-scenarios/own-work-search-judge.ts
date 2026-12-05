@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { z } from "zod";
 import {
@@ -18,7 +18,6 @@ export type Judgment = { name: string; verdict: Verdict };
 export type VerdictIndex = Pick<Verdict, "review" | "ownPass" | "behaviorFindings"> & {
   id: string;
 };
-type JudgmentScope = { only: "review" | "own-pass"; keep: VerdictIndex };
 export class JudgeFailure extends Error {}
 
 const providerEnv: Readonly<Record<string, readonly string[]>> = {
@@ -30,25 +29,45 @@ const providerEnv: Readonly<Record<string, readonly string[]>> = {
 };
 export const judgeModel = (env: NodeJS.ProcessEnv) =>
   env.OWN_WORK_JUDGE_MODEL ?? "openai/gpt-6.2-sol";
+const providerOf = (model: string) => model.split("/", 1)[0] ?? "";
 
 /** Oh My Pi reads a provider's base URL and key command from `models.yml` in its agent directory,
- * not from the environment, so a gateway-routed model needs that file in the judge's fresh HOME. */
+ * not from the environment, so a gateway-routed model needs its provider's entry in the judge's
+ * fresh HOME. No other provider's entry, or key command, goes there. */
 export async function judgeHome(dir: string, env: NodeJS.ProcessEnv) {
-  const home = await mkdtemp(path.join(dir, "judge-home."));
-  const models = env.OWN_WORK_JUDGE_MODELS;
-  if (models) {
-    const agent = path.join(home, ".omp", "agent");
-    await mkdir(agent, { recursive: true });
-    await copyFile(models, path.join(agent, "models.yml"));
+  const file = env.OWN_WORK_JUDGE_MODELS;
+  let models: string | undefined;
+  if (file) {
+    const provider = providerOf(judgeModel(env));
+    const parsed: unknown = Bun.YAML.parse(await readFile(file, "utf8"));
+    const providers =
+      parsed && typeof parsed === "object" && "providers" in parsed ? parsed.providers : undefined;
+    const entry =
+      providers && typeof providers === "object"
+        ? Object.entries(providers).find(([name]) => name === provider)?.[1]
+        : undefined;
+    if (!entry || typeof entry !== "object")
+      throw new Error(`${file} has no provider block ${provider}`);
+    models = `${JSON.stringify({ providers: { [provider]: entry } }, null, 2)}\n`;
   }
-  return home;
+  const home = await mkdtemp(path.join(dir, "judge-home."));
+  try {
+    if (models) {
+      const agent = path.join(home, ".omp", "agent");
+      await mkdir(agent, { recursive: true });
+      await writeFile(path.join(agent, "models.yml"), models, { mode: 0o600 });
+    }
+    return home;
+  } catch (error) {
+    await rm(home, { recursive: true });
+    throw error;
+  }
 }
 
 // The judge cannot load the caller's settings, plugins, session storage, or service credentials.
 function judgeEnvironment(home: string, model: string, env: NodeJS.ProcessEnv) {
-  const provider = model.split("/", 1)[0] ?? "";
   const clean: NodeJS.ProcessEnv = { HOME: home, TMPDIR: home, PATH: env.PATH };
-  for (const key of ["NODE_EXTRA_CA_CERTS", ...(providerEnv[provider] ?? [])]) {
+  for (const key of ["NODE_EXTRA_CA_CERTS", ...(providerEnv[providerOf(model)] ?? [])]) {
     if (env[key] !== undefined) clean[key] = env[key];
   }
   return clean;
@@ -82,22 +101,15 @@ export class Judge {
     private readonly command: JudgeCommand = runJudge
   ) {}
 
-  async judge(name: string, input: unknown, scope?: JudgmentScope): Promise<Verdict> {
+  async judge(name: string, input: unknown): Promise<Verdict> {
     if (!/^Review\d+$/.test(name)) throw new Error("Invalid review judge identifier");
     const folder = path.join(this.dir, "judges", name);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     this.rubric ??= readFile(new URL("rubrics/own-work-kinds.md", import.meta.url), "utf8");
     const rubric = await this.rubric;
-    // A refresh may discover the other case of this act. Freeze the already listed axis in
-    // code as well as in the prompt: the model cannot change a previously recorded verdict.
-    const instruction = !scope
-      ? ""
-      : scope.only === "own-pass"
-        ? `\nOnly decide ownPass. Copy review=${scope.keep.review} and behaviorFindings=${JSON.stringify(scope.keep.behaviorFindings)} without reclassifying the review.`
-        : `\nOnly decide review and behaviorFindings. Copy ownPass=${scope.keep.ownPass} without re-evaluating it.`;
     const inputText = `# Recorded review evidence\n\n\`\`\`json\n${pretty(input)}\n\`\`\`\n`;
     const digest = createHash("sha256")
-      .update(JSON.stringify([rubric + instruction, inputText]))
+      .update(JSON.stringify([rubric, inputText]))
       .digest("hex");
     const file = path.join(folder, `${digest}.json`);
     const kept = parseVerdict(await readFile(file, "utf8").catch(() => ""));
@@ -107,7 +119,7 @@ export class Judge {
       readFile(path.join(folder, "judge-input.md"), "utf8").catch(() => undefined),
       readFile(path.join(folder, "rubric.md"), "utf8").catch(() => undefined),
     ]);
-    if (!scope && oldInput === inputText && oldRubric === rubric) {
+    if (oldInput === inputText && oldRubric === rubric) {
       const old = parseVerdict(
         await readFile(path.join(folder, "judgment.json"), "utf8").catch(() => "")
       );
@@ -117,11 +129,13 @@ export class Judge {
     const model = judgeModel(this.env);
     const failures: string[] = [];
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const home = await judgeHome(this.dir, this.env);
-      // Keep evidence off argv. The judge starts elsewhere with a fresh HOME.
-      const work = await mkdtemp(path.join(this.dir, "judge-input."));
-      const inputFile = path.join(work, "evidence.md");
+      let home: string | undefined;
+      let work: string | undefined;
       try {
+        home = await judgeHome(this.dir, this.env);
+        // Keep evidence off argv. The judge starts elsewhere with a fresh HOME.
+        work = await mkdtemp(path.join(this.dir, "judge-input."));
+        const inputFile = path.join(work, "evidence.md");
         await writeFile(inputFile, inputText, { mode: 0o600 });
         const raw = await this.command(
           [
@@ -143,7 +157,7 @@ export class Judge {
             "--max-time",
             "3m",
             "--system-prompt",
-            `${rubric}\n\nUse the supplied document as judge-input.md. Do not write a file. Return exactly the judgment JSON as your answer.${instruction}`,
+            `${rubric}\n\nUse the supplied document as judge-input.md. Do not write a file. Return exactly the judgment JSON as your answer.`,
             `@${inputFile}`,
           ],
           work,
@@ -151,14 +165,6 @@ export class Judge {
         );
         const verdict = parseVerdict(raw);
         if (verdict) {
-          if (scope?.only === "own-pass") {
-            verdict.review = scope.keep.review;
-            verdict.behaviorFindings = scope.keep.behaviorFindings;
-            verdict.reviewEvidence = "Recorded verdict";
-          } else if (scope) {
-            verdict.ownPass = scope.keep.ownPass;
-            verdict.ownPassEvidence = "Recorded verdict";
-          }
           // fixture-secret-next-line: a private review classification, not a credential.
           await writeFile(file, `${JSON.stringify(verdict)}\n`, { mode: 0o600 });
           return verdict;
@@ -167,7 +173,7 @@ export class Judge {
       } catch (error) {
         failures.push(`attempt ${attempt}: ${String(error).slice(0, 200)}`);
       } finally {
-        await Promise.all([rm(work, { recursive: true }), rm(home, { recursive: true })]);
+        await Promise.all([work, home].map((made) => made && rm(made, { recursive: true })));
       }
     }
     throw new JudgeFailure(
@@ -178,8 +184,7 @@ export class Judge {
 
 export async function judgeCandidate(
   judge: Judge,
-  candidate: Candidate,
-  scope?: JudgmentScope
+  candidate: Candidate
 ): Promise<Judgment | undefined> {
   const { facts, review } = candidate;
   if (!review) return;
@@ -190,32 +195,28 @@ export async function judgeCandidate(
   );
   if (!possibleOwnPass && (review.state !== "CHANGES_REQUESTED" || !observed.length)) return;
   const name = `Review${review.id}`;
-  const verdict = await judge.judge(
-    name,
-    {
-      review: { state: review.state, body: reviewBody(review.body ?? "") },
-      findings: observed.map((finding, index) => ({ number: index + 1, ...finding })),
-      at: facts.turn.at,
-      head: facts.head,
-      branch: facts.pull.head.ref,
-      recordsComplete: facts.completeCommits,
-      checks: checks.map((check) => ({
-        id: check.block_id,
-        when: check.when,
-        hasCiCheck: hasCiCheck(check),
-        results: headPasses(check, facts.head, facts.turn.at).map((result) => ({
-          id: result.id,
-          session: recorder(result),
-          commit: result.commit_sha,
-        })),
+  const verdict = await judge.judge(name, {
+    review: { state: review.state, body: reviewBody(review.body ?? "") },
+    findings: observed.map((finding, index) => ({ number: index + 1, ...finding })),
+    at: facts.turn.at,
+    head: facts.head,
+    branch: facts.pull.head.ref,
+    recordsComplete: facts.completeCommits,
+    checks: checks.map((check) => ({
+      id: check.block_id,
+      when: check.when,
+      hasCiCheck: hasCiCheck(check),
+      results: headPasses(check, facts.head, facts.turn.at).map((result) => ({
+        id: result.id,
+        session: recorder(result),
+        commit: result.commit_sha,
       })),
-      commitTrailers: facts.trailers,
-      implementationRoles: facts.records
-        .filter((step) => step.type === "implementation")
-        .map(({ role, session }) => ({ role, session })),
-    },
-    scope
-  );
+    })),
+    commitTrailers: facts.trailers,
+    implementationRoles: facts.records
+      .filter((step) => step.type === "implementation")
+      .map(({ role, session }) => ({ role, session })),
+  });
   return { name, verdict };
 }
 

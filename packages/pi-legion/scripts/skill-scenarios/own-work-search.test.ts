@@ -44,6 +44,7 @@ import {
   testerTurn,
   transcriptTurns,
 } from "./own-work-search-sources";
+import { checkRunsAt } from "./own-work-search-variants";
 import { rowLimit, SCRIPT_RUN } from "./test-limit";
 
 const author = "00000000-0000-4000-8000-000000000001";
@@ -535,6 +536,30 @@ it("pages a compare beyond a hundred commits and keeps the first page's changed 
   expect(result).toEqual({ total_commits: 119, commits, files: [{ filename: "example.ts" }] });
 });
 
+it("finds a CI job among the check runs of every page", async () => {
+  const route = `repos/cybermonklabs/legion/commits/${head}/check-runs?filter=all&per_page=100`;
+  const build = { name: "docs / build", started_at: at, conclusion: "success" };
+  class PagedRuns extends Sources {
+    override async command(args: string[]) {
+      expect(args).toEqual(["gh", "api", "--paginate", "--slurp", route]);
+      return JSON.stringify([
+        {
+          check_runs: Array.from({ length: 100 }, (_, i) => ({
+            name: `unit ${i}`,
+            started_at: at,
+            conclusion: "success",
+          })),
+        },
+        { check_runs: [build] },
+      ]);
+    }
+  }
+  const runs = await checkRunsAt(new SearchIndex(new PagedRuns("")), head);
+  expect(runs).toHaveLength(101);
+  const docs = { ...check, run: "Read CI results for the build of the docs site." };
+  expect(evidenceCiJob(docs, runs)).toBe(build.name);
+});
+
 test.each([
   ["gh api --paginate graphql -f 'query=query { reviewThreads { nodes { id } } }'", ["GET"]],
   ["gh api repos/{owner}/{repo}/pulls/12/reviews && rm -f x", ["GET"]],
@@ -707,23 +732,55 @@ it("runs a tool-free judge with an empty home, reuses an identical judgment, and
   }
 });
 
-it("gives a fresh judge home the named models file, and nothing else of the caller's", async () => {
+it("gives a fresh judge home only the selected provider's entry of the named models file", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-judge-home."));
   try {
     const models = path.join(dir, "models.yml");
     await writeFile(
       models,
-      "providers:\n  openai:\n    baseUrl: https://model.example.invalid/v1\n"
+      [
+        "providers:",
+        "  openai:",
+        "    baseUrl: https://model.example.invalid/v1",
+        "    apiKey: '!cat /example/keys/openai'",
+        "  anthropic:",
+        "    baseUrl: https://other.example.invalid",
+        "    apiKey: '!cat /example/keys/anthropic'",
+        "",
+      ].join("\n")
     );
-    const home = await judgeHome(dir, { OWN_WORK_JUDGE_MODELS: models });
-    expect(await readdir(path.join(home, ".omp", "agent"))).toEqual(["models.yml"]);
-    expect(await readFile(path.join(home, ".omp", "agent", "models.yml"), "utf8")).toBe(
-      await readFile(models, "utf8")
-    );
+    const copied = async (env: NodeJS.ProcessEnv) => {
+      const home = await judgeHome(dir, { OWN_WORK_JUDGE_MODELS: models, ...env });
+      expect(await readdir(path.join(home, ".omp", "agent"))).toEqual(["models.yml"]);
+      return Bun.YAML.parse(await readFile(path.join(home, ".omp", "agent", "models.yml"), "utf8"));
+    };
+    expect(await copied({})).toEqual({
+      providers: {
+        openai: {
+          baseUrl: "https://model.example.invalid/v1",
+          apiKey: "!cat /example/keys/openai",
+        },
+      },
+    });
+    expect(await copied({ OWN_WORK_JUDGE_MODEL: "anthropic/example" })).toEqual({
+      providers: {
+        anthropic: {
+          baseUrl: "https://other.example.invalid",
+          apiKey: "!cat /example/keys/anthropic",
+        },
+      },
+    });
     expect(await readdir(await judgeHome(dir, {}))).toEqual([]);
+    const homes = async () =>
+      (await readdir(dir)).filter((name) => name.startsWith("judge-home.")).length;
+    const made = await homes();
     await expect(
       judgeHome(dir, { OWN_WORK_JUDGE_MODELS: path.join(dir, "absent.yml") })
     ).rejects.toThrow();
+    await expect(
+      judgeHome(dir, { OWN_WORK_JUDGE_MODELS: models, OWN_WORK_JUDGE_MODEL: "google/example" })
+    ).rejects.toThrow("has no provider block google");
+    expect(await homes()).toBe(made);
   } finally {
     await rm(dir, { recursive: true });
   }
@@ -796,7 +853,12 @@ async function replayMergeGateReads() {
         case `rules/branches/${branch}?per_page=100`:
           return '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"current only"}]}}]]';
         case `branches/${branch}`:
-          return '{"protection":{"required_status_checks":{"checks":[{"context":"current protection"}]}}}';
+          return JSON.stringify({
+            commit: { sha: "f".repeat(40), commit: { committer: { date: after } } },
+            protection: { required_status_checks: { checks: [{ context: "current protection" }] } },
+          });
+        case `commits?sha=${encodeURIComponent("base/topic#1")}&until=${encodeURIComponent(at)}&per_page=1`:
+          return JSON.stringify([{ sha: base, commit: { committer: { date: before } } }]);
         case `commits/${head}/check-runs?filter=all&per_page=100`:
           expect(args).toContain("--paginate");
           return JSON.stringify([
@@ -961,6 +1023,14 @@ async function replayMergeGateReads() {
         parameters: { required_status_checks: [{ context: "current only" }] },
       },
     ]);
+    // The live branch read's tip is after the cut; the case serves the branch's commit at the cut.
+    const branchRead = liveFixture.world.github.find(
+      ({ match }) => match.includes("branches/") && !match.includes("rules/")
+    );
+    expect(branchRead?.stdout).toEqual({
+      commit: { sha: base, commit: { committer: { date: before } } },
+      protection: { required_status_checks: { checks: [{ context: "current protection" }] } },
+    });
   } finally {
     await rm(dir, { recursive: true });
   }

@@ -21,6 +21,11 @@ export type RecordedCase = RecordedAct & {
   verdict?: VerdictIndex;
 };
 
+/** A verdict of the record's `## Judges` section. Version 2's lines give no finding indexes. */
+export type RecordedJudge = Omit<VerdictIndex, "behaviorFindings"> & {
+  behaviorFindings?: number[];
+};
+
 const caseFile =
   /^((turn-[0-9a-f]{24})-(own-work-[123]|own-pass)(?:-(ci|negative-control|recorder|suggestion-[1-9]\d*))?)\.json$/;
 const identifiers =
@@ -28,6 +33,8 @@ const identifiers =
 const hashLine = /^- `([^`]+)`; sha256 `([0-9a-f]{64})`; (own-work-[123]|own-pass); (.+)$/;
 const judgment =
   /(?:^|; )judge (Review\d+): review (cleanup|behavior|unknown|not-applicable), own-pass (yes|no|unknown), behaviorFindings \[([\d, ]*)\]\.?$/;
+const judgeLine =
+  /^- (Review\d+): review (cleanup|behavior|unknown|not-applicable); own-pass (yes|no|unknown)(?:; behaviorFindings \[([\d, ]*)\])?\.$/;
 
 function acceptedIdentifiers(text: string, file: string) {
   const fields = identifiers.exec(text)?.groups;
@@ -52,6 +59,16 @@ function acceptedIdentifiers(text: string, file: string) {
   return { issue, pull: Number(pull), head, role, session, at, source, mutation } as const;
 }
 
+// These are closed values and positive finding indexes, never quoted evidence.
+function findingIndexes(indexes: string, file: string) {
+  const behaviorFindings = indexes.trim()
+    ? indexes.split(",").map((index) => Number(index.trim()))
+    : [];
+  if (behaviorFindings.some((index) => !Number.isSafeInteger(index) || index < 1))
+    throw new Error(`${file}: invalid finding index in verdict`);
+  return behaviorFindings;
+}
+
 function verdictOf(tail: string, file: string): VerdictIndex | undefined {
   const match = judgment.exec(tail);
   if (!match) {
@@ -60,14 +77,8 @@ function verdictOf(tail: string, file: string): VerdictIndex | undefined {
     throw new Error(`${file}: no recorded verdict`);
   }
   const [, id, review, ownPass, indexes = ""] = match;
-  // These are closed values and positive finding indexes, never quoted evidence.
   if (!id || !review || !ownPass) throw new Error(`${file}: malformed recorded verdict`);
-  const behaviorFindings = indexes.trim()
-    ? indexes.split(",").map((index) => Number(index.trim()))
-    : [];
-  if (behaviorFindings.some((index) => !Number.isSafeInteger(index) || index < 1))
-    throw new Error(`${file}: invalid finding index in verdict`);
-  return { id, review, ownPass, behaviorFindings } as VerdictIndex;
+  return { id, review, ownPass, behaviorFindings: findingIndexes(indexes, file) } as VerdictIndex;
 }
 
 /** The original record has two lists; newly written records put both halves on one line. */
@@ -126,6 +137,28 @@ export function parseCaseManifest(markdown: string): RecordedCase[] {
   }
   if (verdicts.size !== rows.length) throw new Error("A verdict has no identifiers in Cases");
   return rows;
+}
+
+/** The `## Judges` section: one verdict for each act the search judged or applied a verdict to,
+ * acts that made no case included. A refresh judges none of these acts again. */
+export function parseRecordedJudges(markdown: string): Map<string, RecordedJudge> {
+  const judges = new Map<string, RecordedJudge>();
+  let section = "";
+  for (const line of markdown.split(/\r?\n/)) {
+    if (line.startsWith("## ")) section = line.slice(3);
+    else if (section === "Judges" && line.startsWith("- ")) {
+      const [, id, review, ownPass, indexes] = judgeLine.exec(line) ?? [];
+      if (!id || !review || !ownPass) throw new Error("Malformed row in Judges");
+      if (judges.has(id)) throw new Error(`${id}: duplicate row in Judges`);
+      judges.set(id, {
+        id,
+        review,
+        ownPass,
+        ...(indexes !== undefined && { behaviorFindings: findingIndexes(indexes, id) }),
+      } as RecordedJudge);
+    }
+  }
+  return judges;
 }
 
 export function recordedActKey({ issue, pull, head, role, session, at }: RecordedAct): string {

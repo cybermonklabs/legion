@@ -1,44 +1,30 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SearchIndex } from "./own-work-search-index";
-import { applyVerdict, type Judge, type Judgment, judgeCandidate } from "./own-work-search-judge";
-import { groupRecordedCases, type RecordedCase } from "./own-work-search-manifest";
+import { applyVerdict } from "./own-work-search-judge";
+import {
+  groupRecordedCases,
+  type RecordedCase,
+  type RecordedJudge,
+} from "./own-work-search-manifest";
 import type { Case } from "./own-work-search-model";
 import { type CaseDetails, caseDetails, encodeCase, SearchRecord } from "./own-work-search-record";
-import { type Candidate, type Note, Replay, reviewerPassEvidence } from "./own-work-search-replay";
+import { type Candidate, type Note, Replay } from "./own-work-search-replay";
 import type { Sources } from "./own-work-search-sources";
 import { RecordedVariantCache, rebuildVariant } from "./own-work-search-variants";
 
 type RecordedBuild = { kase: Case; details: CaseDetails };
 
-export async function judgeRefreshCandidate(
-  judge: Judge,
+/** The verdict the record holds for this act: on its case rows, else in its `## Judges` section.
+ * An act with one keeps it and is not judged again; the record's cases are not sorted again. */
+export function recordedVerdict(
   candidate: Candidate,
-  prior: readonly RecordedCase[] | undefined
-): Promise<Judgment | undefined> {
-  if (!prior) return judgeCandidate(judge, candidate);
-  const { review } = candidate;
-  if (!review) return undefined;
-  const id = `Review${review.id}`;
-  const reviewKind = prior.find(
-    (row) =>
-      !row.mutation &&
-      (row.kind === "own-work-1" || row.kind === "own-work-2") &&
-      row.verdict?.id === id
-  );
-  const ownPass = prior.find(
-    (row) => !row.mutation && row.kind === "own-pass" && row.verdict?.id === id
-  );
-  if (reviewKind?.verdict && !ownPass && reviewerPassEvidence(candidate.facts))
-    return judgeCandidate(judge, candidate, { only: "own-pass", keep: reviewKind.verdict });
-  if (
-    ownPass?.verdict &&
-    !reviewKind &&
-    review.state === "CHANGES_REQUESTED" &&
-    candidate.findings?.length
-  )
-    return judgeCandidate(judge, candidate, { only: "review", keep: ownPass.verdict });
-  return undefined;
+  prior: readonly RecordedCase[] | undefined,
+  judges: ReadonlyMap<string, RecordedJudge>
+): RecordedJudge | undefined {
+  if (!candidate.review) return undefined;
+  const id = `Review${candidate.review.id}`;
+  return prior?.find((row) => row.verdict?.id === id)?.verdict ?? judges.get(id);
 }
 
 /** Use exactly the recorded judge's indexes; no evaluator runs even if the evidence changed. */

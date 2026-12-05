@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type { z } from "zod";
@@ -33,14 +33,25 @@ export type Review = {
 };
 export type Comment = {
   id: number;
+  node_id: string;
   pull_request_review_id: number;
   created_at: string;
+  updated_at: string;
   original_commit_id: string;
   path: string;
   line: number | null;
   original_line: number | null;
   user: { login: string };
   body: string;
+};
+export type IssueComment = {
+  id: number;
+  node_id: string;
+  created_at: string;
+  updated_at: string;
+  body: string;
+  user: { login: string } | null;
+  html_url: string;
 };
 export type StepTask = { task: string; planned?: { name: string }[]; steps: Step[] };
 type Commit = { sha: string; commit: { message: string } };
@@ -69,20 +80,33 @@ const sessionRowsQuery = `SELECT to_json(content) FROM (
   SELECT start_offset, content FROM public.omp_session_files_parts WHERE path = :'session_path'
 ) AS transcript ORDER BY start_offset;`;
 type BodyEdit = { editedAt: string; diff: string | null };
-type EditPage = {
-  errors?: { type?: string; message?: string }[];
-  data?: {
-    repository?: { pullRequest?: { userContentEdits?: { nodes: BodyEdit[] } } };
-  };
-};
+type ReviewEdit = { id: string; databaseId: number; lastEditedAt: string | null };
+type EditNodes = { userContentEdits?: { nodes: BodyEdit[] } };
+type GraphQLPage<T> = { errors?: { type?: string; message?: string }[]; data?: T };
+const [repositoryOwner, repositoryName] = repository.split("/");
+const repositoryArguments = `owner:"${repositoryOwner}",name:"${repositoryName}"`;
+
+/** The revision in force at the cut: the newest edit on or before it. */
+function revisionAt(edits: BodyEdit[], at: string) {
+  const cut = Date.parse(at);
+  return edits
+    .toSorted((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt))
+    .findLast((edit) => Date.parse(edit.editedAt) <= cut);
+}
 
 // GitHub includes the creation body as the oldest revision in UserContentEdit.diff.
 export function pullBodyAt(current: string, edits: BodyEdit[], at: string): string | undefined {
   if (edits.length === 0) return current;
-  const ordered = edits.toSorted((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt));
-  const cut = Date.parse(at);
-  const selected = ordered.findLast((edit) => Date.parse(edit.editedAt) <= cut);
-  return selected?.diff ?? undefined;
+  return revisionAt(edits, at)?.diff ?? undefined;
+}
+
+/** A comment's or review's body at the cut, with the time of the edit that wrote it; undefined
+ * where the history holds no whole revision on or before the cut. */
+export function commentAt(edits: BodyEdit[], at: string) {
+  const revision = revisionAt(edits, at);
+  return typeof revision?.diff === "string"
+    ? { body: revision.diff, editedAt: revision.editedAt }
+    : undefined;
 }
 
 export class ReadFailure extends Error {
@@ -155,15 +179,31 @@ export class Sources {
     const cache = path.join(this.dir, "read-cache");
     const name = createHash("sha256").update(key).digest("hex");
     const file = path.join(cache, `${name}.json`);
-    try {
+    const kept = async () => {
+      // This run wrote the file, as `{ value }`.
       const cached = parseJson(await readFile(file, "utf8")) as { value: T };
       return cached.value;
+    };
+    try {
+      return await kept();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const value = await load();
     await mkdir(cache, { recursive: true, mode: 0o700 });
-    await writeFile(file, JSON.stringify({ value }), { mode: 0o600, flag: "wx" });
+    // The file appears whole, linked from a finished draft: no reader sees half of it.
+    const draft = path.join(cache, `${name}.${randomUUID()}.draft`);
+    await writeFile(draft, JSON.stringify({ value }), { mode: 0o600, flag: "wx" });
+    try {
+      await link(draft, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Another load of this key missed too and wrote first. The first value written wins, so
+      // a key has one value in a run.
+      return kept();
+    } finally {
+      await rm(draft);
+    }
     return value;
   }
 
@@ -260,37 +300,74 @@ export class Sources {
     };
   }
 
+  /** Every node of a GraphQL query's one connection, which pages by `$endCursor`. */
+  private graphqlNodes<D, T>(
+    variables: string[],
+    query: string,
+    nodes: (data: D | undefined) => T[] | undefined,
+    missing: string
+  ): Promise<T[]> {
+    return this.retryRead(async () => {
+      const pages = parseJson(
+        await this.command([
+          "gh",
+          "api",
+          "graphql",
+          "--paginate",
+          "--slurp",
+          ...variables,
+          "-f",
+          `query=${query}`,
+        ])
+      ) as GraphQLPage<D>[];
+      return pages.flatMap((page) => {
+        if (page.errors?.length) {
+          const message = page.errors.map((error) => `${error.type}: ${error.message}`).join("; ");
+          throw rateLimit.test(message) ? new GraphQLRateLimit(message) : new Error(message);
+        }
+        const found = nodes(page.data);
+        if (!found) throw new Error(`GitHub did not supply ${missing}`);
+        return found;
+      });
+    }, "graphql");
+  }
+
   bodyEdits(number: number): Promise<BodyEdit[]> {
-    return this.cached(`body-edits:${number}`, async () => {
-      const [owner, name] = repository.split("/");
-      const query = `query($number:Int!,$endCursor:String){repository(owner:"${owner}",name:"${name}"){pullRequest(number:$number){userContentEdits(first:100,after:$endCursor){nodes{editedAt diff} pageInfo{hasNextPage endCursor}}}}}`;
-      return this.retryRead(async () => {
-        const pages = parseJson(
-          await this.command([
-            "gh",
-            "api",
-            "graphql",
-            "--paginate",
-            "--slurp",
-            "-F",
-            `number=${number}`,
-            "-f",
-            `query=${query}`,
-          ])
-        ) as EditPage[];
-        return pages.flatMap((page) => {
-          if (page.errors?.length) {
-            const message = page.errors
-              .map((error) => `${error.type}: ${error.message}`)
-              .join("; ");
-            throw rateLimit.test(message) ? new GraphQLRateLimit(message) : new Error(message);
-          }
-          const nodes = page.data?.repository?.pullRequest?.userContentEdits?.nodes;
-          if (!nodes) throw new Error(`GitHub did not supply body edit history for PR ${number}`);
-          return nodes;
-        });
-      }, "graphql");
-    });
+    return this.cached(`body-edits:${number}`, () =>
+      this.graphqlNodes<{ repository?: { pullRequest?: EditNodes } }, BodyEdit>(
+        ["-F", `number=${number}`],
+        `query($number:Int!,$endCursor:String){repository(${repositoryArguments}){pullRequest(number:$number){userContentEdits(first:100,after:$endCursor){nodes{editedAt diff} pageInfo{hasNextPage endCursor}}}}}`,
+        (data) => data?.repository?.pullRequest?.userContentEdits?.nodes,
+        `body edit history for PR ${number}`
+      )
+    );
+  }
+
+  /** When each review of the pull request was last edited, which GitHub's REST reviews omit. */
+  reviewEdits(number: number): Promise<ReviewEdit[]> {
+    return this.cached(`review-edits:${number}`, () =>
+      this.graphqlNodes<
+        { repository?: { pullRequest?: { reviews?: { nodes: ReviewEdit[] } } } },
+        ReviewEdit
+      >(
+        ["-F", `number=${number}`],
+        `query($number:Int!,$endCursor:String){repository(${repositoryArguments}){pullRequest(number:$number){reviews(first:100,after:$endCursor){nodes{id databaseId lastEditedAt} pageInfo{hasNextPage endCursor}}}}}`,
+        (data) => data?.repository?.pullRequest?.reviews?.nodes,
+        `the review edit times of PR ${number}`
+      )
+    );
+  }
+
+  /** The edit history of a comment or a review, by its GraphQL node ID. */
+  commentEdits(node: string): Promise<BodyEdit[]> {
+    return this.cached(`comment-edits:${node}`, () =>
+      this.graphqlNodes<{ node?: EditNodes | null }, BodyEdit>(
+        ["-f", `id=${node}`],
+        "query($id:ID!,$endCursor:String){node(id:$id){... on Comment{userContentEdits(first:100,after:$endCursor){nodes{editedAt diff} pageInfo{hasNextPage endCursor}}}}}",
+        (data) => data?.node?.userContentEdits?.nodes,
+        `the edit history of ${node}`
+      )
+    );
   }
 
   async githubPages<T>(route: string): Promise<T[]> {

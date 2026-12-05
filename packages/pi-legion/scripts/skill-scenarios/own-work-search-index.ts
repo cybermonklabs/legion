@@ -3,6 +3,7 @@ import type { Check } from "./own-work-search-model";
 import {
   type Comment,
   githubStreamReset,
+  type IssueComment,
   type Pull,
   ReadFailure,
   type Review,
@@ -54,6 +55,8 @@ type PullDetails = Pull & {
 type GitHubFormat = "object" | "pages" | "flattened" | "cached-pages" | "text";
 export type GitHubAnswer<T> = { value: T } | { failure: { status: number; stderr: string } };
 type TimedAnswer<T> = GitHubAnswer<T> & { at: string };
+/** An item of GitHub's commit list: the `commit` object a branch answer holds. */
+export type BranchCommit = { sha: string } & Record<string, unknown>;
 
 export type CheckBlock = {
   id: string;
@@ -131,12 +134,7 @@ export class SearchIndex {
     this.sources.githubPages<Timeline>(`issues/${number}/events?per_page=100`)
   );
   readonly issueComments = memo((number: number) =>
-    this.sources.githubPages<{
-      created_at: string;
-      body: string;
-      user: { login: string } | null;
-      html_url: string;
-    }>(`issues/${number}/comments?per_page=100`)
+    this.sources.githubPages<IssueComment>(`issues/${number}/comments?per_page=100`)
   );
   readonly pull = memo((number: number) => this.sources.gh<PullDetails>(`pulls/${number}`));
   readonly pullNow = async (number: number) => {
@@ -205,12 +203,14 @@ export class SearchIndex {
     return pending;
   }, 4);
   readonly compare = memo((range: string) => this.sources.compare(range));
+  // The base branch's tip at the cut: its commit sha for the compare, and the whole item for the
+  // branch answer, which GitHub serves with the tip at the time of the read.
   readonly baseAt = memo(async (key: string) => {
     const [base, cut] = key.split("\0");
-    const commits = await this.sources.gh<{ sha: string }[]>(
+    const commits = await this.sources.gh<BranchCommit[]>(
       `commits?sha=${encodeURIComponent(base ?? "")}&until=${encodeURIComponent(cut ?? "")}&per_page=1`
     );
-    return commits[0]?.sha;
+    return commits[0];
   });
   readonly issueAt = memo((key: string) => {
     const [issue, cut] = key.split("/");

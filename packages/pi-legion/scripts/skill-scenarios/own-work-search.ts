@@ -3,19 +3,24 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { SearchIndex } from "./own-work-search-index";
-import { applyJudgment, Judge, judgeModel } from "./own-work-search-judge";
+import {
+  applyJudgment,
+  applyVerdict,
+  Judge,
+  judgeCandidate,
+  judgeModel,
+  type VerdictIndex,
+} from "./own-work-search-judge";
 import {
   groupRecordedCases,
   parseCaseManifest,
+  parseRecordedJudges,
   type RecordedCase,
+  type RecordedJudge,
   recordedActKey,
 } from "./own-work-search-manifest";
 import { caseId, days, kindCounts, kinds, searchMaxDays, turnKey } from "./own-work-search-model";
-import {
-  buildRecordedCase,
-  judgeRefreshCandidate,
-  rebuildFromRecord,
-} from "./own-work-search-rebuild";
+import { buildRecordedCase, rebuildFromRecord, recordedVerdict } from "./own-work-search-rebuild";
 import { minimum, SearchRecord } from "./own-work-search-record";
 import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
@@ -48,10 +53,12 @@ type SearchOptions = {
   sources: Sources;
   judge?: Judge;
   previous?: readonly RecordedCase[];
+  /** The previous record's `## Judges` section. */
+  judges?: ReadonlyMap<string, RecordedJudge>;
 };
 
 export async function search(dir: string, date: string, options: SearchOptions) {
-  const { previous, sources, judge = new Judge(dir) } = options;
+  const { previous, judges = new Map(), sources, judge = new Judge(dir) } = options;
   const maxDays = previous ? 1 : searchMaxDays;
   const dates = [...days(date, maxDays)];
   const listed = groupRecordedCases(previous ?? []);
@@ -97,10 +104,13 @@ export async function search(dir: string, date: string, options: SearchOptions) 
         const candidates = results.flat();
         for (let offset = 0; offset < candidates.length; offset += judgeLimit) {
           const judging = candidates.slice(offset, offset + judgeLimit);
+          // An act the record lists keeps its verdict; only an act it lists nowhere is judged.
           // Keep case writes, verdicts and drops in candidate order, including on a judge failure.
           const verdicts = await Promise.allSettled(
             judging.map((candidate) =>
-              judgeRefreshCandidate(judge, candidate, listed.get(actKey(candidate)))
+              listed.has(actKey(candidate)) || recordedVerdict(candidate, undefined, judges)
+                ? undefined
+                : judgeCandidate(judge, candidate)
             )
           );
           for (const [i, candidate] of judging.entries()) {
@@ -114,6 +124,8 @@ export async function search(dir: string, date: string, options: SearchOptions) 
             }
             group.add(`${facts.issue} #${facts.pull.number}`);
             const prior = listed.get(actKey(candidate));
+            const recorded = recordedVerdict(candidate, prior, judges);
+            if (recorded) record.judges.set(recorded.id, recorded);
             if (prior) {
               try {
                 if (!(await replay.reconstruct(facts))) continue;
@@ -147,9 +159,18 @@ export async function search(dir: string, date: string, options: SearchOptions) 
               }
               // The recorded cases are written first; only unlisted kinds can be written below.
             }
-            const judgment = verdicts[i];
-            const verdict = judgment && applyJudgment(candidate, judgment, record.note);
-            if (verdict) record.judged++;
+            let verdict: VerdictIndex | undefined;
+            if (recorded) {
+              verdict = { ...recorded, behaviorFindings: recorded.behaviorFindings ?? [] };
+              applyVerdict(candidate, verdict, record.note);
+            } else {
+              const judgment = verdicts[i];
+              verdict = judgment && applyJudgment(candidate, judgment, record.note);
+              if (verdict) {
+                record.judged++;
+                record.judges.set(verdict.id, verdict);
+              }
+            }
             const rebuiltCandidate =
               !previous &&
               !candidate.evidence.some(
@@ -219,10 +240,8 @@ if (import.meta.main) {
     );
   }
   const output = await privateOutput(dir);
-  const previous =
-    values.record === undefined
-      ? undefined
-      : parseCaseManifest(await readFile(values.record, "utf8"));
+  const text = values.record === undefined ? undefined : await readFile(values.record, "utf8");
+  const previous = text === undefined ? undefined : parseCaseManifest(text);
   const sources = new Sources(output, Bun.sleep, sessionStores(process.env));
   if (previous !== undefined && values.date === undefined) {
     const results = await rebuildFromRecord(output, sources, previous);
@@ -236,6 +255,7 @@ if (import.meta.main) {
     await search(output, values.date ?? new Date().toISOString().slice(0, 10), {
       sources,
       previous,
+      judges: text === undefined ? undefined : parseRecordedJudges(text),
     });
   }
 }

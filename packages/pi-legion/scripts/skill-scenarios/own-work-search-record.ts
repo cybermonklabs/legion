@@ -4,7 +4,7 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PolicyReads } from "./own-work-search-github";
 import type { VerdictIndex } from "./own-work-search-judge";
-import type { RecordedCase } from "./own-work-search-manifest";
+import type { RecordedCase, RecordedJudge } from "./own-work-search-manifest";
 import {
   type Case,
   type Check,
@@ -86,12 +86,21 @@ function caseRecordLine(item: SavedCase) {
   );
 }
 
+/** A `## Judges` line in version 2's form, with the finding indexes where the verdict has them. */
+function judgeRecordLine({ id, review, ownPass, behaviorFindings }: RecordedJudge) {
+  const indexes = behaviorFindings ? `; behaviorFindings [${behaviorFindings.join(",")}]` : "";
+  return `- ${id}: review ${review}; own-pass ${ownPass}${indexes}.`;
+}
+
 export class SearchRecord {
   private readonly record: string;
   private readonly problems = new Set<string>();
   readonly drops: Record<string, number> = {};
   readonly cases: SavedCase[] = [];
   readonly notRebuilt: string[] = [];
+  /** Every verdict the search applied or made, by review: each act that is a case, and each that
+   * is none. */
+  readonly judges = new Map<string, RecordedJudge>();
   readonly counts = kindCounts();
   readonly testerSources: TesterSource[] = [];
   judged = 0;
@@ -294,6 +303,11 @@ export class SearchRecord {
       `- Policy read at search time, not observed in the turn: base rules in ${searchRules} cases; branch protection in ${searchProtection} cases.`
     );
     lines.push("\n## Case files and their verdicts\n", ...this.cases.map(caseRecordLine));
+    lines.push(
+      "\n## Judges\n",
+      "Every verdict this search applied or made, one line per review. A refresh applies each one and judges none of these acts again.\n",
+      ...[...this.judges.values()].map(judgeRecordLine)
+    );
     if (this.notRebuilt.length) {
       lines.push("\n## Listed cases not rebuilt\n");
       for (const file of this.notRebuilt) lines.push(`- \`${file}\`: not to run.`);

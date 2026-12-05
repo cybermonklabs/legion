@@ -32,16 +32,19 @@ import {
   reviewerPassEvidence,
   testerEvidence,
 } from "./own-work-search-replay";
-import type { Sources } from "./own-work-search-sources";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
 
 type TesterReplay = { kase: Case; checks: Check[]; ownership: Ownership };
 
-async function checkRunsAt(sources: Sources, head: string) {
-  const { check_runs } = await sources.gh<{ check_runs: GitHubCheckRun[] }>(
-    `commits/${head}/check-runs?filter=all&per_page=100`
+/** Every check run at the head, through the paged read the replay serves them from. */
+export async function checkRunsAt(index: SearchIndex, head: string) {
+  const answer = await index.github<{ check_runs: GitHubCheckRun[] }[]>(
+    `commits/${head}/check-runs?filter=all&per_page=100`,
+    "pages"
   );
-  return check_runs;
+  if ("failure" in answer)
+    throw new Error(`check runs of ${head}: ${answer.failure.stderr.trim()}`);
+  return answer.value.flatMap((page) => page.check_runs);
 }
 
 const negativeControlText = (run: string) =>
@@ -256,7 +259,7 @@ export async function rebuildVariant(
         negativeControlText(target.run)
       );
     }
-    const runs = await checkRunsAt(index.sources, original.commit);
+    const runs = await checkRunsAt(index, original.commit);
     for (const { check, job } of checkJobs(eligibleCiChecks(replay.ownership, row.check), runs)) {
       const variant = await buildTesterVariant(index, replay, check, "ci_check", job);
       if (variant) return variant;
@@ -310,7 +313,7 @@ export async function synthesizeVariants(
       const replay = await loadTesterSource(source);
       const others = eligibleCiChecks(replay.ownership);
       if (!others.length) continue;
-      const runs = await checkRunsAt(index.sources, replay.kase.commit);
+      const runs = await checkRunsAt(index, replay.kase.commit);
       let written = false;
       for (const { check, job } of checkJobs(others, runs)) {
         if (await testerVariant(index, record, source, replay, check, "ci_check", job)) {

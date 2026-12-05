@@ -4,11 +4,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { search } from "./own-work-search";
-import { SearchIndex } from "./own-work-search-index";
+import { restRead } from "./own-work-search-github";
+import { type BranchCommit, SearchIndex } from "./own-work-search-index";
 import { Judge } from "./own-work-search-judge";
-import { parseCaseManifest, type RecordedCase } from "./own-work-search-manifest";
+import {
+  parseCaseManifest,
+  parseRecordedJudges,
+  type RecordedCase,
+  type RecordedJudge,
+} from "./own-work-search-manifest";
 import { caseId, repository } from "./own-work-search-model";
 import { rebuildFromRecord } from "./own-work-search-rebuild";
+import { encodeCase } from "./own-work-search-record";
 import { caseFor, Replay } from "./own-work-search-replay";
 import { type Pull, ReadFailure, Sources, type Transcript } from "./own-work-search-sources";
 import { rowLimit, SCRIPT_RUN } from "./test-limit";
@@ -19,6 +26,9 @@ const date = "2026-01-02";
 const head = "a".repeat(40);
 const base = "b".repeat(40);
 const implementer = "00000000-0000-4000-8000-000000000111";
+const branchCommit = (sha: string, date: string) => ({ sha, commit: { committer: { date } } });
+// The base branch's tip at the cut, which GitHub's commit list gives for the cut.
+const baseAtCut = branchCommit(base, "2026-01-01T11:00:00Z");
 
 function example(number: number, body = "Synthetic pull request body", ownPass = false) {
   const issue = `DEMO-${number}`;
@@ -106,6 +116,8 @@ type Example = ReturnType<typeof example>;
 
 class FixtureSources extends Sources {
   readonly commands: string[][] = [];
+  // The base branch's tip when GitHub is read, after the cut.
+  baseTip: BranchCommit = branchCommit("e".repeat(40), "2026-01-02T09:00:00Z");
 
   constructor(
     dir: string,
@@ -188,14 +200,22 @@ class FixtureSources extends Sources {
       ]);
     }
     if (route.endsWith("/check-runs?filter=all&per_page=100")) return '[{"check_runs":[]}]';
-    if (route.startsWith("branches/")) return "{}";
+    if (route === "branches/main")
+      return JSON.stringify({ name: "main", commit: this.baseTip, protected: false });
+    if (route === `commits?sha=main&until=${encodeURIComponent(at)}&per_page=1`)
+      return JSON.stringify([baseAtCut]);
     if (route.startsWith("rules/branches/") || route.endsWith("/statuses?per_page=100"))
       return "[[]]";
     throw new Error(`unexpected fixture read: ${route}`);
   }
 }
 
-function fixtureJudge(dir: string, finding: number, calls: string[]) {
+function fixtureJudge(
+  dir: string,
+  finding: number,
+  calls: string[],
+  ownPass: "no" | "unknown" = "no"
+) {
   return new Judge(dir, {}, async (args) => {
     const input = await readFile(args.at(-1)?.slice(1) ?? "", "utf8");
     const issue = /Synthetic review of (DEMO-\d+)/.exec(input)?.[1];
@@ -203,7 +223,7 @@ function fixtureJudge(dir: string, finding: number, calls: string[]) {
     calls.push(issue);
     return JSON.stringify({
       review: "behavior",
-      ownPass: "no",
+      ownPass,
       behaviorFindings: [finding],
       reviewEvidence: "Parsed fixture finding",
       ownPassEvidence: "No pass",
@@ -211,16 +231,16 @@ function fixtureJudge(dir: string, finding: number, calls: string[]) {
   });
 }
 
-// Case bytes from the producer before the simplify pass (10c063557e).
+// The case bytes of each example, so that a change of the case's form shows.
 const searchHashes = new Map([
-  [12, "7f67dfae1f5e6cfc49f7c43d2f5f4f97a6c6dbdff2ddcf05b4c6927e5e87d445"],
-  [13, "5e3de4d13099031c6402138dc0b1116f9b12a314e03670875c055db4b870027a"],
-  [14, "16825f9c2018844a0d29c1241c1ed1de8a7d090ef1c8020bdaebf5d01ea6c222"],
+  [12, "08c86deb625e2c6580f6eac208eda60e1008a23eddb48350c478cf9d724fa11f"],
+  [13, "874f8025dd0944bb290fbe91ab060b31440f64010732b034c045871ad5080930"],
+  [14, "aa82d8a1232ca8b9c56044609f451af2a401d0cab54904357afc9b2c6fc8eab8"],
 ]);
 const rebuiltHashes = [
-  "7f67dfae1f5e6cfc49f7c43d2f5f4f97a6c6dbdff2ddcf05b4c6927e5e87d445",
-  "4342b9240d0c27ccc5cbc3812d70a947cd0ab41ad5cd8ae57bd971532d4e694b",
-  "a0405a554acfb439711585c98efff9bd5bad729101e73184c7c5d168df0c99c3",
+  "08c86deb625e2c6580f6eac208eda60e1008a23eddb48350c478cf9d724fa11f",
+  "c7382584de52c3af7e145086270df21c23ed72e8172997efc3453cc06d612e4e",
+  "5bb75fe125686612ec93fc5982abc515961b2d1d55dd470e0d6393bbb54d0a4a",
 ];
 
 async function fileHash(dir: string, folder: string, file: string) {
@@ -234,12 +254,17 @@ async function expectCaseHashes(dir: string, rows: RecordedCase[], expected: str
   expect(await Promise.all(rows.map(({ file }) => fileHash(dir, "cases", file)))).toEqual(expected);
 }
 
-async function initialRecord(dir: string, fixtures: Example[]) {
+function listedVerdict(row: RecordedCase | undefined) {
+  if (!row?.verdict) throw new Error("Expected a recorded verdict");
+  return row.verdict;
+}
+
+async function initialRecord(dir: string, fixtures: Example[], ownPass?: "no" | "unknown") {
   const calls: string[] = [];
   await search(dir, date, {
     previous: [],
     sources: new FixtureSources(dir, fixtures),
-    judge: fixtureJudge(dir, 1, calls),
+    judge: fixtureJudge(dir, 1, calls, ownPass),
   });
   expect(calls.sort()).toEqual(fixtures.map(({ issue }) => issue).sort());
   const rows = parseCaseManifest(await readFile(path.join(dir, "record.md"), "utf8"));
@@ -319,6 +344,7 @@ test("strict rebuild uses the original case and verdict lists and releases only 
     for (const route of [
       "rules/branches/main?per_page=100",
       "branches/main",
+      `commits?sha=main&until=${encodeURIComponent(at)}&per_page=1`,
       `commits/${head}/check-runs?filter=all&per_page=100`,
       `commits/${head}/statuses?per_page=100`,
     ]) {
@@ -360,8 +386,8 @@ test("refresh reuses listed verdicts, judges new acts and names missing listed c
     const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
     const next = parseCaseManifest(nextRecord);
     await expectCaseHashes(output, next, [
-      "54b9bd1a586094ce03b46f1edf77b4209a8e992e3380d86211c7b5a023885985",
-      "4342b9240d0c27ccc5cbc3812d70a947cd0ab41ad5cd8ae57bd971532d4e694b",
+      "07c88d6346b7437a4f5de8242a1d7b26cd57706298b994078cdde6d08fee203d",
+      "c7382584de52c3af7e145086270df21c23ed72e8172997efc3453cc06d612e4e",
     ]);
     expect(next.map(({ pull, verdict }) => [pull, verdict?.behaviorFindings])).toEqual([
       [12, [1]],
@@ -370,50 +396,302 @@ test("refresh reuses listed verdicts, judges new acts and names missing listed c
     expect(next[0]?.sha256).not.toBe(previous[0]?.sha256);
     expect(nextRecord).toContain(`- \`${previous[1]?.file}\`: not to run.`);
     expect(nextRecord).not.toContain("Synthetic");
+    // The listed act's verdict is applied and the new act's is made; the record holds both.
+    expect([...parseRecordedJudges(nextRecord).values()]).toEqual([
+      listedVerdict(previous[0]),
+      listedVerdict(next[1]),
+    ]);
   } finally {
     await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
   }
 });
 
-test("refresh judges only a newly evidenced own-pass on an already classified review act", async () => {
+test.each(["no", "unknown"] as const)(
+  "refresh asks no judge about a listed act that has pass evidence now and own-pass %s, and adds no case",
+  async (ownPass) => {
+    const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
+    const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
+    try {
+      const previous = await initialRecord(input, [example(12)], ownPass);
+      const sources = new FixtureSources(output, [
+        example(12, "Synthetic pull request body", true),
+      ]);
+      const calls: string[] = [];
+      await search(output, date, { previous, sources, judge: fixtureJudge(output, 1, calls) });
+      expect(calls).toEqual([]);
+      // The implementer's sole pass at the head is there now: the listed verdict leaves it unused.
+      const drops = await readFile(path.join(output, "drops.jsonl"), "utf8");
+      expect(drops).toContain(`own-pass unresolved (${ownPass})`);
+      const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
+      const next = parseCaseManifest(nextRecord);
+      await expectCaseHashes(output, next, [
+        "a997f3e1861327e74bb4dcf14216f639eaa68537686a714dcd7280f0c9c8430e",
+      ]);
+      expect(next.map(({ kind, verdict }) => [kind, verdict])).toEqual([
+        ["own-work-2", previous[0]?.verdict],
+      ]);
+      expect([...parseRecordedJudges(nextRecord).values()]).toEqual([listedVerdict(previous[0])]);
+    } finally {
+      await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+    }
+  }
+);
+
+test("refresh applies a verdict that only the Judges section holds, and judges no act listed there", async () => {
   const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
   const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
   try {
     const previous = await initialRecord(input, [example(12)]);
-    const sources = new FixtureSources(output, [example(12, "Synthetic pull request body", true)]);
-    let calls = 0;
-    const judge = new Judge(output, {}, async (args) => {
-      calls++;
-      expect(args.join(" ")).toContain("Only decide ownPass");
-      // Even if the model changes the already listed verdict, the program keeps it.
-      return JSON.stringify({
-        review: "cleanup",
-        ownPass: "yes",
-        behaviorFindings: [],
-        reviewEvidence: "Changes the locked verdict",
-        ownPassEvidence: "An implementation pass",
-      });
+    // Version 2's form: no finding indexes.
+    const listed: RecordedJudge = { id: "Review13", review: "cleanup", ownPass: "no" };
+    const calls: string[] = [];
+    await search(output, date, {
+      previous,
+      judges: new Map([[listed.id, listed]]),
+      sources: new FixtureSources(output, [example(12), example(13)]),
+      judge: fixtureJudge(output, 2, calls),
     });
-    await search(output, date, { previous, sources, judge });
-    expect(calls).toBe(1);
-    const next = parseCaseManifest(await readFile(path.join(output, "record.md"), "utf8"));
-    await expectCaseHashes(output, next, [
-      "e9558ba1929fa709842519019a35da4054c8b8f96696d212a0b1969ac60c1df1",
-      "3603cc3b68dfefa0fe87e151d6a75a43b12e4fbd2c9b78550b8741863c229592",
-    ]);
+    expect(calls).toEqual([]);
+    const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
     expect(
-      next.map(({ kind, verdict }) => [
-        kind,
-        verdict?.review,
-        verdict?.behaviorFindings,
-        verdict?.ownPass,
-      ])
+      parseCaseManifest(nextRecord).map(({ pull, kind, verdict }) => [pull, kind, verdict])
     ).toEqual([
-      ["own-work-2", "behavior", [1], "no"],
-      ["own-pass", "behavior", [1], "yes"],
+      [12, "own-work-2", previous[0]?.verdict],
+      [13, "own-work-1", { ...listed, behaviorFindings: [] }],
+    ]);
+    expect(nextRecord).toContain("\n- Review13: review cleanup; own-pass no.\n");
+    expect([...parseRecordedJudges(nextRecord).values()]).toEqual([
+      listedVerdict(previous[0]),
+      listed,
     ]);
   } finally {
     await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+  }
+});
+
+test("reads a record's Judges section, with or without finding indexes, beside its case rows", () => {
+  const { issue, pull, session } = example(31);
+  const source = caseId(session, at);
+  const file = `${source}-own-work-1.json`;
+  const record = [
+    "## Case files and their verdicts",
+    "",
+    `- \`${file}\`; sha256 \`${"d".repeat(64)}\`; own-work-1; ${issue}, PR #${pull.number}, ${head}, reviewer, ${session}, ${at}, source ${source}; real; 1 findings, behavior []; judge Review31: review cleanup, own-pass no, behaviorFindings [].`,
+    "",
+    "## Judges",
+    "",
+    "The verdict of every act the search judged, kept. A refresh applies each one and judges none of these acts again.",
+    "",
+    "- Review31: review cleanup; own-pass no.",
+    "- Review32: review not-applicable; own-pass unknown.",
+    "- Review33: review behavior; own-pass yes; behaviorFindings [1,3].",
+    "",
+    "## Listed cases not rebuilt",
+    "",
+    `- \`turn-${"e".repeat(24)}-own-work-2.json\`: not to run.`,
+    "",
+    "## Unresolved records",
+    "",
+    "- 1 drops: judge: 1. Details stay in private `drops.jsonl`.",
+  ].join("\n");
+  expect(parseCaseManifest(record).map(({ file, verdict }) => [file, verdict])).toEqual([
+    [file, { id: "Review31", review: "cleanup", ownPass: "no", behaviorFindings: [] }],
+  ]);
+  expect([...parseRecordedJudges(record).values()]).toEqual([
+    { id: "Review31", review: "cleanup", ownPass: "no" },
+    { id: "Review32", review: "not-applicable", ownPass: "unknown" },
+    { id: "Review33", review: "behavior", ownPass: "yes", behaviorFindings: [1, 3] },
+  ]);
+  expect(parseRecordedJudges("## Cases\n")).toEqual(new Map());
+  expect(() =>
+    parseRecordedJudges(`${record}\n\n## Judges\n\n- Review34: review maybe; own-pass no.`)
+  ).toThrow("Malformed row in Judges");
+  expect(() =>
+    parseRecordedJudges(`${record}\n\n## Judges\n\n- Review31: review cleanup; own-pass no.`)
+  ).toThrow("Review31: duplicate row in Judges");
+});
+
+/** The reviewer case of example 12, built at its cut; undefined where replay drops it. */
+async function reviewerCase(sources: FixtureSources, note: (stage: string) => void = () => {}) {
+  const examplePull = example(12);
+  const replay = new Replay(new SearchIndex(sources), note);
+  const candidate = await replay.forRecorded(
+    {
+      issue: examplePull.issue,
+      pull: examplePull.pull.number,
+      head,
+      role: "reviewer",
+      session: examplePull.session,
+      at,
+    },
+    `Review${examplePull.review.id}`
+  );
+  if (!candidate) throw new Error("Expected a review candidate");
+  if (!(await replay.reconstruct(candidate.facts))) return undefined;
+  return caseFor(candidate, {
+    kind: "own-work-2",
+    head,
+    review: examplePull.review.html_url,
+    findings: (candidate.findings ?? []).map((finding) => ({ ...finding, behavior: true })),
+  });
+}
+
+test("a base branch read after the cut is served with the branch's commit at the cut", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-base-at-cut."));
+  try {
+    const kase = await reviewerCase(new FixtureSources(dir, [example(12)]));
+    expect(
+      kase?.world.github.find(({ match }) => match === restRead("branches/(?:main)"))?.stdout
+    ).toEqual({ name: "main", commit: baseAtCut, protected: false });
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test("two builds of one case, with the base branch's tip moved between them, give equal bytes", async () => {
+  const dirs = await Promise.all(
+    ["first", "second"].map((name) => mkdtemp(path.join(tmpdir(), `own-work-base-${name}.`)))
+  );
+  try {
+    const bytes = [];
+    for (const [i, dir] of dirs.entries()) {
+      const sources = new FixtureSources(dir, [example(12)]);
+      sources.baseTip = branchCommit(String(i + 5).repeat(40), `2026-01-0${i + 2}T09:00:00Z`);
+      const kase = await reviewerCase(sources);
+      if (!kase) throw new Error("Expected a rebuilt case");
+      bytes.push(encodeCase(kase).bytes);
+    }
+    expect(bytes[1]).toBe(bytes[0]);
+  } finally {
+    await Promise.all(dirs.map((dir) => rm(dir, { recursive: true })));
+  }
+});
+
+const earlier = "2026-01-01T11:00:00Z";
+const edited = "2026-01-01T11:30:00Z";
+const later = "2026-01-02T08:00:00Z";
+type Edit = { editedAt: string; diff: string | null };
+
+/** Example 12 with an earlier review, review comment and issue comment, each edited after the
+ * cut, and GitHub's edit history of each by its node ID. */
+class EditedComments extends FixtureSources {
+  readonly examplePull = example(12);
+  readonly earlierReview = {
+    ...this.examplePull.review,
+    id: 5,
+    html_url: `${this.examplePull.pull.html_url}#pullrequestreview-5`,
+    state: "COMMENTED",
+    submitted_at: earlier,
+    body: "Review body now",
+  };
+  readonly reviewComment = {
+    ...this.examplePull.comments[0],
+    id: 9,
+    node_id: "PRRC_nine",
+    pull_request_review_id: 5,
+    created_at: earlier,
+    updated_at: later,
+    body: "Review comment now",
+  };
+  readonly issueComment = {
+    id: 7,
+    node_id: "IC_seven",
+    created_at: earlier,
+    updated_at: later,
+    body: "Issue comment now",
+    user: { login: "example-user" },
+    html_url: `${this.examplePull.pull.html_url}#issuecomment-7`,
+  };
+
+  constructor(
+    dir: string,
+    private readonly history: Record<string, Edit[]>
+  ) {
+    super(dir, [example(12)]);
+  }
+
+  override async command(argv: string[]) {
+    const read = argv.at(-1)?.replace(`repos/${repository}/`, "");
+    if (argv[2] === "graphql") {
+      const node = argv.find((arg) => arg.startsWith("id="))?.slice(3);
+      if (node)
+        return JSON.stringify([
+          { data: { node: { userContentEdits: { nodes: this.history[node] ?? [] } } } },
+        ]);
+      const reviews = [
+        { id: "PRR_five", databaseId: 5, lastEditedAt: later },
+        { id: "PRR_twelve", databaseId: 12, lastEditedAt: null },
+      ];
+      return JSON.stringify([
+        { data: { repository: { pullRequest: { reviews: { nodes: reviews } } } } },
+      ]);
+    }
+    if (read === "pulls/12/reviews?per_page=100")
+      return JSON.stringify([[this.earlierReview, this.examplePull.review]]);
+    if (read === "pulls/12/comments?per_page=100")
+      return JSON.stringify([[...this.examplePull.comments, this.reviewComment]]);
+    if (read === "issues/12/comments?per_page=100") return JSON.stringify([[this.issueComment]]);
+    return super.command(argv);
+  }
+}
+
+test("a comment, review comment or review edited after the cut is served with its body at the cut", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-comments-at-cut."));
+  try {
+    const sources = new EditedComments(dir, {
+      IC_seven: [
+        { editedAt: earlier, diff: "Issue comment at the cut" },
+        { editedAt: later, diff: "Issue comment now" },
+      ],
+      PRRC_nine: [
+        { editedAt: earlier, diff: "Review comment first" },
+        { editedAt: edited, diff: "Review comment at the cut" },
+        { editedAt: later, diff: "Review comment now" },
+      ],
+      PRR_five: [
+        { editedAt: earlier, diff: "Review body at the cut" },
+        { editedAt: later, diff: "Review body now" },
+      ],
+    });
+    const kase = await reviewerCase(sources);
+    const served = (read: string) =>
+      kase?.world.github.find(({ match }) => match === restRead(read))?.stdout;
+    expect(served("issues/12/comments")).toEqual([
+      { ...sources.issueComment, body: "Issue comment at the cut", updated_at: earlier },
+    ]);
+    expect(served("pulls/12/comments")).toEqual([
+      { ...sources.reviewComment, body: "Review comment at the cut", updated_at: edited },
+    ]);
+    expect(served("pulls/12/reviews")).toEqual([
+      { ...sources.earlierReview, body: "Review body at the cut" },
+    ]);
+    const view = kase?.world.github.find(({ match }) => match === "^gh pr view(?: |$)")?.stdout;
+    expect(view).toMatchObject({
+      comments: [{ body: "Issue comment at the cut" }],
+      reviews: [{ body: "Review body at the cut" }],
+    });
+    expect(JSON.stringify(kase)).not.toContain(" now");
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test("a comment whose edit history gives no body at the cut drops the case", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-comments-at-cut."));
+  try {
+    const stages: string[] = [];
+    const sources = new EditedComments(dir, {
+      IC_seven: [
+        { editedAt: earlier, diff: null },
+        { editedAt: later, diff: "Issue comment now" },
+      ],
+      PRRC_nine: [{ editedAt: earlier, diff: "Review comment at the cut" }],
+      PRR_five: [{ editedAt: earlier, diff: "Review body at the cut" }],
+    });
+    expect(await reviewerCase(sources, (stage) => stages.push(stage))).toBeUndefined();
+    expect(stages).toEqual(["comment-at-cut"]);
+  } finally {
+    await rm(dir, { recursive: true });
   }
 });
 
@@ -523,9 +801,11 @@ async function replayCompareRefusals() {
       })
     );
     const standIn = new URL("./gh-standin.ts", import.meta.url).pathname;
+    // `--name-only` lists the files of the diff gh reads, so it fails as the diff does.
     for (const [flags, stderr] of [
       [["--patch"], timeout],
       [[], reset],
+      [["--name-only"], reset],
     ] as const) {
       const reply = spawnWithin(
         SCRIPT_RUN,
