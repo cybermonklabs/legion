@@ -554,9 +554,10 @@ func (w Walk) returnRow(from phase.Phase, trigger TriggerKind, target phase.Phas
 // returnTarget is the step the failed step of w's task standing at from returns the work to when
 // the completion names none: the first step before it whose recorded type is implementation
 // (record.PlanStep.Type), as the phase that step runs as. ok is false where no step before it has
-// that type: the task then stops (stopUnreturned). Each failed step a plan of this release can
-// hold comes after its implementer (plan.Supported), so only a stored type that no plan gives
-// reaches that answer.
+// that type: the task then stops (stopUnreturned). A failed step of a task with an implementer
+// comes after it (plan.Supported), so that answer comes for a task with no step of the type
+// implementation, which needs other tasks and whose steps read the pull request Legion opens for
+// it, and for a stored type that no plan gives.
 func (w Walk) returnTarget(from phase.Phase) (phase.Phase, bool) {
 	at, _ := w.PlaceOf(from)
 	if at.Kind != record.PlaceStep {

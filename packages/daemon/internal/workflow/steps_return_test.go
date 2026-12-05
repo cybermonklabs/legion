@@ -194,7 +194,7 @@ func assertWalksAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 // A failed step returns the task's work to the step of the type implementation before it, read
 // from the type the plan's rows record for each step (record.PlanStep.Type), and no count stops a
 // task: each return counts and tells as today, on the task. A plan whose one step is the tester is
-// refused, since it has no implementer.
+// refused, since its one task needs no task and has no implementer.
 func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requests changes returns to the implementer, the same agents on", func(t *testing.T) {
@@ -233,15 +233,14 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
 	})
 
-	t.Run("a plan whose one step is the tester is refused: it has no implementer", func(t *testing.T) {
+	t.Run("a plan whose one step is the tester is refused: it needs no task and has no implementer", func(t *testing.T) {
 		given := plan.Plan{ArtifactID: "plan-artifact", Version: 2, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "tester"}}, Text: "Test it."}}}
 		refusals := plan.Refusals(given, record.BuiltinDeployment)
 		want := []plan.Refusal{
-			{Task: "a", Reason: "task a has no step implementer. This release of Legion does not carry it out yet."},
-			{Task: "a", Reason: "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."},
+			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read. This release of Legion does not carry it out yet."},
 		}
 		if !reflect.DeepEqual(refusals, want) {
-			t.Fatalf("the plan `tester` is refused with %+v, want the two reasons %+v", refusals, want)
+			t.Fatalf("the plan `tester` is refused with %+v, want the one reason %+v", refusals, want)
 		}
 	})
 

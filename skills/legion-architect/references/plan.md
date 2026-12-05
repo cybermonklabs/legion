@@ -50,13 +50,15 @@ What task b must deliver.
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
-A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step, since each of them reads the pull request the implementer opens: a plan that names one of them with no `implementer` step before it is refused with a reason that ends `This release of Legion does not carry it out yet.`
+A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step of its task, since each of them reads the pull request the implementer opens: a plan that names one of them before its task's `implementer` step is refused with a reason that ends `This release of Legion does not carry it out yet.`
+A task that needs other tasks may have no `implementer` step: its `tester`, `reviewer` and `acceptance:owner` steps then read the pull request that Legion opens for that task, which holds the work of the tasks it needs.
+A task that needs no task and has no `implementer` step is refused, since its steps have no work to read.
 The table lists the steps in the order of the default steps:
 
 | Step | Type | Phase | What leaving it out means |
 | --- | --- | --- | --- |
 | `planner` | planning | `planning` | No implementation plan and no plan review: the steps work from your task's text and the spec. |
-| `implementer` | implementation | `implementing` | Required. It also works the retro, and a failed step returns to it unless the failed step names an earlier one. |
+| `implementer` | implementation | `implementing` | Required in a task that needs no task. It also works the retro, and a failed step returns to it unless the failed step names an earlier one; in a task without it, a failed step stops the task. |
 | `tester` | testing | `testing` | Only the implementer records results against the checks, and no other step runs them again, except where a parent's pull request merged before its last round: you, or a subagent you dispatch, then run and record them (`skill://legion-architect/references/acceptance.md`, *The last round*). |
 | `reviewer` | review | `reviewing` | No review: on a base whose rules require an approving review, the merger waits and tells you. |
 | `acceptance:owner` | review | `accepting` | Your step. Without it the last step's pass starts the retro of the task that no task needs, or holds a parent before it while issues beneath it are in the workflow, and ends any other task; nothing waits for you to read the evidence. |

@@ -229,9 +229,12 @@ The table is the line of the **default steps**. Each architect of a tree, the ro
 sub-architect's, is an owner of each issue that stands in that tree now, and can give an issue a
 **plan** that picks which of these steps it runs and in what order: one task whose steps are
 some of `planner implementer tester reviewer acceptance:owner`, in the order the owner names them,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
+with `implementer` before each `tester`, `reviewer` and `acceptance:owner` step of its task,
 since each of those reads the pull request the implementer opens,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
+A task that needs no task names `implementer` among its steps. A task that needs other tasks may
+leave it out: its `tester`, `reviewer` and `acceptance:owner` steps then read the pull request
+that Legion opens for that task, which holds the work of the tasks it needs.
 Any other step may carry a key after its role, as in `implementer:a tester reviewer`, which in this
 release names the agent of its step. This release refuses a key whose steps in one task are of two
 or more roles (`PLAN_REFUSED`, with a reason that ends
