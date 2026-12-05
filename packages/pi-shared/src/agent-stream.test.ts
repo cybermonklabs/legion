@@ -27,17 +27,19 @@ function timed(interval: number): AgentStreamContextTiming {
 
 const SUBJECT = "agentstream.s1.frames";
 
+type LiveFrame = AgentStreamFrame | AgentStreamReplayNeededFrame;
+
 /** The sequence number a `harness()` publisher counts on from: its clock's milliseconds at
  *  construction, a thousand to each. */
 const SEQ_START = 1_000 * 1_000;
 
 function harness(startAt = 1_000) {
-  const published: (AgentStreamFrame | AgentStreamReplayNeededFrame)[] = [];
+  const published: LiveFrame[] = [];
   let clock = startAt;
   const publisher = new AgentStreamPublisher({
     now: () => clock,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as AgentStreamFrame | AgentStreamReplayNeededFrame);
+      published.push(JSON.parse(payload) as LiveFrame);
     },
   });
   return {
@@ -1058,7 +1060,11 @@ describe("the session this publisher serves", () => {
       const next = change === "session" ? "s2" : "s1";
       publisher.attachHistory(next, history);
       publisher.publishState(agentStreamFramesSubject(next));
-      const notice = { kind: "replay-needed", seq: SEQ_START + 3, v: 1 };
+      const notice: AgentStreamReplayNeededFrame = {
+        kind: "replay-needed",
+        seq: SEQ_START + 3,
+        v: 1,
+      };
       expect(published).toEqual([notice]);
       expect(publisher.replay(next)).toEqual({
         earlier: null,
@@ -1168,7 +1174,7 @@ function user(timestamp: number, text: string) {
   return { content: [{ text, type: "text" }], role: "user", timestamp };
 }
 
-function dispatchIds(frames: readonly AgentStreamFrame[]): (string | undefined)[] {
+function dispatchIds(frames: readonly LiveFrame[]): (string | undefined)[] {
   return frames.map((frame) =>
     frame.kind === "message" ? frame.message.dispatchMessageId : undefined
   );
@@ -1372,7 +1378,7 @@ function card(timestamp: number, content: unknown, details: object = {}, display
 }
 
 /** The text of a message frame's parts, joined. */
-function textOf(frame: AgentStreamFrame | undefined): string | undefined {
+function textOf(frame: LiveFrame | undefined): string | undefined {
   if (frame?.kind !== "message") return undefined;
   return frame.message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
