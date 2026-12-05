@@ -200,14 +200,20 @@ func (rig *documentViewRig) awaitEditorCount(t *testing.T, artifactID string, wa
 // endDocumentListener ends the backend of the document service's listener connection, as a lost
 // connection ends it, and returns once that backend has left pg_stat_activity: pg_terminate_backend
 // answers once it has signalled the backend, and a notice committed before the backend exits still
-// reaches the hub through it.
+// reaches the hub through it. The backends to end are read in a materialized CTE whose filter
+// names the listener, so the terminate runs for that backend alone: in the WHERE beside the
+// filter, Postgres may run the cheaper call first and end every backend of the server, other
+// tests' among them.
 func (rig *documentViewRig) endDocumentListener(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	var ended []int32
 	if err := rig.database.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(pid), '{}') from pg_stat_activity
-		where datname = current_database() and application_name = $1 and pg_terminate_backend(pid)
+		with listener as materialized (
+			select pid from pg_stat_activity
+			where datname = current_database() and application_name = $1
+		)
+		select coalesce(array_agg(pid), '{}') from listener where pg_terminate_backend(pid)
 	`, docs.ListenerApplicationPrefix+rig.documents.ProcessID()).Scan(&ended); err != nil || len(ended) == 0 {
 		t.Fatalf("end the document service's listener connection: ended %v (%v), want its backend", ended, err)
 	}
@@ -823,6 +829,73 @@ func TestADocumentViewRereadsAPruneAndReappendAtOneHead(t *testing.T) {
 	rereads.Set(reread)
 	frame := awaitDocumentFrame(t, client, "doc-1")
 	requireDocumentState(t, "the reread's frame", frame.Token, frame.Unsettled, frame.Version, reappended)
+}
+
+// residentEditHold is how long the resident-room row holds this process's appends of the room's
+// browser updates (docs.Service.HoldRoomPersistence): past the row's steps from the keystroke to
+// the reread's frame, which the row checks, and short enough that the held append, which the
+// room's close at the row's end waits for, ends soon after.
+const residentEditHold = 15 * time.Second
+
+// Plan item 6's reread and section 4.1's R1 (a lost notice): an edit this process's resident room
+// took and has not stored yet moves neither the document's stamp nor any notice, and the reread
+// renders the text again because the room moved since its last render. Alice's editor types into
+// the room while every notice of the document is dropped and the room's appends are held, the
+// held append and the settlement (Settle an hour) both past the row; the text read answers the
+// typed text, unsettled, at the stamp that stood before the keystroke; the row moves the watch's
+// clock to its reread, and the reread's frame carries the typed text's token, before any append
+// or settlement.
+func TestADocumentViewRereadsAResidentRoomsUnstoredEdit(t *testing.T) {
+	t.Parallel()
+	rereads := clocktest.New(documentViewEpoch)
+	rig := newDocumentViewRig(t, rereads)
+	issue := createInteractionIssue(t, rig.handler, "TEST", "A resident room's edit", "The watched text.")
+	artifactID := issue.PrimaryArtifactID
+	ctx := context.Background()
+	client := rig.dial(t)
+	subscribeDocument(t, client, "doc-1", artifactID)
+	editor := connectBrowserPeer(t, rig.documents, artifactID)
+	joined := awaitDocumentFrame(t, client, "doc-1")
+	requireEditors(t, "the frame of alice's editor joining", joined.Editors, 1)
+	reread := documentViewEpoch.Add(documentViewReread)
+	rereads.AwaitArmedAt(t, "the watch's reread", reread)
+	stamp, err := rig.documents.DocumentStamp(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read the stamp of %s: %v", artifactID, err)
+	}
+
+	rig.dropNotices(t, artifactID)
+	if err := rig.documents.HoldRoomPersistence(artifactID, residentEditHold); err != nil {
+		t.Fatalf("hold the room's appends of %s: %v", artifactID, err)
+	}
+	editor.appendParagraph(t, "Typed into the resident room.")
+	editor.barrier(t)
+	typed := readDocumentText(t, rig.handler, artifactID)
+	if !typed.Unsettled || typed.Token == joined.Token {
+		t.Fatalf("the text read after the keystroke answers token %s unsettled %t, want the typed text, unsettled, under a token other than %s",
+			typed.Token, typed.Unsettled, joined.Token)
+	}
+	requireStampStands(t, rig.documents, artifactID, stamp, "before the reread")
+	requireNoFrameUnread(t, client, "a keystroke the room holds unstored, its every notice dropped, before the reread")
+
+	rereads.Set(reread)
+	frame := awaitDocumentFrame(t, client, "doc-1")
+	requireDocumentState(t, "the reread's frame", frame.Token, frame.Unsettled, frame.Version, typed)
+	requireEditors(t, "the reread's frame", frame.Editors, 1)
+	requireStampStands(t, rig.documents, artifactID, stamp, "once the reread's frame came, so the room's mark and not the stamp brought it")
+}
+
+// requireStampStands fails unless artifactID's stamp is still stamp: the room's held append has
+// not landed.
+func requireStampStands(t *testing.T, documents *docs.Service, artifactID string, stamp docs.DocumentStamp, what string) {
+	t.Helper()
+	now, err := documents.DocumentStamp(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the stamp of %s: %v", artifactID, err)
+	}
+	if now != stamp {
+		t.Fatalf("the stamp of %s moved from %+v to %+v %s: the room's held append landed (residentEditHold %v ran out)", artifactID, stamp, now, what, residentEditHold)
+	}
 }
 
 // storedHead is the head of artifactID's stored history.

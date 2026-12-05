@@ -219,9 +219,10 @@ func newTestHooks() *testHooks {
 
 // DropDocumentNotices makes this process drop every notice of artifactID it hears while drop is
 // set, as a notice lost between processes is: the head of the document's stored history
-// (documentHeadChannel), its changed twin (documentChangedChannel) and a change of its editor
-// rows (documentEditorsChannel). A dropped notice reaches neither the room's catch-up nor the
-// document's watches (WatchDocument). Setting drop false lets the next notices through.
+// (documentHeadChannel), its changed twin (documentChangedChannel), its removal
+// (documentRemovedChannel) and a change of its editor rows (documentEditorsChannel). A dropped
+// notice reaches neither the room's catch-up or close nor the document's watches (WatchDocument).
+// Setting drop false lets the next notices through.
 func (s *Service) DropDocumentNotices(artifactID string, drop bool) error {
 	h := s.hooks
 	if h == nil {

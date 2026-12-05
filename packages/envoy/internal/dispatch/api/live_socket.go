@@ -98,7 +98,8 @@ type liveSocket struct {
 	credential *model.Credential
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
-	// stream holds the frames of the events and agent subscriptions (SendWait).
+	// stream holds the frames of the events and agent subscriptions (SendWait) and the deferred
+	// entries of the document views (SendDeferred).
 	stream chan liveStreamFrame
 	// full closes the first time Send finds the queue full.
 	full     chan struct{}
@@ -324,7 +325,9 @@ func (socket *liveSocket) closeUnserved(code int, reason string) {
 // something closes the socket, or the socket reaches its age, which aged receives. No stream frame
 // goes out ahead of a hub frame queued before it: a sub the read loop replaces has every frame the
 // hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
-// hub sends under), so the replacement's frames follow the replaced view's last answer.
+// hub sends under), so the replacement's frames follow the replaced view's last answer. A deferred
+// stream entry (liveStreamFrame.take) is asked for its frame only as it is written, on either
+// path, and one that answers nothing writes nothing.
 func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
 	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), heartbeat, false)
 	defer ticker.Stop()
@@ -344,7 +347,11 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			if queued.from.stopped.Load() {
 				continue // its subscription has stopped, and what replaced it may already have written
 			}
-			if !socket.writeFrame(queued.frame) {
+			frame := queued.now()
+			if frame == nil {
+				continue // a deferred entry whose subscription has nothing to send now
+			}
+			if !socket.writeFrame(frame) {
 				return
 			}
 			continue
@@ -402,7 +409,9 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			if queued.from.stopped.Load() {
 				continue // its subscription has stopped, and what replaced it may already have written
 			}
-			frame = queued.frame
+			if frame = queued.now(); frame == nil {
+				continue // a deferred entry whose subscription has nothing to send now
+			}
 		}
 		if !socket.writeFrame(frame) {
 			return

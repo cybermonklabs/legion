@@ -768,6 +768,9 @@ type server struct {
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
+	// documentViews is every document view's watch on this process, one per watched document
+	// (live_document.go).
+	documentViews *documentViewHub
 	// liveWriterBeforePick is each live socket's beforePick (live_socket.go): nil outside tests,
 	// and set by a test before the socket it drives opens.
 	liveWriterBeforePick func(socket *liveSocket, takesStream bool)
@@ -972,8 +975,9 @@ type RouteMux interface {
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
-// websocket. The live socket takes a bearer as well as a cookie, so it runs under
-// decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
+// websocket (GET /ws/doc/{room}) and its follow route (GET /ws/doc/{room}/follow). The live socket
+// takes a bearer as well as a cookie, so it runs under decideBrokerToken; the document websocket
+// and its follow route take a cookie alone and do not. It also holds the
 // event stream relay (INFRA-66), which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
@@ -1215,9 +1219,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+	s.documentViews = newDocumentViewHub(s)
 	s.liveKinds = map[string]liveKind{
-		liveEventsView: {resumes: true, start: s.startEventsView},
-		liveAgentView:  {start: s.startAgentView},
+		liveEventsView:   {resumes: true, start: s.startEventsView},
+		liveAgentView:    {start: s.startAgentView},
+		liveDocumentView: {start: s.startDocumentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
@@ -1294,6 +1300,15 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		const pattern = "/ws/doc/{room}"
 		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+	}
+	if follow, ok := deps.Docs.(interface {
+		ServeFollowHTTP(http.ResponseWriter, *http.Request)
+	}); ok {
+		// A follower's socket: the document socket's route with contracts.DocumentFollowSocketSuffix,
+		// behind the same layers, under an access-log route of its own.
+		const pattern = "/ws/doc/{room}" + contracts.DocumentFollowSocketSuffix
+		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(pattern, follow.ServeFollowHTTP))), s.clock()))
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
 	return s

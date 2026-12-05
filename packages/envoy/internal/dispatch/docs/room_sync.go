@@ -185,10 +185,11 @@ const documentEditorsChannel = "dispatch_document_editors"
 const everyDocument = "*"
 
 // WatchDocument is a watch of artifactID's document for a reader of its text and its editors:
-// wake receives, coalesced into one token, after each notice that either may have moved -
-// documentHeadChannel and documentChangedChannel for the document, documentEditorsChannel for it
-// or for every document - and after each LISTEN of the process's listener stands, since a notice
-// sent while it had no connection reached nobody. stop ends the watch; wake is never closed.
+// wake receives, coalesced into one token, after each notice that either may have moved, or that
+// the document is gone - documentHeadChannel, documentChangedChannel and documentRemovedChannel
+// for the document, documentEditorsChannel for it or for every document - and after each LISTEN
+// of the process's listener stands, since a notice sent while it had no connection reached nobody.
+// stop ends the watch; wake is never closed.
 func (s *Service) WatchDocument(artifactID string) (wake <-chan struct{}, stop func()) {
 	watch := s.watches.add(artifactID)
 	var once sync.Once
@@ -300,8 +301,10 @@ func (s *Service) wakeEveryWatch(context.Context) {
 // that has gone (Service.documentRemoved) must not wait behind a catch-up reading another
 // document's stored history; it reads the rows of this process's rooms after each LISTEN too
 // (Service.recheckRemovedRooms), since a removal notified while the hub had no connection reached
-// nobody and nothing announces it again. The editors lane wakes the watches its notices name, and
-// every watch after each LISTEN, for the same reason (wakeEveryWatch).
+// nobody and nothing announces it again, and it wakes the removed document's watches
+// (watchedNotice), whose reader learns there that the document has gone. The editors lane wakes
+// the watches its notices name, and every watch after each LISTEN, for the same reason
+// (wakeEveryWatch).
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
 	bareRoom := func(payload string) string { return payload }
@@ -322,7 +325,7 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			connected: r.service.recheckResidentIssues,
 		},
 		{
-			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: r.service.documentRemoved}},
+			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: r.service.watchedNotice(bareRoom, r.service.documentRemoved)}},
 			connected: r.service.recheckRemovedRooms,
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
