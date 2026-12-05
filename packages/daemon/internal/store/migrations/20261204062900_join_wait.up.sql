@@ -20,7 +20,7 @@
 --
 -- plan_tasks.join_unmerged says GitHub refused as a conflict the merge of the task's join branch
 -- (<branch>.join, claim.JoinBranchSuffix) into the task's own branch, which only the task's own
--- work on that branch makes at a start again (record's SetJoinUnmerged): the first step of the task
+-- work on that branch makes at a start again (record's SetJoinResult): the first step of the task
 -- is told to merge it by hand there. plan_tasks.join_conflicts, which the release before wrote,
 -- says the same of each need whose merge into the branch the join is made on GitHub refused. Each
 -- end of a join writes both again, and false is the value of every task the upgrade finds.
