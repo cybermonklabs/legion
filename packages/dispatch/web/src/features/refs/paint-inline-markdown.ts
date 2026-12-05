@@ -1,4 +1,4 @@
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import type { PaintMarkdown } from "./useRenderedMarkdown";
 
 /** Plain runs can share one text node without losing any inline marks. */
