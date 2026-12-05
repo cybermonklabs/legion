@@ -9,9 +9,10 @@ import (
 )
 
 // StepAgentClaim answers the same claim and ok as PlanAgentClaim over a step read from
-// pods.RunningRow (stepOfRow): the step's agent token on a plan of several tasks, and ok false on a
-// plan of one task, a merge, a step of the key owner, a step with no agent name and an issue key
-// that names no claim.
+// pods.RunningRow (stepOfRow): the step's agent token on a plan of several tasks, the role's own
+// token for a step there the plan's write gave no name, which that step's entry records (the
+// workflow's enter), and ok false on a plan of one task, a merge, a step of the key owner and an
+// issue key that names no claim.
 func TestStepAgentClaimMatchesPlanAgentClaim(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -70,11 +71,17 @@ func TestStepAgentClaimMatchesPlanAgentClaim(t *testing.T) {
 			role: claim.RoleArchitect,
 		},
 		{
-			name: "a step with no agent name reads the role's row",
-			key:  key,
-			plan: stored,
-			row:  pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 3, Role: "tester", At: 3, ByTask: true},
-			role: claim.RoleTester,
+			// A step the plan's write gave no name runs on its role's own claim, which its entry
+			// records and its place's name (PlaceAgent) ends in. The role's phases row, which ok
+			// false would send its reader to, names the claim of the role's newest entry, which on
+			// a plan of several tasks can be another task's agent's.
+			name:   "a step with no agent name runs on its role's own claim",
+			key:    key,
+			plan:   stored,
+			row:    pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 3, Role: "tester", At: 3, ByTask: true},
+			role:   claim.RoleTester,
+			want:   "legion-legion-legion-208-tester",
+			wantOK: true,
 		},
 		{
 			name: "an issue key that names no claim yields no token",

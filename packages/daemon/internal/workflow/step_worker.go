@@ -18,10 +18,10 @@ import (
 // stepWorker is the claim of the worker on role's step. An issue whose key names no claim
 // (recordsSteps) has no worker. Where issue is the copy read for one task of stored, the plan of its
 // run, and claims go by task (record.ClaimsByTask: a plan of several tasks), the worker is the agent
-// the plan names for that task's step of role (taskWorker). Otherwise, and for a task whose step of
-// role names no agent, read the worker from workers if the caller already read the issue's phases
-// rows in this fact, or from the record in tx otherwise (workerClaim). A caller that reads the
-// worker of the issue's role and of no task's step passes no plan.
+// the plan names for that task's step of role (taskWorker), the role's own claim for a step the
+// plan's write gave no name. Otherwise read the worker from workers if the caller already read the
+// issue's phases rows in this fact, or from the record in tx otherwise (workerClaim). A caller that
+// reads the worker of the issue's role and of no task's step passes no plan.
 func (e *Engine) stepWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role,
 	workers *stepWorkers) (claim.Token, error) {
 	if !recordsSteps(issue) {
@@ -82,11 +82,12 @@ func (e *Engine) claimWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // taskWorker is the claim of the agent stored, the plan of issue's run, names for role's step of
 // the task issue is a copy of (record.Issue.ViewTask, scopeOfRow) where claims go by task
-// (record.PlanAgentClaim, as a token of issue's project). ok is false where the role's phases row is
-// read instead (Engine.stepWorker): a plan of one task, a run with no plan rows, a copy read for no
-// task, an issue whose key names no claim (recordsSteps), a task with no step of role - its retro
-// and its merge among them - a step of the key owner, whose agent is the owner of the issue's
-// acceptance, and a step the plan's write gave no name (record.NameAgents).
+// (record.PlanAgentClaim, as a token of issue's project): for a step the plan's write gave no name
+// (record.NameAgents), the role's own claim, which that step's entry records (Engine.enter). ok is
+// false where the role's phases row is read instead (Engine.stepWorker): a plan of one task, a run
+// with no plan rows, a copy read for no task, an issue whose key names no claim (recordsSteps), a
+// task with no step of role - its retro and its merge among them - and a step of the key owner,
+// whose agent is the owner of the issue's acceptance.
 func taskWorker(issue record.Issue, stored *record.StoredPlan, role claim.Role) (claim.Token, bool, error) {
 	if !record.ClaimsByTask(stored) || issue.ViewTask == "" || !recordsSteps(issue) {
 		return "", false, nil

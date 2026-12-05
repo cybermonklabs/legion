@@ -599,13 +599,14 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 }
 
 // A promotion starts the step whose plan names no agent on the role's own claim, and never on the
-// claim the role's phases row names (startMidPhaseMembers, whose claim.NewToken stands where
-// record.StepAgentClaim names none): LEGION-308, a member of the running tree in implementing with
-// tasks a and b each at its implementer step, a's under impl-a and b's naming no agent, while the
-// implementer's row names impl-a's claim, has two owners, impl-a for task a and the role's own claim
-// for task b, each claim suspended by the daemon, so a start of each task goes out, a's then b's.
-// Only the planTask of each start is held here, since the claim a start names is the workflow's
-// (workflow's StartPromotedWorker reads it from the role's row for a step with no agent).
+// claim the role's phases row names (startMidPhaseMembers, through record.StepAgentClaim, which
+// for such a step of a plan of several tasks names the role's own token): LEGION-308, a member of
+// the running tree in implementing with tasks a and b each at its implementer step, a's under
+// impl-a and b's naming no agent, while the implementer's row names impl-a's claim, has two owners,
+// impl-a for task a and the role's own claim for task b, each claim suspended by the daemon, so a
+// start of each task goes out, a's then b's. Only the planTask of each start is held here; the
+// claim a start names is the workflow's (workflow's StartPromotedWorker, through taskWorker and
+// record.PlanAgentClaim, which name the role's own token for b's step too).
 //
 // The fault it catches is the owner of a step with no named agent read from the role's phases row,
 // which names a's impl-a (its control: `token, err = claim.NewToken(project, member.Key,
