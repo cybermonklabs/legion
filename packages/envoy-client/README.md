@@ -892,6 +892,15 @@ its own, so a section that does not parse never fails the Dispatch or Envoy read
 section or `enabled: true` leaves it on. A section that does not parse, or a file that cannot be
 read or is not JSON, leaves it on with an `error` naming the file and `askgate.enabled` and ending
 `AskGate stays on`. A checkout's `.envoy/envoy.json` cannot set it.
+`askNudgeSetting(file)` reads the session file's top-level `askNudge` section independently, with the same validation rules.
+`{"askNudge":{"enabled":false}}` turns pi-envoy's run-end self-check off.
+A missing file or section leaves it on.
+An invalid setting leaves it on with an `error` naming the file and `askNudge.enabled`.
+Both session switches use one parser, with their own diagnostic labels.
+It does not change Dispatch, Envoy or AskGate settings.
+The caller supplies only the session's file, never a checkout's `.envoy/envoy.json`.
+`readEnvoyConfig` includes a checkout's `askNudge` section in `warnings` as not read.
+pi-envoy also disables this check when `ENVOY_ASK_NUDGE=off`, regardless of the file setting.
 `sessionDispatchSettings(file, env, { cwd })` reads
 Dispatch alone, now: `{ dispatch, warnings, missing }`, Dispatch's resolution beside the files the
 read found and did not read and the missing-file record, for a command, which says the `warnings`
