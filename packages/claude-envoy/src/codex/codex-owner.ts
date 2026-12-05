@@ -1,7 +1,9 @@
-import { link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
+import { access, link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { processStarted } from "./codex-session-record"
+import { processStarted } from "../session-identity"
 
 /**
  * Which of a `codex` process's plugin servers owns its Envoy session.
@@ -55,22 +57,27 @@ function entryName(entry: { readonly seq: number }): string {
  * take (`currentOwner`). A listing that fails is no empty one: its failure stands, rather than a
  * number read off nothing. `list` reads the directory; production passes nothing, and a test wraps
  * the read to hold a server right after it, as one the scheduler stalls there.
+ * `published` observes a placed ticket before temporary-file cleanup, including when cleanup
+ * fails, so a mutation acquisition can still remove its own ticket in finally.
  */
 export async function registerServer(
   directory: string,
   pid: number,
   started: string | null,
   list: (directory: string) => Promise<string[]> = (path) => readdir(path),
+  published: (entry: CodexServerEntry) => void = () => undefined,
 ): Promise<CodexServerEntry> {
   await mkdir(directory, { mode: 0o700, recursive: true })
   const temporary = join(directory, `.${pid}.${process.hrtime.bigint()}.tmp`)
-  await writeFile(temporary, JSON.stringify({ pid, started }), { mode: 0o600 })
   try {
+    await writeFile(temporary, JSON.stringify({ pid, started }), { mode: 0o600 })
     let seq = Math.max(0, ...numbered(await list(directory)).map(({ seq: taken }) => taken)) + 1
     for (;;) {
       try {
         await place(temporary, join(directory, entryName({ seq })), pid, started)
-        return { pid, seq, started }
+        const entry = { pid, seq, started }
+        published(entry)
+        return entry
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
         seq++
@@ -116,7 +123,10 @@ async function place(
 export async function unregisterServer(directory: string, self: CodexServerEntry): Promise<void> {
   const file = join(directory, entryName(self))
   const named = await readFile(file, "utf8").then(serverOf, () => undefined)
-  if (named?.pid === self.pid && named.started === self.started) await rm(file, { force: true })
+  if (named?.pid === self.pid && named.started === self.started) {
+    await rm(file, { force: true })
+    await rm(stoppingFile(directory, self), { force: true })
+  }
 }
 
 /** How a liveness check reads a process: `kill(pid, 0)` and its start. */
@@ -185,13 +195,11 @@ function serverOf(text: string): Pick<CodexServerEntry, "pid" | "started"> | und
 const UNREADABLE_ENTRY_MS = 5_000
 
 /**
- * One look at `directory`, from one listing of it, or undefined when an entry could not be read
- * yet: a numbered file that is still empty or half-written (placed by an exclusive create where
- * the file system has no hard links), which no look may decide past. Such a file older than
- * `UNREADABLE_ENTRY_MS` counts as dead, so a server killed in that write blocks no owner for long.
- * A directory that is not there is an empty look; a listing that fails for any other reason
- * rejects, since a look read off nothing would have a server publish again, or decide, on entries
- * it never saw.
+ * Read `directory` once, or return undefined while a numbered entry is incomplete.
+ * An incomplete entry older than `UNREADABLE_ENTRY_MS` normally counts as dead.
+ * Mutation mode waits regardless of age while a live temporary publisher exists.
+ * A missing directory is empty. Other listing failures reject.
+ * Mutation mode also rejects entry and temporary-file read failures other than ENOENT.
  *
  * `publishing` says a server that still runs is publishing: its whole temporary file is in the
  * listing, or was and is gone now, its entry placed after the listing. That server has read the
@@ -204,6 +212,7 @@ async function readEntries(
   directory: string,
   probe: ProcessProbe,
   now: () => number = Date.now,
+  mutation = false,
 ): Promise<
   | { entries: CodexServerEntry[]; publishing: boolean; held: ReadonlyMap<number, string> }
   | undefined
@@ -220,7 +229,8 @@ async function readEntries(
     let text: string
     try {
       text = await readFile(join(directory, name), "utf8")
-    } catch {
+    } catch (error) {
+      if (mutation && !hasErrnoCode(error, "ENOENT")) throw error
       publishing = true // Its entry was placed after the listing, which does not hold it.
       break
     }
@@ -236,11 +246,15 @@ async function readEntries(
     let text: string
     try {
       text = await readFile(join(directory, name), "utf8")
-    } catch {
+    } catch (error) {
+      if (mutation && !hasErrnoCode(error, "ENOENT")) throw error
       continue // Removed meanwhile.
     }
     const server = serverOf(text)
     if (server === undefined) {
+      // A mutation publisher can be paused in the exclusive-create fallback indefinitely.
+      // Its live temporary ticket, not elapsed time, decides whether this entry may be ignored.
+      if (mutation && publishing) return undefined
       const written = await stat(join(directory, name)).then(
         (info) => info.mtimeMs,
         () => undefined,
@@ -257,9 +271,10 @@ async function readEntries(
 }
 
 /**
- * The live server that owns the session: the live entry with the lowest number; undefined when
- * there is none, or when an entry could not be read yet, and no answer can be given. It rejects
- * when the directory cannot be listed (`readEntries`).
+ * Return the live entry with the lowest number, or undefined when ownership is not yet certain.
+ * In mutation mode, incomplete entries block while a live temporary publisher exists, regardless of age.
+ * Listing failures reject, except ENOENT.
+ * Mutation mode also rejects entry and temporary-file read failures other than ENOENT.
  *
  * While a server that still runs is publishing (`readEntries`), it may take any number below the
  * owner's that is free, so the answer is undefined unless every such number is taken by the file
@@ -271,8 +286,9 @@ async function readEntries(
 export async function currentOwner(
   directory: string,
   probe: ProcessProbe = SYSTEM_PROBE,
+  mutation = false,
 ): Promise<CodexServerEntry | undefined> {
-  const seen = await readEntries(directory, probe)
+  const seen = await readEntries(directory, probe, Date.now, mutation)
   if (seen === undefined) return undefined
   const live = seen.entries.filter((entry) => serverAlive(entry, probe))
   live.sort((a, b) => a.seq - b.seq)
@@ -352,6 +368,50 @@ export function waitForOwnership(
   })
 }
 
+function stoppingFile(directory: string, owner: CodexServerEntry): string {
+  return join(directory, `${owner.seq}.${owner.pid}.stopping`)
+}
+
+/** Signal to hooks that an elected owner will stop scanning, before reading the final records. */
+export async function markCodexServerStopping(
+  directory: string,
+  owner: CodexServerEntry,
+): Promise<void> {
+  await writeFile(stoppingFile(directory, owner), "", { mode: 0o600 })
+}
+
+/** An owner can remain elected while it releases the relay and its inbox. A hook that sees its
+ *  stopping marker prepares a successor instead of depending on that owner's last scan. */
+export async function acceptingCodexOwner(
+  directory: string,
+): Promise<CodexServerEntry | undefined> {
+  const owner = await currentOwner(directory)
+  if (owner === undefined) return undefined
+  try {
+    await access(stoppingFile(directory, owner))
+    return undefined
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    // The marker may have gone away with a departing owner. Its old entry is not accepting.
+    const current = await currentOwner(directory)
+    return current?.pid === owner.pid &&
+      current.seq === owner.seq &&
+      current.started === owner.started
+      ? owner
+      : undefined
+  }
+}
+
+/** A live server beside the one leaving can take over its shared threads. */
+export async function hasStandbyServer(
+  directory: string,
+  self: CodexServerEntry,
+  probe: ProcessProbe = SYSTEM_PROBE,
+): Promise<boolean> {
+  const seen = await readEntries(directory, probe)
+  return seen?.entries.some((entry) => entry.pid !== self.pid && serverAlive(entry, probe)) ?? false
+}
+
 /** Whether `self` still owns the session: true too when no owner can be decided now. The owner
  *  re-checks every few seconds and warns when it finds another owner, which the order of
  *  publication rules out while every entry is readable. It rejects when the directory cannot be
@@ -363,4 +423,128 @@ export async function stillOwner(
 ): Promise<boolean> {
   const owner = await currentOwner(directory, probe)
   return owner === undefined || owner.pid === self.pid
+}
+
+const mutations = new Map<string, Promise<void>>()
+const unreleasedMutations = new Map<string, CodexServerEntry>()
+const MUTATION_PROBE: ProcessProbe = {
+  signal: (pid) => {
+    process.kill(pid, 0)
+    if (process.platform !== "linux") return
+    let state: string | undefined
+    try {
+      const text = readFileSync(`/proc/${pid}/stat`, "utf8")
+      state = text.slice(text.lastIndexOf(")") + 2).split(" ")[0]
+    } catch {
+      return // An unreadable state does not prove that the holder exited.
+    }
+    if (state === "Z" || state === "X")
+      throw Object.assign(new Error("the mutation holder exited"), { code: "ESRCH" })
+  },
+  // Mutation tickets are short-lived: a cached start could mistake a reused pid for a holder.
+  started: processStarted,
+}
+
+/** Remove or disprove this acquisition's exact ticket before another same-process publication. */
+async function releaseSharedCodexMutation(directory: string): Promise<void> {
+  const self = unreleasedMutations.get(directory)
+  if (self === undefined) return
+  const file = join(directory, entryName(self))
+  const named = await readFile(file, "utf8").then(serverOf, (error: unknown) => {
+    if (!hasErrnoCode(error, "ENOENT")) throw error
+    return undefined
+  })
+  if (named?.pid === self.pid && named.started === self.started) await rm(file, { force: true })
+  unreleasedMutations.delete(directory)
+}
+
+/** Retry autonomously. One warning covers all failures until this ticket is released or disproved. */
+async function retrySharedCodexMutationRelease(directory: string, error: unknown): Promise<void> {
+  process.stderr.write(
+    `envoy-channel: could not release the shared Codex mutation ticket in ${directory}: ${messageFor(error)}. Retrying release.\n`,
+  )
+  for (;;) {
+    await delay(100, undefined, { ref: false })
+    try {
+      await releaseSharedCodexMutation(directory)
+      return
+    } catch {
+      // Keep the exact ticket and the same-process queue until release succeeds.
+    }
+  }
+}
+
+/** Serialize only shared-record publication, registration fencing and collection. The directory
+ * names one app-server incarnation. Same-process callers queue too: election alone names a pid,
+ * not a particular acquisition. Live tickets never expire, and dead holders require no unlink.
+ * Cancellation settles actual I/O before release. A failed release does not change the mutation's result.
+ * Autonomous release retries block later same-process publications, but not their cancellation. */
+export async function withSharedCodexMutation<T>(
+  directory: string,
+  mutate: () => Promise<T>,
+  signal?: AbortSignal,
+  list?: (directory: string) => Promise<string[]>,
+): Promise<T> {
+  const previous = mutations.get(directory) ?? Promise.resolve()
+  let began = false
+  let released = Promise.resolve()
+  const operation = previous.then(async () => {
+    began = true
+    signal?.throwIfAborted()
+    try {
+      const self = await registerServer(
+        directory,
+        process.pid,
+        processStarted(process.pid) ?? null,
+        list,
+        (entry) => {
+          unreleasedMutations.set(directory, entry)
+        },
+      )
+      const waiting = signal === undefined ? undefined : { signal }
+      for (;;) {
+        signal?.throwIfAborted()
+        const owner = await currentOwner(directory, MUTATION_PROBE, true)
+        signal?.throwIfAborted()
+        if (owner?.seq === self.seq && owner.pid === self.pid && owner.started === self.started)
+          return await mutate()
+        await delay(10, undefined, waiting)
+      }
+    } finally {
+      try {
+        await releaseSharedCodexMutation(directory)
+      } catch (error) {
+        released = retrySharedCodexMutationRelease(directory, error)
+      }
+    }
+  })
+  const settled = operation.then(
+    () => released,
+    () => released,
+  )
+  mutations.set(directory, settled)
+  void settled.then(() => {
+    if (mutations.get(directory) === settled) mutations.delete(directory)
+  })
+  if (signal === undefined) return operation
+  const { promise, resolve, reject } = Promise.withResolvers<T>()
+  const cancelled = (): void => {
+    // Before publication, no I/O needs settling. The queued operation will observe the abort.
+    if (began) return
+    signal.removeEventListener("abort", cancelled)
+    reject(signal.reason)
+  }
+  signal.addEventListener("abort", cancelled, { once: true })
+  if (signal.aborted) cancelled()
+  void operation.then(
+    (value) => {
+      signal.removeEventListener("abort", cancelled)
+      resolve(value)
+    },
+    (error: unknown) => {
+      signal.removeEventListener("abort", cancelled)
+      reject(error)
+    },
+  )
+  return promise
 }
