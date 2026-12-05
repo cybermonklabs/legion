@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  expectedDocumentLoads,
+  judgeDocumentLoads,
   layoutRowTimeoutMs,
   loadRetryingNetworkChange,
+  type ReadingStep,
   refuseMisplacedContinuation,
   requiredGroupsOf,
 } from "../layout-check";
-import { layoutRoutes } from "../layout-routes";
+import { type LayoutState, layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
 function scriptedLoad(failures: readonly string[]): {
@@ -167,5 +170,63 @@ describe("the layout rows' continuing states", () => {
     ]);
     const children = layoutRoutes.find((route) => route.name === "issue-children");
     expect(children?.states?.map((state) => state.after)).toEqual([undefined, "details-open"]);
+  });
+});
+
+// Each reading of a layout row is held to the documents the page loaded before it, which
+// Chromium counts as it commits them whatever branch of `checkLayout` read the page, against what
+// the reading's place in the row's order makes: a fresh load, one document or more, or none. That
+// count is what holds, in every layout row, where each state is read: a continuing state read on
+// a page loaded fresh, or a later state read on a page an earlier state changed, fails its row.
+describe("the layout rows' document loads", () => {
+  const act = async () => undefined;
+  const opened: LayoutState = { act, name: "opened" };
+  const left: LayoutState = { act, after: "opened", name: "left", rest: act };
+  const other: LayoutState = { act, name: "other" };
+  const failsAfter = (step: ReadingStep, seen: number) =>
+    judgeDocumentLoads({ route: "inbox", state: "a-state", width: 900 }, step, seen).length > 0;
+
+  test("a width's plain reading and a state that does not continue the state before it take a fresh load, one document or more, and fail after none", () => {
+    for (const step of [
+      { resized: false },
+      { index: 1, state: other },
+      { index: 2, state: other },
+    ]) {
+      expect(expectedDocumentLoads(step).fresh).toBe(true);
+      expect([0, 1, 2].map((seen) => failsAfter(step, seen))).toEqual([true, false, false]);
+    }
+  });
+
+  test("a width read by resizing, a route's first state and a state that continues the state before it take no load, and fail after one", () => {
+    for (const step of [
+      { resized: true },
+      { index: 0, state: opened },
+      { index: 1, state: left },
+    ]) {
+      expect(expectedDocumentLoads(step).fresh).toBe(false);
+      expect([0, 1, 2].map((seen) => failsAfter(step, seen))).toEqual([false, true, true]);
+    }
+  });
+
+  // The Inbox's item is opened on the page its plain reading read and left on the page that
+  // state's reading read; its approval is opened on the page loaded fresh again.
+  test("the Inbox's states take no load, no load and a fresh one", () => {
+    const inbox = layoutRoutes.find((route) => route.name === "inbox");
+    expect(
+      inbox?.states?.map((state, index) => expectedDocumentLoads({ index, state }).fresh)
+    ).toEqual([false, false, true]);
+  });
+
+  test("a failure names the route, the state or the plain reading, the width and the count seen, and counts the first reading from the check's start", () => {
+    const [continued] = judgeDocumentLoads(
+      { route: "inbox", state: "back-to-list", width: 900 },
+      { index: 1, state: left },
+      1
+    );
+    expect(continued?.message).toContain("inbox at 900 px, state back-to-list: 1 document load");
+    expect(continued?.message).toContain("since the reading before");
+    const [first] = judgeDocumentLoads({ route: "agents", width: 360 }, { resized: false }, 0);
+    expect(first?.message).toContain("agents at 360 px, the plain reading: 0 document loads");
+    expect(first?.message).toContain("since the check began");
   });
 });
