@@ -792,6 +792,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     // A key that ends or moves an IME composition is the input method's: Enter commits the
     // composed text into the box and picks nothing, and Tab leaves the list open.
     if (inputMethodKey(event)) return;
+    // A screen reader can focus an option button itself. Its Enter and Space press that
+    // button, not the different option the listbox or search line marks active.
+    if (
+      (event.key === "Enter" || event.key === " ") &&
+      event.target instanceof HTMLElement &&
+      event.target !== event.currentTarget &&
+      event.target.getAttribute("role") === "option"
+    )
+      return;
     // In a list with no text box the listbox holds the keys, and Space ticks or unticks the
     // active option as Enter does, as a listbox's Space does (the panels design, 7).
     if (!searchable && event.key === " " && activeRow !== undefined && activeRow !== createValue) {

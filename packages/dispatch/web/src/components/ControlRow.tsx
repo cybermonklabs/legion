@@ -684,6 +684,9 @@ export function ControlRow<TData = unknown>({
   // the chips' hand-off above, so that one's rule for Clear filters wins. On a
   // phone the first line's slots stand in the panel, which is the row's own line.
   const noteFocus = useFocusPlace((element) => {
+    // The phone's field list is one focus group, including the actions after View. An action
+    // that goes hands focus to the preceding field, not out of the still-open sheet.
+    if (phoneFields && lineRef.current?.contains(element)) return lineRef.current;
     const slot = element.closest("[data-row-slot]");
     if (slot === null) return null;
     return rowRef.current?.contains(slot) === true || lineRef.current?.contains(slot) === true

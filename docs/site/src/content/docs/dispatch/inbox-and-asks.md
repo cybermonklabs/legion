@@ -128,19 +128,21 @@ The choice is in the address, as `?section=needs-you`; it draws no chip, and **F
 count it. The switch is not shown in **Done** or while the list is narrowed to one
 agent's asks, and choosing either of those takes **Blocked on you** off.
 
-**Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
-Project and Assignee. Each opens a list you can search, and every value in it carries how many
-rows it holds, counted inside what the other four fields have already narrowed — so a value that
-reads 3 has three rows behind it, and picking it never empties the list.
+**Filter**, after the switch, opens five field rows: Priority, Urgency, Type, Project and Assignee.
+Each shows its current values; press it to open its choices underneath. Priority, Urgency and Type
+show all five choices without a search box. Project and Assignee have a search line. Each value
+counts the rows the other fields keep. The panel scrolls in a short window; its rows keep their height.
 
 Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
 message.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
-Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
+Use **Clear filters**, the × beside **Filter** on the wide bar or the row at the panel's foot,
+to remove all five field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
-Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
-At any width, open **Filter** to see every chip and remove one at a time with its ×.
+Below 640 px, the chips leave the bar and **Filter** shows their count on its icon. On a phone,
+**Inbox options** counts them instead and opens the fields directly. Untick a value inside its
+field to remove it, or choose **Clear ‹field›** to clear that field alone.
 The filters are in the address as well, so you can link to the narrowed list.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
@@ -165,16 +167,19 @@ across it, the rows stay put until the pointer rests, leaves the list, or you cl
 
 Every ask waits on one person: whoever it was handed to, else the assignee of its issue, else the
 project's default assignee. Every project names a default assignee, so every ask reaches
-somebody. The **Assignee** field inside
-**Filter** picks whose asks the Inbox holds. Its button reads `Assignee · you` while it is on you, and
-the list it opens offers **Unassigned** and everyone who has signed in to Dispatch. Pick as many
-people as you like; the button then names the one you picked, or how many.
+somebody. The **Assignee** field inside **Filter** picks whose asks the Inbox holds. Its value
+reads **You** by default. Its choices offer you, **Unassigned** and everyone who has signed in,
+plus any person the address names. Pick as many people as you like; the row names them or shows
+a count. Clear the field to see **Everyone**.
 
 - The Inbox opens on your own asks every visit: the asks waiting on you. Dispatch
   remembers nothing between visits.
 - **Unassigned** holds the asks Dispatch names no person for, and there are none of those while
   every project names a default assignee, so it shows an empty list.
 - Clear the filter to see every open ask.
+
+In **Done**, **You** keeps every ask you answered or replied to, whoever it waits on now.
+Picking another person narrows those asks to the ones waiting on that person.
 
 The **Assign to me** button is on an ask Dispatch names no person for, so no ask carries it while
 every project names a default assignee. Choosing it makes the issue yours, so the ask is in your
@@ -223,9 +228,10 @@ None of them follows the filter, so a widened filter lists more asks than the nu
 Inbox.
 
 The Agents page links each agent's asks too. Its **Needs you** and **Waiting on agent** pills open
-the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that **Filter** counts
-and lists at the top of its panel. Choose the chip's **×** to remove the narrowing, or the **↗**
-beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view).
+the Inbox narrowed to that agent's asks. The bar shows an `Asks from <agent>` chip, and Filter
+shows an **Agent** row with its own **×** and a **Live conversation** link. On a phone these rows
+stand in **Inbox options**, so the agent's [live view](/legion/dispatch/agents/#the-live-view)
+and the control to remove its narrowing remain reachable there.
 
 ### Later and snooze
 
@@ -534,7 +540,7 @@ without losing your place. The page underneath keeps its state, a half-typed mes
 so a reply you were drafting is still there when you close the drawer.
 
 The drawer carries the same bar, with choices of its own. Its header holds the title, the search
-box and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
+box, **Done** and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
 **More** with **View** and **Mark all read**, and **New message** as its ✎ alone. It opens on
 your own work, and what you pick there changes the drawer alone: the address of the page
 underneath never moves. The **Search asks** box is the drawer's own in the same way: the drawer

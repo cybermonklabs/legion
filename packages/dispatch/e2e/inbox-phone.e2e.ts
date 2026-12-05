@@ -546,6 +546,12 @@ test("on a phone a narrowed Inbox counts its filters on Inbox options and shows 
     await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
     await expect(assigneeValue(page)).toHaveText("You");
     await expect(clear).toHaveCount(0);
+    // The Type choices stay open through both removals. Close that field, then the sheet.
+    const choices = page.getByRole("listbox", { name: "Type options" });
+    await expect(choices).toBeVisible();
+    await type.click();
+    await expect(choices).toHaveCount(0);
+    await expect(panel).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await hidePhoneOptions(page);
@@ -838,5 +844,45 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     await expect(view).toHaveAttribute("data-inbox-reading-row", order[order.length - 2] ?? "");
   } finally {
     await alice.close();
+  }
+});
+
+test("removing the agent while Type is open keeps the Filter usable and every row at its height @phone", async ({
+  page,
+}) => {
+  const seed = await seedPhoneInbox();
+  for (const width of test.info().project.name === "iphone" ? [390] : [1440, 390]) {
+    await page.setViewportSize({ height: 844, width });
+    await page.goto(`/?agent=${session.actor.id}&assignee=everyone&type=question&q=replay`);
+    await expect(inboxRow(page, seed.longId)).toBeVisible();
+    const panel = await openFilterFields(page);
+    const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    await type.click();
+    const choices = page.getByRole("listbox", { name: "Type options" });
+    await choices.getByRole("option", { name: /^Question,/ }).click();
+    await expect(type).toContainText("Any");
+    await expect(choices).toBeVisible();
+    await panel.getByRole("button", { exact: true, name: "Remove agent filter" }).click();
+    await expect(page).not.toHaveURL(/[?&]agent=/);
+    await expect(panel.locator("[data-inbox-agent-row]")).toHaveCount(0);
+    await expect(choices).toBeVisible();
+    await expect(choices.getByRole("option")).toHaveCount(5);
+    const height = await page.evaluate(() => (matchMedia("(pointer: coarse)").matches ? 36 : 28));
+    for (const row of await panel.locator("[data-field-row]").all()) {
+      await expect
+        .poll(() => row.evaluate((node) => node.getBoundingClientRect().height), {
+          message: `${width}px: a Filter row shrank when the agent was removed`,
+        })
+        .toBeCloseTo(height, 1);
+    }
+    await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await expect(assigneeValue(page)).toHaveText("You");
+    await expect(page.getByText("Something went wrong in this page.")).toHaveCount(0);
+    await type.click();
+    await expect(choices).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(inboxSearchBox(page)).toHaveValue("replay");
+    await expect(inboxRow(page, seed.thread)).toBeVisible();
   }
 });

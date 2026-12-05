@@ -34,8 +34,9 @@ const FIELD_TRACKS = "grid grid-cols-[88px_140px_16px] items-center gap-x-2";
 
 /** What every row of the list shares: the bar's height (`bar-control`), the content edge 16 px
  *  from the panel's (12 px inside the panel's 4 px inset), the hover fill on a 6 px radius, and
- *  the keyboard's ring. */
-const ROW = `bar-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+ *  the keyboard's ring. Rows never shrink when the panel is cut: its box scrolls instead.
+ *  Shrinking changes the content height that AnchoredPanel uses to decide whether to cut it. */
+const ROW = `bar-control w-full shrink-0 rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 
 /** A field row's class: the label, value and mark tracks, filled while its choices are open, as a
  *  hovered row is. `data-field-row` on the row is what the panel's arrows walk. */
@@ -44,7 +45,7 @@ export function fieldRowClass(open: boolean): string {
 }
 
 /** A row of the list that is no field: a held section's row, which takes no press. */
-export const FIELD_STILL_ROW = `bar-control w-full ${FIELD_TRACKS} px-3`;
+export const FIELD_STILL_ROW = `bar-control w-full shrink-0 ${FIELD_TRACKS} px-3`;
 
 /** One choice of an open field: the mark column on the content edge, the words 28 px in, and a
  *  count on the right edge. */
