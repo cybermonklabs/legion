@@ -19,6 +19,7 @@ import {
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import {
   pageAvatar,
   pageFailedText,
@@ -179,35 +180,57 @@ function useIssueTitles(keys: readonly string[], reading: boolean) {
  * (`IssueLinksControl`) and, under it, the line of a names read of their titles that stands
  * failed (`standsFailed`), which draws them by their keys alone meanwhile.
  *
- * The editor's state is the row's, which the panel draws for the life of the page
+ * The editor's state is the row's. Blocked by's row is drawn for the life of the page
  * (`slots/details.tsx`), as a closed section keeps its rows: a list typed before the reader closed
- * Development, and a refusal that lands after, are still there when it opens again.
+ * Development, and a refusal that lands after, are still there when it opens again. Merges
+ * after's row is drawn only while the issue holds an order (`IssueMarginPanel`), so the save of
+ * an empty list takes the row, its editor and their state off the page in the render that closes
+ * the editor, and the editor's own hand-off never runs. That save's press is noted in `emptied`,
+ * and `left`, the panel's hand-off (`useFocusHandOff`), gives the focus the reader left in the
+ * row to Development's heading as the row goes.
  *
  * The titles' Retry hands the focus it held on in the row as every titles' Retry of the panel
- * does (`useTitlesRetry`, `IssueMarginPanel`): to the row's control, found by its name as the add
- * menu finds it (`details-names.ts`), and where the row draws none - on a closed issue, or while
- * its editor is open - to the first issue the row lists, each passing over a control that takes
- * no press (`usableControl`). The row draws that issue whenever the read has answered, since the
- * titles are read only for a list that holds one.
+ * does (`useTitlesRetry`, `IssueMarginPanel`): to the row's control, found by its name
+ * (`details-names.ts`), as the add menu finds Blocked by's, and where the row draws none - on a
+ * closed issue, or while its editor is open - to the first issue the row lists, each passing over
+ * a control that takes no press (`usableControl`). The row draws that issue whenever the read has
+ * answered, since the titles are read only for a list that holds one.
  */
 function IssueLinksRow({
+  emptied,
   focusFallback,
   glyph,
   issue,
   kind,
+  left,
   reading,
 }: {
+  /** Where the row notes whether the reader's last Save sent an empty list, for a row that leaves
+   *  the page once its list is empty (`useFocusHandOff`'s `pressed`). */
+  emptied?: RefObject<boolean>;
   /** Where the focus goes as the editor closes on a row that holds nothing that takes it. */
   focusFallback: RefObject<HTMLElement | null>;
   glyph: ReactNode;
   issue: IssueDetails;
   kind: IssueLinkKind;
+  /** The hand-off of the focus the reader left in a row that leaves the page with its list. */
+  left?: RefCallback<HTMLElement>;
   /** Whether the reader can see the row: Details open, and Development with it. */
   reading: boolean;
 }): ReactNode {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
-  const write = useIssueLinks(issue.key, kind, () => setEditing(false));
+  const links = useIssueLinks(issue.key, kind, () => setEditing(false));
+  const write =
+    emptied === undefined
+      ? links
+      : {
+          ...links,
+          save: (keys: readonly string[]) => {
+            emptied.current = keys.length === 0;
+            links.save(keys);
+          },
+        };
   const linked = issue[kind] ?? [];
   const { queryKey, titles } = useIssueTitles(linked, reading);
   const value = useRef<HTMLDivElement>(null);
@@ -220,28 +243,30 @@ function IssueLinksRow({
   );
   return (
     <Row glyph={glyph} label={PROPERTY_LABELS[kind]} valueRef={value}>
-      <IssueLinksControl
-        draft={draft}
-        editing={editing}
-        focusFallback={focusFallback}
-        issue={issue}
-        kind={kind}
-        onDraft={setDraft}
-        onEditing={setEditing}
-        titleOf={(key) => issueTitleIn(titles.data, key)}
-        write={write}
-      />
-      {/* The issues are drawn by their keys where their titles could not be read, and the row
-          says so rather than drawing keys alone as though they had none. */}
-      {standsFailed(titles) ? (
-        <DetailsErrorLine
-          error={titles.error}
-          failure={titles.errorUpdateCount}
-          message={TITLES_READ_FAILED}
-          {...titlesRetry}
-          retrying={titles.isFetching}
+      <div className="contents" ref={left}>
+        <IssueLinksControl
+          draft={draft}
+          editing={editing}
+          focusFallback={focusFallback}
+          issue={issue}
+          kind={kind}
+          onDraft={setDraft}
+          onEditing={setEditing}
+          titleOf={(key) => issueTitleIn(titles.data, key)}
+          write={write}
         />
-      ) : null}
+        {/* The issues are drawn by their keys where their titles could not be read, and the row
+            says so rather than drawing keys alone as though they had none. */}
+        {standsFailed(titles) ? (
+          <DetailsErrorLine
+            error={titles.error}
+            failure={titles.errorUpdateCount}
+            message={TITLES_READ_FAILED}
+            {...titlesRetry}
+            retrying={titles.isFetching}
+          />
+        ) : null}
+      </div>
     </Row>
   );
 }
@@ -525,6 +550,13 @@ export function IssueMarginPanel({
   const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
   const waitingRetry = useTitlesRetry(waitingTitles, waitingKey, firstWaiting);
   const priority = usePriorityHandOffs(issue, developmentHeading);
+  // Merges after's row is drawn only while the issue holds an order, so the reader's save of an
+  // empty list takes it off the page in the render that closes its editor: the focus they left in
+  // it goes to Development's heading, the button that opens and closes the section the row was
+  // in. Only that Save's press arms it (`mergeOrderEmptied`), so an order another session clears
+  // leaves the focus where the browser puts it.
+  const mergeOrderEmptied = useRef(false);
+  const mergeAfterLeft = useFocusHandOff(() => developmentHeading.current, mergeOrderEmptied);
   // The Repository row's control draws its own refused write, and hands it to the row to say
   // (`sayFailure`), as Details says its own. A failed read of the project list, which the box's
   // suggestion of the project's default repository comes from, costs the suggestion and says
@@ -838,13 +870,17 @@ export function IssueMarginPanel({
             Merges after for an issue that holds an order, which it can still change and clear,
             and Merges before where an issue merges after this one. Until a merge window enforces
             merge order, Dispatch refuses every new one (409 MERGE_ORDER_UNAVAILABLE), so an issue
-            with none is offered no control to write one. */}
+            with none is offered no control to write one. A save that clears the order takes the
+            row away with the focus in it, which goes on to Development's heading
+            (`mergeAfterLeft`). */}
         {(issue.merge_after ?? []).length === 0 ? null : (
           <IssueLinksRow
+            emptied={mergeOrderEmptied}
             focusFallback={developmentHeading}
             glyph={ARROW_DOWN_TO_BAR}
             issue={issue}
             kind="merge_after"
+            left={mergeAfterLeft}
             reading={readingDevelopment}
           />
         )}

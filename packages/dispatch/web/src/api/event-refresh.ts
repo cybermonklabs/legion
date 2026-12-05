@@ -1020,12 +1020,20 @@ function issueWriteTargets(
 
   // A `child_of` edge into the parent, and a `blocked_by` or `merge_after` edge into each issue the
   // issue waits on or merges after, are rows of their backlink panels: the new parent and targets
-  // are the payload's, the old ones are the panels that still list an edge from this issue.
-  if (moved("parent") || moved("blocked_by") || moved("merge_after")) {
-    const parent = payloadString(event, "parent");
+  // are the payload's, the old ones are the panels that still list an edge from this issue. Each
+  // is read again only for a field the write moved (`changed`), since the payload carries every
+  // field of the issue, the lists it left alone among them; an older server's event names no
+  // change, so every one of them counts as moved.
+  const movedEdges = {
+    blocked_by: moved("blocked_by"),
+    child_of: moved("parent"),
+    merge_after: moved("merge_after"),
+  };
+  if (movedEdges.child_of || movedEdges.blocked_by || movedEdges.merge_after) {
+    const parent = movedEdges.child_of ? payloadString(event, "parent") : undefined;
     const linked = [
-      ...(payloadStrings(event, "blocked_by") ?? []),
-      ...(payloadStrings(event, "merge_after") ?? []),
+      ...(movedEdges.blocked_by ? (payloadStrings(event, "blocked_by") ?? []) : []),
+      ...(movedEdges.merge_after ? (payloadStrings(event, "merge_after") ?? []) : []),
     ];
     targets.push(
       referencePanels(
@@ -1037,9 +1045,9 @@ function issueWriteTargets(
               (edge) =>
                 edge.node.kind === "issue" &&
                 edge.node.id === key &&
-                (edge.kind === "child_of" ||
-                  edge.kind === "blocked_by" ||
-                  edge.kind === "merge_after")
+                ((edge.kind === "child_of" && movedEdges.child_of) ||
+                  (edge.kind === "blocked_by" && movedEdges.blocked_by) ||
+                  (edge.kind === "merge_after" && movedEdges.merge_after))
             ))
       )
     );

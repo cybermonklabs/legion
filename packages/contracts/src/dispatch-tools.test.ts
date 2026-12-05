@@ -1272,8 +1272,34 @@ describe("dispatchToolSpecs", () => {
     });
     expect(beside.success).toBe(false);
     expect(beside.error?.issues.map((issue) => issue.message)).toEqual([
-      "With include_parent, give status alone, and reason when the status is done. This call also names labels_add. Send those fields in a call of their own.",
+      "With include_parent, give only status, expected_sequence, and reason when the status is done. This call also names labels_add. Send those fields in a call of their own.",
     ]);
+  });
+
+  // The reason is posted as a message before the close is sent, and every event moves the issue's
+  // sequence, so a close fenced on the sequence the caller read is always refused 409
+  // ISSUE_CHANGED after its reason landed. The tool refuses the two together before anything is
+  // sent; each alone is taken.
+  test("dispatch_issue_update refuses expected_sequence beside reason", () => {
+    const schema = schemaFor("dispatch_issue_update");
+    const both = schema.safeParse({
+      issue: "DSP-1",
+      status: "done",
+      reason: "Shipped.",
+      expected_sequence: 7,
+    });
+    expect(both.success).toBe(false);
+    expect(both.error?.issues.map((issue) => issue.message)).toEqual([
+      "expected_sequence goes without reason: the reason is posted on the issue as a message before the write is sent, and that message moves the issue's sequence, so Dispatch would refuse the write with 409 ISSUE_CHANGED and the issue would stay open. Drop expected_sequence to close the issue.",
+    ]);
+    expect(schema.safeParse({ issue: "DSP-1", status: "done", reason: "Shipped." }).success).toBe(
+      true
+    );
+    expect(schema.safeParse({ issue: "DSP-1", status: "todo", expected_sequence: 7 }).success).toBe(
+      true
+    );
+    const update: DispatchToolSpec = specFor("dispatch_issue_update");
+    expect(update.validation?.message).toContain("; expected_sequence goes without reason;");
   });
 
   // The server owns the bound on an ask's question too, and names it in its refusal.

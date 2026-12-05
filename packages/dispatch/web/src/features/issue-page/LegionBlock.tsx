@@ -8,6 +8,7 @@ import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
@@ -237,7 +238,11 @@ function MergeWaitLines({ merge }: { merge: LegionMergeWaits }): ReactNode {
           {merge.waits.map((wait, index) => (
             <Fragment key={wait.predecessor}>
               {index === 0 ? null : BETWEEN}
-              <Link className={ROW_LINK} to={`/issues/${wait.predecessor}`} {...authorText}>
+              <Link
+                className={ROW_LINK}
+                to={buildIssuePath({ key: wait.predecessor, kind: "issue" })}
+                {...authorText}
+              >
                 {wait.predecessor}
               </Link>{" "}
               <span className={pageMutedText} {...pageChrome}>

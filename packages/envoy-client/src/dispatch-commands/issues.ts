@@ -55,7 +55,9 @@ import { linkFor } from "./links";
 import {
   refuseServerWithoutAdvances,
   refuseServerWithoutDueDate,
+  refuseServerWithoutMergeOrder,
   refuseUnsavedDueDate,
+  refuseUnsavedMergeOrder,
   refuseUnsavedRepository,
 } from "./older-server";
 import {
@@ -190,6 +192,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
     refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
+    refuseUnsavedMergeOrder(created.created ? "created" : "already holds", created, mergeAfter);
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -287,8 +290,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
-  // The schema refused an option beside any field but status and reason, include_children beside
-  // unlink_children, and include_children with done.
+  // The schema refused an option beside any field but status, expected_sequence and reason,
+  // include_children beside unlink_children, include_children with done, and expected_sequence
+  // beside reason.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {
@@ -298,6 +302,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
   if (dueDate !== undefined) refuseServerWithoutDueDate(before);
+  if (mergeAfter !== undefined) refuseServerWithoutMergeOrder(before);
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -434,6 +439,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   refuseUnsavedRepository("updated", after, repo);
   refuseUnsavedDueDate("updated", after, dueDate);
+  refuseUnsavedMergeOrder("updated", after, mergeAfter);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   // What the issue states itself after the write: the answer carries the inherited ones beside

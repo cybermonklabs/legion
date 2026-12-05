@@ -35,7 +35,7 @@ import { IssueMarginPanel } from "./IssueMargin";
 import { patchAnswer } from "./issue-fixtures";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { PROPERTY_LABELS } from "./page-structure";
+import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
@@ -264,7 +264,9 @@ test("the merge-after editor of an issue that holds an order saves merge_after a
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { merge_after: [] }, keyedAttempt)
     );
     expect(Object.keys(patchIssue.mock.calls.at(-1)?.[1] ?? {})).toEqual(["merge_after"]);
-    // With the order cleared the issue holds none, and the row goes with it.
+    // With the order cleared the issue holds none, and the row goes with it, in the render that
+    // closes the editor: the focus the reader left on Save goes to Development's heading, the
+    // button that opens and closes the section the row was in, and not to the page's body.
     await waitFor(() =>
       expect(
         screen.queryByText(PROPERTY_LABELS.merge_after, {
@@ -273,6 +275,10 @@ test("the merge-after editor of an issue that holds an order saves merge_after a
         })
       ).toBeNull()
     );
+    expect(
+      document.activeElement,
+      "clearing the merge order left the focus on the page's body rather than on Development's heading"
+    ).toBe(screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development }));
   } finally {
     unmount();
     restore();

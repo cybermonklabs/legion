@@ -479,13 +479,15 @@ const ISSUE_UPDATE_FIELDS_RULE =
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
+const ISSUE_UPDATE_SEQUENCE_RULE = "expected_sequence goes without reason";
+const ISSUE_UPDATE_SEQUENCE_REFUSAL = `${ISSUE_UPDATE_SEQUENCE_RULE}: the reason is posted on the issue as a message before the write is sent, and that message moves the issue's sequence, so Dispatch would refuse the write with 409 ISSUE_CHANGED and the issue would stay open. Drop expected_sequence to close the issue.`;
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone.`;
 
 /** The options of dispatch_issue_update that say what happens to the issues under the issue or
  *  above it when its status changes. A call that sets one to true sends the status change route
  *  (`POST /api/v1/issues/{key}/status-change`) in place of the PATCH, and that route takes the
- *  status and no other field of the PATCH. */
+ *  status and expected_sequence, and no other field of the PATCH. */
 export const ISSUE_STATUS_OPTIONS = [
   "include_children",
   "unlink_children",
@@ -521,8 +523,8 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children, unlink_children and include_parent go with status, and with reason when the status is done, and with no other field. include_children does not go with unlink_children, or with status done.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+  "include_children, unlink_children and include_parent go only with status, expected_sequence, and reason when the status is done. include_children does not go with unlink_children, or with status done.";
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_SEQUENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
  *  sets no option to true. An option set to false asks for nothing, so the rule does not read it.
@@ -554,7 +556,7 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
     ],
     [
       others.length === 0,
-      `With ${named}, give status alone, and reason when the status is done. This call also names ${others.join(", ")}. Send those fields in a call of their own.`,
+      `With ${named}, give only status, expected_sequence, and reason when the status is done. This call also names ${others.join(", ")}. Send those fields in a call of their own.`,
     ],
   ]);
 }
@@ -579,17 +581,20 @@ function issueReasonProblem(input: {
 
 /** The refusal of the parts of dispatch_issue_update's rule `value` breaks, or undefined when it
  *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
- *  labels replaces every label and labels_add adds to them, so a call names one of the two, as the
- *  route refuses both; an option of the status change goes with status alone, and with reason when
- *  the status is done; and the update names at least one field to change. It names every part of
- *  the reason's, the labels' and the options' rules the call broke, joined in one refusal, so its
- *  caller fixes them all and calls once. The field part is read only when the call keeps those
- *  three: a call refused for its reason is never told it names no field. `check` and `refusal`
- *  both read this one function, so the refusal never names a part the call kept. */
+ *  reason is posted as a message before the write, which moves the issue's sequence, so
+ *  expected_sequence goes without it; labels replaces every label and labels_add adds to them, so
+ *  a call names one of the two, as the route refuses both; an option of the status change goes
+ *  only with status, expected_sequence, and reason when the status is done; and the update names
+ *  at least one field to change. It names every part of the reason's, the sequence's, the labels'
+ *  and the options' rules the call broke, joined in one refusal, so its caller fixes them all and
+ *  calls once. The field part is read only when the call keeps those four: a call refused for its
+ *  reason is never told it names no field. `check` and `refusal` both read this one function, so
+ *  the refusal never names a part the call kept. */
 function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
     readonly reason?: unknown;
+    readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
     readonly labels_add?: unknown;
@@ -611,6 +616,10 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
+    [
+      input.reason === undefined || input.expected_sequence === undefined,
+      ISSUE_UPDATE_SEQUENCE_REFUSAL,
+    ],
     [input.labels === undefined || input.labels_add === undefined, ISSUE_UPDATE_LABELS_REFUSAL],
     [optionsProblem === undefined, optionsProblem ?? ""],
   ]);
@@ -1388,7 +1397,8 @@ export const dispatchToolSpecs = [
       "(status done) requires reason, the note that says why: it is posted on the issue as a " +
       "message, then the issue closes, so the close carries its note; closing an issue that is " +
       "already closed is refused (ISSUE_CLOSED) before anything is posted. Reason goes only " +
-      "with status done. Closing an issue withdraws every open ask " +
+      "with status done, and never with expected_sequence: its message moves the issue's " +
+      "sequence before the close is sent. Closing an issue withdraws every open ask " +
       "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
       "those asks back. " +
       "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
@@ -1397,9 +1407,9 @@ export const dispatchToolSpecs = [
       "this rule, it refuses a status or parent change that breaks it with 409 " +
       "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
       "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
-      "with status alone, and with reason when the status is done. include_children does not go " +
-      "with done: only a person signed in at a browser closes the open issues under an issue " +
-      "together with it, on the issue's page. " +
+      "only with status, expected_sequence, and reason when the status is done. include_children " +
+      "does not go with done: only a person signed in at a browser closes the open issues under " +
+      "an issue together with it, on the issue's page. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
@@ -1524,7 +1534,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 0 })
         .describe(
-          "The issue's sequence from the read this write answers: the Sequence line of dispatch read --issue <KEY>. Dispatch refuses the whole write with 409 ISSUE_CHANGED when the issue changed after that read, so nothing of it lands on a newer state. Alone it changes nothing."
+          "The issue's sequence from the read this write answers: the Sequence line of dispatch read --issue <KEY>. Dispatch refuses the whole write with 409 ISSUE_CHANGED when the issue changed after that read, so nothing of it lands on a newer state. Alone it changes nothing. Not with reason, whose message is posted first and moves the sequence."
         )
         .optional(),
       advances: z

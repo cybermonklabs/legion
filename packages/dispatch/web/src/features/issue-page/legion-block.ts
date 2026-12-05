@@ -2,6 +2,7 @@ import type { LegionPhase } from "@legion/contracts/legion-api";
 
 import type { LegionIssueResponse, LegionIssueWaitingOn } from "../../api/types";
 import { roleStateWord } from "../dashboard/role-words";
+import { ownEntry } from "../delivery/lib/facets";
 import { buildIssuePath } from "../refs/page-routes";
 import { CONTROL_LABELS, PHASE_WORDS } from "./page-words";
 
@@ -256,11 +257,11 @@ export function mergeWaitsOf(
   if (receipt.state !== "current") {
     if (!holdsOrder) return null;
     const why = receipt.unknown ?? "";
-    return { lentBy: [], unknown: wordOf(MERGE_WAITS_UNKNOWN, why), waits: [] };
+    return { lentBy: [], unknown: ownEntry(MERGE_WAITS_UNKNOWN, why) ?? why, waits: [] };
   }
   const waits = (receipt.waits ?? []).map((wait) => ({
     predecessor: wait.predecessor,
-    reason: wordOf(MERGE_WAIT_REASONS, wait.reason),
+    reason: ownEntry(MERGE_WAIT_REASONS, wait.reason) ?? wait.reason,
   }));
   const lentBy = receipt.inherited_rank?.lent_by ?? [];
   if (waits.length === 0 && lentBy.length === 0) return null;
@@ -270,8 +271,3 @@ export function mergeWaitsOf(
 /** The page's words for each merge wait reason and each reason a receipt is unknown. */
 const MERGE_WAIT_REASONS: Readonly<Record<string, string>> = LEGION_WORDS.merge_wait_reasons;
 const MERGE_WAITS_UNKNOWN: Readonly<Record<string, string>> = LEGION_WORDS.merge_waits_unknown;
-
-/** words' word for `value`, else `value` itself. */
-function wordOf(words: Readonly<Record<string, string>>, value: string): string {
-  return Object.hasOwn(words, value) ? (words[value] ?? value) : value;
-}

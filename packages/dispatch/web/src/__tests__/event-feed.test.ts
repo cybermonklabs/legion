@@ -755,6 +755,16 @@ const rules: Record<string, Rule> = {
       refreshes: ["detail", "unrelatedDetail"],
       spares: ["parent", "grandparent", "summary"],
     },
+  // The payload carries every field of the issue, its parent among them, so a write that moved
+  // only its merge order reads again no panel that lists only its `child_of` edge.
+  "a merge order change reads again no parent's panel, which lists only the child_of edge": {
+    event: event(
+      "issue.updated",
+      issue({ ancestors: [], changed: ["merge_after"], merge_after: ["CORE-9"] })
+    ),
+    refreshes: ["detail", "referencesTab"],
+    spares: ["parentPanel", "parent", "summary"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),
