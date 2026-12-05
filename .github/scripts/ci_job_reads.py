@@ -348,11 +348,12 @@ def setup_bun(job, workflow=""):
     )
 
 
-def bun_job(job, workflow=""):
+def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
     """setup_bun and a frozen `bun install`. No .npmrc anywhere, and one Bun configuration file,
     packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no install: an
-    install runs at the repository root, and Bun reads bunfig.toml from the working directory."""
-    install = at(job, "bun install --frozen-lockfile", workflow)
+    install runs at the repository root, and Bun reads bunfig.toml from the working directory.
+    Pass the step's name if its run text is not the bare install command."""
+    install = at(job, install_step, workflow)
     return setup_bun(job, workflow) + reads(
         ("package.json", f"{install} reads the root manifest, `package.json#workspaces` and `package.json#patchedDependencies`"),
         ("bun.lock", f"{install} reads the lockfile to install the versions it records"),
@@ -894,14 +895,20 @@ def ceiling_reads(job, workflow=""):
 # .github/scripts/postgres-service-settings.sh prints and reads the settings back with that script
 # in its SERVICE_SETTINGS_STEP, before its tests (.github/scripts/check-workflow-files.sh refuses a
 # service or a job that does not). The check reads the step's run: line, not what the script runs,
-# so each such gate declares the script.
+# so each such gate declares the script, and FETCH_DEPTH_IF_SHALLOW, through which the script
+# fetches a workflow revision the checkout lacks.
 SERVICE_SETTINGS = ".github/scripts/postgres-service-settings.sh"
 SERVICE_SETTINGS_STEP = "Read the service's settings back"
+FETCH_DEPTH_IF_SHALLOW = ".github/scripts/fetch-depth-if-shallow.sh"
 
 
 def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
-    """postgres-service-settings.sh itself, which `job`'s read-back step runs."""
-    return reads((SERVICE_SETTINGS, f"{at(job, step, workflow)} runs it"))
+    """postgres-service-settings.sh itself, which `job`'s read-back step runs, and the script it
+    fetches a workflow revision through."""
+    where = at(job, step, workflow)
+    return reads((SERVICE_SETTINGS, f"{where} runs it"),
+                 (FETCH_DEPTH_IF_SHALLOW, f"postgres-service-settings.sh, which {where} runs, fetches a "
+                                          "workflow revision through it"))
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
@@ -2986,6 +2993,7 @@ def browser_gate(filter, job):
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
                                            f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
                                            f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),
+        (".github/scripts/install-frozen-bun.sh", at_browser("Run bun install --frozen-lockfile", BROWSER_DASHBOARD)),
         (".github/scripts/dispatch-browser-samples.sh",
          f"{at_browser(BROWSER_SHARD_SPECS)} and {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)} "
          "start it and read its two summaries"),
