@@ -33,13 +33,35 @@ var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixt
 // TestTheResultsReadOfEachCodeState holds the fixtures the Legion daemon reads Dispatch's computed
 // check states from (packages/contracts/fixtures/dispatch-results) to this Dispatch's own answers,
 // for each state of a check of code, and for the issue read of issue-with-a-backlog-child: each
-// case builds the state on its own after-merge rig, reads the route, checks that the answer is the
-// state the fixture is named for, and compares it with the fixture, which -update-results-fixtures
-// writes instead. An id and a time the server makes are written as a placeholder, by order of first
+// case builds the state on its own rig, reads the route, checks that the answer is the state the
+// fixture is named for, and compares it with the fixture, which -update-results-fixtures writes
+// instead. An id and a time the server makes are written as a placeholder, by order of first
 // appearance and by order of time, so the answer reads the same on every run. Each case builds its
-// own rig and holds its own fixture, so the cases run in parallel; a live check's states are
-// TestTheResultsReadOfEachLiveState's.
+// own rig and holds its own fixture, so the cases run in parallel, but for
+// before-merge-part-merged-first, which runs first and alone: its check names branches, which only
+// the next release's manifest creates, and that manifest is installed for the whole process. A
+// live check's states are TestTheResultsReadOfEachLiveState's.
 func TestTheResultsReadOfEachCodeState(t *testing.T) {
+	// before-merge-part-merged-first is an issue whose part, #1 on partRef, which its one check
+	// names, merged at ciJobCommit with a pass there, and whose own pull request, #2 on
+	// wholeIssueRef, merged after it at finalHead. The check is compared with the part's final head
+	// alone, and its pass stands there (R3 of dispatch://INFRA-6538): the head of the issue's
+	// newest merge, #2's, is no subject of it.
+	t.Run("before-merge-part-merged-first", func(t *testing.T) {
+		rig := newHeadRuleRig(t)
+		restore := useTheNextReleasesManifest(t)
+		if w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+partRef+`"`)); w.Code != http.StatusCreated {
+			t.Fatalf("write verification.md: status %d: %s", w.Code, w.Body)
+		}
+		restore()
+		writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
+		recordStored(t, rig.handler, rig.issue, "part", ciJobCommit)
+		partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, &partMerged)
+		wholeMerged := partMerged.Add(time.Hour)
+		writeBranchCheckHead(t, rig, 2, wholeIssueRef, finalHead, &wholeMerged)
+		holdResultsFixture(t, "before-merge-part-merged-first", wantResultsAnswer(t, rig.handler, rig.issue, "", "part", "yes", ""))
+	})
 	t.Parallel()
 	const codeCheck = ":::check{#k5 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
 	// merged is a code check's issue whose #70 merged into main as afterMergeM, main carrying C0
