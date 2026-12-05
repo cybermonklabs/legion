@@ -1,9 +1,10 @@
 # Notes for the worker-image job
 
-The derivations and the history of the `.github/workflows/ci.yaml#worker-image` job and of
-`.github/workflows/worker-image.yaml`, which point into this file. Each `# why:` line of those two
-names the section below that holds the derivation or the record its job or step rests on. A
-value's own arithmetic stays beside the value.
+The derivations and the history of the `.github/workflows/ci.yaml#worker-image` job, of
+`.github/workflows/worker-image.yaml`, and of the `.github/workflows/e2e.yaml#head-worker-image`
+job, which dispatches that workflow, each of which points into this file. Each `# why:` line of
+those names the section below that holds the derivation or the record its job or step rests on.
+A value's own arithmetic stays beside the value.
 
 ## Why the job runs on merge groups only
 
@@ -275,4 +276,50 @@ The `attest` job holds `id-token` and `attestations: write`, so it runs no scrip
 In an attest-only call the build job skipped and has no output.
 The caller passes the `image` its earlier build call reported, and that value wins here.
 `release.yaml`'s `worker_image_attest` passes `needs.worker_image.outputs.image`.
+
+## Why a kind proof dispatches the build of its own head first
+
+Four hosted proofs run the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
+They are shared-clone-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, and issue-pod-start-small-kind.sh, which runs issue-pod-start-kind.sh with --small.
+Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
+The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
+
+No pull request builds that image now.
+The router's job runs on merge groups alone ([its section](#why-the-job-runs-on-merge-groups-only)), and a merge group's build pushes nothing ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
+A branch commit may have no published `sha-` tag.
+The e2e run of a kind proof always dispatches the build first, whether or not the tag exists.
+When the select job writes head_worker_image=true, the `.github/workflows/e2e.yaml#head-worker-image` job runs `.github/scripts/dispatch-worker-image.sh`, which dispatches worker-image.yaml on the run's branch (`github.ref_name`) and waits for that run to complete.
+The proof job's `if:` is `!cancelled() && needs.select.result == 'success' && (needs.head-worker-image.result == 'success' || needs.head-worker-image.result == 'skipped')`.
+Every other proof skips that job and runs as it did, and a failure or a cancellation of that job holds the kind proof back, so it never starts on an image that no successful run of its commit built.
+
+Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
+A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
+
+The dispatch is one POST to the workflow's dispatches route with `return_run_details=true`.
+GitHub answers it with the id of the run it started (GitHub's changelog, "Workflow dispatch API now returns run IDs", 2026-02-19), so the script reads that run and searches no list of runs, where another dispatch at the same moment could stand in for it.
+The POST goes through `.github/scripts/gh-read.sh#gh_wait_reset` once, as the dispatch of ci.yaml in `.github/workflows/main-bypass-check.yaml#bypass-check` does.
+That helper waits out a spent API budget and never repeats a call GitHub answered.
+A retry ladder would send the POST again after a refusal, and a dispatch GitHub took but whose answer was lost would then start a second build.
+So when the POST fails, the script cannot confirm the dispatch: GitHub may have taken it and lost its answer.
+The script passes gh's error on, says that it cannot confirm the dispatch, and exits 1.
+Each read of the run goes through `.github/scripts/gh-read.sh#gh_read`, whose ladder reads it again after a refusal such as a 502.
+
+The run's `head_sha` is checked at its first read.
+The dispatch builds the branch's head at the moment GitHub takes it, and a push to the branch after the e2e run started makes that another commit than the proof checks out (`github.sha`).
+The script then fails, naming both commits, and the remedy is a new dispatch of e2e.yaml at the new head.
+The dispatched run is left to build the new head.
+
+A dispatch made with a job's GITHUB_TOKEN starts a run, unlike most events that token causes (docs.github.com, "Triggering a workflow from a workflow").
+`actions: write` is the scope the dispatch needs, and only this job holds it.
+It runs one script of the branch's `.github/scripts` and builds and runs nothing else.
+That script reads nothing of the tree outside `.github/scripts`, so a sparse checkout of `.github` is the whole checkout the job needs.
+The proof job runs the branch's scripts, the binaries it builds and a kind cluster, so it keeps the workflow's `contents: read`, names no token in any step, and its checkout persists none.
+
+The step's limit is 42 minutes: worker-image.yaml's build job allows 30 and its attest job 10, which leaves 2 for runners when both jobs run to their limits.
+The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
+The job's 45 minutes add the checkout's 3.
+The job runs on ubuntu-24.04-arm, as the select job does, since it builds nothing and waits on GitHub's API.
+
+The build job's concurrency group is the built commit ([above](#why-the-build-is-grouped-by-commit-and-never-cancelled)), so a dispatch at a commit another run is building waits for that build.
+A kind proof dispatched on main is such a dispatch beside `release.yaml`'s build of main's head, and that section says how the two end.
 
