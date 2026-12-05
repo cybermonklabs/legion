@@ -73,7 +73,7 @@ The census reads each statement's backend from a connection of its own, by the b
 It holds one such connection to each database it observes, and a pool's `Close` closes it and waits for its backend to end, since Postgres neither copies nor drops a database a session is connected to.
 That connection cannot read a relation the observed transaction created and has not committed, so a lock on one is marked unresolved, with its OID in the lock's identity, and `classcorpus` labels a statement that holds such a `RowExclusiveLock` Write.
 For a batch it samples, the census sends the items one at a time, in the transaction the pipeline would use, and takes each sample while no item runs.
-It samples no batch under an as-of cut, which the cut's own path sends, and no bare batch that holds an item which does not run alike in a transaction, which goes out as a pipeline.
+It samples no batch under an as-of cut, which the cut's own path sends, and no bare batch other than a self-contained one that holds an item which is neither a read nor runs alike in a transaction, which goes out as a pipeline.
 An item's failure stops later items, as in the pipeline.
 A callback's or a scan's error stops the reads and the callbacks, not the items.
 Each sample runs without the statement's cancellation; a sample that fails names its statement on stderr and fails the test binary.
