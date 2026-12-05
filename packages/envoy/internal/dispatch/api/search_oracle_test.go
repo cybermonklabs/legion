@@ -3099,13 +3099,17 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
-// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's two
-// statements at a cut, searchAsOfQuery and searchAsOfMeaningQuery, built for a search that ranks
-// each post kind first and for one that reads them whole, answers the rows, the order, the total
-// and the reachable main's at 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a
-// filter row names, over the same arguments, at the same cut and under the settings the route
-// runs them under (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second
-// bound among them, each sent in an Exec of its own as beginSearchScan sends them at a cut.
+// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's
+// three statements at a cut, searchAsOfQuery, searchAsOfMeaningQuery and
+// searchAsOfMeaningScopedQuery, built for a search that ranks each post kind first and for one
+// that reads them whole, answers the rows, the order, the total and the reachable main's at
+// 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a filter row names, over the
+// same arguments, at the same cut and under the settings the route runs them under
+// (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among them,
+// each sent in an Exec of its own as beginSearchScan sends them at a cut. Main had one meaning
+// statement at a cut, so both meaning statements answer as it does; the scoped one runs only for
+// the filter rows that name the project, since with $2 empty its walks keep no window and no
+// search naming no project runs it (meaningStatementAtACut).
 //
 // The corpus is written through the routes, so each item has the events the keyword table and
 // the shadows read at a cut: an issue whose title and spec hold the word, two comments, a message
@@ -3144,14 +3148,16 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Fatalf("embed %q: %v", word, err)
 	}
 	statements := []struct {
-		name                string
-		meaning, ranksFirst bool
-		main                string
+		name                        string
+		meaning, ranksFirst, scoped bool
+		main                        string
 	}{
-		{"searchAsOfQuery ranking first", false, true, mainAt588aAsOfKeywordRanksFirst},
-		{"searchAsOfQuery reading whole", false, false, mainAt588aAsOfKeywordReadWhole},
-		{"searchAsOfMeaningQuery ranking first", true, true, mainAt588aAsOfMeaningRanksFirst},
-		{"searchAsOfMeaningQuery reading whole", true, false, mainAt588aAsOfMeaningReadWhole},
+		{"searchAsOfQuery ranking first", false, true, false, mainAt588aAsOfKeywordRanksFirst},
+		{"searchAsOfQuery reading whole", false, false, false, mainAt588aAsOfKeywordReadWhole},
+		{"searchAsOfMeaningQuery ranking first", true, true, false, mainAt588aAsOfMeaningRanksFirst},
+		{"searchAsOfMeaningQuery reading whole", true, false, false, mainAt588aAsOfMeaningReadWhole},
+		{"searchAsOfMeaningScopedQuery ranking first", true, true, true, mainAt588aAsOfMeaningRanksFirst},
+		{"searchAsOfMeaningScopedQuery reading whole", true, false, true, mainAt588aAsOfMeaningReadWhole},
 	}
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
@@ -3163,6 +3169,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		{"no filter", nil, false},
 		{"project " + project, func(p *searchParameters) { p.project = project }, false},
 		{"status todo", func(p *searchParameters) { p.status = "todo" }, true},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true},
 		{"author alice", func(p *searchParameters) { p.author = "alice" }, true},
 		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true},
 		{"kinds comment and message", func(p *searchParameters) { p.kinds = searchNoKind &^ (1<<2 | 1<<4) }, false},
@@ -3177,17 +3184,23 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				continue
 			}
 			for _, page := range pages {
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
+				if filter.narrow != nil {
+					filter.narrow(&parameters)
+				}
+				if statement.scoped && parameters.project == "" {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset), func(t *testing.T) {
-					parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
-					if filter.narrow != nil {
-						filter.narrow(&parameters)
-					}
 					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 					if statement.meaning {
 						arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
 						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
+					}
+					if statement.scoped {
+						live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
 					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)

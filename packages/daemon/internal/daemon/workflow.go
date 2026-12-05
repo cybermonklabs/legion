@@ -369,10 +369,11 @@ type workflowRuntime struct {
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]
-	// handedOff is each issue whose agent's handoff the API recorded (handoffCompleted) that
-	// readHandedOff has not read the pull request of yet, which is what makes a second completion
-	// of the same issue, while the first is still queued, one read rather than two.
-	handedOff *wakeSet[string]
+	// handedOff is each read of a task's pull request an agent's handoff the API recorded asked
+	// for (handoffCompleted) that readHandedOff has not made yet, taken in the order of their issues
+	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
+	// task, while the first is still queued, one read rather than two.
+	handedOff *wakeSet[taskRead]
 	// mergeStates is each issue a fact owes a read of GitHub's merge state (queueMergeState, the
 	// engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
 	// active issue), each the start read
@@ -871,7 +872,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSet[string](), mergeStates: newWakeSet[string](),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newWakeSet[string](),
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
@@ -1640,15 +1641,15 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 // (workflow.WorkingCopy), and at a send the one the claim's process works
 // (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
 // claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key: every role but the reviewer gets that name's directory
-// beside the issue's workspace, in the same directory of workspaces (workspace.Location), and the
-// reviewer that name's directory beside its own clone of the issue (workspace.ReviewLocation). A
-// record that holds no repository, or one that does not parse, is not asked of the runtime: no
-// launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task names the
-// branch alone. The runtime answers the zero Repository as its
-// launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox
-// runtime refuses it (workspace.Location). A repository the runtime refuses names no directory,
-// and the task names the branch alone.
+// <KEY>.<part>, in place of the key: every role, the reviewer included, gets that name's directory
+// beside the issue's workspace, in the same directory of workspaces (workspace.Location), because
+// the reviewer's adoption of a task's branch takes that task's working copy in the issue's clone
+// and nothing is built on the reviewer's own clone. A record that holds no repository, or one that
+// does not parse, is not asked of the runtime: no launch of it reaches the runtime
+// (specs.workerSpawnSpec refuses it), so its task names the branch alone. The runtime answers the
+// zero Repository as its launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`,
+// and the Sandbox runtime refuses it (workspace.Location). A repository the runtime refuses names
+// no directory, and the task names the branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
@@ -1659,7 +1660,8 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	}
 	return func(key string, repo ghrepo.Repository, role claim.Role) string {
 		dir, err := place(repo, key)
-		if err == nil && role == claim.RoleReviewer && !repo.IsZero() {
+		_, part, ok := claim.BranchTask(claim.IssueBranch(key))
+		if err == nil && role == claim.RoleReviewer && !repo.IsZero() && (!ok || part == "") {
 			dir, err = workspace.ReviewLocation(root, repo, key)
 		}
 		if err != nil {

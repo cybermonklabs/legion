@@ -136,8 +136,6 @@ leg() {
   printf '%s\n' "$3" > "$1/temp/selected-blobs/rows/$2.txt"
 }
 
-# downloaded <root> <leg> <rows>: one leg's artifact as the download step leaves it, in a
-# directory named for the artifact under $RUNNER_TEMP/blobs, before any selection.
 downloaded() {
   local dir="$1/temp/blobs/$caller-blob-$2-1"
   mkdir -p "$dir/blob-report" "$dir/rows"
@@ -197,8 +195,6 @@ bun_calls() { cat "$1/bin/bun.calls" 2>/dev/null || true; }
 run_reads_calls() { cat "$1/.github/scripts/run-reads.calls" 2>/dev/null || true; }
 
 echo "case: the download step never ran, as in run 44754426131 attempt 1"
-# The job's time limit cancelled `bun install`, so the download and the selection were skipped
-# and the steps that read their directories found nothing: no blob, no count, no merged report.
 root=$(fixture skipped)
 run_rows "$root" skipped skipped
 check "fails the step" "$(is "$status" 1)"
@@ -253,9 +249,6 @@ check "and the selection step carries that id" \
 check "and the id of the job that calls the workflow" "$(contains "$step_run" '"${{ inputs.job }}"')"
 
 echo "case: the download step was cancelled with one leg's artifact already on the runner"
-# The limit reached the download itself. The selection after it was skipped, so shard 2's
-# artifact sits under blobs/ and no leg reached selected-blobs/. The table must not call it
-# missing: this job did not read it.
 root=$(fixture cancelled)
 downloaded "$root" shard-2 40
 run_rows "$root" cancelled skipped
@@ -350,8 +343,6 @@ check "and says nothing of blobs that did not arrive" \
   "$(is "$(contains "$(error_line)" 'no blob report arrived')" false)"
 
 echo "case: the download and the selection succeeded and one leg uploaded no blob"
-# The control for the cases above: where both steps ran and found no blob for a leg, the line
-# that names the leg as having sent none is the true one, and it stays.
 root=$(fixture success-one-missing)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -582,7 +573,6 @@ check "the notice says this job has no merged report, with the legs' counts" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: shard-1 30, shard-2 40, shard-3 50, shard-4 60$")"
 
 echo "case: every owed blob arrived, there is no merged report, and the shard legs' row lists disagree"
-# With no count to compare, the row lists still decide the step.
 root=$(fixture no-report-lists-disagree)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
