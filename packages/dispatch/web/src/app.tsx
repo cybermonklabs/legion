@@ -196,7 +196,8 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
       path={INBOX_PATH}
     />
     <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
+    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. Its screen is
+        the Inbox's, so its visit keeps the start the Inbox is timed from (`visitStart`). */}
     <Route
       element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
       handle={{ screen: "inbox" } satisfies ScreenHandle}

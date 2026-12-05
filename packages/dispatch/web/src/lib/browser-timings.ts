@@ -33,7 +33,7 @@ import {
   type WritePressName,
 } from "./timing-contract";
 
-const FIRST_SCREEN_TARGETS = {
+export const FIRST_SCREEN_TARGETS = {
   inbox: "#main-content [elementtiming=inbox-content]",
   issue:
     "#main-content [elementtiming=issue-page-row], #main-content [elementtiming=issue-page-content]",
@@ -189,8 +189,9 @@ function visitStart(
   // A route that replaces its own address is the same navigation for the person, so the page it
   // replaces it with takes the start the replaced visit still waits from. A new press wins over
   // that start (above). Back, Forward and a push with no press hand nothing on: the mark would
-  // count the time the person spent on the page they left. A replace to a page with no screen
-  // hands nothing on either: `startBrowserVisit` keeps no start for a visit with no screen.
+  // count the time the person spent on the page they left. A visit with no screen keeps no start
+  // (`startBrowserVisit`), so a replace from it hands nothing on: a route that replaces its own
+  // address names the screen of the page it lands on, as `/replies` does.
   return replaced ? previous?.firstScreenStart : undefined;
 }
 

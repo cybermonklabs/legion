@@ -1995,7 +1995,9 @@ function InboxBody({
     const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
     return state !== undefined && state !== "open";
   };
-  /** That step, taken from wherever the reader is standing. From inside the column the focus
+  /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or the
+   *  reading view follows (`stepPane`), or the focus roving the rows (`step`), taken from wherever
+   *  the reader is standing. From inside the column the focus
    *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
    *  editable target, and a step from an approval to a question the column draws as a card
    *  swaps `ApprovalBody` for `CardBody`, which unmounts the focused scroller and drops the

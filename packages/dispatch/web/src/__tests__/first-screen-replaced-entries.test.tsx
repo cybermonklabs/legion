@@ -24,7 +24,11 @@ import { DocumentRuntime } from "../features/doc/runtime";
 import { comment, issue, specArtifact } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { LIVE_FRONT, LIVE_TURN_CONTENT } from "../lib/browser-timing-live";
-import { identifyBrowserUser, observeBrowserTimings } from "../lib/browser-timings";
+import {
+  FIRST_SCREEN_TARGETS,
+  identifyBrowserUser,
+  observeBrowserTimings,
+} from "../lib/browser-timings";
 import * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
 import { fakeDocumentRuntime } from "./document-runtime";
@@ -48,9 +52,9 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 // person (dispatch://LINUX-2409/comment/da0a788b-545b-44ab-b25c-20d884fc6916):
 //
 // - The Agent workspace address (`/agents/workspace`) replaces itself with the live view's in a
-//   layout effect, before or after the app starts the workspace's visit. In both workspace rows
-//   below no right pane is stored, so the workspace knows its session in its first commit and
-//   replaces the address before the app starts the workspace's visit.
+//   layout effect, before or after the app starts the workspace's visit. In the two rows that
+//   open `/agents/workspace` no right pane is stored, so the workspace knows its session in its
+//   first commit and replaces the address before the app starts the workspace's visit.
 // - An issue item's link replaces itself once the item is read: an anchored comment's link with
 //   its document's address, a short id's link with the whole id, and the link of an item under
 //   another issue's key with the owner issue's address (`features/issue/useItemLanding.ts`).
@@ -70,10 +74,6 @@ const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const LIVE_PATH = `/agents/${SESSION}/live`;
 const OPEN_KEY = `dispatch.agents.open:${LOGIN}`;
 const LAST_LIVE_KEY = `dispatch.agents.last-live:${LOGIN}`;
-// `FIRST_SCREEN_TARGETS.live` in lib/browser-timings.ts: the front live view's drawn turn.
-const LIVE_CONTENT = `#main-content ${LIVE_FRONT} ${LIVE_TURN_CONTENT}`;
-// `FIRST_SCREEN_TARGETS.inbox` in lib/browser-timings.ts: the time of an Inbox row.
-const INBOX_CONTENT = "#main-content [elementtiming=inbox-content]";
 
 /** The issue that owns `ownedComment`, which a link under CORE-1's key names. */
 const owner: IssueDetails = {
@@ -426,13 +426,18 @@ function firstScreenMarks(mark: TimedShell["mark"]) {
   return mark.mock.calls.filter(([name]) => name === TIMING_MARK.firstScreen);
 }
 
+/** The first element `selector` finds, once one is drawn. */
+async function drawn(selector: string): Promise<Element> {
+  return waitFor(() => {
+    const element = document.querySelector(selector);
+    expect(element).not.toBeNull();
+    return element as Element;
+  });
+}
+
 /** The front live view's drawn turn, once the address is the live view's. */
 async function liveContent(): Promise<Element> {
-  const content = await waitFor(() => {
-    const drawn = document.querySelector(LIVE_CONTENT);
-    expect(drawn).not.toBeNull();
-    return drawn as Element;
-  });
+  const content = await drawn(FIRST_SCREEN_TARGETS.live);
   expect(location.pathname).toBe(LIVE_PATH);
   return content;
 }
@@ -450,12 +455,8 @@ async function issueTitle(landed: IssueDetails, address: string): Promise<Elemen
 }
 
 /** The time of the Inbox's first row: the Inbox's first-screen target. */
-async function inboxContent(): Promise<Element> {
-  return waitFor(() => {
-    const drawn = document.querySelector(INBOX_CONTENT);
-    expect(drawn).not.toBeNull();
-    return drawn as Element;
-  });
+function inboxContent(): Promise<Element> {
+  return drawn(FIRST_SCREEN_TARGETS.inbox);
 }
 
 /** A press of `link` at `pressedAt`, as the window's capture listener records a trusted one. */
@@ -516,13 +517,9 @@ test("a press that replaces the address times the page it opens from the press",
       const column = within(await screen.findByTestId("open-agents-column"));
       const pressedAt = 3_000;
       await press(await column.findByRole("link", { name: reviewer.title }), pressedAt);
-      const content = await waitFor(() => {
-        const drawn = document.querySelector(
-          `#main-content ${LIVE_FRONT}[data-session-id="${reviewer.session_id}"] ${LIVE_TURN_CONTENT}`
-        );
-        expect(drawn).not.toBeNull();
-        return drawn as Element;
-      });
+      const content = await drawn(
+        `#main-content ${LIVE_FRONT}[data-session-id="${reviewer.session_id}"] ${LIVE_TURN_CONTENT}`
+      );
       expect(location.pathname).toBe(`/agents/${reviewer.session_id}/live`);
       expect(firstScreenMarks(mark)).toEqual([]);
 
