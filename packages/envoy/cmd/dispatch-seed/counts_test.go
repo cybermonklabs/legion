@@ -188,7 +188,7 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		if unpublished != 0 {
 			t.Errorf("unpublished events = %d, want 0", unpublished)
 		}
-		assertNoOwedWork(t, first)
+		assertNoOwedWork(t, first, staleExcerptCounts)
 		assertEventCountersMatch(t, first)
 		assertEveryAskHasItsOpeningEvent(t, first)
 		assertSearchTableHoldsEveryItem(t, first)
