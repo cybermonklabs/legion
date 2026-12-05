@@ -169,6 +169,10 @@ type testHooks struct {
 	fallbackReads int
 	// loadHolds is, per document, the hold HoldRoomLoad armed on the next load of its room.
 	loadHolds map[string]*loadHold
+	// droppingNotices is the documents whose notices this process drops (DropDocumentNotices),
+	// and droppedNotices how many of each document's notices it has dropped.
+	droppingNotices map[string]bool
+	droppedNotices  map[string]int
 }
 
 // loadHold is one armed hold of a room's load: the first load to reach it waits there (held
@@ -202,13 +206,62 @@ type livePause struct {
 
 func newTestHooks() *testHooks {
 	return &testHooks{
-		counters:      make(map[string]*RoomCounters),
-		catchUpCauses: make(map[string]catchUpCause),
-		forLoads:      make(map[string]keptForLoad),
-		holds:         make(map[string]time.Time),
-		pauses:        make(map[livePauseKey]*livePause),
-		loadHolds:     make(map[string]*loadHold),
+		counters:        make(map[string]*RoomCounters),
+		catchUpCauses:   make(map[string]catchUpCause),
+		forLoads:        make(map[string]keptForLoad),
+		holds:           make(map[string]time.Time),
+		pauses:          make(map[livePauseKey]*livePause),
+		loadHolds:       make(map[string]*loadHold),
+		droppingNotices: make(map[string]bool),
+		droppedNotices:  make(map[string]int),
 	}
+}
+
+// DropDocumentNotices makes this process drop every notice of artifactID it hears while drop is
+// set, as a notice lost between processes is: the head of the document's stored history
+// (documentHeadChannel), its changed twin (documentChangedChannel) and a change of its editor
+// rows (documentEditorsChannel). A dropped notice reaches neither the room's catch-up nor the
+// document's watches (WatchDocument). Setting drop false lets the next notices through.
+func (s *Service) DropDocumentNotices(artifactID string, drop bool) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if drop {
+		h.droppingNotices[artifactID] = true
+	} else {
+		delete(h.droppingNotices, artifactID)
+	}
+	return nil
+}
+
+// DroppedDocumentNotices is how many notices of artifactID this process has dropped
+// (DropDocumentNotices).
+func (s *Service) DroppedDocumentNotices(artifactID string) (int, error) {
+	h := s.hooks
+	if h == nil {
+		return 0, ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.droppedNotices[artifactID], nil
+}
+
+// dropDocumentNotice reports whether a notice of artifactID is to be dropped
+// (DropDocumentNotices), and counts it when it is.
+func (h *testHooks) dropDocumentNotice(artifactID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.droppingNotices[artifactID] {
+		return false
+	}
+	h.droppedNotices[artifactID]++
+	return true
 }
 
 // ResidentRooms lists the documents this process holds a room of now, sorted.

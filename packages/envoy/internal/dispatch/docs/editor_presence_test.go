@@ -429,10 +429,11 @@ const registryLockKey int64 = 0x4450524F43524547
 // this build wake nothing. One renewal crosses the expiry while it waits: it begins inside the
 // window, waits on the registry's lock while a second transaction holds it past the row's lapse,
 // and writes after: the trigger reads the clock as the write runs, not the renewal's now(), so it
-// wakes the watches, and the count reads null within 2 s of the lock's release (plan section 4.2,
-// state row 19). Each watch that must not wake is read after a notice for the other document
-// alone, sent after the write, has woken that document's watch: the hub delivers one channel's
-// notices in order, so by then any wake the write sent has arrived.
+// wakes the watches, and the count reads null once they wake (plan section 4.2, state row 19,
+// whose 2 s bound the multiprocess rows hold). Each watch that must not wake is read after a
+// notice for the other document alone, sent after the write, has woken that document's watch:
+// the hub delivers one channel's notices in order, so by then any wake the write sent has
+// arrived.
 func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -461,6 +462,17 @@ func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) 
 			t.Fatalf("%s woke the watch of the document", what)
 		default:
 		}
+	}
+	// The editors' lane wakes every watch as its LISTEN stands (wakeEveryWatch), which may come
+	// after the watches began. A notice for the other document, handled on that lane after it, is
+	// the bracket, and the watched document's wake is drained after it.
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('dispatch_document_editors', $1)`, bystander); err != nil {
+		t.Fatalf("notify the other document's editors: %v", err)
+	}
+	testwait.Receive(t, "the other document's own notice to wake its watch", wakeBystander)
+	select {
+	case <-wakeWatched:
+	default:
 	}
 
 	earlier := uuid.NewString()
@@ -547,12 +559,8 @@ func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) 
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the registry's lock: %v", err)
 	}
-	released := time.Now()
 	woken("the renewal that began inside the window and wrote once its row had lapsed")
 	requireEditorCount(t, service, watched, nil, "the earlier build's row renewed across its lapse")
-	if took := time.Since(released); took > 2*time.Second {
-		t.Errorf("the watch woke and read the count not known %v after the renewal's lock was released, past the 2 s bound", took)
-	}
 	if err := testwait.Receive(t, "the renewal to commit", renewed); err != nil {
 		t.Fatalf("the renewal: %v", err)
 	}
@@ -620,9 +628,14 @@ func TestAnEditorCountsFromItsJoinNotItsAdmission(t *testing.T) {
 	}
 	awaitEditorCount(t, service, artifactID, new(1), "alice's tokenless editor joined")
 	requireRoomEditors(t, service, artifactID, "alice's editor joined", "user:alice")
-	if got := joins.Load(); got != 1 {
-		t.Fatalf("alice's open called the join hook %d times, want once", got)
+	awaitJoins := func(want int64, what string) {
+		t.Helper()
+		testwait.Until(t, what, func() (int64, bool) {
+			got := joins.Load()
+			return got, got == want
+		})
 	}
+	awaitJoins(1, "alice's open to have called the join hook once")
 	alice.Close()
 	awaitEditorCount(t, service, artifactID, new(0), "alice's editor closed")
 	awaitRegistered(t, service, 0, "alice's editor to leave the room")
@@ -631,6 +644,7 @@ func TestAnEditorCountsFromItsJoinNotItsAdmission(t *testing.T) {
 	if err := reader.AwaitText(t, peerMarkdown, stored); err != nil {
 		t.Fatalf("bob's read-only socket: %v", err)
 	}
+	awaitJoins(2, "bob's reader's open to have called the join hook")
 	connection, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), loginHeader("alice"))
 	if connection != nil {
 		leaveDocument(connection)
@@ -641,6 +655,9 @@ func TestAnEditorCountsFromItsJoinNotItsAdmission(t *testing.T) {
 	awaitRegistered(t, service, 1, "the refused editor to leave, bob's reader still on the room")
 	requireRoomEditors(t, service, artifactID, "an editor refused room full after authorize admitted it")
 	requireEditorCount(t, service, artifactID, new(0), "an editor refused room full")
+	if got := joins.Load(); got != 2 {
+		t.Fatalf("the join hook ran %d times in all, want alice's and bob's reader's: the editor refused room full called it", got)
+	}
 	reader.Close()
 	awaitRegistered(t, service, 0, "bob's reader to leave the room")
 
@@ -656,7 +673,7 @@ func TestAnEditorCountsFromItsJoinNotItsAdmission(t *testing.T) {
 	awaitRegistered(t, service, 0, "the editor whose upgrade failed to leave")
 	requireRoomEditors(t, service, artifactID, "an editor whose upgrade failed after the hijack")
 	requireEditorCount(t, service, artifactID, new(0), "an editor whose upgrade failed after the hijack")
-	if got := joins.Load(); got != 1 {
-		t.Fatalf("the join hook ran %d times in all, want alice's one: a failed upgrade called it", got)
+	if got := joins.Load(); got != 2 {
+		t.Fatalf("the join hook ran %d times in all, want alice's and bob's reader's: a failed upgrade called it", got)
 	}
 }

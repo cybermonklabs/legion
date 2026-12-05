@@ -128,7 +128,7 @@ func (s *Service) addConnection(room string, id uint64, actor model.Actor) {
 	if _, registered := state.connected[id]; !registered && !s.reserveConnection() {
 		panic(fmt.Sprintf("register connection %d on room %s: the connection cap (%d) is reached", id, room, s.connectionCap))
 	}
-	s.registerConnectionLocked(state, id, actor)
+	s.registerConnectionLocked(state, id, roomConnection{actor: actor})
 }
 
 // refuseSpelling dials spelling's document socket as a browser does and requires the service to

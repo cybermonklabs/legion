@@ -666,6 +666,12 @@ type Service struct {
 	// Shutdown stops and Quiesce pauses (compactionQueue). Every committed append and every load
 	// notes its room there; noteStoredUpdates names them.
 	compactions *compactionQueue
+	// presence is this process's writer of its document_room_editors rows (editor_presence.go),
+	// which New starts and Shutdown stops; nil for a service with no store.
+	presence *editorPresence
+	// watches holds every watch of a document this process serves (WatchDocument), which room
+	// sync's notices wake.
+	watches documentWatches
 	// processID names this process to the other envoy-dispatch processes on its database: it is
 	// minted once, when the service is built at boot, and is what the room-sync listener's
 	// connection carries as its application_name (roomSyncMembers) and what this process stamps
@@ -1159,6 +1165,7 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	service.presence = startEditorPresence(service)
 	// The store tells the queue of every append it commits and every load it reads; a store that
 	// wraps a PgVersioned - a test's, to fail or hold one of its calls - tells it through the one
 	// it wraps.
@@ -1248,6 +1255,11 @@ func New(deps Deps) *Service {
 	srv.OnLoadDocument = service.onLoadDocument
 	// ygo calls it as a room's first browser joins it, after the browser is in the room.
 	srv.OnFirstPeer = service.takeUpSettlementRoom
+	// ygo calls these once for each peer it adds to a room and once that peer is removed, with
+	// the peer's request context: an editing socket counts from the one to the other
+	// (roomConnection.editing).
+	srv.OnPeerJoin = service.onPeerJoin
+	srv.OnPeerLeave = service.onPeerLeave
 	srv.OnLastPeer = service.settleLastPeer
 	// ygo calls it once for every room it retires, whichever way: the idle sweep, CloseRoom.
 	srv.OnUnloadDocument = service.releaseUnloadedRoom
@@ -1452,6 +1464,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		s.roomSyncSender.close()
 	}()
 	s.compactions.shutDown()
+	// Once the rooms' sockets have closed and the compaction queue has stopped, and before the
+	// relay closes: the presence writer stops and this process's editor rows go
+	// (editorPresence.stop).
+	defer s.presence.stop(ctx)
 	defer s.compactions.awaitStopped(ctx)
 	// loadedRoom is a room as Shutdown found it: the generation its settlement runs at, whether an
 	// editor was connected, and whether its settlement was armed.

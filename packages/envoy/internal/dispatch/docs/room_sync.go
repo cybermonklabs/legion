@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -174,34 +175,141 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 	return newRoomSync(s).register(hub)
 }
 
+// documentEditorsChannel carries the id of each document whose document_room_editors rows an
+// insert or a delete touched, once per statement, and `*` for a server_processes row of an
+// earlier build (room_editors 0) that registers, renews from outside the live window, or leaves
+// (migration 20261204154738): each moves a document's editor count or whether any count is known.
+const documentEditorsChannel = "dispatch_document_editors"
+
+// everyDocument is documentEditorsChannel's payload that concerns every document.
+const everyDocument = "*"
+
 // WatchDocument is a watch of artifactID's document for a reader of its text and its editors:
-// wake receives, coalesced, after each notice that either may have moved - documentHeadChannel
-// and documentChangedChannel for the document, dispatch_document_editors for it or for every
-// document (`*`) - and after each reconnect of the process's listener, which may have dropped
-// notices. stop ends the watch.
-//
-// This stand-in never wakes.
+// wake receives, coalesced into one token, after each notice that either may have moved -
+// documentHeadChannel and documentChangedChannel for the document, documentEditorsChannel for it
+// or for every document - and after each LISTEN of the process's listener stands, since a notice
+// sent while it had no connection reached nobody. stop ends the watch; wake is never closed.
 func (s *Service) WatchDocument(artifactID string) (wake <-chan struct{}, stop func()) {
-	return make(chan struct{}), func() {}
+	watch := s.watches.add(artifactID)
+	var once sync.Once
+	return watch.wake, func() { once.Do(func() { s.watches.remove(artifactID, watch) }) }
+}
+
+// documentWatches is every watch of a document this process serves (WatchDocument), by
+// document. Its zero value is ready to use.
+type documentWatches struct {
+	mu      sync.Mutex
+	watches map[string]map[*documentWatch]struct{}
+}
+
+// documentWatch is one watch: wake holds a token while a notice has come since its reader last
+// took one.
+type documentWatch struct {
+	wake chan struct{}
+}
+
+func (w *documentWatches) add(artifactID string) *documentWatch {
+	watch := &documentWatch{wake: make(chan struct{}, 1)}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.watches == nil {
+		w.watches = make(map[string]map[*documentWatch]struct{})
+	}
+	if w.watches[artifactID] == nil {
+		w.watches[artifactID] = make(map[*documentWatch]struct{})
+	}
+	w.watches[artifactID][watch] = struct{}{}
+	return watch
+}
+
+func (w *documentWatches) remove(artifactID string, watch *documentWatch) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.watches[artifactID], watch)
+	if len(w.watches[artifactID]) == 0 {
+		delete(w.watches, artifactID)
+	}
+}
+
+// wake wakes every watch of artifactID, or of every document for everyDocument.
+func (w *documentWatches) wake(artifactID string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for watched, watches := range w.watches {
+		if artifactID != everyDocument && watched != artifactID {
+			continue
+		}
+		for watch := range watches {
+			select {
+			case watch.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// watchedNotice is next, a handler of a notice of one document, with the document's watches woken
+// once next has run. room reads the document a payload names, "" for none. A notice of a document
+// whose notices a test drops (DropDocumentNotices) reaches neither next nor the watches.
+func (s *Service) watchedNotice(room func(payload string) string, next func(ctx context.Context, payload string)) func(ctx context.Context, payload string) {
+	return func(ctx context.Context, payload string) {
+		artifactID := room(payload)
+		if artifactID != "" && s.hooks.dropDocumentNotice(artifactID) {
+			return
+		}
+		next(ctx, payload)
+		if artifactID != "" {
+			s.watches.wake(artifactID)
+		}
+	}
+}
+
+// documentHeadRoom is the document a documentHeadChannel payload names, "" for one that does not
+// decode (roomCatchUps.headNotified logs that).
+func documentHeadRoom(payload string) string {
+	var head documentHead
+	if json.Unmarshal([]byte(payload), &head) != nil {
+		return ""
+	}
+	return head.R
+}
+
+// documentEditorsChanged is documentEditorsChannel's handler: it wakes the watches of the document
+// the payload names, or of every document. A notice of a document whose notices a test drops
+// (DropDocumentNotices) wakes nothing.
+func (s *Service) documentEditorsChanged(_ context.Context, payload string) {
+	if payload != everyDocument && s.hooks.dropDocumentNotice(payload) {
+		return
+	}
+	s.watches.wake(payload)
+}
+
+// wakeEveryWatch wakes every watch after a LISTEN of the process's listener stands: a notice sent
+// while it had no connection reached nobody and is never sent again.
+func (s *Service) wakeEveryWatch(context.Context) {
+	s.watches.wake(everyDocument)
 }
 
 // handlers is every channel room sync LISTENs on and what runs each one's notifications: the one
 // place a channel is tied to its handler. documentHeadChannel and documentChangedChannel share
 // the catch-up's lane, because the follower tells a write's bare announcement from an old build's
-// by the head announcement right before it (roomCatchUps.changed). The issue-open lane re-reads
-// the issue of every resident room after each LISTEN (Service.recheckResidentIssues), since a
-// close or a reopen notified while the hub had no connection reached nobody. The removal lane is
-// its own, because closing a room of a row that has gone (Service.documentRemoved) must not wait
-// behind a catch-up reading another document's stored history; it reads the rows of this
-// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal notified
-// while the hub had no connection reached nobody and nothing announces it again.
+// by the head announcement right before it (roomCatchUps.changed); each also wakes the document's
+// watches (watchedNotice). The issue-open lane re-reads the issue of every resident room after
+// each LISTEN (Service.recheckResidentIssues), since a close or a reopen notified while the hub
+// had no connection reached nobody. The removal lane is its own, because closing a room of a row
+// that has gone (Service.documentRemoved) must not wait behind a catch-up reading another
+// document's stored history; it reads the rows of this process's rooms after each LISTEN too
+// (Service.recheckRemovedRooms), since a removal notified while the hub had no connection reached
+// nobody and nothing announces it again. The editors lane wakes the watches its notices name, and
+// every watch after each LISTEN, for the same reason (wakeEveryWatch).
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
+	bareRoom := func(payload string) string { return payload }
 	return []roomSyncHandler{
 		{
 			channels: []roomSyncChannel{
-				{name: documentHeadChannel, notified: catchUps.headNotified},
-				{name: documentChangedChannel, notified: catchUps.changed},
+				{name: documentHeadChannel, notified: r.service.watchedNotice(documentHeadRoom, catchUps.headNotified)},
+				{name: documentChangedChannel, notified: r.service.watchedNotice(bareRoom, catchUps.changed)},
 			},
 			connected: r.connected,
 			nextWake:  catchUps.wakeIn,
@@ -219,6 +327,10 @@ func (r *roomSync) handlers() []roomSyncHandler {
 		},
 		{channels: []roomSyncChannel{{name: documentQueryChannel, notified: r.service.roomQueries.query}}},
 		{channels: []roomSyncChannel{{name: documentAnswerChannel, notified: r.service.roomQueries.answer}}},
+		{
+			channels:  []roomSyncChannel{{name: documentEditorsChannel, notified: r.service.documentEditorsChanged}},
+			connected: r.service.wakeEveryWatch,
+		},
 	}
 }
 

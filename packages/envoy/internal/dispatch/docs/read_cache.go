@@ -59,6 +59,13 @@ func readDocumentStamp(ctx context.Context, q Queryer, room string) (DocumentSta
 	return stamp, nil
 }
 
+// DocumentStamp is artifactID's DocumentStamp now, read through the service's store: a reader
+// that has rendered the document's text once renders it again only when the stamp, or the room
+// this process holds of the document, moved since (the live document view's reread).
+func (s *Service) DocumentStamp(ctx context.Context, artifactID string) (DocumentStamp, error) {
+	return s.persistence.DocumentStamp(ctx, artifactID)
+}
+
 // documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
 // process that runs with no Go memory limit, where nothing says how much memory it has: 256 MiB.
 // An entry heavier than an eighth of the budget is never stored.

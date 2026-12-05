@@ -66,6 +66,12 @@ type API interface {
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
+	// EditorCount is how many people edit a document on any process, nil while it is not known.
+	EditorCount(ctx context.Context, artifactID string) (*int, error)
+	// WatchDocument wakes on each notice that a document's text or editors may have moved.
+	WatchDocument(artifactID string) (wake <-chan struct{}, stop func())
+	// DocumentStamp names the document's stored state now.
+	DocumentStamp(ctx context.Context, artifactID string) (DocumentStamp, error)
 }
 
 // VersionResult is a written document version together with what its markdown moved in the
