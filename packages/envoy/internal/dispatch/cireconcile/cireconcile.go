@@ -341,8 +341,9 @@ func (r *Reconciler) clock() time.Time {
 	return time.Now()
 }
 
-// deadlineClock supplies pass deadlines and pacing gaps. A test can set passClock to advance
-// them together; nil preserves the real clock and its timer semantics.
+// deadlineClock supplies pass deadlines, pacing gaps and the waits between a listing page's tries
+// (delivery.ListWorkflowRuns). A test can set passClock to advance them together; nil preserves
+// the real clock and its timer semantics.
 func (r *Reconciler) deadlineClock() clock.Clock {
 	if r.passClock != nil {
 		return r.passClock
