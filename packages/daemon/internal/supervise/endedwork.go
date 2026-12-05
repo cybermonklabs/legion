@@ -324,11 +324,11 @@ type ActivityReport struct {
 // — a spawn, a resume, a retry, and every relaunch whose process an earlier step of the same
 // recovery already let go — the boot's relaunch of a death the daemon before it decided, whose
 // let-go records nothing over that decided end (relaunchRecordedDeath, recordEnd), and a
-// retirement that ends the claim's work on purpose, the tree's or the issue's close and the
-// agent's own exit (retire). endStopped is a stop's (RequestStop: `legion claims stop`, the
-// operator's close of a tree stopping its other agents, and the daemon stopping a controller it
-// launched once the deployment leaves the controller to its operator), since every retry that
-// keeps the session relaunches a stopped agent on the session its claim records — the
+// retirement that ends the claim's work on purpose: the workflow's issue close, the operator's
+// close, or the agent's own exit (retire). endStopped is a stop's (RequestStop: `legion claims stop`,
+// the operator's close stopping other agents of a tree with no workflow record, and the daemon
+// stopping a controller it launched once the deployment leaves the controller to its operator).
+// A retry that keeps the session relaunches a stopped agent on the session its claim records —
 // operator's (`legion claims retry`: RequestAskedRetry for an architect or a worker whose issue
 // works no phase of its role, and the workflow's start of that phase, below, for a worker in its
 // phase), the controller keeper's retry of a retired controller (daemon's controllerKeeper.keep,

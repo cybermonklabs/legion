@@ -614,7 +614,7 @@ func parentRuleFactID(row record.OutboxRow) string {
 // movedSettledFactID is the id the settle of the issues row's write's option moves is applied
 // under (settleMoved), so a run that settles again after a lost finish changes nothing more.
 func movedSettledFactID(row record.OutboxRow) string {
-	return fmt.Sprintf("status-moved:%s:%d", row.Issue, row.ID)
+	return record.MovedSettledEventID(row.Issue, row.ID)
 }
 
 // statusScopeRemedy is the end of the controller's status-scope notice for a refused write on
@@ -839,23 +839,32 @@ func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, pay
 		return true, nil
 	}
 	var written []int64
-	if r.pool != nil {
-		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			written, err = r.records.StatusCallWritesAfter(ctx, tx, row.Issue, payload.ObservedSeq)
-			return err
-		})
-		if err != nil {
-			return false, err
-		}
-	}
+	var receiptsErr error
+	readReceipts := false
 	change, found, err := r.changeAfter(ctx, row, payload.ObservedSeq, "after its caller's reading %d", func(change intake.StatusChange) bool {
 		if change.DaemonActor || !change.Changed {
 			return true
 		}
+		if change.Actor.Kind != "session" || r.pool == nil {
+			return false
+		}
+		if !readReceipts {
+			readReceipts = true
+			receiptsErr = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				written, err = r.records.StatusCallWritesAfter(ctx, tx, row.Issue, payload.ObservedSeq)
+				return err
+			})
+		}
+		if receiptsErr != nil {
+			return false
+		}
 		_, fromRow := slices.BinarySearch(written, change.Seq)
-		return change.Actor.Kind == "session" && fromRow
+		return fromRow
 	})
+	if receiptsErr != nil {
+		return false, receiptsErr
+	}
 	if err != nil || !found {
 		return false, err
 	}
@@ -1033,8 +1042,8 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, payload 
 	return refusal, answer, nil
 }
 
-// endStatusAttempt records an answer. For a dropped request, keep the later
-// decision if Dispatch changed the issue and its echo has not been applied.
+// endStatusAttempt records an answer. For an earlier request the saved decision holds
+// pending, keep that decision if Dispatch changed the issue and its echo has not been applied.
 func (r *outbox) endStatusAttempt(ctx context.Context, row record.OutboxRow, attempt int, entries []dispatch.StatusChangeEntry) error {
 	return r.recordStatusAttemptAnswer(ctx, row, &record.OutboxAttempt{Number: attempt}, entries)
 }

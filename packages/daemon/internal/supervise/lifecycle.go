@@ -261,9 +261,8 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 	})
 }
 
-// checkLaunch is the lifecycle recheck every launch makes first: a claim whose tree cleanup is
-// reserved, or whose bound epoch is no longer the open one, starts nothing and changes nothing, so
-// a relaunch refused here charges no budget.
+// checkLaunch rechecks the claim's issue lifecycle before every launch. A claim starts nothing and
+// charges no launch budget if the issue's cleanup is reserved or its bound epoch is no longer open.
 func (m *Machine) checkLaunch(ctx context.Context) error {
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
@@ -339,8 +338,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // stop already ended the process (the registration deadline and a prompt retirement check before
 // they stop, so the check failed while the stop waited out its grace), or a launch whose write
 // failed, waiting (relaunchLater). A claim left there would have nothing watching or relaunching
-// it. A reserved cleanup suspends it for the daemon, its session kept, for the tree's close to
-// retire. Any other failure is not the tree's — a store that did not answer — and ends nothing:
+// it. A reserved issue cleanup suspends the claim for the daemon, keeping its session while
+// cleanup finishes. Any other failure, such as a store that did not answer, ends nothing:
 // the relaunch waits (retryLaunchAtProbe), as a stop that fails does.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {

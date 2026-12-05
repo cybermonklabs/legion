@@ -597,7 +597,7 @@ func pendingID(p *Delivery) string {
 // outstanding, its turn is the session's next, and the newer task waits for that turn to end as
 // behind any untaken task.
 //
-// The third is a tree's root architect's task of a run that a task of a newer entry supersedes
+// The third is a task for a gate root's architect from a run that a task of a newer entry supersedes
 // (supersedes): the pending task carries a run and an entry and is of an earlier run, or of the
 // same run at a lower entry, and the request carries a run and an entry of its own. Each task the
 // architect is given says what is true of its root (dispatch://INFRA-2614 R3), and the transition
@@ -1389,16 +1389,13 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 // the kept approval stands while the step's gate does not stand open, but the step was told open
 // and a newer version of its document owes its digest: nothing is owed for it while the step is
 // told open, so the answer drops it from the task as well, and since nothing ended it, releases
-// this delivery's hold on it, which leaves it kept for the tree's next start or ready to name once
-// that digest has the step told closed. Or an issue one of the decisions was decided on can have
-// left this claim's tree: the tree it stands in now owes the person that answer, so the answer
-// drops it from the task, releases this delivery's hold on it and writes that tree's architect a
-// catch-up naming it. This is where the task stops naming it, because it is the machine that owns
-// the pending delivery: the hand-over commits in a transaction of the admission's own, with no
-// lock on this claim, and a task rewritten there would be overwritten by the machine's next write
-// of what memory still held. An item that stays can be told otherwise now as well, such as the
-// kept approval at a later version of its document, so a rewrite can drop nothing, and the one
-// line a rewrite logs is true of both.
+// this delivery's hold on it, which leaves it kept for the gate root's next start or ready to name
+// once that digest has the step told closed. If a decision's issue now has a different gate root
+// on the Dispatch chain, the answer drops that decision, releases this delivery's hold on it and
+// writes the new gate root's architect a catch-up. This is where the task stops naming it: the
+// machine owns the pending delivery, and a rewrite elsewhere could be overwritten by the
+// machine's next write of what memory still held. An item that stays can change too, such as a
+// kept approval at a later version of its document, so a rewrite need not drop anything.
 //
 // A task left naming nothing is retired rather than sent: there is nothing to tell this architect,
 // and the start row that queued it is recorded on the claim (Claim.DeliveredRows), so no retry

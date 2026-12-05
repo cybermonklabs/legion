@@ -1629,10 +1629,9 @@ func fillTable(t *builder) {
 	t.row(onIssueClose, "already retired, with its session kept for a reopen", nothingToDo, nil, StateRetired)
 
 	t.row(onOperatorClose, "the operator's close of the tree, if no workflow issue backs it, or of an issue the operator holds", operatorClose, []ClaimState{StateRetired}, stoppable...)
-	// A close of a tree already retired is the outcome the operator asked for, so it answers as
-	// the close that did it: an operator retrying after a timeout is not told their close failed.
-	// It is still refused for a claim of an issue the operator does not hold that is not its tree's
-	// root, and for a tree a workflow issue backs: retiring is not a way past either.
+	// An allowed close of an already retired claim answers as the close that retired it.
+	// It still checks whether the operator holds the issue's lifecycle or may close the gate
+	// root's architect on an issue with no workflow record.
 	t.row(onOperatorClose, "the tree is already closed", operatorCloseRetired, nil, StateRetired)
 
 	t.row(onRetry, "retry: fresh budgets, and the same session relaunched unless the retry asked for a new one, is for a step's agent whose session the claim does not hold, or no store holds it; a claim held for a cyber-policy refusal only by a retry someone decided, in a new session", retry, []ClaimState{StateLaunching, StateFailed, StateSuspended}, StateFailed, StateRetired)
@@ -3503,7 +3502,7 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // second time (launchTries) costs nothing.
 //
 // Nothing is cleared before Store.AdmitClaim admits the claim, because the admission can refuse
-// — the tree's cleanup is reserved — and a refused admission runs the claim no more than a
+// — the issue's cleanup is reserved — and a refused admission runs the claim no more than a
 // refused relaunch does (relaunchRefused): the claim is left exactly as it was, with the record of
 // the failure it still carries and the session it records, which is what `legion claims list`
 // reads off the live machine and what the next persist writes. So a retry in a new session passes
@@ -3608,10 +3607,8 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // process ended under the stop's own cause (endStopped, retire), so a retry that keeps the session,
 // each of which endStopped's comment names, tells its next process the turn the stop cut off and
 // the background work it ended. A release that fails changes nothing, so the stop can be asked
-// again. The tree's root claim ends only with its tree: a retired root would leave the orphan
-// sweep's known set, which would then take whatever the runtime holds for the root issue — under a
-// sandbox, its Sandbox, and with it the pod and the disk that pod owns. Any other stop of it is
-// refused, naming the operator's close when it is that close which ends the tree.
+// again. An ordinary stop of the gate root's architect is refused. The workflow closes the
+// claim with its own issue, or the operator can close the claim if no workflow issue backs it.
 // The controller's stop of an agent the operator's suspension holds is refused before any of that
 // (RequestStop.By, askedBy, Claim.HeldAgainst).
 func stop(m *Machine, ctx context.Context, ev Event) error {
@@ -3741,13 +3738,9 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	return m.end(ctx, noEnd)
 }
 
-// operatorCloseRetired answers a close of a claim that has already retired. The outcome the
-// operator asked for holds, so an operator retrying after a timeout is not told their close
-// failed — but only for a close that would have been allowed: a claim of an issue the operator
-// does not hold that is not its tree's root, and a tree a workflow issue backs, are refused
-// whatever state the claim is in. The caller reads a nil here as the close that did it and goes on
-// to stop the rest of what it closes, which is not a claim's fate to hand to one that never held
-// it.
+// operatorCloseRetired answers a close of a claim that has already retired, but only if the
+// close would have been allowed while the claim was live. The caller treats success as a close
+// that retired the claim and stops the other claims in the close's scope.
 func operatorCloseRetired(m *Machine, ctx context.Context, _ Event) error {
 	return m.closeRefusal(ctx)
 }
@@ -3755,11 +3748,9 @@ func operatorCloseRetired(m *Machine, ctx context.Context, _ Event) error {
 // closeRefusal is the refusal an operator's close earns, or nil. It is the questions the close
 // turns on, asked where the close is decided rather than a round trip before it: whether the
 // operator holds the lifecycle of this claim's issue (Deps.OperatorHolds), which allows the close
-// of any claim of that issue, whatever its role and whoever records the issue; and otherwise
-// whether this claim is its tree's root, and whether a workflow issue backs the tree. None reads
-// the claim's state, so a retired claim answers them the same way a live one does. The refusal of
-// a workflow issue's tree names the claim's own issue, the one Deps.TreeClosable is asked about,
-// never the tree the claim stores (R15 of dispatch://INFRA-3320).
+// of any claim of that issue, whatever its role and whoever records the issue; otherwise, the
+// claim must be the gate root's architect and its issue must have no workflow record.
+// Neither check depends on the claim's state (R15 of dispatch://INFRA-3320).
 func (m *Machine) closeRefusal(ctx context.Context) error {
 	if m.deps.OperatorHolds != nil {
 		held, err := m.deps.OperatorHolds(ctx, m.claim)
@@ -3785,7 +3776,7 @@ func (m *Machine) closeRefusal(ctx context.Context) error {
 	return nil
 }
 
-// treeClosable is Deps.TreeClosable's answer for this claim's tree; with none, every tree closes.
+// treeClosable reports whether the claim's issue has no workflow record; a missing check allows the close.
 // Each caller names the request it answers when the read fails.
 func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 	if m.deps.TreeClosable == nil {
@@ -3798,7 +3789,7 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 // once it is allowed, recording what that process ended under cause (retire): the stop's own
 // (endStopped), and noEnd for a close, which ends the claim's work on purpose. The release comes
 // first: one the runtime refuses returns its refusal and writes nothing, so the claim, its row, its
-// registration, the tree's cleanup reservation and the process it could not release stand as they
+// registration, the issue's cleanup reservation and the process it could not release stand as they
 // were, across a restart too, and the stop or the close can be asked again. What the retirement
 // ends outside the machine follows its record (retire, releaseMade).
 func (m *Machine) end(ctx context.Context, cause string) error {
@@ -3808,10 +3799,9 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 	return m.retire(ctx, cause, releaseMade)
 }
 
-// rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
-// which takes a registered agent, and nothing where no process runs. A tree no workflow issue backs
-// (closable) ends by the operator's close, which the refusal names; a workflow issue's tree ends
-// with its issue's close.
+// rootStopRefusal adds to ErrRootStop how to stop the gate root architect's process instead.
+// An operator can close a root claim with no workflow record; otherwise the workflow closes it
+// with its own issue.
 func rootStopRefusal(state ClaimState, closable bool) error {
 	var err error
 	switch {

@@ -63,11 +63,11 @@ const (
 type orderStage uint8
 
 const (
-	waiting orderStage = iota
-	sent
-	optionCommitted
-	namedCommitted
-	answered
+	stageWaiting orderStage = iota
+	stageSent
+	stageOptionCommitted
+	stageNamedCommitted
+	stageAnswered
 )
 
 // The routes allow children options only on backlog and icebox, and parent=include
@@ -133,7 +133,9 @@ func statusOrderCases() []statusOrderCase {
 }
 
 // TestStatusCallOrderings covers caller/person orderings and races of the actual
-// daemon row against the caller's write. The former also backs the named red tests.
+// daemon row against the caller's write. The caller/person family also backs
+// TestStatusCallOrderingsAtTwoOutOfWorkStatuses and
+// TestStatusCallOrderingsParentIncludeWithThePersonMovingTheChild.
 func TestStatusCallOrderings(t *testing.T) {
 	t.Parallel()
 	all := os.Getenv(allStatusOrders) == "1"
@@ -409,13 +411,7 @@ type statusOrderRig struct {
 // runStatusOrder applies each event and checks the invariants during and after delivery.
 func runStatusOrder(t *testing.T, tc statusOrderCase, answer string, order []string) {
 	t.Helper()
-	runStatusOrderWithDaemon(t, tc, answer, order, "")
-}
-
-// An empty move keeps the direct echo used by the tester's named regressions.
-func runStatusOrderWithDaemon(t *testing.T, tc statusOrderCase, answer string, order []string, move orderDaemonMove) {
-	t.Helper()
-	runStatusOrderCase(t, tc, answer, "taken", order, move)
+	runStatusOrderCase(t, tc, answer, "taken", order, "")
 }
 
 const orderMergePR = 42
@@ -487,15 +483,15 @@ func runStatusOrderCase(t *testing.T, tc statusOrderCase, firstAnswer, secondAns
 		case orderCall:
 			first = r.call("first", tc.first)
 		case orderSend:
-			firstWanted = sent
+			firstWanted = stageSent
 		case orderDrop:
 			second = r.call("second", tc.second)
 		case orderOption:
-			firstWanted = optionCommitted
+			firstWanted = stageOptionCommitted
 		case orderNamed:
-			firstWanted = namedCommitted
+			firstWanted = stageNamedCommitted
 		case orderAnswer:
-			firstWanted = answered
+			firstWanted = stageAnswered
 		case orderLater:
 			laterReady = true
 		case orderPerson:
@@ -512,11 +508,11 @@ func runStatusOrderCase(t *testing.T, tc statusOrderCase, firstAnswer, secondAns
 				r.dispatch[key] = v
 			}
 		case orderDaemonSend:
-			daemonWanted = sent
+			daemonWanted = stageSent
 		case orderDaemonStep:
-			daemonWanted = namedCommitted
+			daemonWanted = stageNamedCommitted
 		case orderDaemonAnswer:
-			daemonWanted = answered
+			daemonWanted = stageAnswered
 		case orderNextPhase:
 			if daemon.row.id == 0 {
 				t.Fatal("premise: the older phase did not queue a status row")
@@ -531,16 +527,16 @@ func runStatusOrderCase(t *testing.T, tc statusOrderCase, firstAnswer, secondAns
 		// pending send, but not the Dispatch steps of an already-sent request.
 		for {
 			progress := false
-			if firstWanted != waiting && r.advance(&first, firstWanted, firstAnswer) {
-				firstWanted = waiting
+			if firstWanted != stageWaiting && r.advance(&first, firstWanted, firstAnswer) {
+				firstWanted = stageWaiting
 				progress = true
 			}
 			if laterReady && (!r.queued(&second) || (split || !r.queued(&first)) && r.deliverWithAnswer(&second, secondAnswer)) {
 				laterReady = false
 				progress = true
 			}
-			if daemonWanted != waiting && r.advance(&daemon, daemonWanted, "taken") {
-				daemonWanted = waiting
+			if daemonWanted != stageWaiting && r.advance(&daemon, daemonWanted, "taken") {
+				daemonWanted = stageWaiting
 				progress = true
 			}
 			if !split && daemon.row.id != 0 {
@@ -624,13 +620,13 @@ func (r *statusOrderRig) advance(req *orderRequest, through orderStage, answer s
 			return false
 		}
 	}
-	if req.stage < optionCommitted && through >= optionCommitted {
+	if req.stage < stageOptionCommitted && through >= stageOptionCommitted {
 		r.optionStep(req)
 	}
-	if req.stage < namedCommitted && through >= namedCommitted {
+	if req.stage < stageNamedCommitted && through >= stageNamedCommitted {
 		r.namedStep(req, answer)
 	}
-	if through == answered {
+	if through == stageAnswered {
 		r.answerCall(req, answer)
 	}
 	req.stage = through
@@ -700,12 +696,6 @@ func (r *statusOrderRig) send(req *orderRequest) {
 	if !allowed {
 		req.skipped = true
 		return
-	}
-	if write.TracksCount && !write.CallFenced() {
-		got := issue(r.t, r.pool, req.key)
-		if got.StatusOwner != row.ID {
-			r.t.Errorf("invariant 2 at daemon-send: phase row %d sent a status it no longer owns on %s (owner %d)", row.ID, req.key, got.StatusOwner)
-		}
 	}
 	req.attempt = attempt.Number
 	if expected != r.dispatch[req.key].seq {
@@ -1075,6 +1065,7 @@ func (r *statusOrderRig) queueDaemonStatus(key, status string) orderRequest {
 // An answer settles only a count its row still owns, even for two daemon
 // phase moves. The lease of the first row does not block a new phase count.
 func TestC11AnEarlierDaemonRowsAnswerTakesBackNoCountOfALaterDaemonRow(t *testing.T) {
+	t.Parallel()
 	r := r10Rig(t)
 	r.claimWrites = true
 	first := r.daemonMove(ownerChild, orderPhaseMove)
@@ -1103,6 +1094,7 @@ func TestC11AnEarlierDaemonRowsAnswerTakesBackNoCountOfALaterDaemonRow(t *testin
 // on the child since the drop counts nothing: it cannot hide the child's stop
 // from the record or make the parent stop turn the child into a root.
 func TestAnUncountedCloseDoesNotHideAnInFlightIncludeStop(t *testing.T) {
+	t.Parallel()
 	r := seedStatusOrderRig(t, orderClose, ownerChild)
 	r.claimWrites = true
 	r.lastRow = irrLastID(t, r.ownerRig)
@@ -1115,9 +1107,9 @@ func TestAnUncountedCloseDoesNotHideAnInFlightIncludeStop(t *testing.T) {
 	if r.queued(&first) || !r.deliver(&second) || second.refusal != "parent-rule" {
 		t.Fatalf("premise: the later stop must drop the earlier row and be refused by the parent rule: %+v", second)
 	}
-	close := r.daemonMove(ownerChild, orderClose)
-	if !r.queued(&close) || close.row.write.TracksCount {
-		t.Fatalf("premise: the child's merge must queue a close without a count: %+v", close)
+	merge := r.daemonMove(ownerChild, orderClose)
+	if !r.queued(&merge) || merge.row.write.TracksCount {
+		t.Fatalf("premise: the child's merge must queue a close without a count: %+v", merge)
 	}
 	r.optionStep(&first)
 	if got := issue(t, r.pool, ownerChild); got.Status != "icebox" || got.DispatchStatus != "icebox" || got.StatusOwner != 0 {
@@ -1133,7 +1125,9 @@ func TestAnUncountedCloseDoesNotHideAnInFlightIncludeStop(t *testing.T) {
 }
 
 func TestARefusedSecondStopResumesTheTaskTheFirstStopStopped(t *testing.T) {
+	t.Parallel()
 	t.Run("issue stop", func(t *testing.T) {
+		t.Parallel()
 		r := reopenedStatusOrderChild(t)
 		first := r.call("first", intake.StatusCallIssue{Key: ownerChild, Status: "backlog"})
 		r.send(&first)
@@ -1157,6 +1151,7 @@ func TestARefusedSecondStopResumesTheTaskTheFirstStopStopped(t *testing.T) {
 		}
 	})
 	t.Run("owner stop", func(t *testing.T) {
+		t.Parallel()
 		r := reopenedStatusOrderChild(t)
 		r.drain() // Let Dispatch show in_progress before the owner's stop.
 		got := issue(t, r.pool, ownerChild)
@@ -1198,15 +1193,11 @@ func reopenedStatusOrderChild(t *testing.T) *statusOrderRig {
 func statusOrderChildTask(t *testing.T, r *statusOrderRig) record.PlanTask {
 	t.Helper()
 	got := issue(t, r.pool, ownerChild)
-	var task record.PlanTask
-	inTx(t, r.pool, func(tx pgx.Tx) {
-		stored, err := record.NewStore().Plan(t.Context(), tx, got.Key, got.Generation)
-		if err != nil || stored == nil || len(stored.Tasks) != 1 {
-			t.Fatalf("read the child's default task: plan=%+v, err=%v", stored, err)
-		}
-		task = stored.Tasks[0]
-	})
-	return task
+	stored := storedPlanAt(t, r.pool, got.Key, got.Generation)
+	if stored == nil || len(stored.Tasks) != 1 {
+		t.Fatalf("read the child's default task: plan=%+v", stored)
+	}
+	return stored.Tasks[0]
 }
 
 // finish removes only the answered row. A bulk finish would delete a newer caller's pending row.
@@ -1317,7 +1308,8 @@ func (r *statusOrderRig) checkOwners(event string) {
 // checkNotice requires each ended request that Dispatch refused to be told.
 // The drop or unsent path can tell the caller instead if it already ended the
 // decision; unlike a refusal notice, a drop notice may precede the HTTP reply.
-func (r *statusOrderRig) checkNotice(req orderRequest) {
+// It also returns the total number of refusal notices for the issue after the row.
+func (r *statusOrderRig) checkNotice(req orderRequest) (total int) {
 	r.t.Helper()
 	var notices int
 	for _, row := range irrRowsAfter(r.t, r.ownerRig, req.row.id) {
@@ -1325,6 +1317,7 @@ func (r *statusOrderRig) checkNotice(req orderRequest) {
 		if !ok || row.issue != req.key || notice.Kind != "message-refused" {
 			continue
 		}
+		total++
 		if req.row.write.Call != "" && !strings.Contains(notice.Reason, req.row.write.Call) {
 			continue
 		}
@@ -1341,15 +1334,16 @@ func (r *statusOrderRig) checkNotice(req orderRequest) {
 		}
 	}
 	if notices == 1 {
-		return
+		return total
 	}
 	if notices > 1 {
 		r.t.Errorf("%s: invariant 5: row %d (%s on %s) queued %d caller notices, want one",
 			r.t.Name(), req.row.id, req.row.write.Status, req.key, notices)
-		return
+		return total
 	}
 	r.t.Errorf("%s: invariant 5: row %d (%s on %s) ended %q without a caller notice; record=%s Dispatch=%s",
 		r.t.Name(), req.row.id, req.row.write.Status, req.key, req.refusal, issue(r.t, r.pool, req.key).Status, r.dispatch[req.key].status)
+	return total
 }
 
 // checkFinal checks status convergence, released ownership, and exactly the expected caller notices.

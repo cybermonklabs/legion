@@ -205,7 +205,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 		s.issue.ChildrenWaitedAt = &now
 	}
 	s.issue.Phase, s.issue.Hold, s.issue.Status, s.issue.ChildrenWait = phase.AwaitingChildren, nil, status, &wait
-	s.issue.StatusOwner, s.issue.StatusUnlink, s.issue.CountsStatus = issue.StatusOwner, issue.StatusUnlink, issue.CountsStatus
+	takeStatusCount(&s.issue, &issue)
 	// Where heldWait read the plan after it wrote the task's start, no write of a task comes
 	// between, so the issue is written where its tasks put it on that plan (tasksStandingOn).
 	if stored == nil {

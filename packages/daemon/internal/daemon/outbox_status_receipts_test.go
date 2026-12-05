@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall covers the
-// opposite of the old rule: an earlier call's move does not refuse the later todo.
-func TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall(t *testing.T) {
+// A status move that a row's receipt names does not overtake a later call's reading,
+// whether that row still held its lease or was dropped when Dispatch answered.
+func TestAMoveWithAWriteReceiptDoesNotOvertakeALaterCallsReading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -35,15 +35,7 @@ func TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall(t *testing
 				t.Helper()
 				write := record.OrdinaryStatusWrite(status, observed, "")
 				write.ObservedSeq, write.Call = 5, "set_status"
-				var queued record.OutboxRow
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					queued, err = record.NewFencedRow(ctx, tx, records, key, write, time.Now())
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
-				return leasedOutboxRow(t, pool, records, queued), write
+				return leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now())), write
 			}
 			row, write := queue("backlog", "in_progress")
 			if tc.drop {

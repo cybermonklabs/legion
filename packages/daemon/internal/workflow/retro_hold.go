@@ -312,7 +312,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Retro, nil, status
-	s.issue.StatusOwner, s.issue.StatusUnlink, s.issue.CountsStatus = parent.StatusOwner, parent.StatusUnlink, parent.CountsStatus
+	takeStatusCount(&s.issue, &parent)
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return false, err
 	}

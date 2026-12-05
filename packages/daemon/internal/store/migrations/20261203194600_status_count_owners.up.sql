@@ -1,6 +1,6 @@
 -- 20261203194600_status_count_owners.up.sql records the outbox row that owns a
 -- counted status, the row on which a provisional gate mark depends, and the later
--- caller's decision when a dropped request is still in flight.
+-- caller's decision while an earlier request may still write to Dispatch.
 -- It follows 20261203194500_retention_end and precedes the four task migrations
 -- ending at 20261204000300_delivery_branch. It remains recorded on rollback.
 -- A rollback leaves these columns, the partial index and this version in place.

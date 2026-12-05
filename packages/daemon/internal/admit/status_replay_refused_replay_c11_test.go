@@ -4,16 +4,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Ruling aff4c8bd, defect 2: "when a dropped row's request lands after the row that dropped it
-// has ended, the later caller's decision is written again at the newest sequence. If Dispatch
-// refuses it, the later caller is told." The controller's icebox drops its earlier todo with
-// parent include and ends without a write, since Dispatch already shows icebox. The dropped
-// request then lands, so the icebox is queued again. A person moves the issue before that row
-// is sent, so Dispatch refuses the row at the caller's reading (ISSUE_CHANGED). The controller
-// is told once that its icebox is not set.
+// Ruling dispatch://INFRA-4730/comment/aff4c8bd-789e-4a73-bc3f-07a43eb3c9ae, defect 2:
+// "when a dropped row's request lands after the row that dropped it has ended, the later caller's
+// decision is written again at the newest sequence. If Dispatch refuses it, the later caller is
+// told." The controller's icebox drops its earlier todo with parent include and ends without a
+// write, since Dispatch already shows icebox. The dropped request then lands, so the icebox is
+// queued again. A person moves the issue before that row is sent, so Dispatch refuses the row at
+// the caller's reading (ISSUE_CHANGED). The controller is told once that its icebox is not set.
 func TestC11ARefusedReplayOfTheLaterDecisionTellsItsCaller(t *testing.T) {
 	t.Parallel()
 	r := r10Rig(t)
@@ -58,13 +57,7 @@ func TestC11ARefusedReplayOfTheLaterDecisionTellsItsCaller(t *testing.T) {
 	if replay.refusal != "changed" {
 		t.Fatalf("premise: Dispatch did not refuse the replayed icebox at the caller's reading: refusal %q, written %t", replay.refusal, replay.written)
 	}
-	var told int
-	for _, row := range irrRowsAfter(t, r.ownerRig, replay.row.id) {
-		if notice, ok := row.payload.(record.ControllerNotice); ok && row.issue == ownerChild && notice.Kind == "message-refused" {
-			told++
-		}
-	}
-	if told != 1 {
+	if told := r.checkNotice(replay); told != 1 {
 		t.Errorf("the controller was told %d times of the refused replay of its icebox on %s (row %d), want once", told, ownerChild, replay.row.id)
 	}
 }

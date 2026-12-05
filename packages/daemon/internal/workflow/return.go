@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -336,13 +337,13 @@ func (e *Engine) resumeStoppedTask(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil || stored == nil {
 		return err
 	}
+	prefix := taskLeaveReason(issue.Key, "")
 	for _, task := range stored.Tasks {
 		if task.State != record.TaskStopped {
 			continue
 		}
-		if !slices.ContainsFunc(record.OutOfWorkflowStatuses, func(status string) bool {
-			return task.StoppedReason == taskLeaveReason(issue.Key, status)
-		}) {
+		status, ok := strings.CutPrefix(task.StoppedReason, prefix)
+		if !ok || !record.OutOfWorkflow(status) {
 			continue
 		}
 		if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, task.Place, record.TaskRunning); err != nil {

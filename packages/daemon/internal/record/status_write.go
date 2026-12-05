@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -189,6 +190,13 @@ type StatusObservation struct {
 	MovedStatus
 	Seq int64
 }
+
+// MovedSettledEventID is the ID of the outbox fact that settles a status row's counts.
+func MovedSettledEventID(key string, row int64) string {
+	return movedSettledEventPrefix(key) + strconv.FormatInt(row, 10)
+}
+
+func movedSettledEventPrefix(key string) string { return "status-moved:" + key + ":" }
 
 // StatusReplay keeps the newest caller's decision while an earlier request may still
 // move the issue. It owns no status count. Row is zero once the decision's row ends.

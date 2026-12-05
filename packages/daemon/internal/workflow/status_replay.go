@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -22,7 +23,15 @@ func (e *Engine) rememberStatusDecision(ctx context.Context, tx pgx.Tx, call int
 	if err != nil {
 		return err
 	}
-	if replay == nil && len(pending) == 0 && !slices.ContainsFunc(dropped, func(d record.DroppedStatusWrite) bool { return d.SentAfter != nil }) {
+	for _, d := range dropped {
+		if d.SentAfter != nil {
+			if pending == nil {
+				pending = make(map[int64]record.StatusObservation)
+			}
+			pending[d.Row] = record.StatusObservation{MovedStatus: record.MovedStatus{Issue: key, Status: d.Status}, Seq: *d.SentAfter}
+		}
+	}
+	if replay == nil && len(pending) == 0 {
 		return nil
 	}
 	var write record.StatusWrite
@@ -33,7 +42,7 @@ func (e *Engine) rememberStatusDecision(ctx context.Context, tx pgx.Tx, call int
 		write.ObservedSeq, write.Call, write.Caller = decision.issue.Seq, string(call.Op), call.Caller
 	} else {
 		var found bool
-		write, found, err = e.store.QueuedStatusWrite(ctx, tx, row, key)
+		write, found, err = e.store.QueuedStatusWrite(ctx, tx, row, key, nil)
 		if err != nil || !found {
 			return err
 		}
@@ -41,19 +50,10 @@ func (e *Engine) rememberStatusDecision(ctx context.Context, tx pgx.Tx, call int
 	if replay == nil {
 		replay = &record.StatusReplay{}
 	}
-	for _, d := range dropped {
-		if d.SentAfter != nil {
-			if pending == nil {
-				pending = make(map[int64]record.StatusObservation)
-			}
-			pending[d.Row] = record.StatusObservation{MovedStatus: record.MovedStatus{Issue: key, Status: d.Status}, Seq: *d.SentAfter}
-		}
-	}
-	for id, sent := range pending {
-		if replay.Pending == nil {
-			replay.Pending = make(map[int64]record.StatusObservation, len(pending))
-		}
-		replay.Pending[id] = sent
+	if replay.Pending == nil {
+		replay.Pending = pending
+	} else {
+		maps.Copy(replay.Pending, pending)
 	}
 	if row == 0 {
 		replay.Previous = nil
@@ -134,6 +134,14 @@ func (e *Engine) statusDecisionEnded(ctx context.Context, tx pgx.Tx, key string,
 	if err != nil || replay == nil {
 		return err
 	}
+	return e.endStatusDecision(ctx, tx, key, row, kept, replay, false)
+}
+
+// endStatusDecision saves the decision's answer and any pending attempt the caller just added.
+func (e *Engine) endStatusDecision(ctx context.Context, tx pgx.Tx, key string, row int64, kept bool, replay *record.StatusReplay, addedAttempt bool) error {
+	if replay == nil {
+		return nil
+	}
 	if replay.Row != row {
 		for i, prior := range replay.Previous {
 			if prior.Row != row {
@@ -145,6 +153,10 @@ func (e *Engine) statusDecisionEnded(ctx context.Context, tx pgx.Tx, key string,
 			} else {
 				replay.Previous = slices.Delete(replay.Previous, i, i+1)
 			}
+			addedAttempt = true
+			break
+		}
+		if addedAttempt {
 			return record.SaveStatusReplay(ctx, tx, e.store, key, replay)
 		}
 		return nil
@@ -177,36 +189,21 @@ func (e *Engine) resumeStatusDecision(ctx context.Context, tx pgx.Tx, key string
 }
 
 // A late run sends nothing, but the recorded attempt from an earlier run can still land.
-func (e *Engine) rememberLateStatusAttempt(ctx context.Context, tx pgx.Tx, issue *record.Issue, row int64, status string) error {
-	if issue == nil {
-		return nil
-	}
-	attempt, _, err := e.store.OutboxAttempt(ctx, tx, row)
-	if err != nil || !attempt.Open() {
-		return err
+func lateStatusAttempt(issue *record.Issue, status string, attempt record.OutboxAttempt) (record.StatusObservation, bool, error) {
+	if issue == nil || !attempt.Open() {
+		return record.StatusObservation{}, false, nil
 	}
 	var body struct {
 		Seq     int64 `json:"expected_sequence"`
 		NoRoute bool  `json:"no_route"`
 	}
 	if err := json.Unmarshal(attempt.Body, &body); err != nil {
-		return err
+		return record.StatusObservation{}, false, err
 	}
 	if body.NoRoute || body.Seq < issue.LastDispatchSeq {
-		return nil
+		return record.StatusObservation{}, false, nil
 	}
-	replay, err := e.store.StatusReplay(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	if replay == nil {
-		replay = &record.StatusReplay{}
-	}
-	if replay.Pending == nil {
-		replay.Pending = make(map[int64]record.StatusObservation)
-	}
-	replay.Pending[row] = record.StatusObservation{MovedStatus: record.MovedStatus{Issue: issue.Key, Status: status}, Seq: body.Seq}
-	return record.SaveStatusReplay(ctx, tx, e.store, issue.Key, replay)
+	return record.StatusObservation{MovedStatus: record.MovedStatus{Issue: issue.Key, Status: status}, Seq: body.Seq}, true, nil
 }
 
 func (e *Engine) queueStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *record.StatusReplay) error {

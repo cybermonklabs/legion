@@ -1382,7 +1382,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // none. The architect of an issue that holds its own design gate on the Dispatch chain
 // (holdsOwnGate, R18 of dispatch://INFRA-3320) failing holds nothing, since a phase is its worker's.
 // The architect gets a worker-died notice, and while the issue is in Legion's work the controller
-// gets a separate row: nobody inside the tree is left to act on the failed architect.
+// gets a separate row: there is no architect above the gate root to act on the failure.
 // An issue out of Legion's work is closed or waits on a person, and the controller does nothing
 // for it (#4065). That is why the gate owner's branch comes before the guard on the issue's work.
 // The row sent to the architect's own role finishes undelivered once its claim has failed.

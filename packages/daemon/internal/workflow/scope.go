@@ -771,9 +771,14 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 	if err := e.store.PutIssue(ctx, tx, written); err != nil {
 		return record.Issue{}, err
 	}
-	s.issue.Status, s.issue.StatusOwner, s.issue.StatusUnlink, s.issue.CountsStatus = written.Status, written.StatusOwner, written.StatusUnlink, written.CountsStatus
+	s.issue.Status = written.Status
+	takeStatusCount(&s.issue, &written)
 	s.issue.TakenBack, s.plan = written.TakenBack, stored
 	return written, nil
+}
+
+func takeStatusCount(dst, src *record.Issue) {
+	dst.StatusOwner, dst.StatusUnlink, dst.CountsStatus = src.StatusOwner, src.StatusUnlink, src.CountsStatus
 }
 
 // tasksStanding is where the issue s's copy was read from stands for its tasks as tx holds them now

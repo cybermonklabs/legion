@@ -106,7 +106,7 @@ func TestAKeptUnlinkDoesNotConfirmTheGateOfItsDoneChild(t *testing.T) {
 		intake.StatusCallIssue{Key: ownerRoot, Status: "icebox", Children: intake.UnlinkArgument},
 		ownerChild,
 	}
-	runStatusOrderWithDaemon(t, tc, "taken",
+	runStatusOrderCase(t, tc, "taken", "taken",
 		strings.Split("call.drop.daemon-move.later-steps.person-stop-return.send.old-option-step.answer", "."),
 		orderClose)
 }

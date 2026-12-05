@@ -5143,7 +5143,8 @@ What each costs:
 - a deleted status write with an option: a person makes that write again;
 
 - a saved status decision: the rollback clears it.
-  A request still in flight may write while no daemon runs or while the earlier release runs; that release handles the write as it does today.
+  A request still in flight may write while no daemon runs or while the earlier release runs.
+  The earlier release reads the resulting status from Dispatch and acts on the move without replaying the later caller's decision.
   Keeping the decision until the roll forward could replay it over a person's move made during the rollback;
 
 - a held session write the step sets back: an architect above makes its write again once the earlier release runs, which judges it by its own rule, and a session with no claim of the issue's tree, or a person, makes again a write on a child that the earlier release takes as a person's move;

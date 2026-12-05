@@ -769,7 +769,7 @@ func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *test
 			cwParent, back.Phase, back.Hold, back.Status, back.ChildrenWait, PhaseStatus(phase.Implementing))
 	}
 	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{countedStatusWrite(PhaseStatus(phase.Implementing), "todo")}; !slices.Equal(got, want) {
-		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows, once", got, want)
+		t.Fatalf("the return's status writes = %+v, want %+v: the status of implementing, where b runs, over the todo the record shows, once", got, want)
 	}
 }
 

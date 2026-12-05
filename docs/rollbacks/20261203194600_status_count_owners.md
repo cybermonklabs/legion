@@ -1,5 +1,5 @@
 20261203194600_status_count_owners adds `issues.status_owner`, `issues.status_unlink`, and `issues.gate_mark_owner` to track which status write owns a counted status or a provisional gate mark.
-`issues.status_replay` keeps a later caller's decision while a request it dropped can still write to Dispatch.
+`issues.status_replay` keeps a later caller's decision while an earlier request may still write to Dispatch.
 The partial index `issues_gate_mark_owner` covers only issues with a provisional gate mark.
 The phase-entry rollback block changes none of these columns.
 Run the project's SQL in [Rolling back the release that stores no tree](../kubernetes.md#rolling-back-the-release-that-stores-no-tree).

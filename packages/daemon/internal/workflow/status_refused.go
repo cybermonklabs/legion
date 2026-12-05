@@ -44,7 +44,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	late := record.LateAt(fence, record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns})
 	tell := true
 	if late {
-		write, queued, err := e.store.QueuedStatusWrite(ctx, tx, fact.Row, fact.Issue)
+		write, queued, err := e.store.QueuedStatusWrite(ctx, tx, fact.Row, fact.Issue, nil)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -361,7 +361,7 @@ func (e *Engine) dependentStatusOwner(ctx context.Context, tx pgx.Tx, issue reco
 	if row == 0 || issue.StatusOwner <= row {
 		return row, nil
 	}
-	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, issue.StatusOwner, issue.Key)
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, issue.StatusOwner, issue.Key, nil)
 	if queued && write.After == row && write.TracksCount && write.Kind == record.OrdinaryStatusRow && write.Call == "" {
 		return issue.StatusOwner, err
 	}
@@ -372,7 +372,8 @@ func (e *Engine) dependentStatusOwner(ctx context.Context, tx pgx.Tx, issue reco
 // without restoring the generation or entry at which the row was queued.
 // It releases provisional marks and tells the caller that the write was not sent.
 func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id int64) error {
-	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
+	var attempt record.OutboxAttempt
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key, &attempt)
 	if err != nil || !queued || !write.TracksCount {
 		return err
 	}
@@ -385,7 +386,8 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 	if err != nil {
 		return err
 	}
-	if err := e.rememberLateStatusAttempt(ctx, tx, named, id, write.Status); err != nil {
+	sent, pending, err := lateStatusAttempt(named, write.Status, attempt)
+	if err != nil {
 		return err
 	}
 	namedOwner := id
@@ -408,7 +410,20 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 			return err
 		}
 	}
-	if err := e.statusDecisionEnded(ctx, tx, key, id, false); err != nil {
+	replay, err := e.store.StatusReplay(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if pending {
+		if replay == nil {
+			replay = &record.StatusReplay{}
+		}
+		if replay.Pending == nil {
+			replay.Pending = make(map[int64]record.StatusObservation)
+		}
+		replay.Pending[id] = sent
+	}
+	if err := e.endStatusDecision(ctx, tx, key, id, false, replay, pending); err != nil {
 		return err
 	}
 	if droppedWithLeave {
@@ -426,7 +441,7 @@ func (e *Engine) statusAnswerOwner(ctx context.Context, tx pgx.Tx, key string, i
 	if id == 0 {
 		return 0, nil
 	}
-	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key, nil)
 	if queued && !write.TracksCount {
 		return 0, err
 	}
@@ -442,7 +457,7 @@ func (e *Engine) statusAnswerOwner(ctx context.Context, tx pgx.Tx, key string, i
 // asked for. Like undoMoved, it returns "KEY (status)" if the issue took back the status
 // Dispatch shows, and nothing otherwise.
 func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id, owner int64) ([]string, error) {
-	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key, nil)
 	if err != nil || !queued {
 		return nil, err
 	}

@@ -165,8 +165,8 @@ func (s SuspendSource) Holds() bool {
 }
 
 // RetiresPhaseTask is whether a suspension by this source ends the claim's phase, so a task queued
-// for that phase goes with it (settle): a suspension of the daemon's own does — the workflow's (a
-// park, a linger, a close), a root's exit, and one recorded before sources existed (unknown, or
+// for that phase goes with it (settle): the daemon's own does, such as a suspension when an issue
+// leaves work or a root exits. So does one recorded before sources existed (unknown, or
 // none). Every other source does not — the two that hold (Holds), an operator's and the
 // controller's, and a release. Each of those has this same agent resumed in the same phase — the
 // first two by their holder's resume, a released agent at its role's next wake — so the pending
@@ -1147,8 +1147,8 @@ type Event interface{ isEvent() }
 // Store is the persistence a machine writes through. A claim and its pending delivery are
 // written separately: the delivery changes on every send, the claim far less often.
 type Store interface {
-	// AdmitClaim binds a new or reactivated claim to an open durable tree lifecycle and writes it
-	// in that same short transaction. A cleanup reservation refuses before runnable work exists.
+	// AdmitClaim binds a new or reactivated claim to its issue's open lifecycle epoch and writes
+	// the claim in the same short transaction. A cleanup reservation refuses the admission.
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
@@ -1775,9 +1775,8 @@ func (e *RefusedError) Unwrap() error { return e.Err }
 // asks again later.
 var ErrDeliveryPending = wait.New("a delivery is already pending")
 
-// ErrRootStop is a stop of the tree's root claim that is not its tree's close, refused in every
-// state: the root ends only with its tree. The refusal adds what stops the root's process instead,
-// where one runs.
+// ErrRootStop refuses an ordinary stop of the gate root's architect in every state.
+// The refusal says how to stop the process instead, if one runs.
 var ErrRootStop = errors.New("the tree's root claim ends only when its tree closes")
 
 // ErrForeignUpdateRound is a ready_for_update that names a round the claim is not in: the round
@@ -3117,11 +3116,11 @@ func (c Claim) UnfinishedLaunch() bool {
 //
 // The one held task it does not send is one the start's own task supersedes (task, the request
 // the start delivers once the claim is brought back, nil for a start that carries none;
-// supersedes): a tree's root architect's task of an earlier run, or of a lower entry of the same
-// run, that carries an entry of its own and that nothing of is in the agent's hands. Sent here,
-// it would be the re-admitted architect's first prompt — a task saying what was true of a run
-// that is over (dispatch://INFRA-2614 R3) — and the start's own task, the one the transition that
-// raised the newer entry wrote (R4), would wait behind its turn. The start's delivery retires it
+// supersedes): a task for a gate root's architect from an earlier run, or a lower entry of the
+// same run, that carries an entry of its own and has not reached the agent. Sent here, it would
+// be the architect's first prompt after the issue starts again, describing a run that is over
+// (dispatch://INFRA-2614 R3). The start's own task, written when the newer entry was raised
+// (R4), would wait behind it. The start's delivery retires the older task
 // unsent instead (queue), which releases the decisions it names for the catch-up that follows to
 // tell. A start of no entry supersedes nothing, and a held task of no entry, a wake's
 // (workflow's wakeRow) among them, is superseded by nothing, so either way a held task is sent
@@ -4025,7 +4024,7 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // nothing, and a start the session store could not answer is charged nothing and tried again
 // (startWaitsForStore), as is one the runtime refused for want of its pod's update round
 // (startWaitsForPodRound). A launch that fails stops the process it
-// let go (stopPrevious), whichever step failed. A launch the tree lifecycle refuses (checkLaunch)
+// let go (stopPrevious), whichever step failed. A launch the issue's lifecycle refuses (checkLaunch)
 // starts nothing and is charged nothing (relaunchRefused), and so is one whose context ended under
 // it — the daemon's stop. A runtime waits out a cluster that answers a launch's requests overloaded
 // inside the launch's own deadline, so what reaches here failed the launch. This launch waits its
@@ -4044,7 +4043,7 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // that raised it is one the wake pacing never makes wait (exemptWake), and so also whether the
 // launch keeps the project controller's session older than its age (replaceAgedSession,
 // dispatch://INFRA-2045 R3); every other path into a launch is paced, and the gate sits here,
-// between the lifecycle check and letGo, because a launch the tree lifecycle refuses charges no
+// between the lifecycle check and letGo, because a launch the issue's lifecycle refuses charges no
 // budget and so takes no token either, while a launch that waits its turn keeps the process it
 // still runs until that turn comes.
 //
@@ -4064,7 +4063,7 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // store answers every other launch, and one that does not has just failed a write this daemon
 // makes before every process it starts, so a daemon meeting them often is a daemon whose store is
 // down, where a turn spent waiting is the least of it — and because each is a fresh launch from
-// the top: it rechecks the tree lifecycle, as every launch of this package does, and a retry that
+// the top: it rechecks the issue's lifecycle, as every launch of this package does, and a retry that
 // skipped the gate would launch outside the pace the operator set while the queue behind it still
 // waited. A retry of a launch of the stale-plugin lane takes its place under the lane's kind with
 // the refresh credit that launch was admitted on, which the machine kept through the retry's
@@ -4188,7 +4187,7 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 // startLeft ends a start's launch that waited and whose work the issue left during the wait, over
 // a claim that holds no task of work its issue still holds (startLeftWhileParked): the claim
 // records no process, so none is stopped, and it is suspended for the daemon, its session kept,
-// the end a launch the tree's lifecycle refuses over a claim with no process takes too
+// the end a launch the issue's lifecycle refuses over a claim with no process takes too
 // (relaunchRefused), and its start's work, now done with, is cleared. Whatever task of a phase the
 // claim holds then — the one the start handed it, or one queued during the wait that hands no
 // work its issue still holds — is retired unsent with the suspension (settle), and the start of
@@ -5850,7 +5849,7 @@ func (m *Machine) release(ctx context.Context) error {
 // (recorded, settleRefusal). Every way the relaunch goes writes the claim: the try's launching
 // write (writeTry), a park in the wake pacing or at the project pause's gate, which writes the
 // claim launching with no process (waitOnMachine), and a lifecycle check that refuses the relaunch,
-// which writes the claim launching for its retry or suspended for its tree's close
+// which writes the claim launching for its retry or suspended while its issue's cleanup is reserved
 // (relaunchRefused).
 //
 // A decision that ends the process acts outside the machine only once its record is written: one

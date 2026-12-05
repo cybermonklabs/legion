@@ -236,7 +236,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// never where the completing task stands: a done task of an issue that runs its other tasks is
 	// refused below. The daemon's merge close moves the issue to phase done (workflow's closeLanded);
 	// a person's done keeps the phase it stood in (R20 of dispatch://INFRA-3320).
-	if position.recorded.Phase == phase.Done || position.recorded.Status == "done" {
+	if position.recorded.Phase == phase.Done || position.recorded.Status == record.DoneStatus {
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.check, position.retro))
 		return
 	}
