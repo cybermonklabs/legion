@@ -11,14 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -35,36 +31,25 @@ const (
 	planRequirement = "r1"
 )
 
-// planRoleType is the role block of a task's owner, a type a later schema declares and the plan
-// query already takes (graphstore.QueryTakes). No migration of the store holds its type yet, and
-// the store's writers take a node only of a type the store holds (graphstore.ErrSupertagNotHeld):
-// in a deployment the type migration that declares it writes its supertag node, which the
-// installed schema is read from (pmdoc/schemanodes), so the test seeds that node beside the schema
-// it swaps in.
+// planRoleType is the role block of a task's owner, a type the plan query takes
+// (graphstore.QueryTakes). The block schema in force reads it but stages it for the next version:
+// its creatable_since in pmdoc/schema/blocks.json stands above the schema's version, so this build
+// refuses a write that puts one into a document that holds none, and the test writes its plans
+// while the process creates what its manifest stages (pmdoc.CreateStagedForTest), as the release
+// that creates plan_role does.
 const planRoleType = "plan_role"
 
-// planAttributesSchema is the block schema in force with what later pieces declare on the plan:
-// a `steps` attribute of kind string on plan_task, where the schema declares none yet, and the
-// typed block plan_role.
+// planAttributesSchema is the block schema in force (pmdoc.SchemaJSON), off which the test reads
+// the attributes of plan_task and the types it writes. It declares plan_task's `steps` and the
+// typed block plan_role, so the test swaps in no schema of its own.
 func planAttributesSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	var schema pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
 		t.Fatalf("decode the block schema in force: %v", err)
 	}
-	task := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == planTaskBlockType })
-	if task < 0 {
+	if !slices.ContainsFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == planTaskBlockType }) {
 		t.Fatalf("the block schema in force declares no %s", planTaskBlockType)
-	}
-	if !schema.Types[task].Attributes.Has("steps") {
-		schema.Types[task].Attributes = append(slices.Clone(schema.Types[task].Attributes), pmdoc.BlockAttribute{
-			Name: "steps", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString},
-		})
-	}
-	if !slices.ContainsFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == planRoleType }) {
-		schema.Types = append(schema.Types, pmdoc.BlockTypeSchema{
-			Name: planRoleType, Content: pmdoc.BlockContentParagraphs, Render: "host", Attributes: pmdoc.BlockAttributes{},
-		})
 	}
 	return schema
 }
@@ -204,7 +189,7 @@ func planAttributesWritten(t *testing.T, schema pmdoc.BlockSchema, key string, r
 			continue
 		}
 		if !slices.ContainsFunc(schema.Types, func(declared pmdoc.BlockTypeSchema) bool { return declared.Name == typ }) {
-			t.Fatalf("the plan query takes the type %s, which the schema of this test declares no block of", typ)
+			t.Fatalf("the plan query takes the type %s, which the block schema in force declares no block of", typ)
 		}
 		block := strings.ReplaceAll(typ, "_", "-") + "-1"
 		plan.types[block] = typ
@@ -353,12 +338,14 @@ func requirePlanView(t *testing.T, read treeAnswer, key, at string, version int,
 }
 
 // TestEveryDeclaredPlanAttributeSurvivesTheConversionAndThePlanView is c-plan-attributes (R18 and
-// R8 of the issue tree's spec). Under the block schema in force with a `steps` attribute of kind
-// string on plan_task and the typed block plan_role, it writes one plan holding a block carrying
-// each attribute plan_task declares and a block of each type the plan query takes and of plan_role
-// (planAttributesWritten, planViewTypes), read off the schema and graphstore.QueryTakes, so an
-// attribute or a type a later build adds enters the test with no change to it, and a query that
-// loses plan_role answers no node for its block. It writes that plan in two issues:
+// R8 of the issue tree's spec). Under the block schema in force, which declares a `steps`
+// attribute of kind string on plan_task and the typed block plan_role, with the process creating
+// the plan_role that schema stages for the next version (pmdoc.CreateStagedForTest), it writes one
+// plan holding a block carrying each attribute plan_task declares and a block of each type the
+// plan query takes and of plan_role (planAttributesWritten, planViewTypes), read off the schema and
+// graphstore.QueryTakes, so an attribute or a type a later build adds enters the test with no
+// change to it, and a query that loses plan_role answers no node for its block. It writes that
+// plan in two issues:
 // the first born converted, the second created unconverted, holding the plan as a document, and
 // then converted by docs.ConvertIssue. In the first it writes a second version, in which the first
 // task writes another steps and the part writes none.
@@ -372,21 +359,20 @@ func requirePlanView(t *testing.T, read treeAnswer, key, at string, version int,
 // among the view's nodes, and the part under the node of the first task (requirePlanView). The head
 // of the first issue answers the new steps on the first task and no steps on the part.
 func TestEveryDeclaredPlanAttributeSurvivesTheConversionAndThePlanView(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
+	// Not parallel: pmdoc.CreateStagedForTest, which lets the plan create plan_role, is process-wide.
 	ctx := context.Background()
 	schema := planAttributesSchema(t)
-	pmdoctest.UseBlockSchema(t, schema)
 	names := planValueNames(schema)
 	if !slices.Contains(names, "steps") || !slices.Contains(names, refs.AttributePlanSize) {
 		t.Fatalf("plan_task declares the values %v, want steps and size among them", names)
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return graphseedtest.SeedSupertags(ctx, tx, planRoleType)
-	}); err != nil {
-		t.Fatalf("seed the type %s the swapped-in schema declares: %v", planRoleType, err)
-	}
 	service := deps.Docs.(*docs.Service)
+	// This build reads plan_role but does not create it yet, so it refuses each upload that puts the
+	// plan's plan_role block into a document that holds none. From here on the process creates what
+	// its manifest stages for the next version (pmdoc.CreateStagedForTest), as the release that
+	// creates plan_role does.
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	const spec = ":::requirement{#" + planRequirement + "}\nEvery task says how it is carried out.\n:::\n"
 
 	t.Run("an issue born converted", func(t *testing.T) {

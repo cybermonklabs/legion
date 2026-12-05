@@ -244,7 +244,7 @@ func blockTypeSupertagDifferences(kind graphcensus.KindReport, address string) (
 // block batch, the reconciliation and the conversion of R6. The node of a paragraph, a heading, a
 // list and a code block, and of the reading in an ask nobody has answered, carries block.
 func TestEveryTypedBlockNodeCarriesItsTypesSupertag(t *testing.T) {
-	t.Parallel()
+	// Not parallel: pmdoc.CreateStagedForTest, which lets the plan create plan_role, is process-wide.
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -259,6 +259,11 @@ func TestEveryTypedBlockNodeCarriesItsTypesSupertag(t *testing.T) {
 	// spec's reading in the ask nobody answered put there by a browser's write.
 	spec, _ := blockTypeSupertagDocument(t, database, service, "CORE-1", "CORE", "spec", true, "", blockTypeSupertagSpec, blockTypeSupertagUnansweredReading, false)
 	verification, _ := blockTypeSupertagDocument(t, database, service, "CORE-1", "CORE", "verification-md", false, model.ArtifactRoleVerification, blockTypeSupertagVerification, nil, false)
+	// This build reads plan_role but does not create it yet, so it refuses the plan's first text,
+	// which puts the plan_role pr1 into a document that holds none. From here on the process creates
+	// what its manifest stages for the next version (pmdoc.CreateStagedForTest), as the release that
+	// creates plan_role does, so the plan holds a block of that type too.
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	plan, _ := blockTypeSupertagDocument(t, database, service, "CORE-1", "CORE", "plan-md", false, model.ArtifactRolePlan, blockTypeSupertagPlan, nil, false)
 	documents := map[string]string{"spec": spec, "verification-md": verification, "plan-md": plan}
 	refKeys := map[string]string{}
