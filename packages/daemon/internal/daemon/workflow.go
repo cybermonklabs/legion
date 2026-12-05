@@ -1866,9 +1866,9 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
 // key or beside its merge, on the run the claim's held task names, is still open
 // (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
-// the issue into a new run (workflow's EndOpenRetro), the merger's return out of merging
-// (workflow's endRetroAtReturn) and a next change's start (workflow's endRetroAtNextChange) each
-// end the retro as stopped and stop no claim of the issue, so a
+// the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
+// the merger's return out of merging (workflow's endRetroAtReturn) each end the retro as stopped
+// and stop no claim of the issue, so a
 // retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
 // report or its bound ended has nothing left to ask either. A run of which the record holds no
 // retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
