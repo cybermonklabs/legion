@@ -52,8 +52,10 @@ const backlinkFillRankSQL = backlinkIssueLinksSQL + `
 // round that counted an issue, each of whose counts committed and let its issue's claim go, wakes a
 // mark loop whose last pass skipped an issue a claim held (RunBacklinkMarks), as a count's notice
 // does (BacklinkIdentity.CountCommitted), which a count that found the part set stored does not
-// send. While the process holds no definition it fills nothing. A failed round is logged and tried
-// again at the next registration or tick.
+// send. A round that counted nothing waits for the tick: each round reads every issue's links
+// again (backlinkFillRankSQL), and the issues it skipped are held by count passes that store their
+// counts. While the process holds no definition it fills nothing. A failed round is logged and
+// tried again at the next registration or tick.
 func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity) {
 	ticker := time.NewTicker(BacklinkFallbackTick)
 	defer ticker.Stop()

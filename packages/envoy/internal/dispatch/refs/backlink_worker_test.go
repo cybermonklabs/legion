@@ -1051,9 +1051,11 @@ func backlinkIssuesOwing(t *testing.T, q Queryer, definition string) []string {
 // TestANewDefinitionWakesTheMarkLoopAndTheFill holds the registration's wake: a process whose mark
 // loop and fill run while it holds no definition, each standing in its wait, with marks owed (the
 // fill's seed's, and a write's that cites ACME-4), comes to hold one (Refresh), and within
-// backlinkWokenWithin of it the definition owes no mark and its fill has ended, with every stored
-// count Q. A loop that started under the definition only at its BacklinkFallbackTick would not have
-// begun by then.
+// backlinkWokenWithin of it the definition owes no mark and its fill has started. A loop that
+// started under the definition only at its BacklinkFallbackTick would not have begun by then. The
+// fill's end is not held to the bound: a round that finds its last issues held by the mark loop's
+// claims counts nothing and waits for the tick (RunBacklinkFill). Once it has ended, every stored
+// count is Q.
 func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
 	// Not parallel: it holds the loops to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make them miss.
 	ctx := context.Background()
@@ -1078,13 +1080,17 @@ func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
 	if !ok {
 		t.Fatal("the process holds no definition after its registration")
 	}
-	testwait.Until(t, "the definition to owe no mark and its fill to end", func() (string, bool) {
+	testwait.Until(t, "the definition to owe no mark and its fill to start", func() (string, bool) {
 		untaken, issueMarks := backlinkOwed(t, database.Pool, definition.ID)
-		_, ended := fillTimes(t, database, definition.ID)
-		return fmt.Sprintf("%d raw marks untaken, %d issue marks, the fill ended at %s", untaken, issueMarks, ended),
-			untaken == 0 && issueMarks == 0 && !ended.IsZero()
+		started, _ := fillTimes(t, database, definition.ID)
+		return fmt.Sprintf("%d raw marks untaken, %d issue marks, the fill started at %s", untaken, issueMarks, started),
+			untaken == 0 && issueMarks == 0 && !started.IsZero()
 	})
-	requireWokenWithin(t, "the definition's marks and fill, from its registration", registered)
+	requireWokenWithin(t, "the definition's marks and the start of its fill, from its registration", registered)
+	testwait.Until(t, "the definition's fill to end", func() (string, bool) {
+		_, ended := fillTimes(t, database, definition.ID)
+		return fmt.Sprintf("the fill ended at %s", ended), !ended.IsZero()
+	})
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 }
 
