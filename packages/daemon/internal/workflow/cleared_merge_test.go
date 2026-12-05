@@ -169,10 +169,11 @@ func TestATreesReadmissionInItsLingerBringsBackNoClearedMerge(t *testing.T) {
 
 		r.at(time.Hour)
 		mustSpend(t, "the merge of #43 after the re-admission", r.apply("merged-43", ownMerged(retroOpened.Add(time.Hour))))
-		if got := issueAt(t, r.pool, child); got != phase.Done {
-			t.Fatalf("after the merge of #43 in the run the re-admission left %s in, it stands in %s, want done: %s merged and acme/deploy#7001 closed before the re-admission, and their links, read with nothing recorded, hold nothing",
+		if got := issueAt(t, r.pool, child); got != phase.Verifying {
+			t.Fatalf("after the merge of #43 in the run the re-admission left %s in, it stands in %s, want verifying: %s merged and acme/deploy#7001 closed before the re-admission, and their links, read with nothing recorded, hold nothing",
 				child, got, linkedPR)
 		}
+		readTheChecks(t, r.pool, r.apply, child)
 		if check := productionCheck(t, r.pool, child); check == nil || check.Repo != own.Repo || check.Number != own.Number || check.MergeSHA != "merge-43" {
 			t.Fatalf("after the close of %s at the merge of #43 its check = %+v, want the check of #43 at merge-43", child, check)
 		}

@@ -359,6 +359,10 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				fact := s.fact
 				fact.MergedAt = clock.now
 				mustSpend(t, s.id, apply(s.id, fact))
+				if i == len(steps)-1 {
+					closedDone(t, pool, root.Key, s.id+", the second merge")
+					readTheChecks(t, pool, apply, root.Key)
+				}
 				check := productionCheck(t, pool, root.Key)
 				all := lookStarts(t, pool, root.Key)
 				if i < len(steps)-1 {
@@ -372,7 +376,6 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				if check == nil || !check.Open() || check.Repo != s.fact.Repo || check.Number != s.fact.Number || check.MergeSHA != s.mergeSHA {
 					t.Fatalf("after %s the check of %s = %+v, want open for %s#%d at %s", s.id, root.Key, check, s.fact.Repo, s.fact.Number, s.mergeSHA)
 				}
-				closedDone(t, pool, root.Key, s.id+", the second merge")
 				done := storedIssue(t, pool, root.Key)
 				var runs []record.SuperviseRequest
 				for _, start := range all {

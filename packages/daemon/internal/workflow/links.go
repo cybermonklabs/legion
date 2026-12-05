@@ -36,13 +36,15 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 // decision 18), and a link it shows that the record did not hold is added (linkAdded, decision 8).
 // A link that stays keeps its row as it stands, its refusal and its told mark with it, and links
 // that are the ones the record holds write nothing. Where a link went or came, the links that hold
-// the issue's close (setHolds) may have changed, so the close is judged again (judgeClose, decision
-// 9): a link that went may have held it, and one that came holds it while its read is owed, which
-// the judge tells the architect of where the close waits. It answers whether that judge closed the
-// issue, which then stands done out of the workflow, so its caller applies nothing more of the
-// event to it. It moves no phase of its own and writes no status: a link changes which pull
-// requests are the issue's, never where its work stands, so a link to a done issue reopens nothing
-// (D10).
+// the issue's merge (setHolds) may have changed, so the wait of its merge is judged again
+// (judgeMergeWait, decision 9): a link that went may have held it, and one that came holds it while
+// its read is owed, which the judge tells the architect of where the merge waits, and in verifying,
+// where the close holds the set's condition too (judgeVerifyingSet). It answers whether that judge
+// moved the issue on (into verifying, where its close waits for its checks, or done), so its caller
+// applies nothing more of the event to the record it read before.
+// It moves no phase of its own and writes no status: a link changes which pull requests are the
+// issue's, never where its work stands, so a link to a done issue reopens nothing (D10), and a link
+// added in verifying holds the close there rather than moving the issue back.
 //
 // A link of the issue's own repository that names it by the other name of a configured rename,
 // as a URL GitHub shows after a transfer does, is written in the issue's spelling
@@ -61,7 +63,7 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 // before this issue's link is added, as the removal of its link would (linkRemoved): the pull
 // request leaves its set and its row goes, unless a task's branch of that issue holds it, where it
 // stays that issue's and this issue's link is refused as that issue's (linkAdded); and that issue's
-// close is judged again, as the removal would judge it, since the link may have held it alone.
+// wait is judged again, as the removal would judge it, since the link may have held it alone.
 //
 // When queueReads is true, a new link whose row the record does not hold yet, and any link held
 // refused as unserved or unreadable when the issue's links change (decision 8), queues a
@@ -131,7 +133,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		name := prName(link.Repo, link.Number)
 		e.logOnCommit(ctx, "workflow: a link of an issue to a pull request moved to another issue", "from", holder.Key, "to", issue.Key, "pullRequest", name)
-		if _, err := e.judgeClose(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
+		if _, err := e.judgeMergeWait(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
 			return false, err
 		}
 	}
@@ -152,8 +154,8 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			}
 		}
 	}
-	judged, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("%d of its links went and %d came", len(removed), len(added)))
-	return judged.closed, err
+	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("%d of its links went and %d came", len(removed), len(added)))
+	return judged.moved, err
 }
 
 // linkOf is the link of pull request number of repo, whichever issue holds it, read under the name
@@ -279,13 +281,13 @@ func (e *Engine) refuseLinkOfAnotherIssue(ctx context.Context, tx pgx.Tx, pr rec
 
 // refuseLinkAsOf refuses link, a link of issue to a pull request that is the issue keyed other's,
 // as that issue's (refuseLink, record.LinkRefusedOtherIssue, dispatch://INFRA-5910 decision 8): a
-// pull request is one issue's. The link held issue's close while its read was owed (setHolds), and
-// holds nothing once refused, so that close is judged again (judgeClose).
+// pull request is one issue's. The link held issue's merge while its read was owed (setHolds), and
+// holds nothing once refused, so the wait of that merge is judged again (judgeMergeWait).
 func (e *Engine) refuseLinkAsOf(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink, other string) error {
 	if err := e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, other); err != nil {
 		return err
 	}
-	_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as %s's", prName(link.Repo, link.Number), other))
+	_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as %s's", prName(link.Repo, link.Number), other))
 	return err
 }
 
@@ -373,13 +375,13 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // it stood before its merge, open at its head, and the merge then applies through the merge's own
 // handler (linkReadOf, merged), so the first read of a link whose pull request merged before it
 // records the merge, its commit and GitHub's merge time, as the merge's event would, and tells the
-// architect (mergedNotOwn); a leave of the issue weighs that merge by that time
-// (checkMergeAtLeave), and a merge event delivered after the read finds the row merged and does
+// architect (mergedNotOwn); the move of the issue's merge weighs that merge by that time
+// (keepMergeOfRun, checkMergeAtLeave), and a merge event delivered after the read finds the row merged and does
 // nothing again. The read a clear of the issue's generation queued (fact.Cleared, rereadLinks)
 // records a pull request the record holds no row of only where GitHub shows it open (D3): one
 // GitHub shows merged or closed is the earlier run's, whose clear deleted its row, so the read
 // records nothing of it, marks the link read (record.PullRequestLink.ClearedRead), after which the
-// link holds nothing of the close (setHolds), and judges the close again. Every later read of a
+// link holds nothing of the merge (setHolds), and judges the wait of the merge again. Every later read of a
 // link so marked, the boot's and a link change's among them, records nothing of its pull request
 // either while GitHub shows it merged or closed, so what the clear deleted does not come back; the
 // first that finds it open, after a reopen, takes the mark off and records it as any read records
@@ -410,7 +412,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		if err := e.refuseLink(ctx, tx, *issue, *link, record.LinkRefusedFork, fact.HeadRepo); err != nil {
 			return intake.Result{}, err
 		}
-		_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as a fork's", name))
+		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its link of %s is refused as a fork's", name))
 		return intake.Result{}, err
 	}
 	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
@@ -444,7 +446,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	}
 	if recorded != nil {
 		if link.Refused != "" && recorded.State != record.PullRequestOpen && fact.State == recorded.State {
-			_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
+			_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, held refused as %s, is read %s", name, link.Refused, recorded.State))
 			return intake.Result{}, err
 		}
 		return e.linkReadOf(ctx, tx, fact, *recorded)
@@ -457,7 +459,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		}
 		e.logOnCommit(ctx, "workflow: a read of a linked pull request that merged or closed in an earlier run records nothing of it",
 			"issue", issue.Key, "pullRequest", name, "state", fact.State, "head", fact.HeadSHA, "clearsRead", fact.Cleared)
-		_, err := e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, of an earlier run, is read %s", name, fact.State))
+		_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s, of an earlier run, is read %s", name, fact.State))
 		return intake.Result{}, err
 	}
 	// The row keeps GitHub's own spelling of the repository where the read showed it (the head's, in
@@ -481,7 +483,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	if fact.State == record.PullRequestMerged {
 		return e.linkReadOf(ctx, tx, fact, pr)
 	}
-	_, err = e.judgeClose(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read %s", name, pr.State))
+	_, err = e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its linked %s is read %s", name, pr.State))
 	return intake.Result{}, err
 }
 
@@ -514,12 +516,16 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // row (record.PullRequest.Issue), never a plan task's, and the merge moves no phase of its own. The
 // architect is told (`pr-merged`). In reviewing, the round is asked again (reaskRound, on s, the
 // scope pr's facts are read on), so the merge ends the review of that pull request alone. The links
-// that hold the issue's close lose one where pr is linked (setHolds), so the close is judged again
-// (judgeClose), at pr's merge. It opens no production check while the issue is in the workflow
-// (dispatch://INFRA-5910 D6): the leave of a close the judge makes, or any later leave, opens the
-// check of the merge of the set GitHub made last (checkMergeAtLeave), pr's or another's, whatever
-// order the daemon heard them in. A pull request that is neither linked nor on a branch held by
-// the issue is none of its set, and its merge tells nobody.
+// that hold the issue's merge lose one where pr is linked (setHolds), so the wait of that merge is
+// judged again (judgeMergeWait), at pr's merge. It opens no production check while the issue is in
+// the workflow (dispatch://INFRA-5910 D6): the move into verifying that the judge makes writes the
+// merge of the set GitHub made last as the issue's merge snapshot (keepMergeOfRun,
+// checkMergeAtLeave), pr's or another's, whatever order the daemon heard them in, and verifying
+// opens the check of it (openCheckAtRead). Where the issue waits in verifying already, the judge
+// writes pr's merge as the snapshot where GitHub made it after the snapshot's, and the issue enters
+// verifying again at it (judgeVerifyingSet), so the check that opens there is pr's. A pull request
+// that is neither linked nor on a branch held by the issue is none of its set, and its merge tells
+// nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
@@ -534,7 +540,7 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 		return err
 	}
-	_, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))
+	_, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("pull request %s merged", name))
 	return err
 }
 
@@ -546,17 +552,37 @@ type heldLink struct {
 	row  *record.PullRequest
 }
 
+// hold is why h holds the close, in the record's words (record.PullRequestHold): refused as
+// unserved or unreadable, its read still owed (no row), or open.
+func (h heldLink) hold() record.PullRequestHold {
+	switch {
+	case h.link.Refused == record.LinkRefusedUnserved:
+		return record.PullRequestHoldUnserved
+	case h.link.Refused == record.LinkRefusedUnreadable:
+		return record.PullRequestHoldUnreadable
+	case h.row == nil:
+		return record.PullRequestHoldUnread
+	}
+	return record.PullRequestHoldOpen
+}
+
+// held is h as the close's predicate reads it (record.CloseFacts.PullRequests): the repository and
+// number its link names, and why it holds the close.
+func (h heldLink) held() record.HeldPullRequest {
+	return record.HeldPullRequest{Repo: h.link.Repo, Number: h.link.Number, Hold: h.hold()}
+}
+
 // why is the clause the notice that tells a held link (tellHolds) names it with: why the link holds
 // the close, and the way out of that hold (decision 10): remove its link, or have it merged, or, for
 // a link held refused, give Legion what it lacks there.
 func (h heldLink) why() string {
-	switch {
-	case h.link.Refused == record.LinkRefusedUnserved:
+	switch h.hold() {
+	case record.PullRequestHoldUnserved:
 		return fmt.Sprintf("Legion does not serve %s, so it cannot read the pull request or see it merge. Remove its link, or install on %s the App that is missing there.",
 			h.link.Repo, h.link.Repo)
-	case h.link.Refused == record.LinkRefusedUnreadable:
+	case record.PullRequestHoldUnreadable:
 		return "GitHub does not show it to Legion, so Legion cannot see it merge. Remove its link, or make the pull request readable to Legion's Apps."
-	case h.row == nil:
+	case record.PullRequestHoldUnread:
 		return "Legion has not read it from GitHub yet. Remove its link, or have it merged."
 	}
 	return "it is open. Remove its link, or have it merged."
@@ -569,12 +595,12 @@ func (h heldLink) why() string {
 // architect's notice's (why).
 func (h heldLink) named() string {
 	var holds string
-	switch {
-	case h.link.Refused == record.LinkRefusedUnserved:
+	switch h.hold() {
+	case record.PullRequestHoldUnserved:
 		holds = fmt.Sprintf("it holds the issue's close, since Legion does not serve %s", h.link.Repo)
-	case h.link.Refused == record.LinkRefusedUnreadable:
+	case record.PullRequestHoldUnreadable:
 		holds = "it holds the issue's close, since GitHub does not show it to Legion"
-	case h.row == nil:
+	case record.PullRequestHoldUnread:
 		holds = "it holds the issue's close, since Legion has not read it from GitHub yet"
 	default:
 		holds = "it holds the issue's close while it is open"
@@ -594,7 +620,9 @@ func (h heldLink) named() string {
 // (record.PullRequestLink.ClearedRead) while the record holds no row of its pull request: its read
 // is done, and the merge or the close the clear deleted is the earlier run's (D3). It is the one
 // statement of which links hold a close, a read of the store alone under the deployment's renames
-// (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine.
+// (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine:
+// the move into verifying asks it (closeMerged), and so does the close in verifying, whose
+// predicate takes it as a term (closeWaitFrom, record.CloseFacts.PullRequests).
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {
 	links, err := store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -656,9 +684,9 @@ func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.
 // one `pr-holds-close` that names each such pull request as owner/name#number, why it holds the
 // close and the way out of the hold (heldLink.why), and marks each link it named told, so no later
 // pass names it again: the close of a merge in hand (closeMerged), at the merge, at a child's
-// leave and at each boot, calls it while the close waits, and the architect hears each link once.
-// A new generation clears the marks (record.Store.ClearGeneration). Holds whose links were all
-// named tell nothing.
+// leave and at each boot, and the judge of the close in verifying (judgeCloseNoting) call it while
+// the close waits, and the architect hears each link once. A new generation clears the marks
+// (record.Store.ClearGeneration). Holds whose links were all named tell nothing.
 func (e *Engine) tellHolds(ctx context.Context, tx pgx.Tx, issue record.Issue, holds []heldLink) error {
 	var untold []heldLink
 	for _, held := range holds {

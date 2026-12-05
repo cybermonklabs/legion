@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // stepsSentence finds a task's sentence that lists its steps (stepsLine), which every task of a
@@ -139,6 +140,55 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 			}
 			if !tc.merged && strings.Contains(task, root) {
 				t.Fatalf("the retro task of an open issue whose pull request is open names %s, want the ordinary retro task:\n%s", root, task)
+			}
+		})
+	}
+}
+
+// The findings clause holds of the issue's own merge alone, which put its work on the base
+// already (findingsClause). A pull request that merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its retro is the ordinary
+// one, and its task names no architect's topic. The control is the same issue whose pull request
+// merged into main, whose retro task names the root architect's. Both merge in testing, after the
+// implementer's move on, which no merge into another issue's branch lets the issue make
+// (record.LetsImplementationMove), and walk on from there to the retro by the moves walkTo makes
+// (retroRig.walkTo, which starts its walk at implementing).
+func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		base    string
+		stacked bool
+	}{
+		{name: "merged into another issue's branch", base: "legion/LEGION-209", stacked: true},
+		{name: "merged into main", base: "main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			taskTree(t, r, 44)
+			r.walkTo(t, "LEGION-210", phase.Testing)
+			r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: tc.base})
+			if got := recordedPR(t, r.pool, "LEGION-210"); got.State != record.PullRequestMerged || got.MergedIntoIssueBase != tc.stacked {
+				t.Fatalf("the grandchild's pull request after its merge into %s = %s, merged into another issue's branch %t; want merged, %t",
+					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
+			}
+			for _, step := range []struct {
+				to      phase.Phase
+				trigger TriggerKind
+			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {phase.Retro, TriggerSignOff}} {
+				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
+				issueStandsIn(t, r.pool, "LEGION-210", step.to)
+			}
+
+			retro := phaseStartsOf(superviseRowsOf(t, r.pool, "LEGION-210", "start"), phase.Retro)
+			if len(retro) != 1 {
+				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
+			}
+			root := architectTopic(t, "LEGION-208")
+			if names := strings.Contains(retro[0].Task, root); names == tc.stacked {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s names %s, the root architect's topic: %t, want %t:\n%s",
+					tc.base, root, names, !tc.stacked, retro[0].Task)
 			}
 		})
 	}

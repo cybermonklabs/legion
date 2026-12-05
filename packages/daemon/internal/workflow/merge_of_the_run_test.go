@@ -86,6 +86,7 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 			clock.now = clock.now.Add(time.Minute)
 			mustSpend(t, "the merge of "+linkedPR+" at 09:00, heard after #42's", apply("merged-6990", tc.merged(root.Key)))
 			closedDone(t, pool, root.Key, "the merge of "+linkedPR)
+			readTheChecks(t, pool, apply, root.Key)
 			check := productionCheck(t, pool, root.Key)
 			if check == nil || check.Repo != "sjawhar/legion" || check.Number != 42 || check.MergeSHA != "merge-42" {
 				t.Fatalf("after the close of %s at the merge of %s, which GitHub made at 09:00, its check = %+v, want the check of #42's merge, made at 10:00",
@@ -216,12 +217,14 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 // merge of the issue's set that GitHub made last, by its merged_at (dispatch://INFRA-5910 D6, v16),
 // and no merge opens one while the issue runs. In each row two merges are in hand at the leave,
 // and the one GitHub made last is not the one the daemon heard last, or is the issue's own beside a
-// linked merge whose read GitHub last changed after it:
+// linked merge whose read GitHub last changed after it. Each of the first five paths moves the
+// issue into verifying and writes that merge as its snapshot (keepMergeOfRun), whose check the
+// read of its checks then opens (readTheChecks, openCheckAtRead; dispatch://INFRA-5580):
 //
 //   - the close at the branch read that follows the close without a merge of the last pull
 //     request that held it (lastClosed);
 //   - the entry into merging on the issue's own pull request, merged already (transition,
-//     closeMergedTelling at no merge);
+//     closeMerged at no merge);
 //   - the boot's sweep (sweepMerged);
 //   - the merge of a linked pull request into another issue's branch that ends the hold: that merge
 //     opens no check of its own, though GitHub made it last;
@@ -271,6 +274,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 					HeadSHA: "head-7000", UpdatedAt: linkedAt.Add(time.Minute)}))
 				readBranches(t, r.pool, r.apply, root.Key)
 				closedDone(t, r.pool, root.Key, "the read of the branch after the close of acme/deploy#7000")
+				readTheChecks(t, r.pool, r.apply, root.Key)
 			},
 		},
 		{
@@ -285,6 +289,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				mustSpend(t, "retro completes", r.apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 					Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
 				closedDone(t, r.pool, root.Key, "the entry into merging on #42, merged")
+				readTheChecks(t, r.pool, r.apply, root.Key)
 			},
 		},
 		{
@@ -300,6 +305,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				}
 				sweepInTx(t, r.pool, r.engine)
 				closedDone(t, r.pool, root.Key, "the boot's sweep of the merge of "+linkedPR)
+				readTheChecks(t, r.pool, r.apply, root.Key)
 			},
 		},
 		{
@@ -320,6 +326,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 				merged.Base, merged.MergedAt = "legion/LEGION-300", ten
 				mustSpend(t, "the merge of "+linkedPR+" at 10:00 onto LEGION-300's branch", r.apply("merged-6990", merged))
 				closedDone(t, r.pool, root.Key, "the merge of "+linkedPR+" onto LEGION-300's branch")
+				readTheChecks(t, r.pool, r.apply, root.Key)
 			},
 		},
 		{
@@ -336,9 +343,8 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 					t.Fatalf("premise: before its merge %s's check = %+v, want none while it is in the workflow", child.Key, check)
 				}
 				mustSpend(t, "the merge of #43 at 09:00", r.apply("merged-43", own(43, nine)))
-				if got := issueAt(t, r.pool, child.Key); got != phase.Done {
-					t.Fatalf("after the merge of #43 in the lingering tree %s stands in %s, want done", child.Key, got)
-				}
+				closedDone(t, r.pool, child.Key, "the merge of #43 in the lingering tree")
+				readTheChecks(t, r.pool, r.apply, child.Key)
 			},
 		},
 		{

@@ -46,7 +46,7 @@ func TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast(t *testing
 	}
 	mustSpend(t, "the merge of #42 at 10:00", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42",
 		HeadSHA: "head", MergedAt: ten}))
-	stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42 with "+child.Key+" beneath it")
+	stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42 with "+child.Key+" beneath it")
 	if check := productionCheck(t, pool, root.Key); check != nil {
 		t.Fatalf("premise: while %s waits in merging its check = %+v, want none", root.Key, check)
 	}
@@ -55,6 +55,7 @@ func TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast(t *testing
 	mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 		Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
 	closedDone(t, pool, root.Key, child.Key+"'s leave")
+	readTheChecks(t, pool, apply, root.Key)
 	check := productionCheck(t, pool, root.Key)
 	if check == nil || check.Repo != "sjawhar/legion" || check.Number != 42 || check.MergeSHA != "merge-42" {
 		t.Fatalf("after the close of %s at %s's leave its check = %+v, want the check of #42's merge at 10:00, which landed after %s's at 09:00",

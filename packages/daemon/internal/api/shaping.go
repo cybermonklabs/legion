@@ -640,7 +640,11 @@ type stateNarrowing struct {
 // caller below both is served no `assignments` whichever runs first. The second reads what the
 // first left only to know whether it took anything: run after it, as this table runs them, it
 // finds no row and writes no line, so a caller below assignmentsContract is told of the
-// assignments and not of their `plan` (narrowingsExpected holds that line back).
+// assignments and not of their `plan` (narrowingsExpected holds that line back). So is
+// verifyingContract's band, which drops each issue's `closeWait` whole, with
+// pullRequestsContract's, which takes `pullRequests` from inside it: a caller below both is served
+// no `closeWait` whichever runs first, and the second, run after the first, finds no `closeWait`
+// to take it from.
 //
 // A third pair touches one block, and one band of it writes that block in an older shape
 // rather than taking a key out: repositoriesLiveContract's band writes `repositories` as
@@ -1570,13 +1574,19 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // heldReasonStandIn is the word a held row of reason is served as to a reader that does not admit
 // reason, and false where no older word stands in for it. `awaiting_children` is served as
 // `children_first`: a started parent waiting on its open children is the wait that word named
-// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `children_first` arrived
-// with the field at heldContract, so no reader that knows `admission.held` refuses it
-// (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own
-// and is served as `unclassified` (withoutUnadmittedHeldWords).
+// before gateBasisContract gave it its own (dispatch://INFRA-3320 R13). `close_waits` is served as
+// `at_work`: the word a merged issue whose close waits read before defectCallsContract gave the
+// wait its own word, in `merging`, the phase a reader below verifyingContract is served for it
+// (phaseStandIn), and in `verifying` from that entry on. Both `children_first` and `at_work`
+// arrived with the field at heldContract, so no reader that knows `admission.held` refuses either
+// (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
+// is served as `unclassified` (withoutUnadmittedHeldWords).
 func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
-	if reason == record.HeldAwaitingChildren {
+	switch reason {
+	case record.HeldAwaitingChildren:
 		return record.HeldChildrenFirst, true
+	case record.HeldCloseWaits:
+		return record.HeldAtWork, true
 	}
 	return "", false
 }
@@ -2103,21 +2113,22 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // withoutUnadmittedHeldWords is state whose `admission.held` names no row by a word restore's
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
-// the `children_before_retro` and `task_stopped` of OwnerPlanContract and the
-// `awaiting_children` of gateBasisContract, and tomorrow any word the table gives a later
-// arrival. A reader from heldContract up to such a contract reads `reason` with a `z.enum` of the
-// words before it and refuses the whole body for another.
+// the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
+// gateBasisContract and the `close_waits` of defectCallsContract, and tomorrow any word the table
+// gives a later arrival. A reader from heldContract up to such a contract reads `reason` with a
+// `z.enum` of the words before it and refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own. Every other such word is served as `unclassified` with no
-// `heldBy`: each issue of the two holds OwnerPlanContract added read `unclassified` at every
-// daemon before that contract, and a word no row of the table declares is no word any older
-// reader is known to admit. `unclassified` and `children_first` both arrived with the field, so
-// every reader that knows the field admits them. So the row is served as that reader read it
-// before, and every other row as it stands.
+// gateBasisContract gave it its own, and `close_waits` as `at_work`, the word a merged issue whose
+// close waits read before defectCallsContract gave the wait its own. Every other such word is
+// served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
+// read `unclassified` at every daemon before that contract, and a word no row of the table
+// declares is no word any older reader is known to admit. `unclassified`, `children_first` and
+// `at_work` all arrived with the field, so every reader that knows the field admits them. So the
+// row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the
 // rows are copied before one is written, so the state the source answered is left as it was. It
@@ -2408,14 +2419,21 @@ func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-// withoutPullRequests is the issue with no `pullRequests`, the key pullRequestsContract added to
-// the state and the record; `pullRequest`, the newest open pull request of the issue's set, stays,
-// which is the one pull request a reader before it reads (dispatch://INFRA-5910 D8). The field is
-// `omitempty`, so the band reports a move only for an issue whose set holds a pull request. Issue
-// is a value, so the state the source answered is left as it was.
+// withoutPullRequests is the issue with no `pullRequests` and no `closeWait.pullRequests`, the two
+// keys pullRequestsContract added to an issue of the state and the record; `pullRequest`, the
+// newest open pull request of the issue's set, stays, which is the one pull request a reader before
+// it reads (dispatch://INFRA-5910 D8), and so does the rest of `closeWait`. Both fields are
+// `omitempty`, so the band reports a move only for an issue whose set holds a pull request or whose
+// close a pull request of it holds. Issue is a value and its `closeWait` is copied before it is
+// written, so the state the source answered is left as it was.
 func withoutPullRequests(issue Issue) (Issue, bool) {
 	moved := len(issue.PullRequests) > 0
 	issue.PullRequests = nil
+	if issue.CloseWait != nil && len(issue.CloseWait.PullRequests) > 0 {
+		wait := *issue.CloseWait
+		wait.PullRequests = nil
+		issue.CloseWait, moved = &wait, true
+	}
 	return issue, moved
 }
 

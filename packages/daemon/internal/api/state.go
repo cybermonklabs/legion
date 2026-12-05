@@ -700,10 +700,10 @@ type Admission struct {
 	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
 	// again — except while it waits on another issue (record.KeepsSlot, blockers.waitsOf). So one tree with three started children holds
 	// three of these, and an issue at work, one held and one waiting on a person are each here,
-	// while one in accepting, retro or merging — a merger at work in merging, one in merging whose start a
-	// closed design gate holds (the outbox's mergerWaitsForTheDesignGate) and a merged root
-	// standing in merging while the rest of its tree runs — and one whose phase has left the
-	// workflow, done or a status Dispatch took it out of the workflow with, are in neither list.
+	// while one in accepting, retro or merging — a merger at work in merging, and one in merging
+	// whose start a closed design gate holds (the outbox's mergerWaitsForTheDesignGate) — and one
+	// whose phase has left the workflow, done or a status Dispatch took it out of the workflow with,
+	// are in neither list.
 	// An issue the daemon has started that waits on another issue in a phase that keeps a slot is
 	// missing from here too, other than the three roots that keep their slot through such a wait
 	// (blockers.waitsOf): it holds no slot while it waits (record.Issue.ReleasedForWaitAt,
@@ -1104,9 +1104,9 @@ type Issue struct {
 	PodHold *PodHoldView `json:"podHold,omitempty"`
 	// CloseWait is what the issue's close waits for (CloseWaitView): present for an issue in
 	// verifying, and for one in retro or merging, or held from either, that holds a reported
-	// defect. It is the issue's stored wait, which close-wait.md renders (record.StoredWait), read
-	// in this state's own snapshot. Absent from every issue of the body served a caller below the
-	// verifying entry (withoutCloseWait).
+	// defect (report_defect). It is the issue's stored wait, which close-wait.md renders
+	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
+	// served a caller below the verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
 	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
 	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
@@ -1176,29 +1176,41 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 
 // CloseWaitView is what an issue's close waits for, as the state shows it (record.StoredWait):
 // since when the issue waits (the merge's time, absent before a merge), each issue beneath it in
-// the workflow and each open child Dispatch holds, each check of its Verification document with
-// no pass, its production check where it holds the close, each reported defect, the count of the
-// next changes the issue has started, the checks a person must approve and a read of the checks
-// that does not count. Each item says since when it stands. An issue in retro or merging, or held
-// from either, carries only its reported defects, `nextChanges` and `since` where set: nothing else
-// of the close is read before the merge. No plugin code reads a member of it, so none is
-// enumerated: each word is the daemon's own, as close-wait.md writes it.
+// the workflow and each open child Dispatch holds, each pull request of its set that holds the
+// close (the pull-requests entry, dispatch://INFRA-5910 D4), each check of its Verification
+// document with no pass, its production check where it holds the close, each reported defect, the
+// count of the next changes the issue has started, the checks a person must approve and a read of
+// the checks that does not count. Each item says since when it stands. An issue in retro or
+// merging, or held from either, carries only its reported defects, `nextChanges` and `since` where
+// set: nothing else of the close is read before the merge. No plugin code reads a member of it, so
+// none is enumerated: each word is the daemon's own, as close-wait.md writes it.
 type CloseWaitView struct {
-	Since        *time.Time               `json:"since,omitempty"`
-	Beneath      []CloseWaitIssueView     `json:"beneath,omitempty"`
-	OpenChildren []CloseWaitIssueView     `json:"openChildren,omitempty"`
-	Checks       []CloseWaitCheckView     `json:"checks,omitempty"`
-	Production   *CloseWaitProductionView `json:"production,omitempty"`
-	Defects      []CloseWaitDefectView    `json:"defects,omitempty"`
-	NextChanges  int                      `json:"nextChanges"`
-	Unapproved   *CloseWaitUnapprovedView `json:"unapproved,omitempty"`
-	Unread       *CloseWaitUnreadView     `json:"unread,omitempty"`
+	Since        *time.Time                 `json:"since,omitempty"`
+	Beneath      []CloseWaitIssueView       `json:"beneath,omitempty"`
+	OpenChildren []CloseWaitIssueView       `json:"openChildren,omitempty"`
+	PullRequests []CloseWaitPullRequestView `json:"pullRequests,omitempty"`
+	Checks       []CloseWaitCheckView       `json:"checks,omitempty"`
+	Production   *CloseWaitProductionView   `json:"production,omitempty"`
+	Defects      []CloseWaitDefectView      `json:"defects,omitempty"`
+	NextChanges  int                        `json:"nextChanges"`
+	Unapproved   *CloseWaitUnapprovedView   `json:"unapproved,omitempty"`
+	Unread       *CloseWaitUnreadView       `json:"unread,omitempty"`
 }
 
 // CloseWaitIssueView is an issue the close waits for, with its status (record.WaitIssue).
 type CloseWaitIssueView struct {
 	Key    string    `json:"key"`
 	Status string    `json:"status"`
+	Since  time.Time `json:"since"`
+}
+
+// CloseWaitPullRequestView is a pull request of the issue's set that holds its close: its
+// repository and number, as the issue's link names them, why it holds the close (`open`, `unread`,
+// `unserved` or `unreadable`, record.PullRequestHold) and since when (record.WaitPullRequest).
+type CloseWaitPullRequestView struct {
+	Repo   string    `json:"repo"`
+	Number int       `json:"number"`
+	Hold   string    `json:"hold"`
 	Since  time.Time `json:"since"`
 }
 
@@ -1706,8 +1718,9 @@ type HandoffRecordView struct {
 // generation clears it, so a request for changes stays through implementing and testing, and an
 // approval through retro and every phase after it; absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
-// a merged root waits in merging for the rest of its tree, so an operator reads the merge
-// here rather than guessing at it.
+// a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
+// root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
+// rather than guessing at it.
 // MergeState is GitHub's own merge state for the head, in GitHub's lowercase spelling, as the
 // daemon's last read of the pull request found it (record.PullRequest.MergeState); absent until
 // that read has run. It is what says whether GitHub would merge the head now ("clean") or holds
@@ -2016,9 +2029,11 @@ type WhyView struct {
 // covers (version.go), since a reader before it parses the four with a strict enum.
 type WhyState string
 
-// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped), it
-// waits in the admission line (WhyWaiting), something holds it where it stands (WhyBlocked), or
-// it stands in neither the line nor the work at all (WhyUnlisted).
+// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
+// (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
+// issue of `admission.active` whose next change's start waits for the head its last pull request
+// merged; something holds it where it stands (WhyBlocked); or it stands in neither the line nor
+// the work at all (WhyUnlisted).
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyWaiting      WhyState = "waiting"

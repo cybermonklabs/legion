@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -72,10 +73,45 @@ func stillOpen(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, a
 	}
 }
 
+// closedDone fails the test unless the merge of key's set moved key to its close after after: since
+// dispatch://INFRA-5580 a merge that nothing of the issue's set holds stands the issue in verifying,
+// with the status testing, where its close waits for the read of its checks (closeMerged), and
+// writes no done; closedAtRead makes that read.
 func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
+	if got := storedIssue(t, pool, key); got.Phase != phase.Verifying || got.Status != "testing" {
+		t.Fatalf("after %s %s stands in %s at %s, want verifying at testing: nothing of its set holds its close", after, key, got.Phase, got.Status)
+	}
+	for _, write := range statusWrites(t, pool, key) {
+		if write.Status == "done" {
+			t.Fatalf("after %s %s's status writes hold done (%+v), want none before the read of its checks", after, key, write)
+		}
+	}
+}
+
+// readTheChecks applies the outbox's read of key's checks after its newest entry into verifying:
+// its Verification document holds no check and Dispatch lists no child, so the read decides
+// nothing but what else the close waits for, and opens the production check where the project
+// runs one (openCheckAtRead).
+func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string) {
+	t.Helper()
+	issue := storedIssue(t, pool, key)
+	wait, err := storedWaitOf(issue)
+	if err != nil || wait.Entered.IsZero() {
+		t.Fatalf("the stored wait of %s = %+v, %v; want an entry into verifying", key, wait, err)
+	}
+	mustSpend(t, "the read of "+key+"'s checks", apply("close-read-"+key, intake.CloseChecksRead{Issue: key, Generation: issue.Generation,
+		ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
+}
+
+// closedAtRead fails the test unless key, in verifying, closes done at the read of its checks
+// (readTheChecks): nothing else holds its close after after.
+func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, after string) {
+	t.Helper()
+	closedDone(t, pool, key, after)
+	readTheChecks(t, pool, apply, key)
 	if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
-		t.Fatalf("after %s %s stands in %s at %s, want done", after, key, got.Phase, got.Status)
+		t.Fatalf("after %s and the read of its checks %s stands in %s at %s, want done", after, key, got.Phase, got.Status)
 	}
 }
 
@@ -169,15 +205,15 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
-		stillOpen(t, pool, root.Key, phase.Merging, "the merge of #42")
-		if told := noticesOf(t, pool, root.Key, "pr-merged"); !slices.ContainsFunc(told, func(n record.Notice) bool {
-			return strings.Contains(n.Reason, "close is waiting for "+child.Key)
+		stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42")
+		if told := noticesOf(t, pool, root.Key, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
+			return strings.Contains(n.Reason, "beneath it:\n- "+child.Key)
 		}) {
-			t.Fatalf("after the merge of #42 the pr-merged notices are %+v, want one that says the close waits for %s", told, child.Key)
+			t.Fatalf("after the merge of #42 the close-waits notices are %+v, want one that says the close waits for %s", told, child.Key)
 		}
 		mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 			Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
-		closedDone(t, pool, root.Key, child.Key+"'s leave")
+		closedAtRead(t, pool, apply, root.Key, child.Key+"'s leave")
 	})
 
 	t.Run("row 3: a linked merge in reviewing ends the review of that pull request alone", func(t *testing.T) {

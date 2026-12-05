@@ -205,9 +205,7 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 		if pr := storedPullRequest(t, pool, replayRepo, 3955); pr == nil || pr.Linked || !slices.Contains(pullRequestSetOf(t, pool, replayIssue), draft) {
 			t.Errorf("#3955 is %+v in the set %v, want it unlinked and still in the set: it is on the issue's own branch", pr, pullRequestSetOf(t, pool, replayIssue))
 		}
-		if got := storedIssue(t, pool, replayIssue); got.Phase != phase.Done {
-			t.Errorf("after #3955's link went %s stands in %s, want done: nothing of its set holds the close", replayIssue, got.Phase)
-		}
+		closedAtRead(t, pool, apply, replayIssue, "#3955's link went, nothing of its set holding the close")
 	})
 }
 

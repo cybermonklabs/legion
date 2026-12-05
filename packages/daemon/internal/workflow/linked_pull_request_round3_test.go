@@ -43,6 +43,7 @@ func TestTheFirstLookOfACheckOpenedWhileALinkHoldsTheCloseRunsOnceTheIssueCloses
 	clock.now = clock.now.Add(time.Minute)
 	mustSpend(t, "the removal of the link", apply("unlinked", linkEvent(t, pool, root.Key, "", 3)))
 	closedDone(t, pool, root.Key, "the removal of the link")
+	readTheChecks(t, pool, apply, root.Key)
 	done := storedIssue(t, pool, root.Key)
 	check := productionCheck(t, pool, root.Key)
 	if check == nil || !check.Open() || check.Number != 42 || check.MergeSHA != "merge-a" {

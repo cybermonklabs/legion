@@ -89,7 +89,6 @@ A decision only a person can make goes to the architect above you, never into yo
 
 ## Across repositories
 
-Split a change across repositories into children of one repository each, choosing it at creation (`dispatch issue … --repo <owner/name>`).
 An issue may have as many pull requests as its work needs, and a fix in another repository can be one of them, linked on the issue (`dispatch issue-update --issue <KEY> --external-link <url>`).
 The issue's work ends when none of its pull requests is open.
 Plan the number and size of an issue's pull requests to ship as fast as the repository allows.

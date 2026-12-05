@@ -24,16 +24,26 @@ package api
 // the issue left is in neither the set nor the merge, so no view serves it, and the issue's next
 // task names it (dispatch://INFRA-5910/comment/234a0d3e-de71-4456-bafe-c042a6191e4d).
 //
+// Both routes' `closeWait` (api.CloseWaitView) gains `pullRequests` (api.CloseWaitPullRequestView):
+// each pull request of the issue's set that holds its close (workflow's setHolds, D4), with `repo`
+// and `number` as the issue's link names them, `hold`, why it holds the close (`open`, `unread`,
+// `unserved` or `unreadable`), and `since`. A pull request linked while the issue waits in
+// verifying holds its close there as it held the move into verifying, and close-wait.md names the
+// same items. As every member of `closeWait`, the words of `hold` are not enumerated: no plugin
+// code reads them.
+//
 // A caller below this entry, by the contract it states, else its pod's highest, is served each
-// issue without `pullRequests` (this entry's band, withoutPullRequests): its strict reader refuses
-// a key it does not name, and `pullRequest` is all it reads of an issue's pull requests. The band
-// takes no key another band takes.
+// issue without `pullRequests` and its `closeWait` without `pullRequests` (this entry's band,
+// withoutPullRequests): its strict reader refuses a key it does not name, and `pullRequest` is all
+// it reads of an issue's pull requests. The band takes no key another band takes, though the
+// verifying entry's band takes the whole `closeWait` that holds one of them for a caller below both
+// (shaping.go's stateNarrowings).
 //
 // `pullRequests.*.state` and `pullRequests.*.mergeState` are enumerated rows of this entry
 // (enumeratedFields), with the words of `pullRequest`'s own two fields (answers.go's
 // pullRequestStateWords and mergeStateWords), each recorded whole at it, since the key arrived with
-// the entry. `packages/contracts/src/legion-api.ts` mirrors `pullRequests`. No request a plugin
-// sends moves.
+// the entry. `packages/contracts/src/legion-api.ts` mirrors `pullRequests` and
+// `closeWait.pullRequests`. No request a plugin sends moves.
 //
 // The record of the set is migration `20261204192929_pull_requests_by_repository_and_number`,
 // which keys `pull_requests` by repository and number and keeps an issue's links to pull requests
@@ -48,7 +58,7 @@ func init() {
 	registerEntry(contractEntry{
 		id: pullRequestsContract, slug: "pull-requests",
 		bands: []stateNarrowing{
-			{contract: pullRequestsContract, issue: withoutPullRequests, dropped: "the issues' pullRequests"},
+			{contract: pullRequestsContract, issue: withoutPullRequests, dropped: "the issues' pullRequests and closeWait.pullRequests"},
 		},
 		enumeratedFields: []EnumeratedField{
 			// `state` and `mergeState` of each pull request of an issue's set

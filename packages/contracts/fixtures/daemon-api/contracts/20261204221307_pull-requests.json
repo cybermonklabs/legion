@@ -3,6 +3,12 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
+        "closeWait.pullRequests",
+        "closeWait.pullRequests.*",
+        "closeWait.pullRequests.*.hold",
+        "closeWait.pullRequests.*.number",
+        "closeWait.pullRequests.*.repo",
+        "closeWait.pullRequests.*.since",
         "pullRequests",
         "pullRequests.*",
         "pullRequests.*.head",
@@ -35,6 +41,12 @@
     {
       "answer": "state",
       "addKeyPaths": [
+        "issues.*.closeWait.pullRequests",
+        "issues.*.closeWait.pullRequests.*",
+        "issues.*.closeWait.pullRequests.*.hold",
+        "issues.*.closeWait.pullRequests.*.number",
+        "issues.*.closeWait.pullRequests.*.repo",
+        "issues.*.closeWait.pullRequests.*.since",
         "issues.*.pullRequests",
         "issues.*.pullRequests.*",
         "issues.*.pullRequests.*.head",

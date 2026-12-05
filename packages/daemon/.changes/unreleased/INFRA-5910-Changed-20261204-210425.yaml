@@ -7,15 +7,21 @@ body: |-
     20261204192929_pull_requests_by_repository_and_number), so a second pull request from
     `legion/<KEY>` replaces none, and it logs each pull request that opens on a branch where another
     of the issue is open (INFRA-4091). It hears each repository a link names, and reads each pull
-    request in its own repository. A merge no longer closes the issue while a pull request the issue
-    links is open: the issue waits in `merging`, the architect is told once of each pull request
-    that holds the close (`pr-holds-close`), with the way out, remove its link or have it merged.
-    No merge opens a production check while the issue is in the workflow: the issue's leave, at its
-    close or at a person's `done`, opens the check of the newest merge of its pull requests, a
-    linked one's included, newest by GitHub's merge time (a read of a link records it as a merge
-    event does), among the merges GitHub made after the run began, the issue's own included (a run
-    that left before its first phase counts its own merge whenever GitHub made it), and starts its
-    first look. A clear of the issue's pull requests, at a rerun or a re-admission, keeps only the
+    request in its own repository. A merge no longer moves the issue into `verifying` while a pull
+    request the issue links is open: the issue waits in `merging`, the architect is told once of each
+    pull request that holds the close (`pr-holds-close`), with the way out, remove its link or have
+    it merged. A pull request linked while the issue waits in `verifying` holds its close there too,
+    and close-wait.md and `closeWait.pullRequests` name each pull request that holds it.
+    No merge opens a production check while the issue is in the workflow: the move into `verifying`
+    takes the newest merge of its pull requests, a linked one's included, newest by GitHub's merge
+    time (a read of a link records it as a merge event does), among the merges GitHub made after the
+    run began, the issue's own included (a run that left before its first phase counts its own merge
+    whenever GitHub made it), and the read of its checks there opens the check of that merge and
+    starts its first look; a later merge of the set, recorded while the issue waits in `verifying`,
+    takes its place, and a merge of an earlier run moves the issue into no `verifying`, is told once
+    as `pr-merged`, and sets back no architect's `done` on a child. A person's `done` opens the check
+    of the same choice. A clear of the issue's pull requests, at a rerun or a re-admission, keeps
+    only the
     open ones, and the read of each link it queues records the linked pull request only where
     GitHub shows it open: a merge or a close of the earlier run does not come back, at that read or
     at any later one, the boot's included, until a read finds the pull request open, opens no check

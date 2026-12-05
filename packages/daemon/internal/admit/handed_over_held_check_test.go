@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -86,9 +87,15 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	apply(t, pool, admission, "unlinked", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: handed.Status,
 		Title: child, Parent: root, Rank: "B", LinksKnown: true}, engine)
 	done := issue(t, pool, child)
-	if done.Phase != phase.Done {
-		t.Fatalf("premise: after the removal of its link %s stands in %s at %s, want done on #42's merge", child, done.Phase, done.Status)
+	if done.Phase != phase.Verifying {
+		t.Fatalf("premise: after the removal of its link %s stands in %s at %s, want verifying on #42's merge", child, done.Phase, done.Status)
 	}
+	read := intake.CloseChecksRead{Issue: child, Generation: done.Generation, ReadAt: fixedNow.Add(time.Second),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}}
+	if result, err := intake.ApplyFact(context.Background(), pool, "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the read of %s's checks = %+v, %v", child, result.Refusal, err)
+	}
+	done = issue(t, pool, child)
 	check := readCheck()
 	if check == nil || !check.Open() || check.Number != 42 || check.MergeSHA != "merge-42" {
 		t.Fatalf("after the close of %s the check of #42's merge = %+v, want it open: the carried merge was never checked", child, check)
