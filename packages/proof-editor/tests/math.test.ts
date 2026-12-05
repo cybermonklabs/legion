@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless";
 import { drawFormula } from "../src/math-dom";
 import { withDomWindow } from "./dom-window";
@@ -9,7 +11,7 @@ import { withMarksEditor } from "./marks-editor";
 
 const table = JSON.parse(
   readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/testdata/fixtures.json", import.meta.url),
+    new URL("../../envoy/internal/dispatch/pmdoc/testdata/math-fixtures.json", import.meta.url),
     "utf8"
   )
 ) as { name: string; markdown: string; pm_json: unknown }[];
@@ -19,6 +21,7 @@ const blockSchema = JSON.parse(
     "utf8"
   )
 );
+const stagedSchema = { ...blockSchema, version: blockSchema.version + 1 };
 
 function formulas(doc: ProseMirrorNode): string[] {
   const result: string[] = [];
@@ -36,7 +39,7 @@ for (const row of table.filter((row) => row.name.startsWith("math-"))) {
   test(`shared parse table: ${row.name}`, async () => {
     let id = 0;
     const engine = await createHeadlessProof({
-      blockSchema,
+      blockSchema: stagedSchema,
       blockId: () => `b-${String(++id).padStart(6, "0")}`,
     });
     const parsed = engine.parseMarkdown(row.markdown);
@@ -44,8 +47,22 @@ for (const row of table.filter((row) => row.name.startsWith("math-"))) {
     const source = formulas(parsed);
     expect(formulas(engine.parseMarkdown(engine.serializeMarkdown(parsed)))).toEqual(source);
     if (row.name === "math-forms") expect(source).toHaveLength(4);
+    if (row.name === "math-fences") {
+      expect(source).toEqual(["\\text{cost \\$5}+a$$b\n$$$\n\\{x_y*z\\}\n$$$$\nend"]);
+      expect(engine.serializeMarkdown(parsed)).toContain("$$$$$\n");
+    }
     if (row.name === "math-dollars") {
-      expect(source).toEqual(["a_1", "b^{2}", "x", "5", "\\alpha+\\{a_b*c\\}+\\$5", "x_1\n\nx_2"]);
+      expect(source).toEqual([
+        "a_1",
+        "b^{2}",
+        "x",
+        "5",
+        "\\alpha+\\{a_b*c\\}+\\$5",
+        "x_1\n\nx_2",
+        "\\sum_{i=1}^{n} a_i",
+        "x^{2}",
+        "x",
+      ]);
     }
   });
 }
@@ -75,18 +92,175 @@ test("math renders MathML safely and reports an invalid formula beside its sourc
 });
 
 test("a math edit keeps the source DOM under the caret and writes the same source to Yjs", async () => {
-  await withMarksEditor("Before $x_1$ after.\n", async ({ view, handle }) => {
-    const source = view.dom.querySelector<HTMLElement>("[data-math-source]");
-    expect(source).not.toBeNull();
-    let position = -1;
-    view.state.doc.descendants((node, pos) => {
-      if (node.type.name === "math_inline") position = pos;
-    });
-    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, position + 1)));
-    expect(source?.hidden).toBe(false);
-    view.dispatch(view.state.tr.insertText("\\alpha+", position + 1));
-    expect(view.dom.querySelector("[data-math-source]")).toBe(source);
-    expect(formulas(view.state.doc)).toEqual(["\\alpha+x_1"]);
-    expect(handle.getMarkdown()).toContain("$\\alpha+x_1$");
-  });
+  await withMarksEditor(
+    "Before $x_1$ after.\n",
+    async ({ view, handle }) => {
+      const source = view.dom.querySelector<HTMLElement>("[data-math-source]");
+      expect(source).not.toBeNull();
+      let position = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "math_inline") position = pos;
+      });
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, position + 1)));
+      expect(source?.hidden).toBe(false);
+      view.dispatch(view.state.tr.insertText("\\alpha+", position + 1));
+      expect(view.dom.querySelector("[data-math-source]")).toBe(source);
+      expect(formulas(view.state.doc)).toEqual(["\\alpha+x_1"]);
+      expect(handle.getMarkdown()).toContain("$\\alpha+x_1$");
+    },
+    { blockSchema: stagedSchema }
+  );
+});
+
+test("the release parser stays off, while stored math still reads, renders and edits at N", async () => {
+  const engine = await createHeadlessProof({ blockSchema });
+  const staged = await createHeadlessProof({ blockSchema: stagedSchema });
+  const markdown = "Before $\\alpha+\\{x_1*y\\}$ after.\n\n```math\nx^{2}\n```\n";
+  expect(formulas(engine.parseMarkdown(markdown))).toEqual([]);
+  expect(engine.parseMarkdown(markdown).lastChild?.type.name).toBe("code_block");
+  const stored = staged.parseMarkdown(markdown);
+  expect(formulas(stored)).toEqual(["\\alpha+\\{x_1*y\\}", "x^{2}"]);
+  expect(engine.serializeMarkdown(stored)).toContain("$\\alpha+\\{x_1*y\\}$");
+  await withMarksEditor(
+    "",
+    async ({ view, ydoc }) => {
+      const peer = new Y.Doc();
+      try {
+        prosemirrorToYXmlFragment(stored, peer.getXmlFragment("prosemirror"));
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        expect(formulas(view.state.doc)).toEqual(formulas(stored));
+        view.dispatch(view.state.tr.insertText("Next to it. ", 1));
+        expect(formulas(view.state.doc)).toEqual(formulas(stored));
+        expect(view.dom.querySelectorAll("[data-math]")).toHaveLength(2);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { blockSchema }
+  );
+});
+
+test("mixed stored code and native display math keep their kinds and source through edits", async () => {
+  const ordinary = await createHeadlessProof({ blockSchema });
+  const staged = await createHeadlessProof({ blockSchema: stagedSchema });
+  const code = ordinary.parseMarkdown("```math\nlegacy \\$5 + $$$\n```\n").firstChild;
+  if (!code) throw new Error("missing legacy code fixture");
+  const boundary = table.find((row) => row.name === "math-fences");
+  if (!boundary) throw new Error("missing shared dollar fence fixture");
+  const native = staged.parseMarkdown(boundary.markdown);
+  const stored = staged.schema.node("doc", null, [
+    staged.schema.nodeFromJSON(code.toJSON()),
+    ...native.content.content,
+  ]);
+  for (const schema of [blockSchema, stagedSchema]) {
+    await withMarksEditor(
+      "",
+      async ({ view, handle, ydoc }) => {
+        const peer = new Y.Doc();
+        try {
+          prosemirrorToYXmlFragment(stored, peer.getXmlFragment("prosemirror"));
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+          let prose = -1;
+          view.state.doc.descendants((node, pos) => {
+            if (
+              node.type.name === "paragraph" &&
+              node.textContent === "Native delimiter boundaries."
+            )
+              prose = pos + 1;
+          });
+          expect(prose).toBeGreaterThan(0);
+          view.dispatch(view.state.tr.insertText("Adjacent edit. ", prose));
+          let position = -1;
+          view.state.doc.descendants((node, pos) => {
+            if (node.type.name === "math_block") position = pos + node.nodeSize - 1;
+          });
+          expect(position).toBeGreaterThan(0);
+          view.dispatch(view.state.tr.insertText("+z_2", position));
+          const codes: ProseMirrorNode[] = [];
+          view.state.doc.descendants((node) => {
+            if (node.type.name === "code_block") codes.push(node);
+          });
+          expect(codes).toHaveLength(1);
+          expect(codes[0].toJSON()).toEqual(code.toJSON());
+          expect(formulas(view.state.doc)).toEqual([`${formulas(stored)[0]}+z_2`]);
+          const markdown = handle.getMarkdown();
+          expect(markdown).toContain("```math\nlegacy \\$5 + $$$\n```");
+          expect(markdown).toContain(`$$$$$\n${formulas(stored)[0]}+z_2\n$$$$$`);
+        } finally {
+          peer.destroy();
+        }
+      },
+      { blockSchema: schema }
+    );
+  }
+});
+
+test("typing makes math only in a creatable editor and keeps prices and code as text", async () => {
+  for (const schema of [blockSchema, stagedSchema]) {
+    await withMarksEditor(
+      "",
+      ({ view, handle, press }) => {
+        const type = (text: string) => {
+          for (const char of text) {
+            const { from, to } = view.state.selection;
+            if (
+              !view.someProp("handleTextInput", (input) =>
+                input(view, from, to, char, () => view.state.tr.insertText(char, from, to))
+              )
+            ) {
+              view.dispatch(view.state.tr.insertText(char, from, to));
+            }
+          }
+        };
+        type("It costs $110 a month and $20 more. ");
+        expect(formulas(view.state.doc)).toEqual([]);
+        type("$x_1$");
+        expect(formulas(view.state.doc)).toEqual(schema === stagedSchema ? ["x_1"] : []);
+        handle.setMarkdown("Code ");
+        view.dispatch(
+          view.state.tr
+            .setSelection(TextSelection.atEnd(view.state.doc))
+            .setStoredMarks([view.state.schema.marks.inlineCode.create()])
+        );
+        type("$x$");
+        expect(formulas(view.state.doc)).toEqual([]);
+        for (const marker of ["$$", "```math"]) {
+          handle.setMarkdown("");
+          view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+          type(marker);
+          expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+          press("Enter");
+          expect(view.state.doc.firstChild?.type.name).toBe(
+            schema === stagedSchema
+              ? "math_block"
+              : marker === "```math"
+                ? "code_block"
+                : "paragraph"
+          );
+        }
+      },
+      { blockSchema: schema }
+    );
+  }
+});
+
+test("legacy stored math code stays code at N and draws only when creation is enabled", async () => {
+  for (const schema of [blockSchema, stagedSchema]) {
+    await withMarksEditor(
+      "",
+      ({ view, handle }) => {
+        const code = view.state.schema.nodes.code_block.create(
+          { language: "math" },
+          view.state.schema.text("\\int_0^1 x^2")
+        );
+        view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, code));
+        expect(view.state.doc.firstChild?.type.name).toBe("code_block");
+        expect(handle.getMarkdown()).toContain("```math\n\\int_0^1 x^2\n```");
+        expect(view.dom.querySelectorAll("[data-math]")).toHaveLength(
+          schema === stagedSchema ? 1 : 0
+        );
+      },
+      { blockSchema: schema }
+    );
+  }
 });

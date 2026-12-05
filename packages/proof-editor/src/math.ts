@@ -1,11 +1,13 @@
+import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { NodeSchema } from "@milkdown/kit/transformer";
-import { $nodeSchema, $remark } from "@milkdown/kit/utils";
+import { $nodeSchema, $prose, $remark } from "@milkdown/kit/utils";
 import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
 import { math } from "micromark-extension-math";
 import type { Code, Construct, State, Tokenizer } from "micromark-util-types";
 import type { Processor, Transformer } from "unified";
+import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
 interface MathLiteral extends Literal {
@@ -31,6 +33,16 @@ declare module "micromark-util-types" {
 const whitespace = (code: Code): boolean =>
   code !== null && (code < 0 || /\p{White_Space}/u.test(String.fromCodePoint(code)));
 const ending = (code: Code): boolean => code === null || code === -3 || code === -4 || code === -5;
+
+export function mathCreatable(schema: BlockSchema | undefined): boolean {
+  return (
+    schema !== undefined &&
+    ["math_inline", "math_block"].every((name) => {
+      const node = schema.nodes?.find((node) => node.name === name);
+      return node !== undefined && creatable(schema.version, node);
+    })
+  );
+}
 
 // The token owns its source. Markdown never interprets escapes, marks or HTML inside it.
 const inline: Tokenizer = function (effects, ok, nok) {
@@ -73,7 +85,7 @@ const inline: Tokenizer = function (effects, ok, nok) {
 };
 
 // The standard flow tokenizer handles container prefixes, lazy lines and interruption.
-// A lookahead limits its opener to two dollars on a line of their own.
+// A lookahead limits its opener to two or more dollars on a line of their own.
 const displayFence: Tokenizer = (effects, ok, nok) => {
   let dollars = 0;
   let spacing = false;
@@ -83,11 +95,11 @@ const displayFence: Tokenizer = (effects, ok, nok) => {
     return fence(code);
   }
   function fence(code: Code): State | undefined {
-    if (code === 36 && dollars < 2 && !spacing) {
+    if (code === 36 && !spacing) {
       dollars++;
-    } else if (dollars === 2 && (code === 32 || code === -2 || code === -1)) {
+    } else if (dollars >= 2 && (code === 32 || code === -2 || code === -1)) {
       spacing = true;
-    } else if (dollars === 2 && ending(code)) {
+    } else if (dollars >= 2 && ending(code)) {
       effects.exit("dispatchMathBlock");
       return ok(code);
     } else {
@@ -124,30 +136,33 @@ const fromMarkdown: FromMarkdownExtension = {
   },
 };
 
-export function remarkMath(this: Processor): Transformer<Root, Root> {
+export function remarkMath(this: Processor, { enabled = true } = {}): Transformer<Root, Root> {
   const data = this.data();
-  data.micromarkExtensions ??= [];
-  data.micromarkExtensions.push({
-    text: { 36: { name: "dispatchMathInline", tokenize: inline } },
-    flow: { 36: displayFlow },
-  });
-  data.fromMarkdownExtensions ??= [];
-  data.fromMarkdownExtensions.push(mathFromMarkdown(), fromMarkdown);
+  if (enabled) {
+    data.micromarkExtensions ??= [];
+    data.micromarkExtensions.push({
+      text: { 36: { name: "dispatchMathInline", tokenize: inline } },
+      flow: { 36: displayFlow },
+    });
+    data.fromMarkdownExtensions ??= [];
+    data.fromMarkdownExtensions.push(mathFromMarkdown(), fromMarkdown);
+  }
   data.toMarkdownExtensions ??= [];
   data.toMarkdownExtensions.push({
     handlers: {
       math_inline: (node) => `$${(node as MathLiteral).value}$`,
       math_block: (node) => {
         const value = (node as MathLiteral).value;
-        let width = 3;
-        for (const run of value.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
-        const fence = "`".repeat(width);
-        return `${fence}math\n${value}\n${fence}`;
+        let width = 2;
+        for (const run of value.matchAll(/\$+/g)) width = Math.max(width, run[0].length + 1);
+        const fence = "$".repeat(width);
+        return `${fence}\n${value}\n${fence}`;
       },
     },
-    unsafe: [{ character: "$", inConstruct: "phrasing" }],
+    unsafe: enabled ? [{ character: "$", inConstruct: "phrasing" }] : [],
   });
   return function transform(tree: Root): void {
+    if (!enabled) return;
     function walk(node: { type: string; lang?: string | null; children?: unknown[] }): void {
       if (node.type === "math" || (node.type === "code" && node.lang === "math"))
         node.type = "math_block";
@@ -157,7 +172,14 @@ export function remarkMath(this: Processor): Transformer<Root, Root> {
   };
 }
 
-export const mathRemarkPlugin = $remark("dispatchMath", () => remarkMath);
+export const mathRemarkPlugin = (schema: BlockSchema | undefined) =>
+  $remark(
+    "dispatchMath",
+    () =>
+      function (this: Processor) {
+        return remarkMath.call(this, { enabled: mathCreatable(schema) });
+      }
+  );
 
 function mathSchema(name: "math_inline" | "math_block") {
   const inline = name === "math_inline";
@@ -196,3 +218,87 @@ function mathSchema(name: "math_inline" | "math_block") {
 }
 
 export const mathSchemas = [mathSchema("math_inline"), mathSchema("math_block")].flat();
+
+/** Typing uses the same dollar grammar as imports. Never interpret text inside code or math. */
+export const mathInputPlugin = (schema: BlockSchema | undefined) =>
+  $prose(() => {
+    const enabled = mathCreatable(schema);
+    return new Plugin({
+      props: {
+        handleTextInput(view, from, to, text) {
+          if (!enabled || text !== "$" || !view.editable) return false;
+          const $from = view.state.doc.resolve(from);
+          const parent = $from.parent;
+          if (
+            !parent.isTextblock ||
+            parent.type.spec.code ||
+            (view.state.storedMarks ?? $from.marks()).some(
+              (mark) => mark.type.name === "inlineCode"
+            )
+          )
+            return false;
+          const before = parent.textBetween(0, $from.parentOffset, "\ufffc", "\ufffc");
+          // A single closing dollar can finish an inline formula, never a display fence.
+          const match = /(?:^|[^\\$])(\$(?:\\.|[^$\n])+)$/.exec(before);
+          if (!match) return false;
+          const raw = match[1].slice(1);
+          if (
+            /^\s|\s$/u.test(raw) ||
+            /^\d/.test(
+              parent.textBetween(
+                $from.parentOffset,
+                Math.min($from.parentOffset + 1, parent.content.size)
+              )
+            )
+          )
+            return false;
+          const start = from - match[1].length;
+          let code = false;
+          view.state.doc.nodesBetween(start, to, (node) => {
+            if (
+              node.isInline &&
+              (!node.isText || node.marks.some((mark) => mark.type.name === "inlineCode"))
+            )
+              code = true;
+            return !code;
+          });
+          if (code) return false;
+          const node = view.state.schema.nodes.math_inline.create(
+            null,
+            view.state.schema.text(raw)
+          );
+          const tr = view.state.tr.replaceWith(start, to, node);
+          tr.setSelection(TextSelection.create(tr.doc, start + node.nodeSize));
+          view.dispatch(tr);
+          return true;
+        },
+        handleKeyDown(view, event) {
+          if (
+            !enabled ||
+            event.key !== "Enter" ||
+            event.shiftKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
+            !view.editable
+          )
+            return false;
+          const { $from, empty } = view.state.selection;
+          if (
+            !empty ||
+            $from.parent.type.name !== "paragraph" ||
+            !/^(?:\$\$|```math)\s*$/.test($from.parent.textContent)
+          )
+            return false;
+          const tr = view.state.tr.setBlockType(
+            $from.before(),
+            $from.after(),
+            view.state.schema.nodes.math_block
+          );
+          tr.delete($from.start(), $from.end());
+          view.dispatch(tr);
+          return true;
+        },
+      },
+    });
+  });

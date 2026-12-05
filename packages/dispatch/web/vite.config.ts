@@ -122,6 +122,11 @@ export default defineConfig({
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },
   define: {
+    // A test-only dashboard proves the next release's math creation paths. Ordinary
+    // builds fold this to false; there is no product or browser runtime setting.
+    __DISPATCH_TEST_CREATE_STAGED__: JSON.stringify(
+      process.env.DISPATCH_TEST_HOOKS === "1" && process.env.DISPATCH_TEST_CREATE_STAGED === "1"
+    ),
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
     // DISPATCH_BUILD wins over GITHUB_SHA, which CI sets on every step, so one job can build two
     // distinct dashboards of one commit (`bun run e2e:multiprocess`'s second build).

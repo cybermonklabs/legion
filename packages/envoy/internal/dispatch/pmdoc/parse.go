@@ -24,8 +24,10 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
 // (displayReader), which refuses nothing a reader must still be shown.
 type markdownReader struct {
-	md      goldmark.Markdown
-	display bool
+	md           goldmark.Markdown
+	display      bool
+	readMath     bool
+	keepMathCode bool
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -284,7 +286,9 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, budget *Wr
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
 // ParseFragmentHolding carries none, and holds the live document it writes into.
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, readFrontmatter, budget)
+	readMath := holdsMath(held)
+	// A held document's canonical math uses dollars; its math-language fences are code.
+	doc, err := parseMarkdownReadingMath(LineFeeds(markdown), fromStart, readFrontmatter, budget, nil, readMath, live != nil && readMath)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +380,13 @@ func parseMarkdown(
 	markdown string, at origin, readFrontmatter bool, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
+	return parseMarkdownReadingMath(markdown, at, readFrontmatter, budget, read, false, false)
+}
+
+func parseMarkdownReadingMath(
+	markdown string, at origin, readFrontmatter bool, budget *WriteBudget,
+	read func(doc *Node, root ast.Node, source []byte, rest int), readMath, keepMathCode bool,
+) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
 	source := []byte(nulAsReplacement(markdown))
 	var front *Node
@@ -387,7 +398,10 @@ func parseMarkdown(
 		at.server = max(0, at.server-rest)
 		source = source[rest:]
 	}
-	root, err := blockReader.parse(source, unclosedFrontmatter, budget, at)
+	reader := blockReader
+	reader.readMath = readMath
+	reader.keepMathCode = keepMathCode
+	root, err := reader.parse(source, unclosedFrontmatter, budget, at)
 	if nesting := (nestingError{}); errors.As(err, &nesting) {
 		nesting.line += at.line - 1
 		return nil, nesting
@@ -657,10 +671,20 @@ func referencedLabels(nodes []*Node) []string {
 // paragraph, or holds text after its paragraph's last line, is ErrSchema. Every U+0000 in it is
 // read as U+FFFD, as it is in a document's markdown (readInline, parseUnstamped).
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	return ParseInlineHolding(markdown, budget, nil)
+}
+
+// ParseInlineHolding is ParseInline for a replacement in held. Existing math is
+// read with its source grammar even on a build that cannot create math yet.
+func ParseInlineHolding(markdown string, budget *WriteBudget, held *Node) (nodes []*Node, err error) {
+	pc := parser.NewContext()
+	if holdsMath(held) {
+		pc.Set(readMathKey, true)
+	}
+	if nodes, err = readInline(markdown, inlineMarkdown.run, pc, budget); err != nil {
 		return nil, err
 	}
-	if err := refuseUncreatable(nodes, nil); err != nil {
+	if err := refuseUncreatable(nodes, func() *Node { return held }); err != nil {
 		return nil, err
 	}
 	return nodes, nil
@@ -737,7 +761,7 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := ParseRendering(markdown)
+	back, err := parseMathRendering(markdown, doc)
 	if err != nil {
 		refusal := renderedNesting(block, err)
 		return BlockReadBack{Read: refusal, Shape: refusal}
@@ -982,7 +1006,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
-		if language == "math" {
+		if math, _ := current.Attribute(mathFenceAttr); math == true {
 			return &Node{Type: "math_block", Children: fencedCodeText(current, source)}, nil
 		}
 		var value any

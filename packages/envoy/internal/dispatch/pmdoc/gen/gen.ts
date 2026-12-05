@@ -45,6 +45,7 @@ const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
 
+const mathFixtures = [];
 const fixtures = [];
 for (const file of readdirSync(corpus)
   .filter((f) => f.endsWith(".md"))
@@ -64,6 +65,16 @@ for (const file of readdirSync(corpus)
     rendered_by_milkdown: engine.serializeMarkdown(doc),
     reading: readDocument(doc, domDocument),
   });
+  if (file.startsWith("math-")) {
+    let mathBlockNumber = 0;
+    const staged = await createEngine(
+      false,
+      () => `b-${String(++mathBlockNumber).padStart(6, "0")}`,
+      true
+    );
+    const math = staged.parseMarkdown(markdown);
+    mathFixtures.push({ name: file.replace(/\.md$/, ""), markdown, pm_json: math.toJSON() });
+  }
 }
 
 let spliceBlockNumber = 0;
@@ -586,11 +597,14 @@ for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()
 const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
 
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
+const mathOut = join(here, "..", "testdata", "math-fixtures.json");
+const nextMath = `${JSON.stringify(mathFixtures, null, 2)}\n`;
 if (check) {
   const current = readFileSync(out, "utf8");
   const currentSplices = readFileSync(spliceOut, "utf8");
   if (
     current !== next ||
+    readFileSync(mathOut, "utf8") !== nextMath ||
     currentSplices !== nextSplices ||
     readFileSync(fenceOut, "utf8") !== nextFences ||
     readFileSync(editorNamesOut, "utf8") !== nextEditorNames
@@ -608,6 +622,7 @@ if (check) {
   console.log(`engine-answers.json up to date (${answers.length} answers)`);
 } else {
   writeFileSync(out, next);
+  writeFileSync(mathOut, nextMath);
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(fenceOut, nextFences);
   writeFileSync(editorNamesOut, nextEditorNames);

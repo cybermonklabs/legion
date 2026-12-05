@@ -67,7 +67,7 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 	t.Parallel()
 	wantNodes := []string{
 		"blockquote", "bullet_list", "code_block", "doc", "footnote_definition", "footnote_reference",
-		"frontmatter", "hardbreak", "heading", "hr", "html", "image", "list_item", "ordered_list",
+		"frontmatter", "hardbreak", "heading", "hr", "html", "image", "list_item", "math_block", "math_inline", "ordered_list",
 		"paragraph", "table", "table_cell", "table_header", "table_header_row", "table_row", "text",
 	}
 	wantMarks := []string{
@@ -453,7 +453,7 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N. It is created from version 15, above
+// Markdown, is the role's prompt), is read from version 13, N. It is created from version 16, above
 // this build's version (TestThisBuildReadsTheDecisionBlocksAndThePlanRoleAndCreatesNone).
 // A build at N reads a stored plan_role, with the headings, lists and code a prompt holds, and
 // writes one only into a document that already holds it, so no write of it puts one into a
@@ -463,7 +463,7 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // still reads a plan task carrying parent. Each build is the embedded manifest as of its version
 // (manifestAsOf), so each assertion holds whether this build is N or later.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	const n, creates = 13, 15
+	const n, creates = 13, 16
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	stored := requireReadAtNAndCreatedFrom(t, Element{Kind: TypedBlockElement, Name: "plan_role"}, n, creates, markdown, "More.\n")
 	if len(stored.Children) != 1 || stored.Children[0].Type != "plan_role" {
@@ -689,7 +689,7 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // This build reads the decision and reading blocks, every attribute of decision, an ask's shaped
 // and the plan_role block, and creates none of them: decision, reading, decision's attributes and
 // shaped are read from version 12 and plan_role from version 13, and each is created only from
-// version 15, above this build's 14. A raise of the version by a change that is not an element's
+// version 16, above this build's 15. A raise of the version by a change that is not an element's
 // writer sets that element's creatable_since to the new version plus one. This build reads a
 // document that holds one, edits beside it, and refuses a write that puts one into a document that
 // holds none, saying it cannot write it yet (api's
@@ -698,7 +698,7 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // version or moves its numbers.
 func TestThisBuildReadsTheDecisionBlocksAndThePlanRoleAndCreatesNone(t *testing.T) {
 	t.Parallel()
-	const creates = 15
+	const creates = 16
 	version := SchemaVersion()
 	// since is the version from which this build reads each element.
 	since := map[Element]int{
@@ -759,7 +759,7 @@ const (
 // it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 15
+	const reads, creates = 14, 16
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)

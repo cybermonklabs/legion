@@ -20,16 +20,17 @@ import {
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
-const forms = fixture("math-forms");
+const forms = fixture("math-release");
 
 async function expectMath(scope: Locator): Promise<void> {
   await expect(scope.locator('[data-math-state="ready"] math')).toHaveCount(3);
   await expect(scope.locator('[data-math-state="error"]')).toHaveCount(1);
   const error = scope.locator('[data-math-state="error"]');
   await expect(error.locator("[data-math-source]")).toBeVisible();
-  await expect(error.locator("[data-math-source]")).toHaveText("\\frac{broken}{");
+  await expect(error.locator("[data-math-source]")).toHaveText("\\frac{1}{2");
   await expect(error.locator("[data-math-error]")).not.toBeEmpty();
   await expect(scope).toContainText("It costs $110 a month and $20 more.");
+  await expect(scope).toContainText("Escaped $5 is a price.");
   await expect(scope).toContainText("Math forms end.");
   for (const source of await scope.locator('[data-math-state="ready"] [data-math-source]').all()) {
     await expect(source).toBeHidden();
@@ -37,6 +38,8 @@ async function expectMath(scope: Locator): Promise<void> {
   await expect(scope.locator("code").filter({ hasText: "$x_y$" }).first()).toBeVisible();
   await expect(scope.locator("script, iframe")).toHaveCount(0);
 }
+
+test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged math harness");
 
 // One row covers the editor, its immutable version and the common body renderer's real hosts.
 // The shared corpus supplies the good forms, invalid source, code and prose dollars.

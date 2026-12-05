@@ -4,7 +4,7 @@ import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/pro
 import { $prose } from "@milkdown/kit/utils";
 import { drawFormula } from "./math-dom";
 
-class MathView implements NodeView {
+export class MathView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
   private readonly preview: HTMLElement;
@@ -63,6 +63,7 @@ class MathView implements NodeView {
 
   update(node: ProseMirrorNode): boolean {
     if (node.type !== this.node.type) return false;
+    if (node.type.name === "code_block" && node.attrs.language !== "math") return false;
     this.node = node;
     if (node.textContent !== this.source) {
       this.source = node.textContent;

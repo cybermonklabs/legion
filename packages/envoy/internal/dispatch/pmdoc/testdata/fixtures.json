@@ -61235,16 +61235,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Heading "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "x_1"
-                }
-              ]
+              "text": "Heading $x_1$"
             }
           ]
         },
@@ -61262,32 +61253,19 @@
               "content": [
                 {
                   "type": "text",
-                  "text": "Formula "
-                },
-                {
-                  "type": "math_inline",
-                  "content": [
-                    {
-                      "type": "text",
-                      "text": "a+b"
-                    }
-                  ]
-                },
-                {
-                  "type": "text",
-                  "text": "."
+                  "text": "Formula $a+b$."
                 }
               ]
             },
             {
-              "type": "math_block",
+              "type": "paragraph",
               "attrs": {
                 "blockId": "b-000004"
               },
               "content": [
                 {
                   "type": "text",
-                  "text": "x_{raw} * y"
+                  "text": "$$ x_{raw} * y $$"
                 }
               ]
             }
@@ -61318,26 +61296,14 @@
                   "content": [
                     {
                       "type": "text",
-                      "text": "Formula "
-                    },
-                    {
-                      "type": "math_inline",
-                      "content": [
-                        {
-                          "type": "text",
-                          "text": "c+d"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "text",
-                      "text": "."
+                      "text": "Formula $c+d$."
                     }
                   ]
                 },
                 {
-                  "type": "math_block",
+                  "type": "code_block",
                   "attrs": {
+                    "language": "math",
                     "blockId": "b-000008"
                   },
                   "content": [
@@ -61436,13 +61402,8 @@
                       },
                       "content": [
                         {
-                          "type": "math_inline",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "a_b"
-                            }
-                          ]
+                          "type": "text",
+                          "text": "$a_b$"
                         }
                       ]
                     }
@@ -61485,14 +61446,14 @@
           },
           "content": [
             {
-              "type": "math_block",
+              "type": "paragraph",
               "attrs": {
                 "blockId": "b-000021"
               },
               "content": [
                 {
                   "type": "text",
-                  "text": "x^2"
+                  "text": "$$ x^2 $$"
                 }
               ]
             }
@@ -61500,8 +61461,8 @@
         }
       ]
     },
-    "yjs_update_v1_b64": "AVwBAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBCEhlYWRpbmcghwEBAwttYXRoX2lubGluZQcAAQoGBAABCwN4XzEoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUCEZvcm11bGEghwEUAwttYXRoX2lubGluZQcAAR0GBAABHgNhK2KHAR0GBAABIgEuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCm1hdGhfYmxvY2sHAAElBgQAASYLeF97cmF3fSAqIHkoAAElB2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwtidWxsZXRfbGlzdAcAATQDCWxpc3RfaXRlbQcAATUDCXBhcmFncmFwaAcAATYGBAABNwhGb3JtdWxhIIcBNwMLbWF0aF9pbmxpbmUHAAFABgQAAUEDYytkhwFABgQAAUUBLigAATYHYmxvY2tJZAF3CGItMDAwMDA3hwE2AwptYXRoX2Jsb2NrBwABSAYEAAFJC1xmcmFje3h9e3l9KAABSAdibG9ja0lkAXcIYi0wMDAwMDgoAAE1BWxhYmVsAXcD4oCiKAABNQhsaXN0VHlwZQF3BmJ1bGxldCgAATUGc3ByZWFkAXgoAAE1B2Jsb2NrSWQBdwhiLTAwMDAwNigAATQGc3ByZWFkAXkoAAE0B2Jsb2NrSWQBdwhiLTAwMDAwNYcBNAMFdGFibGUHAAFcAxB0YWJsZV9oZWFkZXJfcm93BwABXQMMdGFibGVfaGVhZGVyBwABXgMJcGFyYWdyYXBoBwABXwYEAAFgB0Zvcm11bGEoAAFfB2Jsb2NrSWQBdwhiLTAwMDAxMigAAV4HY29sc3BhbgF9ASgAAV4Hcm93c3BhbgF9ASgAAV4HYmxvY2tJZAF3CGItMDAwMDExhwFeAwx0YWJsZV9oZWFkZXIHAAFsAwlwYXJhZ3JhcGgHAAFtBgQAAW4EVGV4dCgAAW0HYmxvY2tJZAF3CGItMDAwMDE0KAABbAdjb2xzcGFuAX0BKAABbAdyb3dzcGFuAX0BKAABbAdibG9ja0lkAXcIYi0wMDAwMTMoAAFdB2Jsb2NrSWQBdwhiLTAwMDAxMIcBXQMJdGFibGVfcm93BwABeAMKdGFibGVfY2VsbAcAAXkDCXBhcmFncmFwaAcAAXoDC21hdGhfaW5saW5lBwABewYEAAF8A2FfYigAAXoHYmxvY2tJZAF3CGItMDAwMDE3KAABeQdjb2xzcGFuAX0BKAABeQdyb3dzcGFuAX0BKAABeQdibG9ja0lkAXcIYi0wMDAwMTaHAXkDCnRhYmxlX2NlbGwHAAGEAQMJcGFyYWdyYXBoBwABhQEGBAABhgEEa2VwdCgAAYUBB2Jsb2NrSWQBdwhiLTAwMDAxOSgAAYQBB2NvbHNwYW4BfQEoAAGEAQdyb3dzcGFuAX0BKAABhAEHYmxvY2tJZAF3CGItMDAwMDE4KAABeAdibG9ja0lkAXcIYi0wMDAwMTUoAAFcB2Jsb2NrSWQBdwhiLTAwMDAwOYcBXAMHY2FsbG91dAcAAZEBAwptYXRoX2Jsb2NrBwABkgEGBAABkwEDeF4yKAABkgEHYmxvY2tJZAF3CGItMDAwMDIxKAABkQEEa2luZAF3BG5vdGUoAAGRAQV0aXRsZQF3ACgAAZEBB2Jsb2NrSWQBdwhiLTAwMDAyMAA=",
-    "rendered_by_milkdown": "# Heading $x_1$\n\n> Formula $a+b$.\n>\n> ```math\n> x_{raw} * y\n> ```\n\n* Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| ------- | ---- |\n| $a_b$   | kept |\n\n:::callout{#b-000020 kind=\"note\" title}\n```math\nx^2\n```\n:::\n",
+    "yjs_update_v1_b64": "AU8BAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBDUhlYWRpbmcgJHhfMSQoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpibG9ja3F1b3RlBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUDkZvcm11bGEgJGErYiQuKAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCXBhcmFncmFwaAcAASQGBAABJREkJCB4X3tyYXd9ICogeSAkJCgAASQHYmxvY2tJZAF3CGItMDAwMDA0KAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDC2J1bGxldF9saXN0BwABOQMJbGlzdF9pdGVtBwABOgMJcGFyYWdyYXBoBwABOwYEAAE8DkZvcm11bGEgJGMrZCQuKAABOwdibG9ja0lkAXcIYi0wMDAwMDeHATsDCmNvZGVfYmxvY2sHAAFMBgQAAU0LXGZyYWN7eH17eX0oAAFMCGxhbmd1YWdlAXcEbWF0aCgAAUwHYmxvY2tJZAF3CGItMDAwMDA4KAABOgVsYWJlbAF3A+KAoigAAToIbGlzdFR5cGUBdwZidWxsZXQoAAE6BnNwcmVhZAF4KAABOgdibG9ja0lkAXcIYi0wMDAwMDYoAAE5BnNwcmVhZAF5KAABOQdibG9ja0lkAXcIYi0wMDAwMDWHATkDBXRhYmxlBwABYQMQdGFibGVfaGVhZGVyX3JvdwcAAWIDDHRhYmxlX2hlYWRlcgcAAWMDCXBhcmFncmFwaAcAAWQGBAABZQdGb3JtdWxhKAABZAdibG9ja0lkAXcIYi0wMDAwMTIoAAFjB2NvbHNwYW4BfQEoAAFjB3Jvd3NwYW4BfQEoAAFjB2Jsb2NrSWQBdwhiLTAwMDAxMYcBYwMMdGFibGVfaGVhZGVyBwABcQMJcGFyYWdyYXBoBwABcgYEAAFzBFRleHQoAAFyB2Jsb2NrSWQBdwhiLTAwMDAxNCgAAXEHY29sc3BhbgF9ASgAAXEHcm93c3BhbgF9ASgAAXEHYmxvY2tJZAF3CGItMDAwMDEzKAABYgdibG9ja0lkAXcIYi0wMDAwMTCHAWIDCXRhYmxlX3JvdwcAAX0DCnRhYmxlX2NlbGwHAAF+AwlwYXJhZ3JhcGgHAAF/BgQAAYABBSRhX2IkKAABfwdibG9ja0lkAXcIYi0wMDAwMTcoAAF+B2NvbHNwYW4BfQEoAAF+B3Jvd3NwYW4BfQEoAAF+B2Jsb2NrSWQBdwhiLTAwMDAxNocBfgMKdGFibGVfY2VsbAcAAYoBAwlwYXJhZ3JhcGgHAAGLAQYEAAGMAQRrZXB0KAABiwEHYmxvY2tJZAF3CGItMDAwMDE5KAABigEHY29sc3BhbgF9ASgAAYoBB3Jvd3NwYW4BfQEoAAGKAQdibG9ja0lkAXcIYi0wMDAwMTgoAAF9B2Jsb2NrSWQBdwhiLTAwMDAxNSgAAWEHYmxvY2tJZAF3CGItMDAwMDA5hwFhAwdjYWxsb3V0BwABlwEDCXBhcmFncmFwaAcAAZgBBgQAAZkBCSQkIHheMiAkJCgAAZgBB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAZcBBGtpbmQBdwRub3RlKAABlwEFdGl0bGUBdwAoAAGXAQdibG9ja0lkAXcIYi0wMDAwMjAA",
+    "rendered_by_milkdown": "# Heading $x\\_1$\n\n> Formula $a+b$.\n>\n> $$ x\\_{raw} \\* y $$\n\n* Formula $c+d$.\n\n  ```math\n  \\frac{x}{y}\n  ```\n\n| Formula | Text |\n| ------- | ---- |\n| $a\\_b$  | kept |\n\n:::callout{#b-000020 kind=\"note\" title}\n$$ x^2 $$\n:::\n",
     "reading": {
       "tables": [
         [
@@ -61510,7 +61471,7 @@
             "Text"
           ],
           [
-            "a_b",
+            "$a_b$",
             "kept"
           ]
         ]
@@ -61520,13 +61481,19 @@
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Formula a+b."
+          "text": "Formula $a+b$."
         },
         {
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Formula c+d."
+          "text": "$$ x_{raw} * y $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Formula $c+d$."
         },
         {
           "emphasized": [],
@@ -61544,20 +61511,26 @@
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "a_b"
+          "text": "$a_b$"
         },
         {
           "emphasized": [],
           "strong": [],
           "struck": [],
           "text": "kept"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x^2 $$"
         }
       ]
     }
   },
   {
     "name": "math-dollars",
-    "markdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped \\$x$ and literal \\$20.\n\nTwo formulas $a_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+\\{a_b*c\\}+\\$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n",
+    "markdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped \\$x$ and literal \\$20.\n\nTwo formulas $a_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+\\{a_b*c\\}+\\$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n\n$$\n\\sum_{i=1}^{n} a_i\n$$$\n\nLong closer leaves this prose outside.\n\n> $$\n> x^{2}\n> $$$$\n>\n> Quoted prose after math.\n\nAn escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.\n",
     "pm_json": {
       "type": "doc",
       "content": [
@@ -61617,33 +61590,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Two formulas "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "a_1"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " then "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "b^{2}"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": "."
+              "text": "Two formulas $a_1$ then $b^{2}$."
             }
           ]
         },
@@ -61655,33 +61602,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Punctuation ("
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "x"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": "), and "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "5"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " dollars."
+              "text": "Punctuation ($x$), and $5$ dollars."
             }
           ]
         },
@@ -61693,20 +61614,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Backslashes "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "\\alpha+\\{a_b*c\\}+\\$5"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " stay raw."
+              "text": "Backslashes $\\alpha+{a_b*c}+$5$ stay raw."
             }
           ]
         },
@@ -61761,8 +61669,9 @@
           ]
         },
         {
-          "type": "math_block",
+          "type": "code_block",
           "attrs": {
+            "language": "math",
             "blockId": "b-000010"
           },
           "content": [
@@ -61771,11 +61680,79 @@
               "text": "x_1\n\nx_2"
             }
           ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000011"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\sum_{i=1}^{n} a_i $$$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000012"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Long closer leaves this prose outside."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000014"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "$$ x^{2} $$$$"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000015"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Quoted prose after math."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000016"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "An escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct."
+            }
+          ]
         }
       ]
     },
-    "yjs_update_v1_b64": "AUkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEjSXQgY29zdHMgJDExMCBhIG1vbnRoIGFuZCAkMjAgbW9yZS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABJgYEAAEnIk5vIG9wZW5lciAkIHgkIGFuZCBubyBjbG9zZXIgJHggJC4oAAEmB2Jsb2NrSWQBdwhiLTAwMDAwMocBJgMJcGFyYWdyYXBoBwABSwYEAAFMG05vIGNsb3NlIGJlZm9yZSBkaWdpdCAkeCQyLigAAUsHYmxvY2tJZAF3CGItMDAwMDAzhwFLAwlwYXJhZ3JhcGgHAAFpBgQAAWocRXNjYXBlZCAkeCQgYW5kIGxpdGVyYWwgJDIwLigAAWkHYmxvY2tJZAF3CGItMDAwMDA0hwFpAwlwYXJhZ3JhcGgHAAGIAQYEAAGJAQ1Ud28gZm9ybXVsYXMghwGJAQMLbWF0aF9pbmxpbmUHAAGXAQYEAAGYAQNhXzGHAZcBBgQAAZwBBiB0aGVuIIcBnAEDC21hdGhfaW5saW5lBwABowEGBAABpAEFYl57Mn2HAaMBBgQAAaoBAS4oAAGIAQdibG9ja0lkAXcIYi0wMDAwMDWHAYgBAwlwYXJhZ3JhcGgHAAGtAQYEAAGuAQ1QdW5jdHVhdGlvbiAohwGuAQMLbWF0aF9pbmxpbmUHAAG8AQYEAAG9AQF4hwG8AQYEAAG/AQcpLCBhbmQghwG/AQMLbWF0aF9pbmxpbmUHAAHHAQYEAAHIAQE1hwHHAQYEAAHKAQkgZG9sbGFycy4oAAGtAQdibG9ja0lkAXcIYi0wMDAwMDaHAa0BAwlwYXJhZ3JhcGgHAAHVAQYEAAHWAQxCYWNrc2xhc2hlcyCHAdYBAwttYXRoX2lubGluZQcAAeMBBgQAAeQBFFxhbHBoYStce2FfYipjXH0rXCQ1hwHjAQYEAAH5AQogc3RheSByYXcuKAAB1QEHYmxvY2tJZAF3CGItMDAwMDA3hwHVAQMJcGFyYWdyYXBoBwABhQIGBAABhgImSW5saW5lIGRvdWJsZSBkb2xsYXJzICQkeCQkIHN0YXkgdGV4dC4oAAGFAgdibG9ja0lkAXcIYi0wMDAwMDiHAYUCAwlwYXJhZ3JhcGgHAAGuAgYEAAGvAgVDb2RlIIYBtAIKaW5saW5lQ29kZQJ7fYQBtQIFJGFfYiSGAboCCmlubGluZUNvZGUEbnVsbIQBuwIFIGFuZCCGAcACCmlubGluZUNvZGUCe32EAcECBSRhYGIkhgHGAgppbmxpbmVDb2RlBG51bGyEAccCCyBzdGF5IGNvZGUuKAABrgIHYmxvY2tJZAF3CGItMDAwMDA5hwGuAgMKbWF0aF9ibG9jawcAAdQCBgQAAdUCCHhfMQoKeF8yKAAB1AIHYmxvY2tJZAF3CGItMDAwMDEwAA==",
-    "rendered_by_milkdown": "It costs \\$110 a month and \\$20 more.\n\nNo opener \\$ x\\$ and no closer \\$x \\$.\n\nNo close before digit \\$x\\$2.\n\nEscaped \\$x\\$ and literal \\$20.\n\nTwo formulas $a_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+\\{a_b*c\\}+\\$5$ stay raw.\n\nInline double dollars \\$\\$x\\$\\$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n",
+    "yjs_update_v1_b64": "AUcBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEjSXQgY29zdHMgJDExMCBhIG1vbnRoIGFuZCAkMjAgbW9yZS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABJgYEAAEnIk5vIG9wZW5lciAkIHgkIGFuZCBubyBjbG9zZXIgJHggJC4oAAEmB2Jsb2NrSWQBdwhiLTAwMDAwMocBJgMJcGFyYWdyYXBoBwABSwYEAAFMG05vIGNsb3NlIGJlZm9yZSBkaWdpdCAkeCQyLigAAUsHYmxvY2tJZAF3CGItMDAwMDAzhwFLAwlwYXJhZ3JhcGgHAAFpBgQAAWocRXNjYXBlZCAkeCQgYW5kIGxpdGVyYWwgJDIwLigAAWkHYmxvY2tJZAF3CGItMDAwMDA0hwFpAwlwYXJhZ3JhcGgHAAGIAQYEAAGJASBUd28gZm9ybXVsYXMgJGFfMSQgdGhlbiAkYl57Mn0kLigAAYgBB2Jsb2NrSWQBdwhiLTAwMDAwNYcBiAEDCXBhcmFncmFwaAcAAasBBgQAAawBI1B1bmN0dWF0aW9uICgkeCQpLCBhbmQgJDUkIGRvbGxhcnMuKAABqwEHYmxvY2tJZAF3CGItMDAwMDA2hwGrAQMJcGFyYWdyYXBoBwAB0QEGBAAB0gEpQmFja3NsYXNoZXMgJFxhbHBoYSt7YV9iKmN9KyQ1JCBzdGF5IHJhdy4oAAHRAQdibG9ja0lkAXcIYi0wMDAwMDeHAdEBAwlwYXJhZ3JhcGgHAAH9AQYEAAH+ASZJbmxpbmUgZG91YmxlIGRvbGxhcnMgJCR4JCQgc3RheSB0ZXh0LigAAf0BB2Jsb2NrSWQBdwhiLTAwMDAwOIcB/QEDCXBhcmFncmFwaAcAAaYCBgQAAacCBUNvZGUghgGsAgppbmxpbmVDb2RlAnt9hAGtAgUkYV9iJIYBsgIKaW5saW5lQ29kZQRudWxshAGzAgUgYW5kIIYBuAIKaW5saW5lQ29kZQJ7fYQBuQIFJGFgYiSGAb4CCmlubGluZUNvZGUEbnVsbIQBvwILIHN0YXkgY29kZS4oAAGmAgdibG9ja0lkAXcIYi0wMDAwMDmHAaYCAwpjb2RlX2Jsb2NrBwABzAIGBAABzQIIeF8xCgp4XzIoAAHMAghsYW5ndWFnZQF3BG1hdGgoAAHMAgdibG9ja0lkAXcIYi0wMDAwMTCHAcwCAwlwYXJhZ3JhcGgHAAHYAgYEAAHZAhkkJCBcc3VtX3tpPTF9XntufSBhX2kgJCQkKAAB2AIHYmxvY2tJZAF3CGItMDAwMDExhwHYAgMJcGFyYWdyYXBoBwAB9AIGBAAB9QImTG9uZyBjbG9zZXIgbGVhdmVzIHRoaXMgcHJvc2Ugb3V0c2lkZS4oAAH0AgdibG9ja0lkAXcIYi0wMDAwMTKHAfQCAwpibG9ja3F1b3RlBwABnQMDCXBhcmFncmFwaAcAAZ4DBgQAAZ8DDSQkIHheezJ9ICQkJCQoAAGeAwdibG9ja0lkAXcIYi0wMDAwMTSHAZ4DAwlwYXJhZ3JhcGgHAAGuAwYEAAGvAxhRdW90ZWQgcHJvc2UgYWZ0ZXIgbWF0aC4oAAGuAwdibG9ja0lkAXcIYi0wMDAwMTUoAAGdAwdibG9ja0lkAXcIYi0wMDAwMTOHAZ0DAwlwYXJhZ3JhcGgHAAHKAwYEAAHLA0tBbiBlc2NhcGVkIGJhY2tzbGFzaCBiZWZvcmUgJHgkIGFuZCBVbmljb2RlIHdoaXRlc3BhY2UgJMKgeCQgc3RheSBkaXN0aW5jdC4oAAHKAwdibG9ja0lkAXcIYi0wMDAwMTYA",
+    "rendered_by_milkdown": "It costs $110 a month and $20 more.\n\nNo opener $ x$ and no closer $x $.\n\nNo close before digit $x$2.\n\nEscaped $x$ and literal $20.\n\nTwo formulas $a\\_1$ then $b^{2}$.\n\nPunctuation ($x$), and $5$ dollars.\n\nBackslashes $\\alpha+{a\\_b\\*c}+$5$ stay raw.\n\nInline double dollars $$x$$ stay text.\n\nCode `$a_b$` and ``$a`b$`` stay code.\n\n```math\nx_1\n\nx_2\n```\n\n$$ \\sum\\_{i=1}^{n} a\\_i $$$\n\nLong closer leaves this prose outside.\n\n> $$ x^{2} $$$$\n>\n> Quoted prose after math.\n\nAn escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -61807,19 +61784,19 @@
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Two formulas a_1 then b^{2}."
+          "text": "Two formulas $a_1$ then $b^{2}$."
         },
         {
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Punctuation (x), and 5 dollars."
+          "text": "Punctuation ($x$), and $5$ dollars."
         },
         {
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Backslashes \\alpha+\\{a_b*c\\}+\\$5 stay raw."
+          "text": "Backslashes $\\alpha+{a_b*c}+$5$ stay raw."
         },
         {
           "emphasized": [],
@@ -61832,6 +61809,106 @@
           "strong": [],
           "struck": [],
           "text": "Code $a_b$ and $a`b$ stay code."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\sum_{i=1}^{n} a_i $$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Long closer leaves this prose outside."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x^{2} $$$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Quoted prose after math."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "An escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-fences",
+    "markdown": "Native delimiter boundaries.\n\n$$$$$$\n\\text{cost \\$5}+a$$b\n$$$\n\\{x_y*z\\}\n$$$$\nend\n$$$$$$$\n\nAfter delimiter boundaries.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Native delimiter boundaries."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$$$$$ \\text{cost $5}+a$$b $$$ {x_y*z} $$$$ end $$$$$$$"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After delimiter boundaries."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEcTmF0aXZlIGRlbGltaXRlciBib3VuZGFyaWVzLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEfBgQAASA3JCQkJCQkIFx0ZXh0e2Nvc3QgJDV9K2EkJGIgJCQkIHt4X3kqen0gJCQkJCBlbmQgJCQkJCQkJCgAAR8HYmxvY2tJZAF3CGItMDAwMDAyhwEfAwlwYXJhZ3JhcGgHAAFZBgQAAVobQWZ0ZXIgZGVsaW1pdGVyIGJvdW5kYXJpZXMuKAABWQdibG9ja0lkAXcIYi0wMDAwMDMA",
+    "rendered_by_milkdown": "Native delimiter boundaries.\n\n$$$$$$ \\text{cost $5}+a$$b $$$ {x\\_y\\*z} $$$$ end $$$$$$$\n\nAfter delimiter boundaries.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Native delimiter boundaries."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$$$$$ \\text{cost $5}+a$$b $$$ {x_y*z} $$$$ end $$$$$$$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After delimiter boundaries."
         }
       ]
     }
@@ -61862,38 +61939,26 @@
           "content": [
             {
               "type": "text",
-              "text": "Inline "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "\\frac{a_1}{b^{2}}+\\text{a*b}"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " remains between prose."
+              "text": "Inline $\\frac{a_1}{b^{2}}+\\text{a*b}$ remains between prose."
             }
           ]
         },
         {
-          "type": "math_block",
+          "type": "paragraph",
           "attrs": {
             "blockId": "b-000003"
           },
           "content": [
             {
               "type": "text",
-              "text": "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}"
+              "text": "$$ \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2} $$"
             }
           ]
         },
         {
-          "type": "math_block",
+          "type": "code_block",
           "attrs": {
+            "language": "math",
             "blockId": "b-000004"
           },
           "content": [
@@ -61911,20 +61976,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Invalid "
-            },
-            {
-              "type": "math_inline",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "\\frac{broken}{"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " stays local."
+              "text": "Invalid $\\frac{broken}{$ stays local."
             }
           ]
         },
@@ -61992,8 +62044,8 @@
         }
       ]
     },
-    "yjs_update_v1_b64": "ATMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVB0lubGluZSCHARUDC21hdGhfaW5saW5lBwABHQYEAAEeHFxmcmFje2FfMX17Yl57Mn19K1x0ZXh0e2EqYn2HAR0GBAABOxcgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwptYXRoX2Jsb2NrBwABVAYEAAFVI1xzdW1fe2k9MX1ee259IGkgPSBcZnJhY3tuKG4rMSl9ezJ9KAABVAdibG9ja0lkAXcIYi0wMDAwMDOHAVQDCm1hdGhfYmxvY2sHAAF6BgQAAXs8XGJlZ2lue2FsaWduZWR9CnhfMSAmPSBhXnsyfSBcXAp4XzIgJj0gXHtiKmNcfQpcZW5ke2FsaWduZWR9KAABegdibG9ja0lkAXcIYi0wMDAwMDSHAXoDCXBhcmFncmFwaAcAAbkBBgQAAboBCEludmFsaWQghwG6AQMLbWF0aF9pbmxpbmUHAAHDAQYEAAHEAQ5cZnJhY3ticm9rZW59e4cBwwEGBAAB0wENIHN0YXlzIGxvY2FsLigAAbkBB2Jsb2NrSWQBdwhiLTAwMDAwNYcBuQEDCXBhcmFncmFwaAcAAeIBBgQAAeMBI0l0IGNvc3RzICQxMTAgYSBtb250aCBhbmQgJDIwIG1vcmUuKAAB4gEHYmxvY2tJZAF3CGItMDAwMDA2hwHiAQMJcGFyYWdyYXBoBwABiAIGBAABiQIcRXNjYXBlZCAkIGlzIGEgZG9sbGFyLiBDb2RlIIYBpQIKaW5saW5lQ29kZQJ7fYQBpgIFJHhfeSSGAasCCmlubGluZUNvZGUEbnVsbIQBrAIMIHN0YXlzIGNvZGUuKAABiAIHYmxvY2tJZAF3CGItMDAwMDA3hwGIAgMKY29kZV9ibG9jawcAAboCBgQAAbsCJyRvcmRpbmFyeSQgYW5kIFxiYWNrc2xhc2hfe3Jhd30gKnN0YXJzKigAAboCCGxhbmd1YWdlAXcEdGV4dCgAAboCB2Jsb2NrSWQBdwhiLTAwMDAwOIcBugIDCXBhcmFncmFwaAcAAeUCBgQAAeYCD01hdGggZm9ybXMgZW5kLigAAeUCB2Jsb2NrSWQBdwhiLTAwMDAwOQA=",
-    "rendered_by_milkdown": "Math forms begin.\n\nInline $\\frac{a_1}{b^{2}}+\\text{a*b}$ remains between prose.\n\n```math\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n```\n\n```math\n\\begin{aligned}\nx_1 &= a^{2} \\\\\nx_2 &= \\{b*c\\}\n\\end{aligned}\n```\n\nInvalid $\\frac{broken}{$ stays local.\n\nIt costs \\$110 a month and \\$20 more.\n\nEscaped \\$ is a dollar. Code `$x_y$` stays code.\n\n```text\n$ordinary$ and \\backslash_{raw} *stars*\n```\n\nMath forms end.\n",
+    "yjs_update_v1_b64": "ASoBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVPElubGluZSAkXGZyYWN7YV8xfXtiXnsyfX0rXHRleHR7YSpifSQgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwlwYXJhZ3JhcGgHAAFTBgQAAVQpJCQgXHN1bV97aT0xfV57bn0gaSA9IFxmcmFje24obisxKX17Mn0gJCQoAAFTB2Jsb2NrSWQBdwhiLTAwMDAwM4cBUwMKY29kZV9ibG9jawcAAX8GBAABgAE8XGJlZ2lue2FsaWduZWR9CnhfMSAmPSBhXnsyfSBcXAp4XzIgJj0gXHtiKmNcfQpcZW5ke2FsaWduZWR9KAABfwhsYW5ndWFnZQF3BG1hdGgoAAF/B2Jsb2NrSWQBdwhiLTAwMDAwNIcBfwMJcGFyYWdyYXBoBwABvwEGBAABwAElSW52YWxpZCAkXGZyYWN7YnJva2VufXskIHN0YXlzIGxvY2FsLigAAb8BB2Jsb2NrSWQBdwhiLTAwMDAwNYcBvwEDCXBhcmFncmFwaAcAAecBBgQAAegBI0l0IGNvc3RzICQxMTAgYSBtb250aCBhbmQgJDIwIG1vcmUuKAAB5wEHYmxvY2tJZAF3CGItMDAwMDA2hwHnAQMJcGFyYWdyYXBoBwABjQIGBAABjgIcRXNjYXBlZCAkIGlzIGEgZG9sbGFyLiBDb2RlIIYBqgIKaW5saW5lQ29kZQJ7fYQBqwIFJHhfeSSGAbACCmlubGluZUNvZGUEbnVsbIQBsQIMIHN0YXlzIGNvZGUuKAABjQIHYmxvY2tJZAF3CGItMDAwMDA3hwGNAgMKY29kZV9ibG9jawcAAb8CBgQAAcACJyRvcmRpbmFyeSQgYW5kIFxiYWNrc2xhc2hfe3Jhd30gKnN0YXJzKigAAb8CCGxhbmd1YWdlAXcEdGV4dCgAAb8CB2Jsb2NrSWQBdwhiLTAwMDAwOIcBvwIDCXBhcmFncmFwaAcAAeoCBgQAAesCD01hdGggZm9ybXMgZW5kLigAAeoCB2Jsb2NrSWQBdwhiLTAwMDAwOQA=",
+    "rendered_by_milkdown": "Math forms begin.\n\nInline $\\frac{a\\_1}{b^{2}}+\\text{a\\*b}$ remains between prose.\n\n$$ \\sum\\_{i=1}^{n} i = \\frac{n(n+1)}{2} $$\n\n```math\n\\begin{aligned}\nx_1 &= a^{2} \\\\\nx_2 &= \\{b*c\\}\n\\end{aligned}\n```\n\nInvalid $\\frac{broken}{$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped $ is a dollar. Code `$x_y$` stays code.\n\n```text\n$ordinary$ and \\backslash_{raw} *stars*\n```\n\nMath forms end.\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -62007,13 +62059,19 @@
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Inline \\frac{a_1}{b^{2}}+\\text{a*b} remains between prose."
+          "text": "Inline $\\frac{a_1}{b^{2}}+\\text{a*b}$ remains between prose."
         },
         {
           "emphasized": [],
           "strong": [],
           "struck": [],
-          "text": "Invalid \\frac{broken}{ stays local."
+          "text": "$$ \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2} $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Invalid $\\frac{broken}{$ stays local."
         },
         {
           "emphasized": [],
@@ -62026,6 +62084,174 @@
           "strong": [],
           "struck": [],
           "text": "Escaped $ is a dollar. Code $x_y$ stays code."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Math forms end."
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-release",
+    "markdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped \\$5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Math forms begin."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Inline $e^{i\\pi} + 1 = 0$ remains between prose."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ \\sum_{i=1}^{n} a_i $$"
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "math",
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "\\int_0^1 x^2 \\, dx"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Invalid $\\frac{1}{2$ stays local."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "It costs $110 a month and $20 more."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped $5 is a price. Code "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "inlineCode"
+                }
+              ],
+              "text": "$x_y$"
+            },
+            {
+              "type": "text",
+              "text": " stays code."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Math forms end."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASUBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQERTWF0aCBmb3JtcyBiZWdpbi4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABFAYEAAEVMElubGluZSAkZV57aVxwaX0gKyAxID0gMCQgcmVtYWlucyBiZXR3ZWVuIHByb3NlLigAARQHYmxvY2tJZAF3CGItMDAwMDAyhwEUAwlwYXJhZ3JhcGgHAAFHBgQAAUgYJCQgXHN1bV97aT0xfV57bn0gYV9pICQkKAABRwdibG9ja0lkAXcIYi0wMDAwMDOHAUcDCmNvZGVfYmxvY2sHAAFiBgQAAWMSXGludF8wXjEgeF4yIFwsIGR4KAABYghsYW5ndWFnZQF3BG1hdGgoAAFiB2Jsb2NrSWQBdwhiLTAwMDAwNIcBYgMJcGFyYWdyYXBoBwABeAYEAAF5IUludmFsaWQgJFxmcmFjezF9ezIkIHN0YXlzIGxvY2FsLigAAXgHYmxvY2tJZAF3CGItMDAwMDA1hwF4AwlwYXJhZ3JhcGgHAAGcAQYEAAGdASNJdCBjb3N0cyAkMTEwIGEgbW9udGggYW5kICQyMCBtb3JlLigAAZwBB2Jsb2NrSWQBdwhiLTAwMDAwNocBnAEDCXBhcmFncmFwaAcAAcIBBgQAAcMBHEVzY2FwZWQgJDUgaXMgYSBwcmljZS4gQ29kZSCGAd8BCmlubGluZUNvZGUCe32EAeABBSR4X3kkhgHlAQppbmxpbmVDb2RlBG51bGyEAeYBDCBzdGF5cyBjb2RlLigAAcIBB2Jsb2NrSWQBdwhiLTAwMDAwN4cBwgEDCXBhcmFncmFwaAcAAfQBBgQAAfUBD01hdGggZm9ybXMgZW5kLigAAfQBB2Jsb2NrSWQBdwhiLTAwMDAwOAA=",
+    "rendered_by_milkdown": "Math forms begin.\n\nInline $e^{i\\pi} + 1 = 0$ remains between prose.\n\n$$ \\sum\\_{i=1}^{n} a\\_i $$\n\n```math\n\\int_0^1 x^2 \\, dx\n```\n\nInvalid $\\frac{1}{2$ stays local.\n\nIt costs $110 a month and $20 more.\n\nEscaped $5 is a price. Code `$x_y$` stays code.\n\nMath forms end.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Math forms begin."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Inline $e^{i\\pi} + 1 = 0$ remains between prose."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ \\sum_{i=1}^{n} a_i $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Invalid $\\frac{1}{2$ stays local."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "It costs $110 a month and $20 more."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped $5 is a price. Code $x_y$ stays code."
         },
         {
           "emphasized": [],

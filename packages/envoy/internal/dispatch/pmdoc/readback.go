@@ -150,7 +150,7 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 		return WrittenReadBack{}, err
 	}
 	markdown := r.b.String()
-	back, err := ParseRendering(markdown)
+	back, err := parseMathRendering(markdown, doc)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }
 

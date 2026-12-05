@@ -93,7 +93,7 @@ import { arrowCommentPlugin } from 'proof-sdk-upstream/src/editor/plugins/arrow-
 import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find-highlights';
 import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
 import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
-import { mathRemarkPlugin, mathSchemas } from './math';
+import { mathInputPlugin, mathRemarkPlugin, mathSchemas } from './math';
 import { mathViewPlugin } from './math-view';
 import type { MermaidDrawer } from './mermaid-svg';
 import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
@@ -631,6 +631,7 @@ async function theConstruction(
     // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
+    .use(mathInputPlugin(opts.blockSchema))
     .use(commonmark)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
@@ -646,7 +647,7 @@ async function theConstruction(
     // of plugins — is an argument Milkdown accepts but its own signature cannot express.
     .use(codeBlockExtPlugins as unknown as MilkdownPlugin[])
     .use(mathSchemas as unknown as MilkdownPlugin[])
-    .use(mathRemarkPlugin)
+    .use(mathRemarkPlugin(opts.blockSchema))
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
     .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
@@ -693,7 +694,7 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.blockSchema))
     .use(mathViewPlugin)
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin

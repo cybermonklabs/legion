@@ -21,3 +21,17 @@ x_1
 
 x_2
 ```
+
+$$
+\sum_{i=1}^{n} a_i
+$$$
+
+Long closer leaves this prose outside.
+
+> $$
+> x^{2}
+> $$$$
+>
+> Quoted prose after math.
+
+An escaped backslash before $x$ and Unicode whitespace $ x$ stay distinct.

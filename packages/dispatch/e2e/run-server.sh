@@ -404,6 +404,29 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# The ordinary release-compatibility run must use no test settings at all.
+# Other runs keep the suite's timing hooks and may opt in to staged creation.
+test_env=()
+case "${DISPATCH_E2E_TEST_HOOKS:-1}" in
+  0) ;;
+  1)
+    test_env=(
+      DISPATCH_TEST_HOOKS=1
+      DISPATCH_TEST_EMBEDDER_OFF="$embedder_off"
+      DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window"
+      DISPATCH_TEST_MARK_WAIT="$mark_wait"
+      DISPATCH_TEST_ROSTER_UNCACHED=1
+      DISPATCH_TEST_SETTLE_DELAY="$settle_delay"
+      DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl"
+      "${delivery_reconcile_env[@]}"
+    )
+    if [ "${DISPATCH_TEST_CREATE_STAGED:-}" = "1" ]; then
+      test_env+=(DISPATCH_TEST_CREATE_STAGED=1)
+    fi
+    ;;
+  *) echo "DISPATCH_E2E_TEST_HOOKS must be 0, 1 or unset" >&2; exit 2 ;;
+esac
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -465,17 +488,10 @@ exec "${listen[@]}" env \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \
   "${port_env[@]}" \
-  "${delivery_reconcile_env[@]}" \
+  "${test_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
-  DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
-  DISPATCH_TEST_HOOKS=1 \
-  DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
-  DISPATCH_TEST_MARK_WAIT="$mark_wait" \
-  DISPATCH_TEST_ROSTER_UNCACHED=1 \
-  DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
-  DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
   DISPATCH_WEB_DIST="$web_dist" \
   ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
   ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \

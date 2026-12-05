@@ -2108,10 +2108,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 15, so it refuses a write that adds any of those three to a document not already holding that element.
-  It reads the typed block `plan_role` from version 13 and creates it from version 15, so it refuses a write that adds `plan_role` to a document not already holding it.
-  It reads `check`'s `ci_repo` from version 14 and creates it from version 15, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
-  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15 (The type migrations of the block schema, below).
+  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 16, so it refuses a write that adds any of those three to a document not already holding that element.
+  It reads the typed block `plan_role` from version 13 and creates it from version 16, so it refuses a write that adds `plan_role` to a document not already holding it.
+  It reads `check`'s `ci_repo` from version 14 and creates it from version 16, so it refuses a write that adds `ci_repo` to a document that does not already hold it.
+  Manifest version 15 reads `math_inline` and `math_block` and creates them from version 16.
+  Markdown math parsing and typing remain off until creation is allowed; an existing math tree still validates, renders and accepts source edits and adjacent edits.
+  Ordinary Markdown keeps the earlier grammar, and a stored `code_block` whose language is `math` stays code in this release, so neither loads KaTeX.
+  The schema increase moves the other staged elements' creation versions to 16 without enabling them.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -5149,6 +5152,12 @@ Migration `20261201081635` requires `20261201075933` to be applied first, for th
 It adds `check`'s `ci_repo` attribute node, a string read from version 14 and created from version 15, and moves all eight block types, `plan_role` among them, to version 14 in the same bounded shape.
 It moves `creatable_since` from 14 to 15 on `decision`, `reading` and `plan_role` and on the attribute nodes of `decision`'s eight attributes and `ask`'s `shaped`, and leaves their `since` as it was, so a build at version 14 creates none of them, by the same rule: this change writes none of them.
 It requires `20261129073743` to be applied first, as `20261201075933` does, so its release follows `legion-envoy-v35.69.0` too.
+
+Migration `20261205090000_graph_supertags_math` moves all eight block types from version 14 to 15.
+It moves the thirteen still-staged elements' `creatable_since` from 15 to 16, including `check/ci_repo`, and appends each changed value as a tuple at source event 0.
+Native math node declarations come from the binary, not type nodes in the store.
+Math is readable at 15 and creatable only at 16; this migration enables no staged writer.
+It follows `20261201081635_graph_supertags_check_ci_repo`.
 
 ### The view over the store
 

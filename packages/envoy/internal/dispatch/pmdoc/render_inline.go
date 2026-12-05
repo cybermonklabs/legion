@@ -417,6 +417,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			r.writeInlineText(n, &position, prefix, escapeContext{
 				footnoteLabels: r.footnoteLabels,
+				math:           r.math,
 				tableCell:      escapePipes,
 				schemeColons:   spelling.schemeColons && !hasLink || bareURL,
 				wwwDots:        spelling.wwwDots && !hasLink,

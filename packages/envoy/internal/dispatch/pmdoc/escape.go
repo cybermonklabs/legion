@@ -27,6 +27,9 @@ type escapeContext struct {
 	scan *forwardScan
 	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
 	footnoteLabels footnoteLabelSet
+	// math is whether this rendering's read-back reads math: a creatable build,
+	// or an existing document holding native math.
+	math bool
 	// textLineStart is where the character's line of text begins inside this node, or -1 when it
 	// began in an earlier one: the writer's long-standing list, heading, quote and ordered-list
 	// escapes are judged here, in headings, cells and inside marks as well, so that the markdown
@@ -83,7 +86,7 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	textLineStart := context.textLineStart
 	switch char {
 	case '$':
-		return true
+		return context.math
 	case '\\':
 		// Before whitespace written as a reference, a backslash would escape its `&`; before a
 		// line ending it would be a hard break.

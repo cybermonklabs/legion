@@ -34,6 +34,7 @@ type renderer struct {
 	b                bytes.Buffer
 	inlineCodeFence  string
 	inlineCodePadded bool
+	math             bool
 	// labelBrackets is decided when a link opens, over the whole label it opens, and read by every
 	// text node of that label. One node cannot judge it: what pairs with a bracket may sit in a
 	// sibling node of the same link.
@@ -201,7 +202,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	r := &renderer{footnoteLabels: labels, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: createsMath() || holdsMath(doc)}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -384,10 +385,10 @@ func (r *renderer) block(n *Node, prefix string) {
 	case "bullet_list", "ordered_list":
 		r.list(n, prefix)
 	case "math_block":
-		// A code fence can carry any source, even a line containing a display fence.
+		// Native display fences stay distinct from legacy code_block(language=math).
 		source := mathSource(n)
-		fence := strings.Repeat("`", max(3, longestRun(source, '`')+1))
-		r.writeSyntax(fence + "math\n" + prefix)
+		fence := strings.Repeat("$", max(2, longestRun(source, '$')+1))
+		r.writeSyntax(fence + "\n" + prefix)
 		r.writeText(strings.ReplaceAll(source, "\n", "\n"+prefix))
 		r.writeSyntax("\n" + prefix + fence)
 	case "code_block":

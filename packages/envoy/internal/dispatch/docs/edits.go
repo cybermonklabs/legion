@@ -2282,7 +2282,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 			if with, err = parseFragmentInput(replacement, opens, budget, tree.node); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
-		} else if with, err = inlineReplacement(replacement, edgesOf(at, r), budget); err != nil {
+		} else if with, err = inlineReplacement(replacement, edgesOf(at, r), budget, tree.node); err != nil {
 			return nil, err
 		}
 	}
@@ -2381,8 +2381,8 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 // applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
 // definition, a link reference definition or two paragraphs across a blank line, none of them
 // HTML. The elements it makes are spent from budget, the batch's.
-func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInline(markdown, budget)
+func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget, held *pmdoc.Node) (*pmdoc.Node, error) {
+	inline, err := pmdoc.ParseInlineHolding(markdown, budget, held)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(

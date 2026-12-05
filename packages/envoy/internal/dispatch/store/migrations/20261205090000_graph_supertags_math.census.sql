@@ -1,4 +1,4 @@
--- Only migrations write these type nodes. The preceding type migration leaves
--- the exact attributes used here. Primary-key updates change version 14 to 15
--- and keep every staged element uncreatable at 16. No existing content changes.
+-- Only migrations write these type nodes. Primary-key updates move the eight
+-- type versions from 14 to 15 and the thirteen still-staged elements to
+-- creatable_since 16. No existing content changes.
 select 0

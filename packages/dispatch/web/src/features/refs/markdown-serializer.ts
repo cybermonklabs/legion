@@ -2,6 +2,7 @@ import { documentFromJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 import { DOMSerializer, Schema } from "prosemirror-model";
 
+import { compiledBlockSchema } from "../doc/schema";
 import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
 import type { DocumentJSON } from "./markdown-parse.worker";
 import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
@@ -41,6 +42,17 @@ function pictureSerializer(schema: Schema): DOMSerializer {
   return new DOMSerializer(
     {
       ...base.nodes,
+      code_block: (node) => {
+        const math = compiledBlockSchema.nodes?.find(({ name }) => name === "math_block");
+        if (
+          node.attrs.language === "math" &&
+          math !== undefined &&
+          (math.creatable_since ?? 1) <= compiledBlockSchema.version
+        ) {
+          return ["div", { "data-math": "block" }, ["span", { "data-math-source": "" }, 0]];
+        }
+        return base.nodes.code_block(node);
+      },
       image: (node) => {
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {

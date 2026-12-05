@@ -23,7 +23,10 @@ type mathInline struct {
 func (n *mathInline) Kind() ast.NodeKind            { return kindMathInline }
 func (n *mathInline) Dump(source []byte, level int) { ast.DumpHelper(n, source, level, nil, nil) }
 
-type mathBlock struct{ ast.BaseBlock }
+type mathBlock struct {
+	ast.BaseBlock
+	fence int
+}
 
 func (n *mathBlock) Kind() ast.NodeKind            { return kindMathBlock }
 func (n *mathBlock) Dump(source []byte, level int) { ast.DumpHelper(n, source, level, nil, nil) }
@@ -31,8 +34,56 @@ func (n *mathBlock) IsRaw() bool                   { return true }
 
 type mathInlineParser struct{}
 
+var readMathKey = parser.NewContextKey()
+var keepMathCodeKey = parser.NewContextKey()
+var mathFenceAttr = []byte("pmdoc-math-fence")
+
+// New Markdown keeps the base grammar until both nodes are creatable. A read-back
+// or replacement of a tree already holding math opts in for that operation only.
+func createsMath() bool {
+	m := active.Load()
+	return m.nodes["math_inline"] && m.nodes["math_block"] &&
+		(createStaged.Load() || !m.uncreatable[Element{Kind: NodeElement, Name: "math_inline"}] &&
+			!m.uncreatable[Element{Kind: NodeElement, Name: "math_block"}])
+}
+
+func readsMath(pc parser.Context) bool {
+	if allowed, ok := pc.Get(readMathKey).(bool); ok {
+		return allowed
+	}
+	allowed := createsMath()
+	pc.Set(readMathKey, allowed)
+	return allowed
+}
+
+func holdsMath(node *Node) bool {
+	if node == nil {
+		return false
+	}
+	if node.Type == "math_inline" || node.Type == "math_block" {
+		return true
+	}
+	for _, child := range node.Children {
+		if holdsMath(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseMathRendering(markdown string, held *Node) (*Node, error) {
+	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, readBackBudget(), nil, holdsMath(held), true)
+	if err == nil {
+		EnsureBlockIDs(doc)
+	}
+	return doc, err
+}
+
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
-func (mathInlineParser) Parse(_ ast.Node, reader gmtext.Reader, _ parser.Context) ast.Node {
+func (mathInlineParser) Parse(_ ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
+	if !readsMath(pc) {
+		return nil
+	}
 	line, _ := reader.PeekLine()
 	if len(line) < 3 || line[1] == '$' || reader.PrecendingCharacter() == '$' {
 		return nil
@@ -62,18 +113,24 @@ func (mathInlineParser) Parse(_ ast.Node, reader gmtext.Reader, _ parser.Context
 type mathBlockParser struct{}
 
 func (mathBlockParser) Trigger() []byte { return []byte{'$'} }
-func (mathBlockParser) Open(_ ast.Node, reader gmtext.Reader, _ parser.Context) (ast.Node, parser.State) {
+func (mathBlockParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
+	if !readsMath(pc) {
+		return nil, parser.NoChildren
+	}
 	line, _ := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
-	if indent >= 4 || !bytes.Equal(bytes.Trim(line[offset:], " \t\n"), []byte("$$")) {
+	fence := bytes.Trim(line[offset:], " \t\n")
+	if indent >= 4 || len(fence) < 2 || bytes.Count(fence, []byte("$")) != len(fence) {
 		return nil, parser.NoChildren
 	}
 	reader.AdvanceToEOL()
-	return &mathBlock{}, parser.NoChildren
+	return &mathBlock{fence: len(fence)}, parser.NoChildren
 }
 func (mathBlockParser) Continue(node ast.Node, reader gmtext.Reader, _ parser.Context) parser.State {
 	line, segment := reader.PeekLine()
-	if bytes.Equal(bytes.Trim(line, " \t\n"), []byte("$$")) {
+	indent, offset := util.IndentWidth(line, reader.LineOffset())
+	fence := bytes.Trim(line[offset:], " \t\n")
+	if indent < 4 && len(fence) >= node.(*mathBlock).fence && bytes.Count(fence, []byte("$")) == len(fence) {
 		reader.AdvanceToEOL()
 		return parser.Close
 	}

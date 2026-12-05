@@ -165,6 +165,71 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+### Read-only math release
+
+Schema 15 reads `math_inline` and `math_block`; schema 16 creates them.
+An ordinary build keeps the earlier Markdown grammar, including fenced `math` code blocks, and loads no KaTeX for that content.
+A stored math node still draws and can be edited, without changing its formula source.
+KaTeX and its stylesheet load only when a math node draws.
+Native display math serializes with dollar fences longer than any dollar run in its source.
+Stored `code_block(language=math)` keeps its code-fence spelling, so mixed documents retain both node kinds through saves.
+
+`DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1` enables the server's staged writers.
+The same pair at **build time** produces a test-only dashboard that enables math imports and typing, and draws legacy stored `code_block(language=math)` nodes as formulas.
+An ordinary dashboard always reads native math nodes, but never offers to create them.
+No browser runtime setting enables math.
+`DISPATCH_E2E_TEST_HOOKS=0` starts the harness server with no `DISPATCH_TEST_*` setting at all; the ordinary check confirms its test routes are absent.
+
+In an issue pod, keep a browser download under `$TMPDIR`: `PLAYWRIGHT_BROWSERS_PATH="$TMPDIR/math-playwright" bunx --cwd packages/dispatch playwright install chromium`.
+Set that same `PLAYWRIGHT_BROWSERS_PATH` on each acceptance command below.
+
+Run from the repository root, with `LEGION_TEST_PG_DSN` pointing at the test PostgreSQL server:
+
+Build the unmodified pre-math base separately for the ordinary comparison.
+This archive is only a build input, not another editing workspace:
+
+```bash
+math_base=$(mktemp -d "$TMPDIR/math-base.XXXXXX")
+(set -o pipefail; git archive 73ef500901ef80b19ee88ad03fed922b9a44f586 | tar -x -C "$math_base")
+bun install --cwd "$math_base" --frozen-lockfile --cache-dir "$TMPDIR/bun-math-release-cache"
+GOMAXPROCS=2 go build -C "$math_base/packages/envoy" -p 2 -o "$math_base/dispatch-base" ./cmd/dispatch
+bun run --cwd "$math_base/packages/dispatch" build:contracts
+NODE_OPTIONS=--max-old-space-size=4096 bun run --cwd "$math_base/packages/dispatch" build:web
+```
+
+```bash
+bun run --cwd packages/dispatch build:contracts
+NODE_OPTIONS=--max-old-space-size=4096 bun run --cwd packages/dispatch build:web
+DISPATCH_MATH_BASE_SERVER_BIN="$math_base/dispatch-base" \
+  DISPATCH_MATH_BASE_WEB_DIST="$math_base/packages/dispatch/web/dist" \
+  bun packages/dispatch/e2e/math-acceptance.ts ordinary
+bun packages/dispatch/e2e/math-acceptance.ts source
+math_web_staged=$(mktemp -d "$TMPDIR/math-web-staged.XXXXXX")
+DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1 NODE_OPTIONS=--max-old-space-size=4096 \
+  bun run --cwd packages/dispatch build:web --outDir "$math_web_staged"
+DISPATCH_E2E_SERVER_WEB_DIST="$math_web_staged" bun packages/dispatch/e2e/math-acceptance.ts staged
+rm -rf -- "$math_base"
+rm -rf -- "$math_web_staged"
+```
+
+The driver creates and drops its own databases, never the database named in the DSN.
+It runs named Playwright files sequentially with `--project=chromium --workers=1`.
+The ordinary check runs the unmodified base's server and dashboard, then this release's.
+Actual `dispatch` comment, ask and message writes retain the original bytes.
+The original document upload's disposition and `/markdown/round-trip` response must match the base byte for byte.
+The check also uploads the accepted canonical spelling, compares the stored text and all four surfaces' drawn paragraphs/code, and proves that neither dashboard fetches KaTeX.
+The source check uses the ordinary dashboard against a staged server, edits existing math, checks a second browser and reads the saved document through `dispatch doc-read`.
+The staged check reads document, version, comment, ask, message and live-turn formulas, then opens a no-math page in a fresh context.
+CLI output and browser request lists are Playwright attachments under the driver's printed `$TMPDIR/math-evidence-*` directory.
+The shared inputs are `pmdoc/testdata/corpus/math-*.md`; `bun run --cwd packages/envoy/internal/dispatch/pmdoc/gen gen` regenerates both the ordinary fixtures and the staged `math-fixtures.json`.
+
+For a manual browser session, use the standalone harness recipe below with a database of your own.
+Set `DISPATCH_TEST_CREATE_STAGED=1` for the server; keep `DISPATCH_E2E_SERVER_WEB_DIST` unset to prove schema-15 editing, or set it to the staged dashboard's absolute output path to prove staged typing and live turns.
+The printed port gives `http://127.0.0.1:<port>/auth/_dev/signin?login=alice`.
+After the source spec runs against that reused harness, its document is at `/issues/CORE-1/spec` and its read-only version at `/issues/CORE-1/artifact/spec?v=1`.
+Stop the standalone harness with its recorded PID, then drop only its database.
+
+
 For a spec you add or change, the applicable [browser CI checks](../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 

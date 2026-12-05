@@ -101,7 +101,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
 34. `src/lib.ts` and `src/lib-headless.ts` register the math schemas and Markdown plugin from `./math`.
-    The live editor also installs `mathViewPlugin` from `./math-view`.
+    The schema always reads math nodes; the plugin parses new math only where the manifest allows creation.
+    The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
+    Its code-block view receives the manifest too, so a legacy `math` code fence draws as math only after creation is enabled.
     The tokenizers, source serializers and formula views stay in those modules.
 
 ## The two micromark copies

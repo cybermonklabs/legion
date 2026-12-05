@@ -12,6 +12,9 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import type { BlockSchema } from "./block-schema";
+import { mathCreatable } from "./math";
+import { MathView } from "./math-view";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
@@ -208,16 +211,42 @@ class MermaidCodeBlockView implements NodeView {
 
 /** The editor's code-block view, its mermaid blocks drawn by `drawMermaid`; without one they
  *  show their source. */
-export function mermaidCodeBlockPlugin(drawMermaid: MermaidDrawer | undefined) {
-  return $prose(
-    () =>
-      new Plugin({
-        key: mermaidCodeBlockKey,
-        props: {
-          nodeViews: {
-            code_block: (node, view) => new MermaidCodeBlockView(node, view, drawMermaid),
+export function mermaidCodeBlockPlugin(
+  drawMermaid: MermaidDrawer | undefined,
+  schema?: BlockSchema
+) {
+  return $prose(() => {
+    const mathViews = new Set<MathView>();
+    return new Plugin({
+      key: mermaidCodeBlockKey,
+      props: {
+        nodeViews: {
+          code_block: (node, view, getPos) => {
+            // A stored legacy fence stays code throughout the read-only release.
+            if (!mathCreatable(schema) || node.attrs.language !== "math") {
+              return new MermaidCodeBlockView(node, view, drawMermaid);
+            }
+            const math = new MathView(node, view, getPos);
+            mathViews.add(math);
+            return {
+              dom: math.dom,
+              contentDOM: math.contentDOM,
+              update: (node) => math.update(node),
+              ignoreMutation: (mutation) => math.ignoreMutation(mutation),
+              stopEvent: (event) => math.stopEvent(event),
+              destroy: () => {
+                mathViews.delete(math);
+                math.destroy();
+              },
+            };
           },
         },
-      })
-  );
+      },
+      view: () => ({
+        update: () => {
+          for (const math of mathViews) math.syncSelection();
+        },
+      }),
+    });
+  });
 }

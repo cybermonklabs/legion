@@ -1,22 +1,29 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, getArtifactText } from "./api";
+import { runDispatch } from "./dispatch-cli";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-const forms = fixture("math-forms");
-const source = "\\frac{a_1}{b^{2}}+\\text{a*b}";
+const forms = fixture("math-release");
+const source = "e^{i\\pi} + 1 = 0";
+
+test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged math server");
 
 // Read the server's actual stored Markdown, not the editor's serializer or a request mock.
 test("prose edits keep formula bytes and math source edits reach a second browser", async ({
   browser,
-}) => {
+}, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     title: "Math collaboration",
     spec: forms.markdown,
   });
+  const home = mkdtempSync(join(tmpdir(), "math-source-cli-"));
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
@@ -55,8 +62,22 @@ test("prose edits keep formula bytes and math source edits reach a second browse
     await expect(math.locator("[data-math-source]")).toBeHidden();
     await expect(math.locator("math")).toBeVisible();
     await expect(documentEditor(second)).toContainText("Math forms end.");
+    const expected = initial
+      .replace("Math forms begin.", "Math forms begin. Adjacent prose.")
+      .replace(`$${source}$`, `$${source}+z_2$`);
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toBe(expected);
+    const read = await runDispatch(["doc-read", "--issue", issue.key], home);
+    expect(read.code, read.stdout + read.stderr).toBe(0);
+    expect(read.stdout.startsWith(expected)).toBe(true);
+    await testInfo.attach("stored-math-cli.txt", {
+      body: read.stdout + read.stderr,
+      contentType: "text/plain",
+    });
   } finally {
     await alice.close();
     await bob.close();
+    rmSync(home, { recursive: true, force: true });
   }
 });

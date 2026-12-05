@@ -1,4 +1,4 @@
--- Read math nodes at schema 15. Creation remains staged until a later release.
+-- Read math nodes at schema 15. Creation remains staged until schema 16.
 -- Native node declarations come from the binary. The store's supertag versions
 -- select the manifest version it installs. Keep every previously staged element
 -- staged: raising this version must not enable another feature's writer.

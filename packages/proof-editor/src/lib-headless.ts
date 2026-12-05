@@ -50,7 +50,7 @@ import { remarkReadOnlyDirectives } from './read-only-directives.js';
 import { remarkUnfitTypedBlocks } from './typed-block-drawing.js';
 import { relaxAskContentCheck } from './ask-content.js';
 import { remarkRawHtmlAsText } from './raw-html.js';
-import { mathSchemas, remarkMath } from './math.js';
+import { mathCreatable, mathSchemas, remarkMath } from './math.js';
 
 /**
  * What a single newline inside a paragraph (a CommonMark soft break) becomes. `'space'`, the
@@ -249,7 +249,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
       .use(remarkParse)
       .use(remarkFrontmatter, ['yaml'])
       .use(remarkGfm)
-      .use(remarkMath)
+      .use(remarkMath, { enabled: mathCreatable(options.blockSchema) })
       // Right after remark-gfm, whose two readers of bare addresses may start an email or a URL
       // inside a `dispatch://` address: each such link is text again, so the address is whole
       // (./whole-addresses.ts), as Go's reader keeps it.
@@ -322,7 +322,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
 
   const serializeProcessor = unified()
     .use(remarkGfm)
-    .use(remarkMath)
+    .use(remarkMath, { enabled: mathCreatable(options.blockSchema) })
     .use(remarkFrontmatter, ['yaml'])
     .use(remarkContainerDirectives)
     .use(remarkStringify, {
