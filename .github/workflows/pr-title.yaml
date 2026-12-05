@@ -102,6 +102,13 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      # INFRA-7988 capture only (scratch branch): upload the edited event's payload.
+      - name: Upload the event payload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: event-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ github.event_path }}
+          if-no-files-found: error
       # The run checks out the pull request's merge ref, its GITHUB_REF, as ci.yaml's required
       # `pr-title` job does, so a pull request that changes the script is checked by its own
       # version.
