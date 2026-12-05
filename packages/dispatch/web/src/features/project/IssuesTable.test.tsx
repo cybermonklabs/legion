@@ -5019,6 +5019,126 @@ test("a rolling Closed window's held clock moves at the next hour boundary with 
   }
 });
 
+// R11 and the architect's ruling on INFRA-3221's test round 10
+// (dispatch://INFRA-3221/comment/2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e): a read that only moves a
+// rolling Closed window on by an hour takes no reader's place. While the next hour's read is out,
+// Done keeps the previous hour's rows, its count and the same table on screen, and its Closed
+// filter still reads the clock of the read those rows came from, so a row at that read's edge
+// stays with them; once the read answers, the rows and the count move to it together. A change of
+// the Closed filter still shows the loading state until its own read answers. Both reads of done
+// rows: Done's page, and every done row the window holds (here under a search).
+test.each([
+  ["Done's page", "?view=done&f.closed=7d"],
+  ["every done row of the window", "?view=done&f.closed=7d&q=Needle"],
+])(
+  "over %s, a rolling Closed window's hourly step keeps the table, its rows and Done's count until the next hour's read answers and moves them together then, and a change of the Closed filter shows the loading state",
+  async (_read, search) => {
+    jest.useFakeTimers();
+    try {
+      const user = userOnFakeClock();
+      setSystemTime(new Date("2026-11-17T12:50:00Z"));
+      restores.push(() => setSystemTime());
+      const rows = [
+        issue("CORE-1", {
+          title: "Needle recent",
+          status: "done",
+          priority: 2,
+          closed_at: "2026-11-17T11:30:00Z",
+        }),
+        issue("CORE-3", {
+          title: "Needle older",
+          status: "done",
+          priority: 2,
+          closed_at: "2026-11-16T09:00:00Z",
+        }),
+        // Closed 7 days less 5 minutes before 12:50: inside 7d until 12:55, and outside the window
+        // of the hour that starts at 13:00.
+        issue("CORE-5", {
+          title: "Needle edge",
+          status: "done",
+          priority: 1,
+          closed_at: "2026-11-10T12:55:00Z",
+        }),
+      ];
+      const { listing, page } = table(rows, search);
+      // The list route as it answers a Closed window: the rows closed in it, and for a page the
+      // newest first with the count of them all. A read of a window waits for `held` while the row
+      // sets it. Each read is sent after a turn of the query's own, so these answer the first too.
+      let held: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
+      const answers = async (options: Parameters<typeof api.listIssues>[0] = {}) => {
+        if (options.closed_since !== undefined) await held?.promise;
+        const since = Date.parse(options.closed_since ?? "");
+        return rows.filter(
+          (row) =>
+            (!options.open || row.status !== "done") &&
+            (options.status === undefined || options.status.includes(row.status)) &&
+            (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
+        );
+      };
+      listing.mockImplementation(answers);
+      page.mockImplementation(async (options) => {
+        const listed = (await answers(options)).sort((a, b) =>
+          (b.closed_at ?? "").localeCompare(a.closed_at ?? "")
+        );
+        const offset = options.offset ?? 0;
+        const limit = options.limit ?? listed.length;
+        return {
+          issues: listed.slice(offset, offset + limit),
+          limit,
+          offset,
+          sort: options.sort,
+          total: listed.length,
+        };
+      });
+      await screen.findByRole("row", { name: "CORE-5 Needle edge" });
+      expect(listedKeys()).toEqual(["CORE-1", "CORE-3", "CORE-5"]);
+      expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
+      const drawn = screen.getByRole("table", { name: "Project issues table" });
+      const box = tableBox();
+      held = Promise.withResolvers<void>();
+
+      // Past 13:00 the page's timer moves the clock on, and the next hour's read goes out and is
+      // held. The table, its rows and Done's count stay, and CORE-5 stays among the rows of the
+      // read it came from: the Closed filter and its facet counts still read that read's clock, so
+      // the Priority filter counts it under P1.
+      await jump(15 * 60_000);
+      // The latest read of the done issues starts in the hour of 13:00, seven days back: a page's
+      // at the moved clock itself, every done row's at the start of its hour (`hourStart`).
+      expect(
+        [...listing.mock.calls, ...page.mock.calls]
+          .map(([options]) => options?.closed_since ?? "")
+          .sort()
+          .at(-1)
+      ).toStartWith("2026-11-10T13:");
+      expect(screen.getByRole("table", { name: "Project issues table" })).toBe(drawn);
+      expect(tableBox()).toBe(box);
+      expect(listedKeys()).toEqual(["CORE-1", "CORE-3", "CORE-5"]);
+      expect(screen.getByRole("tab", { name: "Done, 3 issues, changed" })).toBeDefined();
+      expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
+      expect(await headerOptions(user, "Priority")).toEqual(["P1, 1 issue", "P2, 2 issues"]);
+      expect(listedKeys()).toEqual(["CORE-1", "CORE-3", "CORE-5"]);
+
+      // The answer moves the rows and the count to the new hour together, in the same table.
+      await act(async () => held?.resolve());
+      await waitFor(() => expect(listedKeys()).toEqual(["CORE-1", "CORE-3"]));
+      expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+      expect(screen.getByRole("table", { name: "Project issues table" })).toBe(drawn);
+
+      // A change of the Closed filter is a new narrowing: the loading state stands in for the table
+      // until its read answers.
+      held = Promise.withResolvers<void>();
+      act(() => go(search.replace("f.closed=7d", "f.closed=30d")));
+      expect(await screen.findByRole("status", { name: "Loading issues" })).toBeDefined();
+      expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
+      await act(async () => held?.resolve());
+      await screen.findByRole("row", { name: "CORE-5 Needle edge" });
+      expect(listedKeys()).toEqual(["CORE-1", "CORE-3", "CORE-5"]);
+    } finally {
+      realClock();
+    }
+  }
+);
+
 /** The saved views alice keeps for CORE: Open narrowed to Todo, Done, and every status. */
 function keepSavedViews(views: readonly { name: string; query: string }[]) {
   localStorage.setItem(
@@ -5580,6 +5700,72 @@ test("a view that filters by a fact waits for the facts, and a failed read of th
   await screen.findByRole("row", { name: "CORE-5 Work CORE-5" });
   expect(listedKeys()).toEqual(["CORE-5"]);
   expect(screen.getByRole("tab", { name: "Done, 1 issue, changed" })).toBeDefined();
+});
+
+// R11 and the architect's ruling on INFRA-3221's test round 10
+// (dispatch://INFRA-3221/comment/2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e), across UTC midnight: a
+// view that reads every done row of a rolling window and waits for their facts reads its items
+// over the UTC days from the oldest close to the read's clock, so the hour's step past midnight
+// moves that items read on too. While it is out, the view keeps the previous hour's rows with the
+// facts of their own items read, its count and the same table, and no loading state; once it
+// answers, the rows and the count move to the new hour's reads together.
+test("in a daemon project, a rolling window's step past UTC midnight keeps the previous hour's rows, their facts and the table while the next items read is out", async () => {
+  setSystemTime(new Date("2026-11-17T23:50:00Z"));
+  restores.push(() => setSystemTime());
+  const sockets = liveSockets(restores);
+  const rows = [
+    issue("CORE-1", { status: "done", closed_at: "2026-11-17T20:00:00Z" }),
+    // Inside 7d until 23:55, and outside the window of the hour that starts at 00:00.
+    issue("CORE-5", { status: "done", closed_at: "2026-11-10T23:55:00Z" }),
+  ];
+  let facts = Promise.withResolvers<readonly EvalItemRow[]>();
+  facts.resolve([
+    factsRow("CORE-1", "2026-11-17T20:00:00Z", 200),
+    factsRow("CORE-5", "2026-11-10T23:55:00Z", 200),
+  ]);
+  const items = answerItems(() => facts.promise);
+  const { client, listing } = table(
+    rows,
+    "?view=done&f.closed=7d&f.work_hours=over-7d",
+    {},
+    {},
+    Promise.resolve(DAEMON)
+  );
+  // The list route as it answers a Closed window: the rows closed in it. Each read is sent after a
+  // turn of the query's own, so this answers the first too.
+  listing.mockImplementation(async (options = {}) => {
+    const since = Date.parse(options.closed_since ?? "");
+    return rows.filter(
+      (row) =>
+        (options.status === undefined || options.status.includes(row.status)) &&
+        (Number.isNaN(since) || Date.parse(row.closed_at ?? "") >= since)
+    );
+  });
+  await answerBoard(sockets, legionBoard());
+  await screen.findByRole("row", { name: "CORE-5 Work CORE-5" });
+  expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
+  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  const drawn = screen.getByRole("table", { name: "Project issues table" });
+  const reads = items.mock.calls.length;
+
+  // 20 minutes on, past midnight, a live event draws the page again and the step moves the done
+  // read on. Its rows reach back to 17 November alone, so the items read moves on to the days
+  // from then to 18 November, and is held.
+  facts = Promise.withResolvers<readonly EvalItemRow[]>();
+  setSystemTime(new Date("2026-11-18T00:10:00Z"));
+  await act(() => client.invalidateQueries({ queryKey: ["issues", "project", "CORE"] }));
+  await waitFor(() => expect(items.mock.calls.length).toBeGreaterThan(reads));
+  expect(items.mock.calls.at(-1)?.[2]?.from).toStartWith("2026-11-17");
+  expect(screen.getByRole("table", { name: "Project issues table" })).toBe(drawn);
+  expect(listedKeys()).toEqual(["CORE-1", "CORE-5"]);
+  expect(screen.getByRole("tab", { name: "Done, 2 issues, changed" })).toBeDefined();
+  expect(screen.queryByRole("status", { name: "Loading issues" })).toBeNull();
+
+  // The items answer moves the rows and the count to the new hour together, in the same table.
+  await act(async () => facts.resolve([factsRow("CORE-1", "2026-11-17T20:00:00Z", 200)]));
+  await waitFor(() => expect(listedKeys()).toEqual(["CORE-1"]));
+  expect(screen.getByRole("tab", { name: "Done, 1 issue, changed" })).toBeDefined();
+  expect(screen.getByRole("table", { name: "Project issues table" })).toBe(drawn);
 });
 
 // A view that waits on the board and on the facts names the read it waits on that failed with no

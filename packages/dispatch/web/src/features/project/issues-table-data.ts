@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   advancesIssuesQuery,
@@ -123,6 +123,12 @@ export interface ProjectReads {
   /** The project has a Legion daemon: its board is read, and the items of the done rows the
    *  board's map does not hold once the board has answered. */
   readonly legion: boolean;
+  /** `done` as it stood before the hour's step moved its rolling Closed window on
+   *  (`useTabReads`), while the reads the step moved on to are out: the read whose answer stays on
+   *  screen, its rows, their facts and what is counted of them, until `done`'s read and the items
+   *  read of its rows have answered, so the step takes no reader's place. Unset for any other
+   *  change of `done`, whose rows wait for its own read under the view's loading state. */
+  readonly steppedFrom?: DoneRead;
 }
 
 const NO_ISSUES: readonly IssueSummary[] = [];
@@ -165,7 +171,9 @@ function useBuiltItems(
  * (`UnsortedPageError`). In a project with a Legion daemon the board is read, and the facts of
  * the listed done rows its map does not hold come from the items of `legion-work-time` over
  * their close days, read once the board has answered; items of rows the view does not list are
- * dropped.
+ * dropped. While the reads the hour's step of a rolling Closed window moved on to are out, the
+ * answers of the read it moved on from, and of its items read, stay (`steppedFrom`,
+ * `steppedFromShown`).
  */
 export function useProjectTableItems(
   project: string,
@@ -176,10 +184,36 @@ export function useProjectTableItems(
   }: { reads: ProjectReads; registry: AgentRegistry; viewer?: string | undefined }
 ) {
   const done = reads.done;
+  const stepped = reads.steppedFrom;
   // A view that reads its done rows a page at a time.
   const paged = done?.kind === "page";
+  // The read the hour's step moved on from (`steppedFrom`), in either form: observed with no read
+  // of its own, so its answer stays at hand, and on screen, until the next hour's reads have
+  // answered, and its key, the one read whose answer a read of the next hour keeps meanwhile.
+  const steppedPageRead = projectDonePageQuery(project, {
+    offset: stepped?.kind === "page" ? stepped.offset : 0,
+    size: stepped?.kind === "page" ? stepped.size : 0,
+    window: stepped?.window,
+  });
+  const steppedEveryRead = projectDoneIssuesQuery(project, stepped?.window);
+  const steppedPage = useQuery({ ...steppedPageRead, enabled: false });
+  const steppedEvery = useQuery({ ...steppedEveryRead, enabled: false });
+  const steppedKey =
+    stepped === undefined
+      ? undefined
+      : hashKey(stepped.kind === "page" ? steppedPageRead.queryKey : steppedEveryRead.queryKey);
+  const steppedData =
+    stepped === undefined
+      ? undefined
+      : stepped.kind === "page"
+        ? steppedPage.data
+        : steppedEvery.data;
   const everyDone = useQuery({
     ...projectDoneIssuesQuery(project, done?.window),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery !== undefined && hashKey(previousQuery.queryKey) === steppedKey
+        ? previous
+        : undefined,
     enabled: done?.kind === "all",
   });
   const pageRead = projectDonePageQuery(project, {
@@ -190,16 +224,24 @@ export function useProjectTableItems(
   const donePage = useQuery({
     ...pageRead,
     // A step of the pager keeps the page on screen until the next one answers: a read of the
-    // same window (`sameDoneWindow`). A read of another window keeps nothing of the last one,
-    // whose rows and `total` are not this window's: the view shows its loading state until it
-    // answers.
+    // same window (`sameDoneWindow`), and so does the hour's step of a rolling window, from the
+    // read it moved on from (`steppedKey`). A read of another window keeps nothing of the last
+    // one, whose rows and `total` are not this window's: the view shows its loading state until
+    // it answers.
     placeholderData: (previous, previousQuery) =>
-      previousQuery !== undefined && sameDoneWindow(previousQuery.queryKey, pageRead.queryKey)
+      previousQuery !== undefined &&
+      (sameDoneWindow(previousQuery.queryKey, pageRead.queryKey) ||
+        hashKey(previousQuery.queryKey) === steppedKey)
         ? previous
         : undefined,
     enabled: paged,
   });
   const doneRead = paged ? donePage : everyDone;
+  // The next hour's done read is out, and what stands in for it is the stepped-from read's answer.
+  // The pager's placeholder keeps a read of the next hour's window, which a step of the pager
+  // after the step's done read answered asks for: its page of the stepped-from read was never
+  // read, so it holds no answer.
+  const doneHeld = stepped !== undefined && steppedData !== undefined && doneRead.isPlaceholderData;
   const doneLoaded = done !== undefined && doneRead.data !== undefined;
   const openIssues = useQuery({ ...projectIssuesQuery(project, true), enabled: reads.open });
   const board = useQuery({ ...legionBoardQuery(project), enabled: reads.legion });
@@ -210,37 +252,82 @@ export function useProjectTableItems(
       ? undefined
       : (donePage.data.issues ?? NO_ISSUES)
     : everyDone.data;
+  const steppedIssues =
+    stepped === undefined
+      ? undefined
+      : stepped.kind === "page"
+        ? steppedPage.data === undefined
+          ? undefined
+          : (steppedPage.data.issues ?? NO_ISSUES)
+        : steppedEvery.data;
+  // Of what `done` is, only whether there is one and whether it has a window, so the rows a step
+  // keeps on screen stay the same rows.
+  const listsDone = done !== undefined;
+  const windowed = done?.window !== undefined;
   const doneRows = useMemo(
-    () =>
-      done === undefined || readRows === undefined
-        ? NO_ISSUES
-        : listedDoneRows(readRows, done.window !== undefined),
-    [done, readRows]
+    () => (!listsDone || readRows === undefined ? NO_ISSUES : listedDoneRows(readRows, windowed)),
+    [listsDone, readRows, windowed]
   );
-  const all = useMemo(() => {
-    const open = openRows ?? NO_ISSUES;
-    if (doneRows.length === 0) return open;
-    const keys = new Set(open.map((issue) => issue.key));
-    return [...open, ...doneRows.filter((issue) => !keys.has(issue.key))];
-  }, [openRows, doneRows]);
+  const steppedRows = useMemo(
+    () => (steppedIssues === undefined ? NO_ISSUES : listedDoneRows(steppedIssues, windowed)),
+    [steppedIssues, windowed]
+  );
 
   // The items: the close days of the listed done rows the board's map does not hold, from the
-  // oldest such close to the newest on a page, and to now for a read of every done row.
+  // oldest such close to the newest on a page, and to the clock of the read the rows came from for
+  // a read of every done row: the stepped-from read's while its answer stands in for the next.
+  const rowsRead = doneHeld ? stepped : done;
+  const itemsTo = rowsRead?.kind === "all" ? rowsRead.nowMs : undefined;
   const windows = useMemo(
     () =>
-      !reads.legion || done === undefined || board.data === undefined
+      !reads.legion || !listsDone || board.data === undefined
         ? []
-        : itemsWindows(doneRows, board.data, done.kind === "all" ? done.nowMs : undefined),
-    [reads.legion, done, board.data, doneRows]
+        : itemsWindows(doneRows, board.data, itemsTo),
+    [reads.legion, listsDone, board.data, doneRows, itemsTo]
   );
   const itemsRead = reads.legion && board.data !== undefined && windows.length > 0;
-  const items = useQuery({ ...legionItemsQuery(project, windows), enabled: itemsRead });
+  // The items read of the stepped-from read's rows, by its key: the one items read whose answer
+  // the items read of the next hour's rows keeps on screen, with those rows, until its own comes.
+  // A step past UTC midnight moves a read of every done row's items on, as their days run to its
+  // clock.
+  const stepping = stepped !== undefined;
+  const steppedTo = stepped?.kind === "all" ? stepped.nowMs : undefined;
+  const steppedWindows = useMemo(
+    () =>
+      !reads.legion || !stepping || board.data === undefined
+        ? []
+        : itemsWindows(steppedRows, board.data, steppedTo),
+    [reads.legion, stepping, board.data, steppedRows, steppedTo]
+  );
+  const steppedItemsKey =
+    steppedWindows.length === 0
+      ? undefined
+      : hashKey(legionItemsQuery(project, steppedWindows).queryKey);
+  const items = useQuery({
+    ...legionItemsQuery(project, windows),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery !== undefined && hashKey(previousQuery.queryKey) === steppedItemsKey
+        ? previous
+        : undefined,
+    enabled: itemsRead,
+  });
+  // The next hour's done read has answered and the items read of its rows is out: the
+  // stepped-from read's rows stay on screen with the facts of their own items read.
+  const itemsHeld = stepping && !doneHeld && itemsRead && items.isPlaceholderData;
+  const steppedFromShown = doneHeld || itemsHeld;
+  const shownRows = itemsHeld ? steppedRows : doneRows;
+  const all = useMemo(() => {
+    const open = openRows ?? NO_ISSUES;
+    if (shownRows.length === 0) return open;
+    const keys = new Set(open.map((issue) => issue.key));
+    return [...open, ...shownRows.filter((issue) => !keys.has(issue.key))];
+  }, [openRows, shownRows]);
   const listedItems = useMemo(() => {
     if (items.data === undefined) return undefined;
-    const listed = new Set(doneRows.map((issue) => issue.key));
+    const listed = new Set(shownRows.map((issue) => issue.key));
     const kept = Object.entries(items.data).filter(([key]) => listed.has(key));
     return kept.length === 0 ? NO_FACTS : Object.fromEntries(kept);
-  }, [items.data, doneRows]);
+  }, [items.data, shownRows]);
   // A read the view does not make is answered: only a read that is out, or failed, holds a done
   // row's facts back. A later failed read keeps the facts it had.
   let itemsStatus: ReadStatus = "success";
@@ -279,12 +366,18 @@ export function useProjectTableItems(
     board,
     doneLoaded,
     doneRead,
-    /** Every done issue the paged read's window holds, where the view reads a page. */
-    doneTotal: paged ? donePage.data?.total : undefined,
+    /** Every done issue the paged read's window holds, where the view reads a page: the
+     *  stepped-from read's while its rows are on screen. */
+    doneTotal: paged ? (itemsHeld ? steppedPage.data : donePage.data)?.total : undefined,
     issues: openIssues,
     items,
     itemsStatus,
     listingError,
+    /** The done rows on screen, the page's `total` and the facts of those rows are still those
+     *  of the read the hour's step moved on from (`steppedFrom`) and of its items read, whose
+     *  clock the view's Closed window is read against until the next hour's done read and the
+     *  items read of its rows have answered. */
+    steppedFromShown,
   };
 }
 
