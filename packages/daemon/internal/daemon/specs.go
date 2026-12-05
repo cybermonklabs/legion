@@ -779,12 +779,13 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst
 	}
 	if c.AgentResumeGeneration != 0 && c.AgentResumeGeneration == c.Generation {
+		branch := c.Pending.BranchOf(c.Issue)
 		fragment += fmt.Sprintf(" This launch has Oh My Pi resume the session %q by its id itself. The pod's launcher is older than this release and did not read "+
 			"when that session was last written, so its word that your workspace was not recreated was not checked: your workspace may have been recreated "+
 			"since the session last ran. If it was, it holds what was pushed to %s (the repository's default branch if nothing was), and anything you had not "+
 			"pushed is gone. Before you continue, check the workspace against what you remember doing, and read the last handoff recorded on %s again with "+
 			"`dispatch handoff-read --issue %s --phase <word>`; Dispatch keeps it, whatever the workspace holds.",
-			c.Session, claim.IssueBranch(c.Issue), c.Issue, c.Issue)
+			c.Session, branch, c.Issue, c.Issue)
 	}
 	if repo.IsZero() {
 		return fragment

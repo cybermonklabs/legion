@@ -68,14 +68,12 @@ run.`;
 const READ_CONCURRENCY = 8;
 /** One page of an owner's event log, which is that route's own maximum. */
 const EVENT_PAGE_SIZE = 200;
-/** How many differences are printed before the rest are only counted. */
 const DIFFERENCES_PRINTED = 50;
 
 interface Flags {
   corpus: string;
 }
 
-/** One answer of one ask, as the ask's own route reports it. */
 interface AskAnswer {
   user: string | null;
   selected: string[];
@@ -83,7 +81,6 @@ interface AskAnswer {
   at: string | null;
 }
 
-/** One ask, as the ask's own route reports it. */
 interface AskRead {
   askId: string;
   issueKey: string | null;
@@ -93,13 +90,11 @@ interface AskRead {
   answers: AskAnswer[];
 }
 
-/** Whose event log one walk reads: an issue, or the document an ask hangs on instead. */
 interface Owner {
   kind: "issue" | "document";
   id: string;
 }
 
-/** One case of the second reading: what the two routes together say the person decided. */
 interface SecondCase {
   caseId: string;
   kind: CaseKind;
@@ -108,14 +103,12 @@ interface SecondCase {
   eventId: number;
 }
 
-/** What the second reading saw, and what it left out and why. */
 interface SecondReading {
   cases: Map<string, SecondCase>;
   /** By case id: why an answer the ask route reported is not a case of this snapshot. */
   leftOut: Map<string, string>;
 }
 
-/** The shape of one reading, counted the way the build counts it. */
 interface Counts {
   total: number;
   byKind: Record<CaseKind, number>;
@@ -123,7 +116,6 @@ interface Counts {
   withWordsByKind: Record<CaseKind, number>;
 }
 
-/** One case the two readings do not say the same thing about. */
 interface Difference {
   caseId: string;
   build: string;
@@ -174,7 +166,6 @@ function askOf(askId: string, body: unknown): AskRead {
   };
 }
 
-/** Every ask the corpus names, read one by one. An ask the server refuses is kept as its status. */
 async function readAsks(
   askIds: readonly string[],
   config: DispatchConfig
@@ -212,10 +203,6 @@ function ownerPath(owner: Owner): string {
   return `/api/v1/${route}/${encodeURIComponent(owner.id)}/events`;
 }
 
-/**
- * The event id that recorded each answer, by case id, read from the owners' own logs: the
- * earliest `ask.answered` row carrying that ask and that `at`.
- */
 async function readAnsweredEvents(
   owners: readonly Owner[],
   askIds: ReadonlySet<string>,
@@ -260,7 +247,6 @@ async function readAnsweredEvents(
   return { eventIds, pages, refused };
 }
 
-/** The cases the two routes together hold, under the build's own rule and the build's own pin. */
 function secondReading(
   corpus: Corpus,
   asks: ReadonlyMap<string, AskRead>,

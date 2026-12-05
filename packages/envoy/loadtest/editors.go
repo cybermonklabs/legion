@@ -62,10 +62,14 @@ type editorConfig struct {
 	docs    int
 }
 
-// editorDoc is one document's editors, which relay one another's updates.
+// editorDoc is one document's editors, which relay one another's updates, and the rule they
+// type by.
 type editorDoc struct {
 	key, artifactID string
 	editors         int
+	// anyParagraph is the rule its editors type by (editParagraph): the open-documents drive's,
+	// whose documents are not seeded specs, when true, and the editors workload's when false.
+	anyParagraph bool
 
 	mu      sync.Mutex
 	members []*editorConn
@@ -99,6 +103,34 @@ func (s *editorStats) add(f func(*editorStats)) {
 	s.mu.Unlock()
 }
 
+// recordDialFailure counts a failed dial by its connectError reason, or "dial" for any other error.
+func (s *editorStats) recordDialFailure(err error) {
+	reason := "dial"
+	var ce *connectError
+	if errors.As(err, &ce) {
+		reason = ce.reason
+	}
+	s.add(func(st *editorStats) { st.connectFailures[reason]++ })
+}
+
+// recordSend counts the outcome of an editorConn.send call: errNoParagraph and any other write
+// error as notSent reasons, and a nil error as sent (plus a marker when marked is true).
+func (s *editorStats) recordSend(err error, marked bool) {
+	s.add(func(st *editorStats) {
+		switch {
+		case errors.Is(err, errNoParagraph):
+			st.notSent["no paragraph"]++
+		case err != nil:
+			st.notSent["write failed"]++
+		default:
+			st.sent++
+			if marked {
+				st.markers++
+			}
+		}
+	})
+}
+
 // editorConn is one editor's connection to its document's room: a browser's provider as the
 // dashboard runs it (packages/dispatch/web/src/features/doc/connection.ts), on Hocuspocus framing.
 type editorConn struct {
@@ -107,6 +139,9 @@ type editorConn struct {
 	ws     *gws.Conn
 	ydoc   *crdt.Doc
 	client crdt.ClientID
+	// process is the 101 answer's X-Dispatch-Process header (internal/dispatch/docs
+	// ProcessHeader): the Dispatch process that holds the connection; "" when it names none.
+	process string
 	// ended is closed once the reader has stopped and the connection left its document.
 	ended chan struct{}
 
@@ -154,7 +189,7 @@ func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 // dialEditor connects an editor to d's room at url, the document websocket's full address with
 // its schema_version, as login, and starts its reader. As @hocuspocus/provider does, it sends
 // the token (the dashboard's is its schema version) and then sync step 1; the room's sync step 2
-// makes it synced.
+// makes it synced. The connection keeps the process its upgrade answer names.
 func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
 	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
@@ -166,7 +201,7 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 		return nil, &connectError{reason: reason, err: err}
 	}
 	ydoc := crdt.New()
-	c := &editorConn{doc: d, stats: st, ws: ws, ydoc: ydoc, client: ydoc.ClientID(), ended: make(chan struct{}), cursors: map[*editorConn]int{}}
+	c := &editorConn{doc: d, stats: st, ws: ws, ydoc: ydoc, client: ydoc.ClientID(), process: resp.Header.Get("X-Dispatch-Process"), ended: make(chan struct{}), cursors: map[*editorConn]int{}}
 	go c.read()
 	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(hocuspocusAuthToken)
@@ -355,13 +390,15 @@ func (c *editorConn) received(at time.Time) {
 	}
 }
 
-// errNoParagraph is an edit the editor could not make: its copy holds no paragraph to type into.
+// errNoParagraph is an edit the editor could not make: its copy holds no paragraph the editors
+// workload's rule may type into (editParagraph). The open-documents drive's rule always makes one.
 var errNoParagraph = errors.New("no paragraph to edit")
 
-// send types text into the editor's copy (editParagraph) and sends the room the update. beforeSend,
-// when not nil, runs once the update is made and before it is sent, with the send time.
+// send types text into the editor's copy by its document's rule (editParagraph) and sends the room
+// the update. beforeSend, when not nil, runs once the update is made and before it is sent, with
+// the send time.
 func (c *editorConn) send(r *rand.Rand, text string, inWindow bool, beforeSend func(at time.Time)) error {
-	update := editParagraph(c.ydoc, r, text)
+	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
 	if update == nil {
 		return errNoParagraph
 	}
@@ -381,13 +418,20 @@ func (c *editorConn) send(r *rand.Rand, text string, inWindow bool, beforeSend f
 type editOrigin struct{ _ byte }
 
 // editParagraph types text into doc as a browser's keystroke does: one transaction that inserts
-// text, without marks, into the text of a top-level paragraph, at a position inside it (never at
-// its start or end, so the paragraph neither starts nor ends with what was typed). A paragraph is
-// eligible when it holds one text run of two characters or more and is not the document's first
-// paragraph, which in a seeded spec is the "Revision token rN" line the event generator's edits
-// replace. It reads the tree with the transaction's lock-free accessors only. It returns the
-// update the transaction made, or nil when doc holds no eligible paragraph.
-func editParagraph(doc *crdt.Doc, r *rand.Rand, text string) []byte {
+// text, without marks, into the text of a top-level paragraph that holds one text run, never at
+// the run's start, so the paragraph does not start with what was typed. anyParagraph picks the
+// rule of the caller's documents. The editors workload's (false) takes a run of two characters or
+// more and types inside it, never at its end; it skips the document's first paragraph, which in a
+// seeded spec is the "Revision token rN" line the event generator's edits replace, and makes no
+// edit when no paragraph is eligible. The open-documents drive's (true), whose documents are not
+// seeded specs and may hold no paragraph at all, takes a run of one character or more in any
+// paragraph, the first included, and types at any position after the run's first character, its
+// end included, since its text is a space and a word; when none is eligible, it appends a
+// top-level paragraph that holds text without its leading and trailing spaces, as a keystroke on
+// an empty line of an empty or heading-only document makes one. It reads the tree with the
+// transaction's lock-free accessors only. It returns the update the transaction made, or nil when
+// it made none.
+func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) []byte {
 	fragment := doc.GetXmlFragment(proofFragment)
 	origin := &editOrigin{}
 	var update []byte
@@ -398,30 +442,47 @@ func editParagraph(doc *crdt.Doc, r *rand.Rand, text string) []byte {
 	})
 	defer unsubscribe()
 	doc.Transact(func(txn *crdt.Transaction) {
+		blocks := fragment.Children()
 		var runs []*crdt.YXmlText
-		first := true
-		for _, child := range fragment.Children() {
+		skipFirst, minRun := !anyParagraph, 2
+		if anyParagraph {
+			minRun = 1
+		}
+		for _, child := range blocks {
 			paragraph, ok := child.(*crdt.YXmlElement)
 			if !ok || paragraph.NodeName != "paragraph" {
 				continue
 			}
-			if first {
-				first = false
+			if skipFirst {
+				skipFirst = false
 				continue
 			}
 			children := paragraph.Children()
 			if len(children) != 1 {
 				continue
 			}
-			if run, ok := children[0].(*crdt.YXmlText); ok && run.Len() >= 2 {
+			if run, ok := children[0].(*crdt.YXmlText); ok && run.Len() >= minRun {
 				runs = append(runs, run)
 			}
 		}
-		if len(runs) == 0 {
+		if len(runs) > 0 {
+			run := runs[r.IntN(len(runs))]
+			at := 0
+			if anyParagraph {
+				at = 1 + r.IntN(run.Len())
+			} else {
+				at = 1 + r.IntN(run.Len()-1)
+			}
+			run.Insert(txn, at, text, nil)
 			return
 		}
-		run := runs[r.IntN(len(runs))]
-		run.Insert(txn, 1+r.IntN(run.Len()-1), text, nil)
+		if anyParagraph {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(txn, len(blocks), paragraph)
+			run := crdt.NewYXmlText()
+			paragraph.InsertText(txn, 0, run)
+			run.Insert(txn, 0, strings.TrimSpace(text), nil)
+		}
 	}, origin)
 	return update
 }
@@ -481,12 +542,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 				c, err := dialEditor(ctx, url, login, schema, d, w.stats)
 				if err != nil {
 					if ctx.Err() == nil {
-						var ce *connectError
-						reason := "dial"
-						if errors.As(err, &ce) {
-							reason = ce.reason
-						}
-						w.stats.add(func(s *editorStats) { s.connectFailures[reason]++ })
+						w.stats.recordDialFailure(err)
 					}
 					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 					continue
@@ -533,19 +589,8 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 						w.probe.add(d.artifactID, marker, at, in)
 					}
 				})
-				switch {
-				case !in:
-				case errors.Is(err, errNoParagraph):
-					w.stats.add(func(s *editorStats) { s.notSent["no paragraph"]++ })
-				case err != nil:
-					w.stats.add(func(s *editorStats) { s.notSent["write failed"]++ })
-				default:
-					w.stats.add(func(s *editorStats) {
-						s.sent++
-						if marker != "" {
-							s.markers++
-						}
-					})
+				if in {
+					w.stats.recordSend(err, marker != "")
 				}
 			})
 		})

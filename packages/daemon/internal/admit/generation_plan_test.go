@@ -550,3 +550,37 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 		})
 	}
 }
+
+// A re-admission of a root runs a task held at the generation it leaves again where it stands: the
+// root's new generation starts at admitted with no hold, and nothing moves the task of the run it
+// leaves (readmit), so the task held there, at its reviewer's step for its owner's escalation, is
+// released at that run (workflow's ReleaseHeldTasks), running at its place with no hold reason, as
+// the end of any hold leaves its task, while the new generation takes its owner's plan from its
+// start.
+//
+// The fault it catches is a re-admission that ends the root's hold and leaves its task held (its
+// control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
+// escalated).
+func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	lingeringRoot(t, pool)
+	seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().HoldTask(context.Background(), tx, pathsRoot, 1, "a", record.HoldEscalated); err != nil {
+			t.Fatalf("hold task a of %s at generation 1: %v", pathsRoot, err)
+		}
+	})
+
+	readmitAndOpen(t, pool, admission)
+
+	left := storedPlanAt(t, pool, pathsRoot, 1)
+	if left == nil || len(left.Tasks) != 1 {
+		t.Fatalf("the plan of %s at generation 1 = %+v, want its one task", pathsRoot, left)
+	}
+	if task := left.Tasks[0]; task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || task.HoldReason != "" {
+		t.Fatalf("task a of the run %s left is %s at %+v for %q, want it running at step 2 with no hold reason", pathsRoot, task.State, task.Place, task.HoldReason)
+	}
+	assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
+}
