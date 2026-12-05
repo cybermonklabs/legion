@@ -3,6 +3,7 @@ package texts
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -67,12 +68,13 @@ func Render(record any) (string, error) {
 	if k, ok := methods.(keeper); ok {
 		kept = k.Kept()
 	}
-	lines := make([]string, 0, 1+len(encoded)+len(kept)+len(r.blocks))
+	var head []string
 	if lead != "" {
-		lines = append(lines, lead)
+		head = []string{lead}
 	}
-	lines = append(lines, encoded...)
-	lines = append(lines, kept...)
+	// slices.Concat sizes the lines once and panics on a length past the int range, where a sum
+	// of the lengths in a make could overflow (CodeQL go/allocation-size-overflow).
+	lines := slices.Concat(head, encoded, kept)
 	lines = append(lines, drawBlocks(lines, r.blocks)...)
 	return strings.Join(lines, "\n"), nil
 }

@@ -810,7 +810,7 @@ describe("replies", () => {
     const card = decode(shown[0] ?? "") as { envoy: { id: string; message: unknown } };
     expect(card.envoy).toMatchObject({
       id: "evt-deep-half",
-      message: nested.replace("\ud800", "\ufffd"),
+      message: nested.replace(String.fromCharCode(0xd800), "\ufffd"),
     });
   });
 
