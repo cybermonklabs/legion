@@ -658,19 +658,15 @@ const commandReplies = JSON.parse(
   line: string
   reply: string
   outcome: "ran" | "refused" | "not_sent" | "not_known"
-  mod?: {
-    ending:
-      | "timeout"
-      | "close"
-      | "closed"
-      | "queued-timeout"
-      | "queued-close"
-      | "mod-refusal"
-      | "model-refusal"
+  mod?: (
+    | { ending: "mod-refusal"; error: string }
+    | {
+        ending: "timeout" | "close" | "closed" | "queued-timeout" | "queued-close" | "model-refusal"
+      }
+  ) & {
     call: ModRequest["call"]
     args: unknown
     timeoutMs: number
-    error?: string
   }
 }[]
 
@@ -725,7 +721,7 @@ for (const row of commandReplies) {
           await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
             results: [
               scenario.ending === "mod-refusal"
-                ? { id: asked.id, ok: false, error: scenario.error ?? "host refused the request" }
+                ? { id: asked.id, ok: false, error: scenario.error }
                 : { id: asked.id, ok: true, value: { deny: "model unavailable" } },
             ],
           })

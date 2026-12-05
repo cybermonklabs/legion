@@ -23,7 +23,13 @@ import {
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import type {
+  ModCallArguments,
+  ModCallName,
+  ModCallResults,
+  ModEffort,
+  ModEvent,
+} from "../hooks/mod-protocol"
 import { type ModSession, modSession } from "../src/mod-session"
 import {
   commandPrintedNothing,
@@ -254,8 +260,8 @@ async function harness(input: {
   }
 }
 
-function accepted(body: string, mode: "aside" | "steer" = "steer") {
-  return { message_id: MESSAGE, body, delivery: mode }
+function accepted(body: string) {
+  return { message_id: MESSAGE, body, delivery: "steer" }
 }
 
 function frame(raw: string) {
@@ -349,7 +355,8 @@ for (const row of commandReplies) {
           ])
           expect(mod.madeOf("command.run")).toEqual([])
         } else if (row.claude === "effort") {
-          expect(mod.madeOf("set-effort")).toEqual([{ effort: "high" }])
+          const effort = row.line.slice("/effort ".length) as ModEffort
+          expect(mod.madeOf("set-effort")).toEqual([{ effort }])
           expect(mod.madeOf("command.run")).toEqual([])
         } else {
           const [command = "", ...args] = row.line.slice(1).split(" ")

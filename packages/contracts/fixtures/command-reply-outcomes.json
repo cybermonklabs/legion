@@ -505,7 +505,8 @@
       "ending": "mod-refusal",
       "call": "command.run",
       "args": { "command": "compact" },
-      "timeoutMs": 86400000
+      "timeoutMs": 86400000,
+      "error": "host refused the request"
     }
   },
   {
