@@ -492,13 +492,19 @@ func stepsNeeding(id, steps string, needs ...string) Block {
 // reviewer`, c needing b and d needing a and c, both `implementer:cd reviewer:r`, and e needing d,
 // `tester` alone), and so is a task of `reviewer acceptance:owner` that needs another. A task that
 // needs no task and has no implementer attests nothing: it is refused with that one reason,
-// whatever its steps. A step that reads a pull request before its own task's implementer is still
-// refused, in a task that needs another as in one that needs none.
+// whatever its steps. A task that needs another and has no implementer, but whose step of a role
+// of the deployment has the type implementation, is refused too: Legion opens a task's pull
+// request only where it has no step of that type (record.StoredPlan.Implements), and its owner
+// does the retro only there (record.OwnersRetro). A step that reads a pull request before its own
+// task's implementer is still refused, in a task that needs another as in one that needs none.
 //
-// The fault it catches is the example plan refused for task e, which has no implementer (its
+// The faults it catches are the example plan refused for task e, which has no implementer (its
 // control, today's rule of refusing every task with no implementer: stepReasons's
-// `if len(t.Needs) == 0 {` read as `if true {`, under which the example plan is refused with
-// "task e has no step implementer and needs no task, so its steps have no work to read.").
+// `case len(t.Needs) == 0:` read as `case true:`, under which the example plan is refused with
+// "task e has no step implementer and needs no task, so its steps have no work to read."), and a
+// task whose only step of the type implementation is a deployment role's taken (its control:
+// stepReasons's `case implementsAt > 0:` read as `case false:`, under which `coder tester` needing
+// a is taken).
 func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -518,9 +524,13 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 			stepsNeeding("b", "reviewer implementer", "a")), want: []Refusal{
 			{Task: "b", Reason: "step 1 of task b names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
 		}},
+		{name: "a step of the deployment of the type implementation in a task that needs another", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
+			stepsNeeding("b", "coder tester", "a")), want: []Refusal{
+			{Task: "b", Reason: "task b has no step implementer and names coder at step 1, a step of the type implementation: a task with no step implementer has no step of that type in this release." + yet},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Refusals(tc.plan, builtin); !reflect.DeepEqual(got, tc.want) {
+			if got := Refusals(tc.plan, withRole("coder", TypeImplementation)); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Refusals(%s) =\n%+v\nwant\n%+v", tc.name, got, tc.want)
 			}
 		})

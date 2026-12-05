@@ -950,7 +950,8 @@ export function createLegionTool(deps: {
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each of its `plan_task` blocks is a task, " +
         "and names in `steps` the steps that task runs, in the order they run: some of `planner implementer tester reviewer " +
         "acceptance:owner`, with `implementer` before each `tester`, `reviewer` or `acceptance:owner` step, and in it where the task " +
-        "needs no task: a task that needs other tasks may leave it out, and its steps then read the pull request Legion opens for " +
+        "needs no task: a task that needs other tasks may leave it out where no step of it is of the type implementation, and its " +
+        "steps then read the pull request Legion opens for " +
         "that task; a step may " +
         "carry a key after its role, as in `implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting " +
         "with a letter, at most 32 bytes: acceptance carries `owner` and no other, and any other role any key but `owner` or none. " +
