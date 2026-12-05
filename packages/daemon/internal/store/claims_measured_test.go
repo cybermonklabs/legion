@@ -506,6 +506,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took.Round(time.Millisecond))
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+	const everyClaimOfProject = "internal/store Store.EveryClaimOfProject 1"
 	for _, row := range rows {
 		mainBlocks, nowBlocks := pgplan.SharedBlocks(t, row.main.Plan), pgplan.SharedBlocks(t, row.now.Plan)
 		main := row.pair.main
@@ -521,7 +522,12 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		if nowTotal > mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, above main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
-		if row.pair.kind == "problem" && nowTotal >= mainTotal {
+		// The read of every claim of the project answers what main's whole read answered, and the
+		// seed holds one project's claims, as legion_infra holds almost only INFRA's: it is held to
+		// main's count like every other new statement, not below it. The Problem row it stands for
+		// is below main's through the reads its other callers now make (the live claims, one
+		// issue's, one tree's), each its own pair.
+		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
 	}
