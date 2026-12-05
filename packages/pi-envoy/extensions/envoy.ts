@@ -1733,7 +1733,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
     };
     if (deliverAs === "inert") {
-      pi.sendMessage(
+      void pi.sendMessage(
         {
           customType: "envoy-message",
           content,
@@ -1751,7 +1751,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       display: true,
       details: { ...known, ...details },
     };
-    pi.sendMessage(card, options);
+    void pi.sendMessage(card, options);
     if (deliverAs !== "stored") return;
     // Stamped as it is handed, before the host stamps any turn that reads it: the host stores the
     // card after `pi.sendMessage` returns (its entry's time, at the pinned build, is some
@@ -1823,7 +1823,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // the frame to whoever takes the session next (`deliverRelayed`).
     cardNotShown,
     handNotice: (content) => {
-      pi.sendMessage(
+      void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
       );
@@ -2260,7 +2260,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // (`DispatchMessageCardDetails`).
         if (handed) {
           try {
-            pi.sendMessage(
+            void pi.sendMessage(
               {
                 content: shellCommandMessage(report),
                 customType: "envoy-message",
@@ -2331,9 +2331,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       sendUserInput(turn.body, {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
         tag: turn.messageId,
-        // The person's own turn, from outside the session: like a line typed at the terminal,
-        // it ends a cyber-policy hold the session is under (`PiApi.sendUserInput`'s `origin`).
-        origin: "outside",
+        // No `origin`: the person's own turn ends no cooldown of the session's. A fallback's
+        // cooldown, the host's cyber-policy hold among them, ends by its time alone
+        // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
       });
     void underWay(replySessionID, () =>
       send()
@@ -3279,8 +3279,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             void Promise.resolve(
               pi.sendUserMessage(delivery.content, {
                 ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-                // The person's own turn, from outside the session, as `runTypedInput` sends it.
-                origin: "outside",
+                // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
               })
             ).catch((error: unknown) =>
               logger.warn(
@@ -5314,7 +5313,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const content = sessionIdChangedText(previous, current);
     // A notice to the model, through the tell gate.
     if (shuttingDown) return;
-    pi.sendMessage(
+    void pi.sendMessage(
       {
         customType: "envoy-message",
         content,
@@ -6777,7 +6776,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
     // sent during prompt teardown; on the pin this steer produced exactly one continuation in
     // every interactive and RPC run, so it stays the channel `deliver` already uses.
-    pi.sendMessage(
+    void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
     );
