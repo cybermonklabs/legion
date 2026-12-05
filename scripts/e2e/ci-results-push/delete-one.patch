@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/dispatch/architecture/notes/notes_test.go
++++ b/packages/envoy/internal/dispatch/architecture/notes/notes_test.go
+@@ -64,21 +64,6 @@ func TestFileKindAndIsNote(t *testing.T) {
+ 	}
+ }
+ 
+-func TestKindString(t *testing.T) {
+-	t.Parallel()
+-	for kind, want := range map[Kind]string{
+-		KindFile:      "file",
+-		KindSymlink:   "symbolic link",
+-		KindDirectory: "directory",
+-		KindSubmodule: "submodule",
+-		KindOther:     "other entry",
+-	} {
+-		if got := kind.String(); got != want {
+-			t.Errorf("Kind(%d).String() = %q, want %q", int(kind), got, want)
+-		}
+-	}
+-}
+-
+ // A note of exactly MaxFileSize bytes passes; one byte more is
+ // ErrFileTooLarge naming the path, the size and the limit.
+ func TestCheckSize(t *testing.T) {

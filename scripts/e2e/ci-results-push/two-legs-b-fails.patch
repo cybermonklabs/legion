@@ -1,0 +1,35 @@
+--- a/.github/workflows/ci-results.yaml
++++ b/.github/workflows/ci-results.yaml
+@@ -47,6 +47,10 @@ jobs:
+   go-checks:
+     if: github.event_name == 'push'
+     runs-on: ubuntu-24.04
++    strategy:
++      fail-fast: false
++      matrix:
++        leg: [a, b]
+     timeout-minutes: 30
+     permissions:
+       contents: read
+@@ -119,6 +123,12 @@ jobs:
+       # words rule 26 of check-ci-filters.sh can read: a -json report with no -v. The report holds
+       # every package's stream, and the log its test output; each package runs after another's
+       # failure too, so the report holds every result.
++      - id: plant-leg-b-fail
++        if: ${{ matrix.leg == 'b' && github.run_attempt == '1' }}
++        run: |
++          if [ -f scripts/e2e/ci-results-push/fail-one.patch ]; then
++            git apply scripts/e2e/ci-results-push/fail-one.patch
++          fi
+       - id: tests
+         if: ${{ steps.checks.outputs.count != '0' }}
+         run: |
+@@ -144,7 +154,7 @@ jobs:
+         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
+         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+         with:
+-          name: spec-report--go-checks
++          name: spec-report--go-checks--${{ matrix.leg }}
+           path: ${{ runner.temp }}/spec-report/report.jsonl
+           retention-days: 1
+       # A secret that is unset (on a fork, or before an administrator sets it), that is no JSON

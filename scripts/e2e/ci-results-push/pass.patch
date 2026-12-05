@@ -1,0 +1,12 @@
+--- a/.github/workflows/ci-results.yaml
++++ b/.github/workflows/ci-results.yaml
+@@ -193,6 +193,9 @@ jobs:
+         with:
+           report: ${{ runner.temp }}/spec-report/report.jsonl
+           project: ${{ steps.mask.outputs.project }}
++      - id: claim-type
++        if: ${{ !cancelled() && steps.checks.outputs.count != '0' }}
++        run: bun scripts/e2e/ci-results-push/claim-type.ts
+       # The node leaves the tailnet whatever the report did.
+       - id: leave
+         if: ${{ always() && steps.tailnet.outcome == 'success' }}

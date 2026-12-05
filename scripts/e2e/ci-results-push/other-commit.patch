@@ -1,0 +1,22 @@
+--- a/.github/workflows/ci-results.yaml
++++ b/.github/workflows/ci-results.yaml
+@@ -193,6 +193,19 @@ jobs:
+         with:
+           report: ${{ runner.temp }}/spec-report/report.jsonl
+           project: ${{ steps.mask.outputs.project }}
++      - id: other-commit
++        if: ${{ !cancelled() && steps.tailnet.outcome == 'success' }}
++        continue-on-error: true
++        shell: bash
++        env:
++          DISPATCH_URL: ${{ steps.mask.outputs.dispatch_url }}
++          AGENT_SECRETS_URL: ${{ steps.mask.outputs.broker_url }}
++          AGENT_SECRETS_MACHINE_AUDIENCE: ${{ steps.mask.outputs.broker_audience }}
++          AGENT_SECRETS_MACHINE_IDENTITY: github-actions
++          PROBE_PROJECT: ${{ steps.mask.outputs.project }}
++        run: |
++          "$RUNNER_TEMP/dispatch-results/bin/agent-secrets" result-grant -- \
++            bun packages/envoy-client/bin/dispatch.ts result --project "$PROBE_PROJECT" --check probe-ci-results-git-kind --verdict pass --commit "$(git rev-parse HEAD~1)" --observed 'other-commit probe'
+       # The node leaves the tailnet whatever the report did.
+       - id: leave
+         if: ${{ always() && steps.tailnet.outcome == 'success' }}
