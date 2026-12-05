@@ -8,7 +8,7 @@
 //     owner-cases-session, in this process's own environment, with the replay's values under names
 //     of their own, since runStagedCase gives its launcher an environment of its own and rig.sh
 //     takes no DISPATCH_ variable from its caller (ownerSession). <case> is the case's entry of
-//     worlds/owner-cases/cases.json as JSON. It reads the bundle and removes it before anything
+//     the case list (run-names.ts OWNER_CASES) as JSON. It reads the bundle and removes it before anything
 //     else, and refuses a bundle that lacks either opt-in a run of the scenario needs (optInsLacked)
 //     or that gives other facts than the entry (entryDifferences). Once the session ends it writes
 //     <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json (rebuild.ts
@@ -170,7 +170,7 @@ async function runCase(
   const differ = entryDifferences(kase, bundle, filedPlans(bundle));
   if (differ.length > 0)
     throw new Refusal(
-      `the staged case of ${kase.case} differs from its entry of worlds/owner-cases/cases.json: ${differ.join("; ")}`
+      `the staged case of ${kase.case} differs from its entry of the case list: ${differ.join("; ")}`
     );
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.

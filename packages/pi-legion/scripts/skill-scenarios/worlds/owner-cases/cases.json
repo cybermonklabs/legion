@@ -18,29 +18,29 @@
     "set": "twelve"
   },
   {
+    "case": "infra5908",
+    "issue": "INFRA-5908",
+    "owner": "INFRA-5768",
+    "tree": "INFRA-5768",
+    "plans": ["INFRA-5908", "INFRA-5909"],
+    "kind": "root",
+    "set": "twelve"
+  },
+  {
+    "case": "infra6065",
+    "issue": "INFRA-6065",
+    "owner": "INFRA-1098",
+    "tree": "INFRA-1098",
+    "plans": ["INFRA-6065"],
+    "kind": "root",
+    "set": "twelve"
+  },
+  {
     "case": "infra5996",
     "issue": "INFRA-5996",
     "owner": "INFRA-1336",
     "tree": "INFRA-1336",
     "plans": ["INFRA-5996"],
-    "kind": "root",
-    "set": "twelve"
-  },
-  {
-    "case": "infra6215",
-    "issue": "INFRA-6215",
-    "owner": "INFRA-6215",
-    "tree": "INFRA-6215",
-    "plans": ["INFRA-6215", "INFRA-6612", "INFRA-6613", "INFRA-6614"],
-    "kind": "root",
-    "set": "twelve"
-  },
-  {
-    "case": "infra6213",
-    "issue": "INFRA-6213",
-    "owner": "INFRA-1484",
-    "tree": "INFRA-1484",
-    "plans": ["INFRA-6213"],
     "kind": "root",
     "set": "twelve"
   },
@@ -54,38 +54,11 @@
     "set": "twelve"
   },
   {
-    "case": "infra5576",
-    "issue": "INFRA-5576",
-    "owner": "INFRA-5576",
-    "tree": "INFRA-979",
-    "plans": ["INFRA-5576"],
-    "kind": "child",
-    "set": "twelve"
-  },
-  {
-    "case": "infra6680",
-    "issue": "INFRA-6680",
-    "owner": "INFRA-5535",
-    "tree": "INFRA-4896",
-    "plans": ["INFRA-6680"],
-    "kind": "child",
-    "set": "twelve"
-  },
-  {
-    "case": "infra5562",
-    "issue": "INFRA-5562",
-    "owner": "INFRA-5562",
-    "tree": "INFRA-3862",
-    "plans": ["INFRA-5562"],
-    "kind": "child",
-    "set": "twelve"
-  },
-  {
-    "case": "infra6903",
-    "issue": "INFRA-6903",
-    "owner": "INFRA-6074",
-    "tree": "INFRA-3862",
-    "plans": ["INFRA-6903"],
+    "case": "infra6960",
+    "issue": "INFRA-6960",
+    "owner": "INFRA-4873",
+    "tree": "INFRA-3118",
+    "plans": ["INFRA-6960"],
     "kind": "child",
     "set": "twelve"
   },
@@ -99,19 +72,38 @@
     "set": "twelve"
   },
   {
-    "case": "infra6498",
-    "issue": "INFRA-6498",
-    "owner": "INFRA-4117",
+    "case": "infra5573",
+    "issue": "INFRA-5573",
+    "owner": "INFRA-5573",
+    "tree": "INFRA-979",
+    "plans": ["INFRA-5573"],
+    "kind": "child",
+    "set": "twelve"
+  },
+  {
+    "case": "infra3109",
+    "issue": "INFRA-3109",
+    "owner": "INFRA-3109",
+    "tree": "INFRA-3118",
+    "plans": ["INFRA-3109"],
+    "kind": "child",
+    "set": "twelve"
+  },
+  {
+    "case": "infra6895",
+    "issue": "INFRA-6895",
+    "owner": "INFRA-6452",
     "tree": "INFRA-3570",
-    "plans": [
-      "INFRA-6498",
-      "INFRA-6499",
-      "INFRA-6500",
-      "INFRA-6501",
-      "INFRA-6502",
-      "INFRA-6503",
-      "INFRA-6504"
-    ],
+    "plans": ["INFRA-6895"],
+    "kind": "child",
+    "set": "twelve"
+  },
+  {
+    "case": "infra6226",
+    "issue": "INFRA-6226",
+    "owner": "INFRA-3940",
+    "tree": "INFRA-1196",
+    "plans": ["INFRA-6226", "INFRA-6229", "INFRA-6230", "INFRA-6235"],
     "kind": "child",
     "set": "twelve"
   },

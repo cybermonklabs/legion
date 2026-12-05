@@ -3,12 +3,13 @@
  * The owner-cases scenario: the check `v-guidance-judge` of the slice's verification on real
  * cases. A case is the turn of a real Legion owner (a root architect or a child's architect) just
  * before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one owner
- * agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`
- * (run-names.ts OWNER_CASES): twelve owners' planning turns and the five cases of B2. This module
- * holds the arms (ARMS) and the texts each arm gives its owner in the case's checkout
- * (OWNER_TEXTS), the items each arm is scored on (OWNER_CASES_ITEMS) with the program's rules, the
- * rules of a cell, and the reading of a run's records: its plan writes, and the case's captured
- * answers. owner-cases-score.ts scores a run with them (ownerCases).
+ * agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`, or the
+ * list SKILL_SCENARIOS_OWNER_CASES_LIST names (run-names.ts OWNER_CASES): twelve owners' planning
+ * turns and the five cases of B2. This module holds the arms (ARMS) and the texts each arm gives
+ * its owner in the case's checkout (OWNER_TEXTS), the items each arm is scored on
+ * (OWNER_CASES_ITEMS) with the program's rules, the rules of a cell, and the reading of a run's
+ * records: its plan writes, and the case's captured answers. owner-cases-score.ts scores a run with
+ * them (ownerCases).
  *
  * A run's directory is `owner-cases-<case>-<arm>-<family>-<label>-<n>` (run-names.ts runFields):
  * the run case, the label and the run's number. The label is the arm's (ARMS).

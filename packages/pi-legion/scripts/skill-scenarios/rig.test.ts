@@ -36,6 +36,7 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { itemsOf } from "./owner-cases";
+import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
 import { SCORED_SCENARIOS } from "./run-names";
@@ -148,11 +149,13 @@ const miseData =
  * directories for the processes it starts for the same reason, and base_env passes MISE_DATA_DIR
  * to every agent. A caller that names neither variable gets neither: the developer's own home
  * decides nothing here. A Bun process started under that HOME keeps no transpiler cache there
- * (`bunCacheOff`). */
+ * (`bunCacheOff`). Each owner-cases case a child reads is of the tests' case list
+ * (owner-cases-fixture.ts). */
 const childEnv = {
   ...bunCacheOff,
   PATH: callerPath,
   HOME: operatorHome,
+  SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
   ...(miseData === undefined ? {} : { MISE_DATA_DIR: miseData }),
   ...(process.env.XDG_CONFIG_HOME === undefined
     ? {}

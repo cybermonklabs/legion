@@ -199,6 +199,7 @@ A `--count` above the runs a run case's arm takes is refused before anything sta
 Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one.
 The launcher refuses a bundle without `world.writes: "answered"` or without `world.task: "stored"`, and one whose issue, owner (`world.owner`) or planned issues (`world.plans`) differ from its entry of `cases.json`, or that holds no issue read of a planned issue that its turn did not file (`world.filed`).
 Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h` and `d`, a required input of the Job; the run's built-from records its sha256 as `plan-guidance`.
+Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts`, `rig.sh` and `scored-job.sh` read its cases in place of that file's; the tests set it to their own list, `testdata/owner-cases.json`, so a change of the scenario's cases changes no test.
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
 `case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`.

@@ -1,3 +1,5 @@
+// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
+import "./owner-cases-fixture";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";

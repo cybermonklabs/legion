@@ -4,6 +4,8 @@
 // score.ts scores it. Each row runs rig.sh's own functions, owner-cases-run.ts, score.ts, the
 // dispatch CLI or scored-job.sh as real processes, with stand-ins for the label's composer and the
 // RPC session alone, or, in the whole run, a script in place of the owner's session.
+// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
+import "./owner-cases-fixture";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -21,6 +23,7 @@ import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
+import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
 import { RunRow } from "./scored-runs-contracts";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
@@ -35,10 +38,16 @@ const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
-/** Runs ARGV within WAIT's bound, with the caller's PATH and HOME and ENV over them. */
+/** Runs ARGV within WAIT's bound, with the caller's PATH and HOME, the tests' case list, and ENV
+ * over them. */
 function run(wait: Wait, argv: string[], env: Record<string, string> = {}, cwd = scenarios) {
   const result = spawnWithin(wait, argv, {
-    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env },
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
+      ...env,
+    },
     cwd,
   });
   return {
@@ -97,8 +106,8 @@ function pane(file: string): Partial<Record<string, string>> {
 
 const QUESTION =
   "On which model family does the review step of the first implementation task run, beside the implementer's, and why?";
-/** infra6680 of worlds/owner-cases/cases.json: a child's owner, INFRA-5535, in the tree of
- * INFRA-4896, who planned INFRA-6680. */
+/** infra6680 of the tests' case list: a child's owner, INFRA-5535, in the tree of INFRA-4896, who
+ * planned INFRA-6680. */
 const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
 const AT = "2026-11-20T10:00:00Z";
 const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
@@ -355,7 +364,7 @@ describe("run_owner_cases", () => {
       });
       expect({ said, code: refused.code }).toEqual({ said, code: 1 });
       expect(refused.stderr).toContain(
-        "skill-scenarios: owner-cases-run.ts: the staged case of infra6680 differs from its entry of worlds/owner-cases/cases.json: "
+        "skill-scenarios: owner-cases-run.ts: the staged case of infra6680 differs from its entry of the case list: "
       );
       expect(refused.stderr).toContain(said);
       expect(existsSync(path.join(refused.R, "case"))).toBe(false);

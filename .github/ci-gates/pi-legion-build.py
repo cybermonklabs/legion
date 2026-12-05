@@ -12,6 +12,7 @@ GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
     ("packages/envoy-client/test/keyed-layer.ts", "`packages/pi-shared/test/omp-harness.ts#keyedLayer` imports it, and the typecheck compiles that harness for the omp tests it includes"),
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-legion/src/tools.test.ts#fakeDispatchFetch` imports it from @legion/envoy-client/test/fake-dispatch, and the typecheck compiles the package's src tests"),
     ("packages/envoy-client/test/pattern-analysis.ts", "`packages/pi-legion/src/capability-report-patterns.test.ts#analyzerRows` and `packages/pi-legion/scripts/analyze-patterns.ts#rewritePatternRecord` import it from @legion/envoy-client/test/pattern-analysis, and the typecheck compiles the package's src tests and scripts"),
+    ("packages/envoy-client/test/route-answers.ts", "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#answersOf` imports it from @legion/envoy-client/test/route-answers, and the typecheck includes scripts/skill-scenarios/*.ts"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion-build', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "the typecheck compiles packages/pi-legion's extensions and src tests, which import @legion/test-fixtures"),

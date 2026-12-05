@@ -1,3 +1,5 @@
+// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
+import "./owner-cases-fixture";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -634,14 +636,11 @@ describe("the arm's texts in the checkout", () => {
         { name: "read", arguments: { path: "skills/legion-architect/references/plan.md" } },
       ],
     });
-    const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "runs",
-      runs,
-      "--run",
-      run.name,
-    ]);
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+      { env: process.env }
+    );
     expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
       code: 0,
       stderr: "",
@@ -743,14 +742,18 @@ describe("the two panels", () => {
     const run = plant(checked, { checked: true, events: readThenPlan(plan), answer: answered });
     // The Job scored the run before it stored it, so its pack holds its judge-input.md.
     scored(run);
-    const made = spawnWithin({ ...SCRIPT_RUN, part: "score.ts panels --run" }, [
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "panels",
-      checked,
-      "--run",
-      run.name,
-    ]);
+    const made = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts panels --run" },
+      [
+        process.execPath,
+        path.join(import.meta.dir, "score.ts"),
+        "panels",
+        checked,
+        "--run",
+        run.name,
+      ],
+      { env: process.env }
+    );
     expect({ code: made.exitCode, stderr: made.stderr.toString() }).toEqual({
       code: 0,
       stderr: "",
@@ -768,14 +771,18 @@ describe("the two panels", () => {
       1: [verdict("choices", true), verdict("cites", false)],
       2: [verdict("choices", true), verdict("cites", false)],
     });
-    const rescored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "runs",
-      checked,
-      "--run",
-      run.name,
-    ]);
+    const rescored = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [
+        process.execPath,
+        path.join(import.meta.dir, "score.ts"),
+        "runs",
+        checked,
+        "--run",
+        run.name,
+      ],
+      { env: process.env }
+    );
     expect({ code: rescored.exitCode, stderr: rescored.stderr.toString() }).toEqual({
       code: 0,
       stderr: "",
@@ -1382,14 +1389,11 @@ describe("score.ts runs --run", () => {
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
       answer: "On Claude, as the implementer's.",
     });
-    const result = spawnWithin({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
-      process.execPath,
-      path.join(import.meta.dir, "score.ts"),
-      "runs",
-      runs,
-      "--run",
-      run.name,
-    ]);
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+      { env: process.env }
+    );
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));

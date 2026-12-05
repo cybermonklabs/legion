@@ -382,6 +382,9 @@
 #   SKILL_SCENARIOS_OWNER_CASES_ORIGIN  a git repository the case's commit is fetched from in place
 #                                 of github.com/cybermonklabs/legion (owner-cases-run.ts): a test's
 #                                 or a pod's own copy
+#   SKILL_SCENARIOS_OWNER_CASES_LIST  the case list, in place of worlds/owner-cases/cases.json
+#                                 (run-names.ts OWNER_CASES, owner_cases_entry): the tests' own,
+#                                 testdata/owner-cases.json (owner-cases-fixture.ts)
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -3080,11 +3083,14 @@ owner_cases_case() {
   printf '%s\n' "$value"
 }
 
-# owner_cases_entry CASE prints the case CASE's entry of worlds/owner-cases/cases.json as one line
-# of JSON, {case, issue, owner, tree, plans, kind, set}, and fails when the file holds none.
+# owner_cases_entry CASE prints the case CASE's entry of the case list, the file
+# SKILL_SCENARIOS_OWNER_CASES_LIST names, else worlds/owner-cases/cases.json (run-names.ts
+# OWNER_CASES reads the same), as one line of JSON, {case, issue, owner, tree, plans, kind, set},
+# and fails when the list holds none.
 owner_cases_entry() {
-  jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$here/worlds/owner-cases/cases.json" ||
-    fail "worlds/owner-cases/cases.json holds no case $1"
+  local list=${SKILL_SCENARIOS_OWNER_CASES_LIST:-$here/worlds/owner-cases/cases.json}
+  jq -ce --arg case "$1" 'first(.[] | select(.case == $case))' "$list" ||
+    fail "the case list $list holds no case $1"
 }
 
 # owner_cases_arm ARM sets arm_label, arm_guidance and arm_question to what owner-cases.ts ARMS gives

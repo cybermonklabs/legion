@@ -118,16 +118,20 @@ export const ASKGATE_CASES = [
 const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
 );
-/** owner-cases' cases, `worlds/owner-cases/cases.json` (OwnerCases), in the file's order: the 12
+/** The path of owner-cases' case list: the file SKILL_SCENARIOS_OWNER_CASES_LIST names, else
+ * `worlds/owner-cases/cases.json`, the scenario's own. rig.sh's owner_cases_entry reads the same
+ * variable, which the tests point at their own list (owner-cases-fixture.ts). */
+const OWNER_CASES_LIST =
+  process.env.SKILL_SCENARIOS_OWNER_CASES_LIST ||
+  path.join(import.meta.dir, "worlds", "owner-cases", "cases.json");
+/** owner-cases' cases, the case list's (OWNER_CASES_LIST, OwnerCases), in the file's order: the 12
  * owners' planning turns, a turn that wrote several plans with every issue of its row in `plans`,
  * then the five cases of B2. Each B2 case keeps `plans` of its one issue: the B2 item `earlier` is
  * about that issue's plan. So infra6806 plans INFRA-6806 alone, though its real turn wrote nine
  * plans, and infra7142 plans INFRA-7142. They are read here because a run's name carries one;
  * owner-cases.ts takes them from here, as this module imports none that imports it. */
 export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(
-  JSON.parse(
-    readFileSync(path.join(import.meta.dir, "worlds", "owner-cases", "cases.json"), "utf8")
-  )
+  JSON.parse(readFileSync(OWNER_CASES_LIST, "utf8"))
 );
 /** The cases of owner-cases, `<case>-<arm>-<family>` (owner-cases.ts parseOwnerCasesCase): every
  * arm of every case, an arm that takes no run of its case's set included, which that parse

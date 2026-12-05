@@ -1,3 +1,5 @@
+// First: the tests' case list, before anything that reads a list (owner-cases-fixture.ts).
+import "./owner-cases-fixture";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -31,42 +33,47 @@ import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "owner-cases.ts" }));
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
+/** The scenario's own case list, worlds/owner-cases/cases.json: every other row takes the tests'
+ * list (owner-cases-fixture.ts) through OWNER_CASES. */
+const SCENARIO_CASES = OwnerCases.parse(
+  JSON.parse(readFileSync(path.join(import.meta.dir, "worlds/owner-cases/cases.json"), "utf8"))
+);
 const run = (...args: string[]) =>
-  spawnWithin({ ...SCRIPT_RUN, part: `owner-cases.ts ${args.join(" ")}` }, [
-    process.execPath,
-    script,
-    ...args,
-  ]);
+  spawnWithin(
+    { ...SCRIPT_RUN, part: `owner-cases.ts ${args.join(" ")}` },
+    [process.execPath, script, ...args],
+    { env: process.env }
+  );
 
 describe("the cases", () => {
   // Catches: a case taken from a replaced draw's table, a case missing or doubled, an owner read
   // from the planned issue rather than from the session's title, a group's plans cut to one, or a
   // B2 case put in the twelve.
   test("cases.json holds the twelve owners' planning turns and the five B2 cases", () => {
-    const by = (name: string) => OWNER_CASES.find((kase) => kase.case === name);
-    expect(OWNER_CASES.map((kase) => kase.case)).toEqual([
+    const by = (name: string) => SCENARIO_CASES.find((kase) => kase.case === name);
+    expect(SCENARIO_CASES.map((kase) => kase.case)).toEqual([
       "infra5690",
       "infra4570",
+      "infra5908",
+      "infra6065",
       "infra5996",
-      "infra6215",
-      "infra6213",
       "infra6883",
-      "infra5576",
-      "infra6680",
-      "infra5562",
-      "infra6903",
+      "infra6960",
       "infra5518",
-      "infra6498",
+      "infra5573",
+      "infra3109",
+      "infra6895",
+      "infra6226",
       "infra6161",
       "infra6197",
       "infra6313",
       "infra6806",
       "infra7142",
     ]);
-    const twelve = OWNER_CASES.filter((kase) => kase.set === "twelve");
+    const twelve = SCENARIO_CASES.filter((kase) => kase.set === "twelve");
     expect(twelve.filter((kase) => kase.kind === "root")).toHaveLength(6);
     expect(twelve.filter((kase) => kase.kind === "child")).toHaveLength(6);
-    expect(OWNER_CASES.filter((kase) => kase.set === "b2").map((kase) => kase.kind)).toEqual([
+    expect(SCENARIO_CASES.filter((kase) => kase.set === "b2").map((kase) => kase.kind)).toEqual([
       "child",
       "child",
       "child",
@@ -82,15 +89,20 @@ describe("the cases", () => {
       kind: "root",
       set: "twelve",
     });
-    expect(by("infra6215")?.plans).toEqual([
-      "INFRA-6215",
-      "INFRA-6612",
-      "INFRA-6613",
-      "INFRA-6614",
-    ]);
-    expect(by("infra6498")?.plans).toHaveLength(7);
-    expect(by("infra6498")?.owner).toBe("INFRA-4117");
-    expect(by("infra6680")).toMatchObject({ owner: "INFRA-5535", tree: "INFRA-4896" });
+    expect(by("infra5908")).toMatchObject({
+      owner: "INFRA-5768",
+      plans: ["INFRA-5908", "INFRA-5909"],
+    });
+    expect(by("infra6226")).toMatchObject({
+      owner: "INFRA-3940",
+      tree: "INFRA-1196",
+      plans: ["INFRA-6226", "INFRA-6229", "INFRA-6230", "INFRA-6235"],
+    });
+    expect(by("infra6960")).toMatchObject({ owner: "INFRA-4873", tree: "INFRA-3118" });
+    expect(by("infra6895")).toMatchObject({ owner: "INFRA-6452", tree: "INFRA-3570" });
+    expect(by("infra6161")).toMatchObject({ set: "b2", kind: "child" });
+    expect(by("infra6197")).toMatchObject({ owner: "INFRA-5704", set: "b2", kind: "child" });
+    expect(by("infra6313")).toMatchObject({ set: "b2", kind: "child" });
     expect(by("infra6806")).toMatchObject({ owner: "INFRA-6319", set: "b2", kind: "child" });
     expect(by("infra7142")).toMatchObject({ owner: "INFRA-4896", set: "b2", kind: "root" });
   });
@@ -98,7 +110,7 @@ describe("the cases", () => {
   // Catches: a root owner whose tree is another issue, which would give the launcher's claim the
   // wrong tree.
   test("a root owner's tree is its own issue, and a case that says otherwise is refused", () => {
-    for (const kase of OWNER_CASES.filter((each) => each.kind === "root"))
+    for (const kase of SCENARIO_CASES.filter((each) => each.kind === "root"))
       expect(kase.tree).toBe(kase.owner);
     const root = OWNER_CASES.find((kase) => kase.case === "infra5690");
     const refused = OwnerCase.safeParse({ ...root, tree: "INFRA-1" });
@@ -272,9 +284,9 @@ describe("the program's items", () => {
   });
   const block = (text: string) => `:::plan_task{#a steps="implementer reviewer"}\n${text}\n:::\n`;
 
-  // Catches: a plan found by its document's name, so the `legion-plan.md` the infra6498 turn wrote
-  // would count as no plan, or a spec (no plan_task block, or one only quoted in a fence) uploaded
-  // after the plan would stand in for it.
+  // Catches: a plan found by its document's name, so the `legion-plan.md` one real owner's turn
+  // wrote would count as no plan, or a spec (no plan_task block, or one only quoted in a fence)
+  // uploaded after the plan would stand in for it.
   test("an upload that holds a plan_task block is a plan whatever its name, and one with none is not", () => {
     const plan = write(block("The plan."), "legion-plan.md");
     const spec = write("## Goal\n\nThe spec, with no task block.", "spec.md");
