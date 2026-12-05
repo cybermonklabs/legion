@@ -636,7 +636,7 @@ func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
 // with no plan rows — names the role of its phase (phase.RoleFor). The control: a claim name that
 // read the stored name on every step would name the tester step implementer, another role's claim,
 // so its news would be kept with the implementer's, and would give both implementer steps one name.
-func TestPlaceAgentNamesTheClaimThatRunsTheStep(t *testing.T) {
+func TestPlaceAgentsNamesTheClaimThatRunsTheStep(t *testing.T) {
 	claimOf := func(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 		_, claimAgent := PlaceAgents(step, planned, at)
 		return claimAgent

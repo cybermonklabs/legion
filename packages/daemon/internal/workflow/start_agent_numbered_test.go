@@ -33,8 +33,9 @@ func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record
 }
 
 // The start of a step a numbered agent of the role works names that step's own claim, the numbered
-// agent's `…-implementer-2` (stepTokenOf, record.StepToken), not the role's own `…-implementer`:
-// startAgent reads the planned non-owner step's token for a step whose agent is not the role's own.
+// agent's `…-implementer-2` (stepRunsOn, record.PlaceClaim, record.StepToken), not the role's own
+// `…-implementer`: startAgent reads the planned non-owner step's token for a step whose agent is not
+// the role's own.
 // The control, startAgent back to stepClaim(issue, issue.Key, issue.WorkerAt(at)) for every step,
 // names the role's own token and fails here.
 func TestTheStartOfANumberedStepNamesItsOwnClaim(t *testing.T) {

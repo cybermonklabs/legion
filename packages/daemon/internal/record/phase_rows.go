@@ -44,18 +44,6 @@ func RoleRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, step
 	return row, place, found
 }
 
-// PhaseRowAt is role's row among rows where the task of an issue stands (RoleRowAt): task, at at
-// on steps, its issue standing in standsIn. A reader that knows the place of the step it reads
-// reads that step's row (StepRowOf). A reader with no walk reads PhaseRowOf, the row with the
-// highest entry, the row the role's last entry raised, which is this row while the role works
-// where the task stands, and need not be after the task moves on: a move back out of the retro to
-// a step of another role leaves the implementer's row here at its own step before it, and its row
-// now at the retro.
-func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep, merges bool, standsIn phase.Phase) PhaseRow {
-	row, _, _ := RoleRowAt(rows, role, task, at, steps, merges, standsIn)
-	return row
-}
-
 // RowFound is how a role's row was found (RoleRowAt, StepRowOf).
 type RowFound int
 
@@ -118,4 +106,17 @@ func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (in
 		}
 	}
 	return near.place.Position, near.ok
+}
+
+// rowPlace is the place in a task of the step row runs, role's row, read from its place
+// (PhaseRow.StepPlace) as rolePlace gives a role its places: the step there from 1, and at 0 the
+// retro for the role that works it (phase.RoleFor) and the merge for every other role.
+func rowPlace(role claim.Role, row PhaseRow) TaskPlace {
+	switch {
+	case row.StepPlace > 0:
+		return TaskPlace{Kind: PlaceStep, Position: row.StepPlace}
+	case role == phase.RoleFor(phase.Retro):
+		return TaskPlace{Kind: PlaceRetro}
+	}
+	return TaskPlace{Kind: PlaceMerge}
 }

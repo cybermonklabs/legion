@@ -4027,8 +4027,8 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	type roleToken struct {
 		role  claim.Role
 		token claim.Token
-		// owner marks the claim as a phase worker's own, the one record.WorkerClaim gives the
-		// step it stands in: it takes StartPromotedWorker's start rather than the generic start
+		// owner marks the claim as a phase worker's own, the one workflow.ScopeWorker gives the
+		// step of its task: it takes StartPromotedWorker's start rather than the generic start
 		// the other claims take. Marking it on the token read from the phases rows, rather than
 		// looking the owner up again by role, gives a numbered agent that works the step its own
 		// one start where two claims of one issue hold the role (record.WorkerClaim).
@@ -4101,13 +4101,14 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 		}
 		standing := midPhaseMember{issue: member, carriedSlot: carried}
-		// Each phase owner starts on the scope of the task of its step (workflow's PromotedScope),
-		// whose copy stands in that task's phase, and its claim is the one that task's row names
-		// (workflow.ScopeWorker, read off the member's phases rows), so a role that stands at a step
-		// of each of two tasks starts each on its own step's claim: the claim the promotion's start
-		// names (workflow.Engine.StartPromotedWorker), which may hold no claims row of its own yet,
-		// so it is taken here rather than only from IssueClaims below. Its token's refusal stays the
-		// fact's: the phase's own role is the member's work rather than a session brought back.
+		// One owner of each role starts (workflow.PromotedOwners), on the scope of the first open
+		// step of that role in task id order (workflow's PromotedScope), whose copy stands in that
+		// task's phase, with the claim of that step (workflow.ScopeWorker, read off the member's
+		// phases rows): the claim the promotion's start names (workflow.Engine.StartPromotedWorker),
+		// which may hold no claims row of its own yet, so it is taken here rather than only from
+		// IssueClaims below. Another task's claim of the role comes back with the stored claims
+		// below. Its token's refusal stays the fact's: the phase's own role is the member's work
+		// rather than a session brought back.
 		ownerClaims := map[claim.Token]bool{}
 		if len(owners) > 0 {
 			rows, err := a.store.Phases(ctx, tx, member.Key)
@@ -4189,7 +4190,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// R9 judges the member before any claim of it comes back, as startMidPhaseMembers' doc says.
 		// A phase worker's own claim (roleToken.owner) comes back through StartPromotedWorker and
 		// StopPromotedWorker below rather than the generic start the other claims take: the owner
-		// is the token record.WorkerClaim named off the phases rows, so the one a numbered agent
+		// is the token workflow.ScopeWorker named off the phases rows, so the one a numbered agent
 		// works the step on gets its own start where two claims of one issue hold the role.
 		var held, started bool
 		var err error

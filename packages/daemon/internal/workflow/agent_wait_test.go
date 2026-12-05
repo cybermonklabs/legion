@@ -654,8 +654,9 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
 // under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
-// (its control: `if slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool { return step.Agent == agent }) {` in internal/workflow/run_end.go,
-// under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
+// (its control: a check that any running step of the stored issue's Running names agent as its
+// plan agent, RunningStep.Agent, in place of agentBusyIn in internal/workflow/run_end.go, under
+// which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
 // again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
 // map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
 // already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held

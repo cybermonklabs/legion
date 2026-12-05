@@ -77,8 +77,14 @@ func childCheckRig(t *testing.T) checkRig {
 	rig := newCheckRig(t)
 	seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	rig.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
+	rig.closeChild()
 	return rig
+}
+
+// closeChild applies a person's close on Dispatch of the merged child LEGION-209, which closes it
+// and opens its production check: a merged child waits in verifying for the checks of its goal.
+func (r checkRig) closeChild() {
+	r.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
 }
 
 // rootCheckRig is a root LEGION-208 whose sjawhar/legion#42 merged at merge while it awaited it,
@@ -269,9 +275,8 @@ func TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor(t *testing.T) {
 		LookID: "LOOKIDOFTHEREPLACEDCHECKAA", LookIDLook: 1, LookIDOpenedAt: firstOpened, OpenedGeneration: 6,
 	})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	// The merge stands the rerun in verifying, and a person's close opens its check, as
-	// childCheckRig does.
-	rig.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
+	// The merge stands the rerun in verifying, and a person's close opens its check.
+	rig.closeChild()
 	if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || !check.Open() || !check.OpenedAt.Equal(checkOpened) || check.Looks != 1 || !check.LookOpen {
 		t.Fatalf("the check after the rerun's merge = %+v, want the second check, opened at the merge, at look 1 open", check)
 	}

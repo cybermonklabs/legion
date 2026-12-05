@@ -27,8 +27,7 @@ func TestTheMergesCloseSparesTheClaimTheLookRunsOn(t *testing.T) {
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: second,
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	// A merged child waits in verifying; a person's close opens its check, as childCheckRig does.
-	rig.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"})
+	rig.closeChild()
 
 	started := false
 	for _, start := range superviseRowsOf(t, rig.pool, "LEGION-209", "start") {

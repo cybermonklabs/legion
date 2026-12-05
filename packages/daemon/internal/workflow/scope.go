@@ -344,18 +344,26 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	return s, nil
 }
 
-// scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names no
-// claim (intake.ClaimFailed, intake.RestartPhase): the task of the first running step of role
-// (record.Issue.Running, a held step among them, in task id order), else the first held or stopped
+// scopeOfRole is the scope of the task whose step a fact of role that names the claim named is of
+// (intake.ClaimFailed, intake.RestartPhase): the task of the running step that claim runs
+// (record.Issue.StepOfClaimAgent of factAgent, by the rule record.RunningStep states: a fact that
+// names a claim goes from that claim to its step, and one that names none from the role's own
+// claim) where that step is role's; else the task of the first running step of role
+// (record.Issue.Running, a held step among them, in task id order); else the first held or stopped
 // task whose step at its place is role's (Walk.endingRole, at the phase its copy's hold is from,
 // record.StandsAt: the copy of a held or stopped task stands held), since a stopped task's step is
 // no running step. Where role runs no step of the plan and stands at no held or stopped one, the
 // fact is read on the task that stands where the issue stands (standingScopeOn, on the plan read
-// here), whose phase the role works or not. A run with no plan rows is its issue.
-func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
+// here), whose phase the role works or not. A run with no plan rows is its issue. Each caller then
+// holds the claim to the worker of that task's step (claimWorksOn, stepMovedRefusal), so a claim
+// that runs none of role's steps is no worker of the task it is read on.
+func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
+	}
+	if step, ok := issue.StepOfClaimAgent(factAgent(role, named)); ok && step.Role == role {
+		return scopeOrStanding(issue, stored, step.Task)
 	}
 	for _, step := range issue.Running {
 		if step.Role == role {
@@ -430,14 +438,13 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
 // route named (fact.Task); for a fact that names none, the task of the step the claim runs now
 // (record.Issue.StepOfClaimAgent, by the rule record.RunningStep states), else the task of the
-// latest phases row that names the claim (a
-// completion of a step the task has left), else the held or stopped task whose step at its place is
-// the role's (heldOrStoppedOf: the report of the run a stop ended), the claim and its agent read as
-// factClaim and factAgent read them. A completion of the role's own claim (claim.NewToken) that
-// none of them reaches is of the plan's merging task: the claim of a row raised before the plan, or
-// of a step a later version took off the task's line. A keyed agent's claim that none of them
-// reaches runs no step of the plan, and ok is false: the completion is of no step, and moves no
-// task. A run with no plan rows is its issue.
+// latest phases row that names the claim (a completion of a step the task has left), else the held
+// or stopped task whose step at its place is the role's (heldOrStoppedOf: the report of the run a
+// stop ended), the claim and its agent read as factClaim and factAgent read them. A completion of
+// the role's own claim (claim.NewToken) that none of them reaches is of the plan's merging task:
+// the claim of a row raised before the plan, or of a step a later version took off the task's
+// line. A keyed agent's claim that none of them reaches runs no step of the plan, and ok is false:
+// the completion is of no step, and moves no task. A run with no plan rows is its issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

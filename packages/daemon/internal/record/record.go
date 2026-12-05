@@ -1693,7 +1693,7 @@ type PhaseRow struct {
 	// entry (workflow's enter). With the issue and the role they are the row's key, so the run of
 	// each step a role runs keeps a row of its own, the implementer's retro one beside its step's,
 	// and each row's handoff, completion, entry and decision above are the facts of its step's run
-	// (PhaseRowAt reads the row of a step). An issue with no plan rows keeps "" and 0, one row for
+	// (RoleRowAt reads the row of a step). An issue with no plan rows keeps "" and 0, one row for
 	// each role, and so does every row the release before the column wrote. A new generation folds
 	// the rows of each role into the one PhaseRowOf picks and clears both fields with the entry's
 	// task (ClearGeneration), since the task ids belong to one generation's plan; a carried
@@ -4990,9 +4990,9 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // row by its issue, its role and its step (PhaseRow.StepTask, StepPlace), so a role has a row for
 // each step it ran and the implementer one for its retro beside them, and a step's start raises
 // its entry above every row of its role: the row with the highest entry is the row of the step the
-// role works now or worked last. That is the row PhaseRowAt gives where the task stands while the
+// role works now or worked last. That is the row RoleRowAt gives where the task stands while the
 // role works there, and need not be after the task moves on: a move back out of the retro to a
-// step of another role leaves PhaseRowAt the implementer's row of its step before it, and this the
+// step of another role leaves RoleRowAt the implementer's row of its step before it, and this the
 // retro's row. Rows level on one entry, which only a release before that rule wrote, are told
 // apart by their step, the later first, by task and then place (rowAbove). The statements that
 // pick a role's row among many issues' rows, and the fold of a new generation, state the same
@@ -5058,23 +5058,26 @@ func WorkerClaimOfRow(project, issue string, role claim.Role, row PhaseRow) (cla
 }
 
 // StepWorkerAt is the claim of the agent that works the step of row, role's row where a task
-// stands as RoleRowAt found it (found) on steps, that task's steps: the claim row names
-// (WorkerClaimOfRow) where row is the row the step's runs wrote (RowOfTheStep), a row of no step
-// or the role's row now; and where the step's own row does not stand yet (NoRowOfTheStep: a task
-// that stands at its step with no entry of it), the claim the plan step at that place runs on
-// (StepToken: a second agent of the role on its own numbered claim), the claim that step's entry
-// names on its row (workflow's entryClaim). A place no planned step of an agent works there (the
-// retro, the merge, the key owner's step) reads the row as before: the role's own token. It is the
-// one rule of the worker the step-worker fences hold a claim to (intake.StepWorkerFence): the
-// completion route's (api's handoffPosition), and the workflow's completion (handoff) and move back
-// (backward), so a step's worker is the same claim before its entry and after it.
+// stands as the caller's own lookup found it (found: RoleRowAt, StepRowOf), on steps, that task's
+// steps: the one rule of the worker of a task's step. Where the step's own row stands
+// (RowOfTheStep), and for a row raised before the plan (RowOfNoStep) or the role's row now
+// (RowNow), it is the claim row names, else the role's own token (WorkerClaimOfRow). Where the
+// step's own row does not stand yet (NoRowOfTheStep: a task that stands at the step with no entry
+// of it), it is the claim that step's entry will name on its row (PlaceClaim, over the plan step
+// StepOfPlace finds at the row's place, rowPlace): a second agent of the role works its step, and
+// the retro after its task's last step of the type implementation, on its own numbered claim; the
+// key owner's step, the merge and a run with no plan rows on the role's own token. So a step's
+// worker is the same claim before its entry and after it. The step-worker fences
+// (intake.StepWorkerFence: the completion route's handoffPosition, the workflow's completion and
+// move back), the workflow's ScopeWorker (a start, a hook's prompt, a ready, admission) and the
+// holder of a step's design news (PhaseHolder) each read the worker here, over its own lookup of
+// the row.
 func StepWorkerAt(project, issue string, role claim.Role, row PhaseRow, found RowFound, steps []PlanStep) (claim.Token, error) {
-	if found == NoRowOfTheStep {
-		if step, ok := StepAt(steps, TaskPlace{Kind: PlaceStep, Position: row.StepPlace}); ok && !step.PlanAgent().Owner() {
-			return StepToken(project, issue, step)
-		}
+	if found != NoRowOfTheStep {
+		return WorkerClaimOfRow(project, issue, role, row)
 	}
-	return WorkerClaimOfRow(project, issue, role, row)
+	step, planned := StepOfPlace(steps, rowPlace(role, row))
+	return PlaceClaim(project, issue, role, step, planned)
 }
 
 // WorkerClaimOf is WorkerClaim over entries, a batched read of many issues' phases rows

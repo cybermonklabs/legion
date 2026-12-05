@@ -491,8 +491,8 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 
-	if got, held := agentVersions(t, pool, root.Key, root.Key, "linter"); !held || !reflect.DeepEqual(got, took3) {
-		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", got, held, took3)
+	if linter, held := holderRecords(t, pool, root.Key, root.Key)["linter"]; !held || !reflect.DeepEqual(linter.Versions, took3) {
+		t.Fatalf("the linter's holder record after entering step 3 = %v (held %t), want its own at %v", linter.Versions, held, took3)
 	}
 	if linter, held := holderRow("linter"); !held || linter.Session != "ses-linter" {
 		t.Fatalf("the linter's holder record session = %q (held %t), want ses-linter", linter.Session, held)

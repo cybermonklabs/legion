@@ -99,17 +99,17 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		step, stepped, token, err := readyStepOf(*issue, stored, fact.Role, ready, workers)
+		scope, stepped, works, err := readyStepOf(*issue, stored, fact.Role, ready, workers)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if ready != token {
+		if !works {
 			return intake.Result{}, nil
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
+		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, ready, &workers); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.holdSentWorker(ctx, tx, *issue, stored, fact.Role, &workers); err != nil {
@@ -118,7 +118,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if !stepped {
 			return intake.Result{}, nil
 		}
-		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, stored, step, fact, token, workers)
+		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, workers)
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
@@ -337,22 +337,16 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // its work, so a level claim's resume is no new work and goes at once, while an owed entry's work
 // is work the claim does not have, and its start waits until the issue holds a slot again, as the
 // slot repair's does (admit's resumeSlottedWorkers). The rule is "Admission and the `legion`
-// label" in docs/site/src/content/docs/legion/concepts.md. stored is the plan of issue's run, which
-// claimReady read once for the ready, and step the ready's step (readyStepOf): the open step of the
-// role whose task's row names the ready claim.
-func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, step record.RunningStep,
-	fact intake.ClaimReady, token claim.Token, workers stepWorkers) error {
+// label" in docs/site/src/content/docs/legion/concepts.md. scope is the scope of the ready's step
+// (readyStepOf): the open step of the role whose task's row names the ready claim, on that step's
+// task at the phase its step runs as (scopeOfStepOn), on which the step's worker is given its task.
+func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
+	workers stepWorkers) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	role := step.Role
+	role := fact.Role
 	stood := issue.Phase
-	// The step's worker is given its task on the scope of its step's task (scopeOfStepOn), at the
-	// phase its step runs as.
-	scope, err := scopeOfStepOn(issue, stored, step)
-	if err != nil {
-		return err
-	}
 	issue = scope.issue
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
@@ -434,41 +428,37 @@ func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 	return record.RunningStep{}, false
 }
 
-// readyStepOf is the ready's step: of issue's open steps whose role is role (OpenStepsOf, in task
-// id order), the first whose task's row names the claim ready (scopeOfStepOn, ScopeWorker over
-// workers' rows), with that claim, so where two tasks each stand at a step of one role, the ready
-// of each step's claim is that step's own. Where role has open steps and no row of theirs names
-// ready, it answers the first of them and the claim its row names, which is not ready. Where role
-// has no open step, it answers no step and the claim role's row now names (stepWorkers.of), the
-// read before tasks, which the ready's conflict notice, ask and hold read there.
-func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, workers stepWorkers) (record.RunningStep, bool, claim.Token, error) {
-	var first record.RunningStep
-	var firstWorker claim.Token
-	found := false
+// readyStepOf is the scope of the ready's step: of issue's open steps whose role is role
+// (OpenStepsOf, in task id order), the first whose task's row names the claim ready
+// (scopeOfStepOn, ScopeWorker over workers' rows), so where two tasks each stand at a step of one
+// role, the ready of each step's claim is that step's own; and whether ready is the worker. stepped
+// says it found such a step. Where role has open steps and no row of theirs names ready, ready is
+// no worker. Where role has no open step, ready is the worker where it is the claim role's row now
+// names (stepWorkers.of), the read before tasks, which the ready's conflict notice, ask and hold
+// read there.
+func readyStepOf(issue record.Issue, stored *record.StoredPlan, role claim.Role, ready claim.Token, workers stepWorkers) (scope TaskScope, stepped, works bool, err error) {
+	open := false
 	for _, step := range OpenStepsOf(issue) {
 		if step.Role != role {
 			continue
 		}
-		scope, err := scopeOfStepOn(issue, stored, step)
-		if err != nil {
-			return record.RunningStep{}, false, "", err
+		open = true
+		if scope, err = scopeOfStepOn(issue, stored, step); err != nil {
+			return TaskScope{}, false, false, err
 		}
-		worker, err := ScopeWorker(scope, role, workers.rows)
-		if err != nil {
-			return record.RunningStep{}, false, "", err
+		var worker claim.Token
+		if worker, err = ScopeWorker(scope, role, workers.rows); err != nil {
+			return TaskScope{}, false, false, err
 		}
 		if worker == ready {
-			return step, true, worker, nil
-		}
-		if !found {
-			first, firstWorker, found = step, worker, true
+			return scope, true, true, nil
 		}
 	}
-	if found {
-		return first, true, firstWorker, nil
+	if open {
+		return TaskScope{}, false, false, nil
 	}
 	token, err := workers.of(role)
-	return record.RunningStep{}, false, token, err
+	return TaskScope{}, false, err == nil && token == ready, err
 }
 
 // openStepIn is the first step of open whose role is role, and false where none is.

@@ -65,16 +65,18 @@ type NewsHolder struct {
 // agent is agent (Issue.Running, by the name of the claim that runs the step, under which its news
 // is kept: RunningStep.RunsAsAgent), one of the steps that take work (Issue.TakesWork: not held, not
 // the architect's).
-// The claim is the one the phases row of that running step names (StepRowOf on the step's task and
-// place, WorkerClaimOfRow), from the member's phases rows (readPhases), so where two tasks each
-// stand at a step of one role, each agent's holder is the claim of its own step. Where that step's
-// own row does not stand yet, it is the claim role's row now names (WorkerClaim), the read before
-// tasks, so a numbered agent's claim that row names is not lost. It can belong to a numbered agent
-// of the role on its step (WorkerClaim). An agent with no step that takes work or a role whose own
-// token cannot be built has no phase holder and causes no read. A WorkerClaimOfRow or WorkerClaim
-// error after that token check breaks an invariant: each must yield either a stored claim or the
-// role's own token.
-func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseReader, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
+// The claim is the worker of that running step (StepWorkerAt) over the step's row among the
+// member's phases rows (readPhases): the row of the step's task and place (StepRowOf), and for a
+// run with no plan rows the role's row now (PhaseRowOf, RowNow), as RoleRowAt reads every role of
+// such a run. So where two tasks each stand at a step of one role, each agent's holder is the claim
+// of its own step: the claim that row names, and where that step's own row does not stand yet, the
+// claim its entry will name, from the steps of the task in the plan of the member's run (readPlan),
+// which is read only where the step's own row does not stand. It can belong to a numbered agent of
+// the role on its step (WorkerClaim). An agent with no step that takes work or a role whose own
+// token cannot be built has no phase holder and causes no read. A StepWorkerAt error after that
+// token check breaks an invariant: it must yield either a stored claim, the claim of a plan step,
+// or the role's own token.
+func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, records Store, member Issue, agent claim.Agent) (NewsHolder, bool, error) {
 	running := member.Running
 	at := slices.IndexFunc(running, func(step RunningStep) bool {
 		return member.TakesWork(step) && step.RunsAsAgent == agent
@@ -86,16 +88,24 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseRead
 	if _, err := claim.NewToken(c.project, member.Key, step.Role); err != nil {
 		return NewsHolder{}, false, nil
 	}
-	rows, err := c.readPhases(ctx, tx, phases, member.Key)
+	rows, err := c.readPhases(ctx, tx, records, member.Key)
 	if err != nil {
 		return NewsHolder{}, false, err
 	}
-	var token claim.Token
-	if row, found := StepRowOf(rows, step.Role, step.Task, step.Place.Position); found == RowOfTheStep {
-		token, err = WorkerClaimOfRow(c.project, member.Key, step.Role, row)
-	} else {
-		token, err = WorkerClaim(c.project, member.Key, step.Role, rows)
+	row, found := StepRowOf(rows, step.Role, step.Task, step.Place.Position)
+	var steps []PlanStep
+	if found != RowOfTheStep {
+		stored, err := c.readPlan(ctx, tx, records, member)
+		switch {
+		case err != nil:
+			return NewsHolder{}, false, err
+		case stored == nil:
+			row, found = PhaseRowOf(rows, step.Role), RowNow
+		default:
+			steps = stored.Steps[step.Task]
+		}
 	}
+	token, err := StepWorkerAt(c.project, member.Key, step.Role, row, found, steps)
 	if err != nil {
 		return NewsHolder{}, false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, step.Role, err)
 	}
@@ -113,12 +123,14 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseRead
 // phase. runs is the daemon's outbox's live view of whether an architect's claim holds its role,
 // which the outbox's start weighs the owner walk by (WithLiveView), nil for a reader that weighs
 // the claims the store records. owner is that walk, built the first time an owner is asked
-// (owningIssue), and nil until then.
+// (owningIssue), and nil until then. phaseRows and plans are each issue's phases rows and the plan
+// of its run, each read once (readPhases, readPlan).
 type NewsClaims struct {
 	project   string
 	root      Issue
 	members   map[string]Issue
 	phaseRows map[string][]PhaseRow
+	plans     map[string]*StoredPlan
 	runs      func(claim.Token) bool
 	owner     func(Issue) string
 }
@@ -194,6 +206,25 @@ func (c *NewsClaims) readPhases(ctx context.Context, tx pgx.Tx, phases PhaseRead
 	}
 	c.phaseRows[issue] = rows
 	return rows, nil
+}
+
+// readPlan is the plan of member's run (Store.Plan at its generation, which the read of its running
+// steps reads, pods.RunningColumn), nil for a run with no plan rows, reading each issue's plan once
+// in the caller's transaction: what a phase holder reads where its step's own row does not stand
+// (PhaseHolder).
+func (c *NewsClaims) readPlan(ctx context.Context, tx pgx.Tx, records Store, member Issue) (*StoredPlan, error) {
+	if stored, read := c.plans[member.Key]; read {
+		return stored, nil
+	}
+	stored, err := records.Plan(ctx, tx, member.Key, member.Generation)
+	if err != nil {
+		return nil, fmt.Errorf("read the plan of %s: %w", member.Key, err)
+	}
+	if c.plans == nil {
+		c.plans = make(map[string]*StoredPlan)
+	}
+	c.plans[member.Key] = stored
+	return stored, nil
 }
 
 // HolderOf is the one answer to which claim holds agent's step of member now, and whether one does:

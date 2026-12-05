@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The row of a role where a task stands, with its place and how it was found (RoleRowAt), which
-// PhaseRowAt answers the row of: the row of the role's step there where that step is the role's;
+// The row of a role where a task stands, with its place and how it was found (RoleRowAt): the row
+// of the role's step there where that step is the role's;
 // else the row of the role's latest place before it, the retro and the merge standing after every
 // step; else the row of its first step after it, so a read or a write before the role's first
 // step reaches that step's row, which that step's entry raises. A row that does not stand yet is
@@ -27,7 +27,7 @@ import (
 // every role of an issue with no plan rows, has its row now (PhaseRowOf), and where it has no row,
 // the zero row of no step, the row its entry raises. Each task here stands where its issue does
 // (PhaseAt).
-func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
+func TestRoleRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}, {Task: "t", Position: 3, Role: "implementer"}}
 	rows := []PhaseRow{
@@ -71,9 +71,6 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 			row, place, found := RoleRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn)
 			if !reflect.DeepEqual(row, tc.want) || place != tc.place || found != tc.found {
 				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %d, found %d; want %+v at place %d, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
-			}
-			if got := PhaseRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn); !reflect.DeepEqual(got, row) {
-				t.Fatalf("PhaseRowAt(%s, %+v) = %+v, want RoleRowAt's row %+v", tc.role, tc.at, got, row)
 			}
 		})
 	}

@@ -19,11 +19,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noPhaseRows is a record.PhaseReader of an issue that has no phases rows, whose every role's
-// worker is that role's own claim (record.WorkerClaim).
-type noPhaseRows struct{}
+// noPhaseRows is a record.Store of an issue that has no phases rows and no plan rows, whose every
+// role's worker is that role's own claim (record.StepWorkerAt). It answers those two reads alone.
+type noPhaseRows struct{ record.Store }
 
 func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
+	return nil, nil
+}
+
+func (noPhaseRows) Plan(context.Context, pgx.Tx, string, uint64) (*record.StoredPlan, error) {
 	return nil, nil
 }
 
@@ -75,7 +79,8 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 		{RunsAsAgent: "first", Role: claim.RoleTester},
 		{RunsAsAgent: "second", Role: claim.RoleReviewer},
 	}}
-	phases := &phaseReadsByIssue{Store: phaseRowsRecords{rows: []record.PhaseRow{
+	// A member with no plan rows: each role's holder is read off its row now (record.PhaseHolder).
+	phases := &phaseReadsByIssue{Store: phaseRowsRecords{Store: noPhaseRows{}, rows: []record.PhaseRow{
 		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
 		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", Entry: 3},
 	}}, reads: map[string]int{}}

@@ -367,6 +367,23 @@ func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
 	return claim.AgentToken(project, issue, step.RunsAsAgent())
 }
 
+// PlaceClaim is the claim the agent that works a place of a task of issue runs on, in project
+// (already a claim.ProjectToken), where step is the plan step StepOfPlace finds at that place and
+// planned says it found one: the step's own token (StepToken) for a planned step that is not the
+// key owner's — a second agent of a role on its own numbered claim, a keyed agent of another role
+// on that role's own claim, and at the retro the agent of the task's last step of the type
+// implementation — and role's own token (claim.NewToken) otherwise: the key owner's step, the
+// merge, a retro no such step runs and every place of a run with no plan rows. It is the one rule
+// of the claim a step's entry names on its row and a start runs the step on (workflow's
+// stepRunsOn), and of the worker of the step before that row stands (StepWorkerAt), so the two
+// never name two claims.
+func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
+	if planned && !step.PlanAgent().Owner() {
+		return StepToken(project, issue, step)
+	}
+	return claim.NewToken(project, issue, role)
+}
+
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, and the steps of each task by its id, ordered by place. Steps is never nil.
 type StoredPlan struct {
@@ -621,6 +638,25 @@ func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 		return PlanStep{}, false
 	}
 	return steps[place.Position-1], true
+}
+
+// StepOfPlace is the plan step whose agent works place of a task whose steps by place from 1 are
+// steps, and whether steps hold one: the step at the place of a step (StepAt), and for the retro the
+// task's last step of the type implementation, which runs it. The merge and no act hold none. It is
+// the rule the read of an issue's running steps states in SQL (pods.RunningColumn), so a change of
+// the rule changes both.
+func StepOfPlace(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
+	switch place.Kind {
+	case PlaceStep:
+		return StepAt(steps, place)
+	case PlaceRetro:
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].Type == plan.TypeImplementation {
+				return steps[i], true
+			}
+		}
+	}
+	return PlanStep{}, false
 }
 
 // StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
