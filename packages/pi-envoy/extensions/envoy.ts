@@ -4192,9 +4192,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             request.type === "replay" && reply !== undefined
               ? JSON.stringify(ring.replay(session))
               : undefined;
-          // A viewer arming a session nobody was watching is sent the settings and commands as
-          // they stand: what was read before it arrived was kept unpublished, and a page held open
-          // while this session was relaunched gets no replay from this process (`publishState`).
+          // Arming a previously unwatched session sends its current state and can ask the view
+          // to replay turns written before streaming resumed.
           const arming = !ring.watched;
           ring.noteViewer();
           agentStreamViewerAttached = true;
