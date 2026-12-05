@@ -5007,8 +5007,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // OwedStarts is every pending worker start of project's issues that waits for its issue's
 // admission slot and that no live lease holds, oldest first by the pair the waiting line orders
 // them on (OwedStart), with the write mark of the write that last set each row's payload, the
-// role, phase and generation each row serves and the lease token it still carries. A row a lane
-// holds now is left out: its slot came, so it is neither waiting in the line nor safe for
+// role, claim, phase and generation each row serves and the lease token it still carries. A row
+// a lane holds now is left out: its slot came, so it is neither waiting in the line nor safe for
 // admission's repair to finish. A row whose lease has lapsed is not that — the lane that held
 // it is gone and only a finished delivery removes a row — so it is listed, exactly as the
 // outbox's own due predicate lists it again (outboxUnleasedDue); left out, its issue would
@@ -5019,7 +5019,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // daemon's clock, which the deployment keeps on the same time.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	rows, err := tx.Query(ctx, `select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
-			coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
+			coalesce(payload->>'claim', ''), coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token
 		from outbox where kind = $1 and split_part(issue, '-', 1) = $2
 			and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 			and (lease_until is null or lease_until <= now())
@@ -5031,7 +5031,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Claim, &start.Phase,
 			&start.Generation, &start.LeaseToken); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
@@ -5612,17 +5612,21 @@ var (
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token, role the payload's `role` and named the
-// payload's `claim`. A start and an update ask name their claim when set (ClaimOf), else the role
-// of the row's own issue, as a phase-ended message, a hook's words and a merge forward's message
-// do (the daemon's roleToken); the merge-queue message goes to the issue's merger, whose token its
-// executor builds (the daemon's mergeQueueRemoval); a role message names the claim's token itself
-// (record.RoleMessage.Role).
+// payload's `claim`. A start and an update ask are for the claim every reader of their claim reads
+// (rowClaimOf, which SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf read): the claim named, else
+// the role's own token, and "" for a named claim of another project, which the outbox refuses. A
+// phase-ended message, a hook's words and a merge forward's message are for the role of the row's
+// own issue (the daemon's roleToken); the merge-queue message goes to the issue's merger, whose
+// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
+// token itself (record.RoleMessage.Role).
 func pauseHeldClaim(project string, row OutboxRow, role, named string) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindUpdateAsk:
-		if named != "" {
-			return claim.Token(named)
+		token, err := rowClaimOf(project, row.Issue, claim.Role(role), claim.Token(named))
+		if err != nil {
+			return ""
 		}
+		return token
 	case OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindMergeForward:
 	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)

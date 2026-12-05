@@ -3601,7 +3601,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// alone (record.SuperviseRequest.News), which the fence finishes without acting for that
 		// claim too.
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
-			started, run := r.releaseStoppedStart(row, payload, "serves a phase the issue has left",
+			started, run := r.releaseStoppedStart(token, payload, "serves a phase the issue has left",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			if !run {
 				return nil
@@ -3629,7 +3629,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 			if payload.Entry < roleRow.Entry {
-				started, run := r.releaseStoppedStart(row, payload, "serves an entry its role has left",
+				started, run := r.releaseStoppedStart(token, payload, "serves an entry its role has left",
 					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
 				if !run {
 					return nil
@@ -5804,21 +5804,20 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 
 // releaseStoppedStart is what the phase or entry fence (supervise) does with a row it would
 // finish, a row that serves what serves names ("serves a phase the issue has left", "serves an
-// entry its role has left"): for a start of a claim stored suspended by the project release
-// (supervise.Claim.ProjectReleased) it answers that claim's start (record.ReleaseStoppedStart)
-// and true, and for every other row the row's own payload and false, which the fence finishes
-// without acting. A start queued for news alone (record.SuperviseRequest.News) is such another
-// row: it never counts as the claim's start (workflow.StartsWork, which the boot's StartFor reads
-// as well), so the boot writes the released claim's own start beside it, and answering it here
-// would start that claim a second time. It logs which of the two it answered at Info, with fields.
-func (r *outbox) releaseStoppedStart(row record.OutboxRow, payload record.SuperviseRequest, serves string, fields ...any) (record.SuperviseRequest, bool) {
+// entry its role has left"), of the claim token supervise read once
+// (record.SuperviseRequest.ClaimOf): for a start of a claim stored suspended by the project
+// release (supervise.Claim.ProjectReleased) it answers that claim's start
+// (record.ReleaseStoppedStart) and true, and for every other row the row's own payload and
+// false, which the fence finishes without acting. A start queued for news alone
+// (record.SuperviseRequest.News) is such another row: it never counts as the claim's start
+// (workflow.StartsWork, which the boot's StartFor reads as well), so the boot writes the released
+// claim's own start beside it, and answering it here would start that claim a second time. It
+// logs which of the two it answered at Info, with fields.
+func (r *outbox) releaseStoppedStart(token claim.Token, payload record.SuperviseRequest, serves string, fields ...any) (record.SuperviseRequest, bool) {
 	stopped := false
 	if workflow.StartsWork(payload) {
-		token, err := payload.ClaimOf(r.project, row.Issue)
-		if err == nil {
-			machine, found := r.supervisor.Machine(token)
-			stopped = found && machine.Claim().ProjectReleased()
-		}
+		machine, found := r.supervisor.Machine(token)
+		stopped = found && machine.Claim().ProjectReleased()
 	}
 	if !stopped {
 		r.log.Info("outbox start "+serves+"; finished without acting", fields...)

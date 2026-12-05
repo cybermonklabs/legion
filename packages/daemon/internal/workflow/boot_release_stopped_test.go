@@ -736,6 +736,51 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		}
 	})
 
+	// The keyed agent's run of the tester's step is read apart from its run of its stored role,
+	// and narrowed to the rows that stand for its claim (ofClaim) as that run is: a queued start
+	// of the tester's own token, which names no claim, stands for that token alone. Its control:
+	// that run read whole, which counts the own token's start as the keyed agent's and leaves the
+	// keyed agent no start.
+	t.Run("a keyed agent working a step of another role starts beside a queued start of that role's own token", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		worker, err := claim.AgentToken("legion", key, claim.Agent("worker-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
+		seedStopped(t, pool, worker, claim.RoleImplementer, seededEntry)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return StartOrOwe(t.Context(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester,
+				Generation: 1, Phase: phase.Testing, Task: work, Entry: seededEntry}, stepClock)
+		})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+
+		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		var own, ofWorker []record.SuperviseRequest
+		for _, start := range roleStartsOf(t, pool, key, claim.RoleTester) {
+			switch start.Claim {
+			case "":
+				own = append(own, start)
+			case worker:
+				ofWorker = append(ofWorker, start)
+			default:
+				t.Fatalf("the boot left a tester start naming %s, want only the tester's own and %s", start.Claim, worker)
+			}
+		}
+		if len(own) != 1 {
+			t.Errorf("the tester's own token has the starts %+v, want only the one queued before the boot", own)
+		}
+		if len(ofWorker) != 1 {
+			t.Fatalf("the keyed agent %s has the tester starts %+v, want one: the start of the tester's own token does not cover it", worker, ofWorker)
+		}
+		if start := ofWorker[0]; start.Phase != phase.Testing || start.Entry != 0 || !start.RuleResume || !start.ResumeTask || start.NeedsSlot {
+			t.Fatalf("the boot's start of %s = %+v, want one in testing with resumeTask, ruleResume and no slot", worker, start)
+		}
+	})
+
 	t.Run("a claim that works no open step starts as a member", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

@@ -138,13 +138,48 @@ func TestAHeldStartWhosePhaseTheIssueLeftStillStartsTheClaimTheProjectReleaseSto
 	}
 }
 
-// When a held start whose phase the issue left belongs to a keyed agent the project release
-// stopped, finishFencedStarts writes the replacement ReleaseStoppedStart naming that keyed claim.
+// When a held start whose phase the issue left names a keyed agent the project release stopped,
+// finishFencedStarts writes the replacement ReleaseStoppedStart naming that keyed claim.
 func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	pool := migratedPool(t)
 	const root, key = "LEGION-960", "LEGION-961"
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	seedTreeAndMember(t, pool, root, key, phase.Held, 1, false)
+	worker := keyedToken(t, key, "worker-a")
+	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPhase(context.Background(), tx,
+			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: worker, StepTask: "a", StepPlace: 2, Entry: seededEntry}); err != nil {
+			t.Fatalf("seed the tester's row: %v", err)
+		}
+		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start",
+			Tree: root, Role: claim.RoleTester, Claim: worker, Generation: 1, Phase: phase.Testing, Task: "Test the change at its head.",
+			Entry: seededEntry}, fixedNow); err != nil {
+			t.Fatalf("owe %s its tester's start: %v", key, err)
+		}
+	})
+	tick(t, pool, quiet(t, 1), "tick")
+
+	starts := startRequests(t, pool, key)
+	want := record.ReleaseStoppedStart(root, claim.RoleTester, worker, 1)
+	if len(starts) != 1 || !reflect.DeepEqual(starts[0], want) {
+		t.Fatalf("the starts of %s after the pass = %+v, want %+v", key, starts, want)
+	}
+}
+
+// A held start that names no claim stands for its role's own token, whoever works the role's step
+// now: the outbox runs it on that token, and its phase fence would start that token's claim with
+// no task. So where the project release stopped both the tester's own claim and the keyed agent
+// the tester's phases row names as the step's worker, the repair's replacement of a held tester
+// start that names no claim starts the tester's own claim and names none. Its control: the claim
+// of the step's worker (record.WorkerClaimOf) in place of the row's own, which names the keyed
+// agent and leaves the tester's own claim stopped with no start.
+func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *testing.T) {
+	pool := migratedPool(t)
+	const root, key = "LEGION-970", "LEGION-971"
+	capFiller(t, pool, "LEGION-900", "LEGION-901")
+	seedTreeAndMember(t, pool, root, key, phase.Held, 1, false)
+	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
 	worker := keyedToken(t, key, "worker-a")
 	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -161,8 +196,8 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	tick(t, pool, quiet(t, 1), "tick")
 
 	starts := startRequests(t, pool, key)
-	want := record.ReleaseStoppedStart(root, claim.RoleTester, worker, 1)
+	want := record.ReleaseStoppedStart(root, claim.RoleTester, "", 1)
 	if len(starts) != 1 || !reflect.DeepEqual(starts[0], want) {
-		t.Fatalf("the starts of %s after the pass = %+v, want %+v", key, starts, want)
+		t.Fatalf("the starts of %s after the pass = %+v, want %+v: the held start names no claim, so it stands for the tester's own", key, starts, want)
 	}
 }

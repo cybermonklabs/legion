@@ -401,8 +401,11 @@ type OwedStart struct {
 	// after the stop from one the stop outlived (admit's stopOutlivedStart). The created_at
 	// cannot do that work: a start written in place of an owed one carries that row's
 	// created_at, which is how the issue keeps its place in the line.
-	WriteMark  int64
-	Role       claim.Role
+	WriteMark int64
+	Role      claim.Role
+	// Claim is the claim the row names (SuperviseRequest.Claim), "" for a row that names none and
+	// so stands for its role's own token (SuperviseRequest.ClaimOf).
+	Claim      claim.Token
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
@@ -1817,21 +1820,23 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 
 // ReleaseStoppedStart is the start of a claim the project release stopped (stored suspended by
 // `project_release`): resumed by rule (RuleResume), with no phase, task, entry or slot mark, so
-// no phase or entry fence holds it and it waits for no slot. The boot starts with it each such
-// claim of an issue in the workflow but a phase owner behind its entry, and adds a phase owner's
-// phase and resume task to it where that owner stands level with its entry (workflow's
-// startStoppedClaim); a claim of an issue out of the workflow that the boot starts gets the start
-// of the look, the retro or the retro's wake it was in (workflow.OutOfWorkflowStartOf) instead, and
-// one that is both the look's role and the retro's agent gets both starts.
+// no phase or entry fence holds it and it waits for no slot. named is the claim the start names
+// (SuperviseRequest.Claim, SuperviseClaimNamed's answer): empty for the role's own token. The
+// boot starts with it each such claim of an issue in the workflow that works no open step of it
+// (workflow's startStoppedClaim, which starts a phase owner with the work of the entry it is
+// behind or, level with that entry, with its phase's resume task); a claim of an issue out of the
+// workflow that the boot starts gets the start of the look, the retro or the retro's wake it was
+// in (workflow.OutOfWorkflowStartOf) instead, and one that is both the look's role and the
+// retro's agent gets both starts.
 // The boot writes no start for a phase owner a queued start already covers (workflow's
 // startReleaseStopped), so a queued start may be that claim's one start, and ended unrun it would
 // leave the claim suspended with every delivery for it waiting (the daemon's bootStartComing). So
 // each place that would end a start of such a claim unrun puts this start in its place: the
 // outbox's phase and entry fences, for a start they would finish other than one queued for news
 // alone (SuperviseRequest.News), which is never the claim's start (the daemon's
-// releaseStoppedStart, workflow.StartsWork); Store.EnqueueStart, for a start of another role that
-// it takes out; and admission's repair, for a held start whose phase alone the issue has left
-// (admit's finishFencedStarts).
+// releaseStoppedStart, workflow.StartsWork); Store.EnqueueStart, for a start of another claim (by
+// role and named claim) that it takes out; and admission's repair, for a held start whose phase
+// alone the issue has left (admit's finishFencedStarts).
 func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, generation uint64) SuperviseRequest {
 	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, RuleResume: true}
 }
@@ -1858,7 +1863,7 @@ func rowClaimOf(project, issue string, role claim.Role, named claim.Token) (clai
 		return claim.NewToken(project, issue, role)
 	}
 	if p, ok := named.Project(); !ok || p != project {
-		return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
+		return "", fmt.Errorf("the claim %s an outbox row names is not of the daemon's project %s", named, project)
 	}
 	return named, nil
 }

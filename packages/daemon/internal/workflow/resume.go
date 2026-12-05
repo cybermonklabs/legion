@@ -266,7 +266,8 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		owned[owners.suspended[i].token] = &owners.suspended[i]
 	}
 	for _, stopped := range candidates {
-		run := runs[stopped.held.Token]
+		// Every cover check below reads only the queued rows that stand for the claim (ofClaim).
+		run := ofClaim(runs[stopped.held.Token], project, stopped.issue.Key, stopped.held.Token)
 		// The claim is read again with its run, and one no longer stopped by the release — a
 		// resume between the two reads — is no longer this step's.
 		if !run.Claim.ProjectReleased() {
@@ -352,13 +353,13 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 
 // startStoppedLook gives the production check's role the release stopped mid-look the open
 // look's start again, with the look's id, unless a start of that look that holds is already queued
-// for the claim (startReleaseStopped, ofClaim): one the outbox's fence lets run
+// for the claim (run, the claim's own rows, startReleaseStopped): one the outbox's fence lets run
 // (record.LookHolds), such as the boot's new task of a look RepairOpenChecks gave an id. A queued
 // start of the look that gives no look id or another one finishes at that fence unrun, so it
 // starts nothing and does not count.
 func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, check := stopped.issue, *stopped.out.Look
-	for _, queued := range ofClaim(run, project, issue.Key, stopped.held.Token).Queued {
+	for _, queued := range run.Queued {
 		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
 		if queued.Request.Op == "start" && record.LookHolds(&issue, &check, look, queued.Request.LookID) {
 			return nil
@@ -380,12 +381,12 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string
 
 // startStoppedRetro gives the agent of the open retro after the issue's close, which the project
 // release stopped, that retro's start again, unless a start of that retro is already queued for
-// the claim (startReleaseStopped, ofClaim): the start openRetroAfterClose writes, naming the
-// retro's run and no phase, with no task, since the claim kept the retro's task, and the
-// ruleResume mark.
+// the claim (run, the claim's own rows, startReleaseStopped): the start openRetroAfterClose writes,
+// naming the retro's run and no phase, with no task, since the claim kept the retro's task, and
+// the ruleResume mark.
 func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, role, retro := stopped.issue, stopped.held.Role, stopped.out.RetroRun
-	for _, queued := range ofClaim(run, project, issue.Key, stopped.held.Token).Queued {
+	for _, queued := range run.Queued {
 		if queued.Request.Op == "start" && queued.Request.RetroRun == retro {
 			return nil
 		}
@@ -446,12 +447,12 @@ func ofClaim(run record.RoleRun, project, issue string, token claim.Token) recor
 // with the scope of that step's task and the step's role (owner, from suspendedPhaseOwners; nil
 // for a claim that works none), carries the entry it is behind, or else that step's phase's resume
 // task, each read in that scope as startSuspendedOwner reads them; every other claim starts as a
-// member with no phase and no task. Only a queued row that stands for the claim covers it
-// (ofClaim).
+// member with no phase and no task. Only a queued row that stands for the claim covers it: run
+// holds only those (startReleaseStopped), and a run of the step's role read here is narrowed so
+// too (ofClaim).
 func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun,
 	owner *suspendedOwner) error {
 	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
-	run = ofClaim(run, project, issue.Key, stopped.held.Token)
 	if owner != nil {
 		scope, stepRole := owner.scope, owner.role
 		stepIssue := scope.issue

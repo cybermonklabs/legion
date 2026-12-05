@@ -4835,7 +4835,9 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // worker back: a change to this fence changes that one too.
 //
 // A row whose phase alone the issue has left — its issue still in the workflow, its tree
-// running, at the row's generation — and whose role holds a claim stored suspended by the project
+// running, at the row's generation — and whose own claim, the claim it names or else its role's
+// own token (record.SuperviseRequest.ClaimOf), the claim the outbox's phase fence would have
+// started with no task (the daemon's releaseStoppedStart), is stored suspended by the project
 // release is finished with that claim's start written in its place (record.ReleaseStoppedStart),
 // which is due at once and stands in no part of the waiting line. A row of an issue out of the
 // workflow, of a tree that lingers or has left, or of another generation is finished alone,
@@ -4853,11 +4855,11 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 //
 // A row the fences keep is weighed once more, against the claim it would start: a stop that
 // outlived the row's own start ends the row too, since the row's retry would otherwise start
-// the stopped worker again the moment a slot came (stopOutlivedStart). The claim a row would
+// the stopped worker again the moment a slot came (stopOutlivedStart). The claim a kept row would
 // start is the claim of its role's worker (record.WorkerClaimOf). The second read is one batched
-// PhaseEntries call and one batched RoleClaims call over the rows the fences kept and the rows
-// whose phase alone the issue left, and no read at all when there are none: the rule reads
-// nothing of the queued rows beside those claims.
+// PhaseEntries call over the rows the fences kept and one batched RoleClaims call over those rows
+// and the rows whose phase alone the issue left, and no read at all when there are none: the rule
+// reads nothing of the queued rows beside those claims.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
@@ -4923,40 +4925,41 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	if len(kept) == 0 && len(moved) == 0 {
 		return finished, nil
 	}
-	// The claim each kept or moved row would start is the claim of its role's worker
-	// (record.WorkerClaimOf), read from the rows' phases rows in one statement: a keyed agent on a
-	// step of another role is that step's worker. A kept row whose issue and role yield no claim
-	// token has no run to read, as the slot repair's holders have none (resumeSlottedWorkers): it
-	// stays owed and the rule passes over it rather than failing the whole fact. A moved row of no
-	// claim token has no claim to read and is finished with the rows its issue has moved past.
-	owedIssues := make([]string, 0, len(kept)+len(moved))
-	for _, keptRow := range kept {
-		owedIssues = append(owedIssues, keptRow.owed.Issue)
-	}
-	for _, movedRow := range moved {
-		owedIssues = append(owedIssues, movedRow.owed.Issue)
-	}
-	entries, err := a.store.PhaseEntries(ctx, tx, owedIssues)
-	if err != nil {
-		return finished, fmt.Errorf("read the phases rows of %d held starts: %w", len(owedIssues), err)
-	}
-	weighed := kept[:0]
+	// A kept row would start the claim of its role's worker (record.WorkerClaimOf), read from the
+	// kept rows' phases rows in one statement: a keyed agent on a step of another role is that
+	// step's worker. A kept row whose issue and role yield no claim token has no run to read, as
+	// the slot repair's holders have none (resumeSlottedWorkers): it stays owed and the rule passes
+	// over it rather than failing the whole fact. A moved row stands for its own claim
+	// (record.SuperviseRequest.ClaimOf), whoever works its role's step now; one of no claim token
+	// has no claim to read and is finished with the rows its issue has moved past.
 	tokens := make([]claim.Token, 0, len(kept)+len(moved))
-	for _, keptRow := range kept {
-		token, err := record.WorkerClaimOf(project, keptRow.owed.Issue, keptRow.owed.Role, entries)
-		if err != nil {
-			continue
+	if len(kept) > 0 {
+		keptIssues := make([]string, 0, len(kept))
+		for _, keptRow := range kept {
+			keptIssues = append(keptIssues, keptRow.owed.Issue)
 		}
-		keptRow.token = token
-		weighed = append(weighed, keptRow)
-		tokens = append(tokens, token)
+		entries, err := a.store.PhaseEntries(ctx, tx, keptIssues)
+		if err != nil {
+			return finished, fmt.Errorf("read the phases rows of %d held starts: %w", len(keptIssues), err)
+		}
+		weighed := kept[:0]
+		for _, keptRow := range kept {
+			token, err := record.WorkerClaimOf(project, keptRow.owed.Issue, keptRow.owed.Role, entries)
+			if err != nil {
+				continue
+			}
+			keptRow.token = token
+			weighed = append(weighed, keptRow)
+			tokens = append(tokens, token)
+		}
+		kept = weighed
 	}
-	kept = weighed
 	reached := moved[:0]
 	for _, movedRow := range moved {
-		token, err := record.WorkerClaimOf(project, movedRow.owed.Issue, movedRow.owed.Role, entries)
+		owed := movedRow.owed
+		token, err := record.SuperviseRequest{Role: owed.Role, Claim: owed.Claim}.ClaimOf(project, owed.Issue)
 		if err != nil {
-			if err := finishPast(movedRow.owed); err != nil {
+			if err := finishPast(owed); err != nil {
 				return finished, err
 			}
 			continue
@@ -4984,11 +4987,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		if err := finishOwed(owed); err != nil {
 			return finished, err
 		}
-		named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, movedRow.token)
-		if err != nil {
-			return finished, err
-		}
-		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(byKey[owed.Issue].Tree, owed.Role, named, owed.Generation), a.now()); err != nil {
+		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(byKey[owed.Issue].Tree, owed.Role, owed.Claim, owed.Generation), a.now()); err != nil {
 			return finished, err
 		}
 		store.OnCommit(ctx, func() {
