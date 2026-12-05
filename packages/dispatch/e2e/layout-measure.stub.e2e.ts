@@ -1,10 +1,11 @@
-/** The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
+/** @stack stub
+ *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/README.md, "The stubbed
- *  layer"). Each defect the layout rule names is drawn once and must be reported, by kind and by
- *  the locator a failing row prints; each case the rule allows is drawn beside the others and
- *  must report nothing; and the judgement is held to failing every breach, its required groups
+ *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
+ *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
+ *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
+ *  and must report nothing; and the judgement is held to failing every breach, its required groups
  *  and its floor. An instrument whose clean reading has never been seen to fail
  *  proves nothing, and these are the failures it is seen to report: each part below fails one of
  *  these rows when it is broken. */
