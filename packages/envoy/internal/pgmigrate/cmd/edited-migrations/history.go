@@ -158,6 +158,25 @@ func applyStatement(raw *pg.RawStmt, sql string, histories ...*objectHistory) {
 	}
 }
 
+// carryAddedFile records in both histories the changes of an accepted or admitted added file that a
+// later added file of the pull request sees: its routine changes, and each drop, rename or move that
+// takes a view's name out of the history, so that the later file can give the name to a relation of
+// another owner. The file's relation creates and its other relation changes stay out of the history.
+func carryAddedFile(m pgmigrate.Migration, histories objectHistories) error {
+	parsed, err := pgquery.Parse(m.SQL)
+	if err != nil {
+		return fmt.Errorf("read routine and view changes in %s: %w", m.Name, err)
+	}
+	for _, stmt := range parsed.Stmts {
+		routine, definition := newRoutine(stmt, m.SQL)
+		for _, history := range [2]*objectHistory{histories.base, histories.head} {
+			history.applyRoutine(stmt.Stmt, routine, definition)
+			history.freeViewName(stmt.Stmt)
+		}
+	}
+	return nil
+}
+
 // apply records stmt's relation changes.
 func (h *objectHistory) apply(stmt *pg.Node) {
 	switch stmt := stmt.Node.(type) {
@@ -271,6 +290,30 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			} else if typeObject(n.RemoveType) {
 				delete(h.types, nameTarget(target))
 			}
+		}
+	}
+}
+
+// freeViewName records stmt in the history when it takes the name of a view or materialized view
+// that the history holds out of it: DROP VIEW or DROP MATERIALIZED VIEW, or a rename or SET SCHEMA,
+// which ALTER TABLE can also name. It records no other change.
+func (h *objectHistory) freeViewName(stmt *pg.Node) {
+	switch n := stmt.Node.(type) {
+	case *pg.Node_DropStmt:
+		if viewObject(n.DropStmt.RemoveType) {
+			for _, target := range n.DropStmt.Objects {
+				if id := h.names[objectRelation(target, false)]; h.tables[id].view != 0 {
+					h.dropTable(id)
+				}
+			}
+		}
+	case *pg.Node_RenameStmt:
+		if tableObject(n.RenameStmt.RenameType) && h.liveTable(relationOf(n.RenameStmt.Relation)).view != 0 {
+			h.apply(stmt)
+		}
+	case *pg.Node_AlterObjectSchemaStmt:
+		if tableObject(n.AlterObjectSchemaStmt.ObjectType) && h.liveTable(relationOf(n.AlterObjectSchemaStmt.Relation)).view != 0 {
+			h.apply(stmt)
 		}
 	}
 }

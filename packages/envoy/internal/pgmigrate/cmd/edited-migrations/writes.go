@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -66,7 +65,7 @@ func (w migrationJudge) check(rel relation, records map[string]tables.Record, cr
 	case owner.kind != 0:
 		// A write to a view runs rules and INSTEAD OF triggers whose writes the check does not read,
 		// and a statement that creates, renames or drops a table cannot name a view or a sequence.
-		return fmt.Errorf("cannot attribute write or alter %s %q to one owner: it is not a table", objectKind(owner.kind), rel)
+		return withConflict(fmt.Errorf("cannot attribute write or alter %s %q to one owner: it is not a table", objectKind(owner.kind), rel), owner.conflict)
 	case rel.catalog != "":
 		return w.checkOwner("write or alter", "table", rel, "")
 	case !creates:
@@ -83,16 +82,26 @@ func (w migrationJudge) check(rel relation, records map[string]tables.Record, cr
 type relationOwnership struct {
 	owner    string
 	kind     pg.ObjectType // OBJECT_TABLE, OBJECT_VIEW, OBJECT_MATVIEW or OBJECT_SEQUENCE; zero for no known relation.
-	conflict error         // The base and head owner lists name different owners.
+	conflict error         // The base and head owner lists name different owners, or a table record names a live view.
 }
 
-// relationOwner reads the owner of a relation that a statement names: its table record first, then a
-// table this migration created, then the view and free-sequence lists with the views and sequences
-// this migration created. A catalog-qualified name can be another name of any relation, so it has
-// no owner.
+// relationOwner reads the owner of a relation that a statement names. A view that the history holds
+// belongs to the owner file that lists it under its public name; a table record of its name is a
+// second declaration that disagrees with that file, so the view has no one owner. A drop, rename or
+// move of a view, earlier in the migration or in an earlier added file, takes its name out of the
+// history. Any other name reads its table record, then a table this migration created, then the view
+// and free-sequence lists with the views and sequences this migration created. A catalog-qualified
+// name can be another name of any relation, so it has no owner.
 func (w *ownership) relationOwner(rel relation, records map[string]tables.Record) relationOwnership {
 	if rel.catalog != "" {
 		return relationOwnership{}
+	}
+	if view := w.history.liveView(rel); view.view != 0 {
+		owner, conflict := w.listedOwnerOf(view.view, view.publicName, rel)
+		if record := recordOwner(rel, records); record != "" {
+			return relationOwnership{kind: view.view, conflict: viewRecordConflict(owner, conflict, record)}
+		}
+		return relationOwnership{owner, view.view, conflict}
 	}
 	if owner := recordOwner(rel, records); owner != "" {
 		return relationOwnership{owner: owner, kind: pg.ObjectType_OBJECT_TABLE}
@@ -100,16 +109,29 @@ func (w *ownership) relationOwner(rel relation, records map[string]tables.Record
 	if w.created[rel] {
 		return relationOwnership{owner: w.owner, kind: pg.ObjectType_OBJECT_TABLE}
 	}
-	view := cmp.Or(w.history.head.viewKind(rel), w.history.base.viewKind(rel))
-	owner, conflict := w.listedOwner(pg.ObjectType_OBJECT_VIEW, rel)
-	if view != 0 || owner != "" || conflict != nil {
-		return relationOwnership{owner, cmp.Or(view, pg.ObjectType_OBJECT_VIEW), conflict}
+	if owner, conflict := w.listedOwnerOf(pg.ObjectType_OBJECT_VIEW, rel, rel); owner != "" || conflict != nil {
+		return relationOwnership{owner, pg.ObjectType_OBJECT_VIEW, conflict}
 	}
 	if w.isFreeSequence(rel) {
 		owner, conflict := w.listedOwner(sequenceObject, rel)
 		return relationOwnership{owner, sequenceObject, conflict}
 	}
 	return relationOwnership{}
+}
+
+// viewRecordConflict says that a view's owner files, which name owner or disagree as conflict says,
+// and a table record that names record both declare the view's name.
+func viewRecordConflict(owner string, conflict error, record string) error {
+	var files string
+	switch {
+	case conflict != nil:
+		files = conflict.Error()
+	case owner == "":
+		files = "none"
+	default:
+		files = fmt.Sprintf("%q", owner)
+	}
+	return fmt.Errorf("the view's owner file and table record disagree (owner file: %s; table record: %q)", files, record)
 }
 
 func recordOwner(rel relation, records map[string]tables.Record) string {

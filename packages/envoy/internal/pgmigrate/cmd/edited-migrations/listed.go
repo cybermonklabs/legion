@@ -44,9 +44,15 @@ func (w *ownership) listedOwners(kind pg.ObjectType, name relation) (base, head 
 
 // listedOwner returns the owner that the base and head owner lists name for a view, free sequence,
 // type or domain, or the migration's owner for an object of no list that this migration created.
+// A view that the history holds is listed under its public name, which a move out of public keeps.
 // A single declaration can register a previously unlisted object or survive a removal from the
 // head. Two declarations must agree, not transfer ownership: the error names both.
 func (w *ownership) listedOwner(kind pg.ObjectType, name relation) (string, error) {
+	if registryKind(kind) == pg.ObjectType_OBJECT_VIEW {
+		if view := w.history.liveView(name); view.view != 0 {
+			return w.listedOwnerOf(kind, view.publicName, name)
+		}
+	}
 	return w.listedOwnerOf(kind, name, name)
 }
 
@@ -67,18 +73,30 @@ func (w *ownership) listedOwnerOf(kind pg.ObjectType, listed, local relation) (s
 	return "", nil
 }
 
-// viewKind returns OBJECT_VIEW or OBJECT_MATVIEW if the history holds a view of that name.
-func (h *objectHistory) viewKind(name relation) pg.ObjectType {
+// liveTable returns the history table that holds name, or a zero table. Its view is OBJECT_VIEW or
+// OBJECT_MATVIEW for a view.
+func (h *objectHistory) liveTable(name relation) historyTable {
 	if h == nil {
-		return pg.ObjectType_OBJECT_TYPE_UNDEFINED
+		return historyTable{}
 	}
-	return h.tables[h.names[name]].view
+	return h.tables[h.names[name]]
+}
+
+// liveView returns the history table of the view that holds name in the head history, or else in
+// the base history. Its view is zero when neither history holds a view of that name; a drop, rename
+// or move of the view, earlier in the migration or in an earlier added file, takes the name out of
+// both.
+func (h objectHistories) liveView(name relation) historyTable {
+	if view := h.head.liveTable(name); view.view != 0 {
+		return view
+	}
+	return h.base.liveTable(name)
 }
 
 // sequenceFree reports whether the base and the head history each hold the sequence free of an
-// OWNED BY column. A history holds it free when it binds it to no column, or when an owner list
+// OWNED BY column. A history holds it free when it binds it live to no column, or when an owner list
 // names it, or this migration made it free, and the history binds it to no live column: an added
-// file's sequences are in no history.
+// file's sequences are in no history, and a dropped sequence leaves its name to an object of any kind.
 func (w *ownership) sequenceFree(name relation) (base, head bool) {
 	before, after := w.listedOwners(sequenceObject, name)
 	listed := before != "" || after != "" || w.localObjects[tableObjectName{sequenceObject, name}]
@@ -90,7 +108,7 @@ func (h *objectHistory) freeSequence(name relation, listed bool) bool {
 		return false
 	}
 	binding := h.objects[tableObjectName{sequenceObject, name}]
-	return binding.free || listed && !(binding.live && binding.table != 0)
+	return binding.live && binding.free || listed && !(binding.live && binding.table != 0)
 }
 
 func (w *ownership) isFreeSequence(name relation) bool {
@@ -104,7 +122,7 @@ func (h *objectHistory) hasListedObject(kind pg.ObjectType, name relation) bool 
 	}
 	switch registryKind(kind) {
 	case pg.ObjectType_OBJECT_VIEW:
-		return h.viewKind(name) != 0
+		return h.liveTable(name).view != 0
 	case pg.ObjectType_OBJECT_TYPE:
 		return h.types[name]
 	case sequenceObject:
@@ -157,6 +175,12 @@ func (w *writeReader) rememberListed(kind pg.ObjectType, name relation) {
 	w.localObjects[tableObjectName{registryKind(kind), name}] = true
 }
 
+// forgetListed forgets that this migration created the object name, whose name a drop or a move
+// leaves free.
+func (w *writeReader) forgetListed(kind pg.ObjectType, name relation) {
+	delete(w.localObjects, tableObjectName{registryKind(kind), name})
+}
+
 func (w *writeReader) moveListed(action string, kind pg.ObjectType, from, to relation) error {
 	if err := w.changeListed(action, kind, from, false); err != nil {
 		return err
@@ -169,15 +193,27 @@ func (w *writeReader) finishListedMove(action string, kind pg.ObjectType, from, 
 	if err := w.checkListed(action, kind, to, true); err != nil {
 		return err
 	}
-	delete(w.localObjects, tableObjectName{registryKind(kind), from})
+	w.forgetListed(kind, from)
 	w.rememberListed(kind, to)
 	return nil
 }
 
 func (w *writeReader) createView(n *pg.ViewStmt) error {
-	err := w.changeListed(createAction(n.Replace), pg.ObjectType_OBJECT_VIEW, relationOf(n.View), true)
+	name := relationOf(n.View)
+	action := createAction(n.Replace)
+	if n.Replace {
+		// A replace keeps a live view under its name: a table record of the name, or base and head
+		// lists that disagree, leave the view no one owner to rewrite it.
+		if owner := w.relationOwner(name, w.headSet.Records); owner.conflict != nil {
+			return w.checkRelation(action, "view", name, name, owner)
+		}
+	}
+	err := w.changeListed(action, pg.ObjectType_OBJECT_VIEW, name, true)
 	if err != nil && n.Replace {
-		return fmt.Errorf("%w; the view's owner rewrites it in that migration", err)
+		// A refusal that names no owner, as for a catalog-qualified name, has no owner to rewrite the view.
+		if owner, _ := w.listedOwner(pg.ObjectType_OBJECT_VIEW, name); owner != "" {
+			return fmt.Errorf("%w; the view's owner rewrites it in that migration", err)
+		}
 	}
 	return err
 }

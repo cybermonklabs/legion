@@ -46,8 +46,10 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 	readHistory := sync.OnceValues(func() (objectHistories, error) {
 		return readObjectHistories(baseHistory, headHistory, migrations)
 	})
-	// Routine definitions carry over from each accepted or admitted file to the later files, and
-	// relation bindings do not. A file's routines reach the history once a later file is judged.
+	// Routine definitions, and each drop, rename or move that takes a view's name out of the history,
+	// carry over from each accepted or admitted file to the later files, so that a later file of
+	// another owner can create a table of a view's former name. Relation creates and other relation
+	// changes do not carry. A file's changes reach the history once a later file is judged.
 	var carried []pgmigrate.Migration
 	var carryErr error
 	for _, migration := range migrations {
@@ -61,7 +63,7 @@ func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgm
 			objects, err = readHistory()
 			if err == nil && carryErr == nil {
 				for _, prior := range carried {
-					if carryErr = readAddedRoutines(prior, objects); carryErr != nil {
+					if carryErr = carryAddedFile(prior, objects); carryErr != nil {
 						break
 					}
 				}

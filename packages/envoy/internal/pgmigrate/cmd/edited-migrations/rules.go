@@ -77,7 +77,7 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 		return w.objectChange(action, indexObject, table)
 	case typeObject(n.Objtype):
 		return w.changeListed(action, n.Objtype, table, false)
-	case tableObject(n.Objtype), n.Objtype == sequenceObject && changesOwnerOnly(n.Cmds):
+	case tableObject(n.Objtype), n.Objtype == sequenceObject:
 		owner := w.relationOwner(table, w.headSet.Records)
 		err := w.checkRelation(action, objectKind(n.Objtype), table, table, owner)
 		if err == nil && recurse && owner.kind == pg.ObjectType_OBJECT_TABLE && n.Relation.GetInh() {
@@ -87,16 +87,6 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 	default:
 		return noObjectRule(action, n.Objtype)
 	}
-}
-
-// changesOwnerOnly reports whether each ALTER TABLE subcommand is OWNER TO.
-func changesOwnerOnly(cmds []*pg.Node) bool {
-	for _, node := range cmds {
-		if node.GetAlterTableCmd().GetSubtype() != pg.AlterTableType_AT_ChangeOwner {
-			return false
-		}
-	}
-	return true
 }
 
 func (w *writeReader) publication(name string, all bool, objects []*pg.Node) error {
@@ -445,7 +435,8 @@ func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
 }
 
 // moveRelation checks a rename or a schema change of the relation from, which the statement names as
-// kind. A view or a free sequence moves in its owner list; a table is checked against the records on
+// kind. A view or a free sequence moves in its owner list, and has no one owner when the lists
+// disagree on it or a base table record names the view; a table is checked against the records on
 // each side.
 func (w *writeReader) moveRelation(action string, kind pg.ObjectType, from, to relation) error {
 	owner := w.relationOwner(from, w.baseSet.Records)
@@ -459,10 +450,10 @@ func (w *writeReader) moveRelation(action string, kind pg.ObjectType, from, to r
 		}
 		return w.check(to, w.headSet.Records, true)
 	}
-	if err := w.checkRelation(action, objectKind(listed), from, from, owner); err != nil {
-		return err
+	if owner.conflict != nil {
+		return w.checkRelation(action, objectKind(listed), from, from, owner)
 	}
-	return w.finishListedMove(action, listed, from, to)
+	return w.moveListed(action, listed, from, to)
 }
 
 // moveIndexOrSequence checks a rename or a schema change of an index or sequence. A free sequence's
@@ -508,6 +499,9 @@ func (w *writeReader) drop(n *pg.DropStmt) error {
 		}
 		if err != nil {
 			return err
+		}
+		if viewObject(n.RemoveType) || n.RemoveType == sequenceObject {
+			w.forgetListed(n.RemoveType, objectRelation(target, false)) // A later object of any kind may take the name.
 		}
 	}
 	return nil

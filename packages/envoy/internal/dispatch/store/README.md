@@ -22,6 +22,7 @@ In the database, `TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn` refuses
 The depguard rule `dispatch-pgx-in-stores` refuses a pgx import outside a store package and test support, except for the files its `platform`, `baseline` and `shared` lists name.
 `internal/dispatch/tables/baseline/` lists each site that the rules refuse and that was there before the lint, by rule and by holder, with its count of sites and the tables it writes; `baseline/functions.txt` lists each database function that writes two owners' tables.
 The lint's next step, `go run ./sqlcheck/cmd/sqlbaseline -check -base <base>`, refuses a baseline line, a higher count or a pgx exception that the base does not hold, and a line that no longer matches the code (see below).
+After a local edit of a baseline file, run `custom-gcl cache clean` before the next local lint run: golangci-lint's cache does not key on the files that `sqlowner` reads, and CI starts with no cache.
 
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.

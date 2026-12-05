@@ -10,8 +10,6 @@ import (
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	pgquery "github.com/wasilibs/go-pgquery"
 )
 
 // Routine definitions are immutable between snapshots. Read bodies only if a call reaches one.
@@ -137,21 +135,6 @@ func (h *objectHistory) applyRoutine(stmt *pg.Node, routine string, definition *
 	case *pg.Node_DropStmt:
 		h.dropRoutines(n.DropStmt)
 	}
-}
-
-// readAddedRoutines records an added file's routine changes, and none of its relation changes, in
-// both histories.
-func readAddedRoutines(m pgmigrate.Migration, histories objectHistories) error {
-	parsed, err := pgquery.Parse(m.SQL)
-	if err != nil {
-		return fmt.Errorf("read routine definitions in %s: %w", m.Name, err)
-	}
-	for _, stmt := range parsed.Stmts {
-		routine, definition := newRoutine(stmt, m.SQL)
-		histories.base.applyRoutine(stmt.Stmt, routine, definition)
-		histories.head.applyRoutine(stmt.Stmt, routine, definition)
-	}
-	return nil
 }
 
 func (w migrationJudge) checkRoutineSequences(name sqltree.FunctionName) error {

@@ -274,9 +274,10 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"alter another owner's event trigger", `alter event trigger scratch disable;`, ownedBy(`alter event trigger "scratch"`, "platform")},
 		{"change new type", `create type scratch as enum ('a'); alter type scratch add value 'b'; drop type scratch;`, ""},
 		{"change new domain", `create domain scratch as text; alter domain scratch set default 'a'; drop domain scratch;`, ""},
+		{"create, drop and create a view's name again as a table", `create view scratch as select 1 as id; drop view scratch; create table scratch (id int); insert into scratch values (1);`, ""},
+		{"create, drop and create a sequence's name again as a table", `create sequence scratch; drop sequence scratch; create table scratch (id int); insert into scratch values (1);`, ""},
 		{"change existing type without an owner", `alter type vector set (storage = extended);`, `cannot attribute alter type "vector" to one owner`},
 		{"change existing domain without an owner", `alter domain scratch drop default;`, `cannot attribute alter domain "scratch" to one owner`},
-		{"create a catalog-qualified view", `create or replace view dispatch.public.graph_edges as select 1 as x;`, `cannot attribute create or replace view "dispatch.public.graph_edges" to one owner`},
 		{"create a trigger on a catalog-qualified view", `create trigger scratch instead of insert on dispatch.public.graph_edges for each row execute function issues_search();`, `cannot attribute create trigger "scratch" to one owner (on table "dispatch.public.graph_edges")`},
 		{"create a catalog-qualified function", `create or replace function dispatch.public.ask_search_suffix() returns text language sql as $$ select '' $$;`, `cannot attribute create or replace function "dispatch.public.ask_search_suffix" to one owner`},
 		{"create a catalog-qualified sequence", `create sequence dispatch.public.merge_window_queue_requests;`, `cannot attribute create sequence "dispatch.public.merge_window_queue_requests" to one owner (sequence has no OWNED BY column)`},
@@ -315,6 +316,15 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 			}
 		})
 	}
+	// A catalog-qualified view names no owner, so its refusal asks no owner to rewrite it.
+	t.Run("create a catalog-qualified view", func(t *testing.T) {
+		migrations := loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\ncreate or replace view dispatch.public.graph_edges as select 1 as x;"})
+		result := checkAddedMigrations(testDir, history, history, migrations, records, records, nil)
+		want := testDir + "/" + testFile + `: cannot attribute create or replace view "dispatch.public.graph_edges" to one owner`
+		if len(result.paths) != 0 || len(result.refusals) != 1 || result.refusals[0].Error() != want {
+			t.Fatalf("paths = %v, refusals = %v, want only %q", result.paths, result.refusals, want)
+		}
+	})
 
 	const replaced = "0001_fixture.up.sql"
 	const renamed = `create table obsolete (id bigserial); create index retained_index on obsolete (id); alter table obsolete rename to issues;`
@@ -339,6 +349,12 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"comment on index of own moved table", moved, moved, "issues", `comment on index archive.retained_index is 'x';`, ""},
 		{"reset sequence of foreign moved table", moved, moved, "platform", `alter sequence archive.obsolete_id_seq restart;`, ownedOn(`alter sequence "archive.obsolete_id_seq"`, "issues", "archive.issues")},
 		{"comment on index of listed materialized view moved out of public", movedView, movedView, "graph", `comment on index archive.graph_edges_idx is 'x';`, ""},
+		{"create index on listed materialized view moved out of public", movedView, movedView, "graph", `create index on archive.graph_edges (id);`, ""},
+		{"create index on another owner's materialized view moved out of public", movedView, movedView, "issues", `create index on archive.graph_edges (id);`, `owner "issues" cannot ` + ownedBy(`create index on materialized view "archive.graph_edges"`, "graph")},
+		{"refresh listed materialized view moved out of public", movedView, movedView, "graph", `refresh materialized view archive.graph_edges;`, ""},
+		{"refresh another owner's materialized view moved out of public", movedView, movedView, "issues", `refresh materialized view archive.graph_edges;`, `owner "issues" cannot ` + ownedBy(`refresh materialized view "archive.graph_edges"`, "graph")},
+		{"comment on listed materialized view moved out of public", movedView, movedView, "graph", `comment on materialized view archive.graph_edges is 'x';`, ""},
+		{"comment on another owner's materialized view moved out of public", movedView, movedView, "issues", `comment on materialized view archive.graph_edges is 'x';`, `owner "issues" cannot ` + ownedBy(`comment on materialized view "archive.graph_edges"`, "graph")},
 		{"dropped table name is reused without changing the old binding", renamed + `drop table issues; create table obsolete (id int);`, renamed + `drop table issues; create table obsolete (id int);`, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
 		{"index ownership differs between histories", baseIndex, foreignIndex, "issues", `drop index fixture_idx;`, `cannot attribute drop index "fixture_idx" to one owner: base and head bindings disagree (base table "issues", owner "issues"; head table "events", owner "platform")`},
 		{"index agrees across a replaced migration", baseIndex, baseIndex + `select 1;`, "issues", `drop index fixture_idx;`, ""},
@@ -423,6 +439,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"move free sequence with alter table and use the new name", "deploys", `alter table merge_window_queue_requests set schema scratch; select nextval('scratch.merge_window_queue_requests');`, `set schema of sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"change free sequence owner with alter table", "deploys", `alter table merge_window_queue_requests owner to current_user;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"change free sequence owner", "deploys", `alter sequence merge_window_queue_requests owner to current_user;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"set free sequence unlogged", "deploys", `alter sequence merge_window_queue_requests set unlogged;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"drop free sequence", "deploys", `drop sequence merge_window_queue_requests;`, `drop sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"grant on free sequence", "deploys", `grant usage on sequence merge_window_queue_requests to public;`, `grant on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
 		{"comment on free sequence", "deploys", `comment on sequence merge_window_queue_requests is 'requests';`, `comment on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
@@ -497,6 +514,58 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &changed, "-- owner: issues\n"+row.sql, row.diagnostic)
 		})
+	}
+	// The head moves graph_edges from graph's owner file to a table record of issues. Neither
+	// declaration transfers the live view, so a statement that changes or writes the view, or
+	// replaces it and so keeps it live under its name, is refused under both owners. A drop, rename
+	// or move stays open to graph, the owner its owner file names: it takes the name out of the
+	// history, which an added file of graph does before a later added file creates issues' table of
+	// that name (TestALaterAddedFileCreatesATableOfAViewNameAnEarlierOneFrees).
+	handOver := fixture
+	handOver.ViewOwners = maps.Clone(fixture.ViewOwners)
+	delete(handOver.ViewOwners, "graph_edges")
+	handOver.Records = maps.Clone(fixture.Records)
+	handOver.Records["graph_edges"] = tables.Record{Table: "graph_edges", Owner: "issues"}
+	const handOverConflict = `the view's owner file and table record disagree (owner file: "graph"; table record: "issues")`
+	const disagree = ` to one owner: ` + handOverConflict
+	for _, row := range []struct{ name, sql, refusal string }{
+		{"comment on a handed-over view", `comment on view graph_edges is 'edges';`, `cannot attribute comment on view "graph_edges"` + disagree},
+		{"set a handed-over view's option", `alter view graph_edges set (security_barrier = true);`, `cannot attribute alter view "graph_edges"` + disagree},
+		{"create a trigger on a handed-over view", `create trigger scratch instead of insert on graph_edges for each row execute function issues_search();`, `cannot attribute create trigger "scratch"` + disagree + ` (on view "graph_edges")`},
+		{"grant on a handed-over view", `grant select on graph_edges to public;`, `cannot attribute grant on view "graph_edges"` + disagree},
+		{"replace a handed-over view", `create or replace view graph_edges as select key as name from issues;`, `cannot attribute create or replace view "graph_edges"` + disagree},
+		{"write a handed-over view", `insert into graph_edges values ('x');`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table: ` + handOverConflict},
+	} {
+		for _, owner := range []string{"graph", "issues"} {
+			t.Run(row.name+" under "+owner, func(t *testing.T) {
+				checkTestMigrationWithBase(t, fixtureHistory, &fixture, &handOver, "-- owner: "+owner+"\n"+row.sql, row.refusal)
+			})
+		}
+	}
+	for _, row := range []struct{ name, sql string }{
+		{"drop a handed-over view", `drop view graph_edges;`},
+		{"rename a handed-over view", `alter view graph_edges rename to old_graph_edges;`},
+		{"move a handed-over view", `alter view graph_edges set schema archive;`},
+	} {
+		t.Run(row.name+" under graph", func(t *testing.T) {
+			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &handOver, "-- owner: graph\n"+row.sql, "")
+		})
+	}
+	// The other way round: the base records graph_edges as a table of issues, which the base history
+	// holds, and the head history, whose shipped file differs, holds graph's view of that name. Only
+	// so can a base table record name a live view, since TestEveryTableHasOneRecord holds each base
+	// record to a table. The record and graph's head owner file disagree, so the view has no one owner
+	// to rename or move it.
+	tableHistory := loadTestMigrations(t, map[string]string{"0001_listed.up.sql": `create table issues (key text); create table graph_edges (name text);`})
+	for _, row := range []struct{ name, sql, change string }{
+		{"rename a view that a base record names", `alter view graph_edges rename to old_graph_edges;`, `rename view "graph_edges"`},
+		{"move a view that a base record names", `alter table graph_edges set schema archive;`, `set schema of view "graph_edges"`},
+	} {
+		for _, owner := range []string{"graph", "issues"} {
+			t.Run(row.name+" under "+owner, func(t *testing.T) {
+				checkTestMigrationWithHistories(t, tableHistory, fixtureHistory, &handOver, &fixture, "-- owner: "+owner+"\n"+row.sql, "cannot attribute "+row.change+disagree)
+			})
+		}
 	}
 }
 
@@ -606,6 +675,50 @@ func TestALaterAddedFileChangesAFreeSequenceAnEarlierOneCreates(t *testing.T) {
 				return
 			}
 			if len(result.paths) != 1 || len(result.refusals) != 1 ||
+				!strings.HasPrefix(result.refusals[0].Error(), testDir+"/"+second+": ") || !strings.Contains(result.refusals[0].Error(), row.refusal) {
+				t.Fatalf("paths = %v, refusals = %v, want one refusal of %s saying %q", result.paths, result.refusals, second, row.refusal)
+			}
+		})
+	}
+}
+
+// File A of a pull request, under graph, drops, renames or moves graph's view graph_edges, and file B
+// creates a table graph_edges, which the head records under issues while graph's head owner file no
+// longer lists the view. File A's change carries to file B, so file B reads the table record, as the
+// store guide's advice to put each owner's change in a migration of its own needs.
+func TestALaterAddedFileCreatesATableOfAViewNameAnEarlierOneFrees(t *testing.T) {
+	t.Parallel()
+	base := loadTestRecords(t)
+	head := *base
+	head.ViewOwners = maps.Clone(base.ViewOwners)
+	delete(head.ViewOwners, "graph_edges")
+	head.Records = maps.Clone(base.Records)
+	head.Records["graph_edges"] = tables.Record{Table: "graph_edges", Owner: "issues"}
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (key text); create view graph_edges as select key as name from issues;`})
+	const second = "20000000000002_second.up.sql"
+	for _, row := range []struct{ name, first, owner, refusal string }{
+		{"after a drop of the view", `drop view graph_edges;`, "issues", ""},
+		{"after a rename of the view", `alter view graph_edges rename to old_graph_edges;`, "issues", ""},
+		{"after a move of the view", `alter view graph_edges set schema archive;`, "issues", ""},
+		{"under the view's owner", `drop view graph_edges;`, "graph", `owner "graph" cannot write or alter table "graph_edges", owned by "issues"`},
+		{"with no earlier file", "", "issues", `cannot attribute write or alter view "graph_edges" to one owner: it is not a table: ` +
+			`the view's owner file and table record disagree (owner file: "graph"; table record: "issues")`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files := map[string]string{second: "-- owner: " + row.owner + "\ncreate table graph_edges (id int); insert into graph_edges values (1);"}
+			if row.first != "" {
+				files[testFile] = "-- owner: graph\n" + row.first
+			}
+			migrations := loadTestMigrations(t, files)
+			headHistory := append(append([]pgmigrate.Migration(nil), history...), migrations...)
+			result := checkAddedMigrations(testDir, history, headHistory, migrations, base, &head, nil)
+			if row.refusal == "" {
+				if len(result.paths) != len(migrations) || len(result.refusals) != 0 {
+					t.Fatalf("paths = %v, refusals = %v, want every file accepted", result.paths, result.refusals)
+				}
+				return
+			}
+			if len(result.paths) != len(migrations)-1 || len(result.refusals) != 1 ||
 				!strings.HasPrefix(result.refusals[0].Error(), testDir+"/"+second+": ") || !strings.Contains(result.refusals[0].Error(), row.refusal) {
 				t.Fatalf("paths = %v, refusals = %v, want one refusal of %s saying %q", result.paths, result.refusals, second, row.refusal)
 			}
