@@ -993,10 +993,26 @@ Every verdict is `completed`:
 
 A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`) or a conflict the worker did not answer (`the conflict of #<x> with #<q>`), and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
-A repository of which the window has read nothing of its queue and approvals for 15 minutes (`mergewindow.GitHubReadBound`) is the exception: an outage of Dispatch or of its GitHub reads would otherwise fail every approved head and stop every merge, so the window gives way.
-For a repository with no complete read at all, the 15 minutes run from `merge_window_passes.watched_at`, the time the first pass of any evaluator replica stored for it (`mergewindow.GiveWayUnreadSince`): before that its heads are `Not judged: GitHub not read yet`, so a start of Dispatch posts no success on a head the window holds and takes none back at the first read, and the give-way's title names that stored time, or `read_at`, never a replica's own clock, so every replica posts the same verdict.
-Each head it would hold gets a success whose title and line say it could not judge and why, and no hold applies meanwhile, a queued pull request's included; a queued pull request keeps its queued success, a merge group lands, and the window asks the worker no conflict question.
-When a complete read comes back, the window judges every head again, so a hold that applies stands again.
+The window gives way when the stored `merge_window_repositories.read_at` is more than 15 minutes old (`mergewindow.GitHubReadBound`).
+A completed repository read stores its start time as `read_at`, not its completion time.
+Partial reads do not renew it.
+
+Before any complete read, the window instead uses persistent `merge_window_passes.watched_at` (`mergewindow.GiveWayUnreadSince`).
+The first evaluator pass stores that time, and no later pass changes it.
+Migration `20261205120502` gives pre-existing rows the migration's time.
+Heads that need repository facts remain `Not judged: GitHub not read yet` until `watched_at` is more than 15 minutes old.
+Within that bound, startup posts no success that its first complete read would withdraw.
+The give-way title names `read_at`, or `watched_at` before any complete read, so every replica uses the same stored time.
+
+Each head the window would hold gets a success whose title and line say it could not judge and why.
+No hold applies meanwhile, including a queued pull request's hold.
+A queued pull request keeps its queued success, and a merge group lands.
+The window asks the worker no conflict question.
+
+An evaluator must run and reach its database and GitHub to replace an existing failure with that success.
+While all Dispatch processes are down, the existing check stays.
+After a complete read stores a `read_at` within the bound, the window judges every head again.
+A hold that applies then stands again.
 The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 

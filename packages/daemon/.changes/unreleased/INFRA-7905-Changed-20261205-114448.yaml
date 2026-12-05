@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
   The merger merges on a merge-window success titled `Could not judge, holds nothing: <why>`:
-  Dispatch's merge window gives way when it has read nothing of a repository for 15 minutes, and
-  holds no head meanwhile.
+  Dispatch's merge window gives way when the last completed repository read's start time is
+  more than 15 minutes old. Partial reads do not renew the time. Before any complete read,
+  it uses persistent `merge_window_passes.watched_at`, set by the first evaluator pass.
+  Pre-existing rows use the migration's time. The window holds no head while it gives way.
 time: 2026-12-05T11:44:48Z
 custom:
     Issue: INFRA-7905

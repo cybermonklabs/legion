@@ -18,7 +18,10 @@ The read counts only the runs of the App that the base's rules require for `merg
 ```
 
 - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): the enqueue goes on.
-  A `success` whose title starts `Could not judge, holds nothing: ` is such a success: the window has read nothing of the repository for 15 minutes, gives way, and holds no head.
+  A `success` whose title starts `Could not judge, holds nothing: ` is such a success.
+  The window gives way and holds no head when the last completed repository read's start time is more than 15 minutes old.
+  Before any complete read, it measures from persistent `merge_window_passes.watched_at` instead.
+  Partial reads do not renew the time.
 
 - A `failure` whose title starts `Held by ` or `Not judged: ` holds the head: enqueue nothing, turn no auto-merge on, name the title in your summary, and read the window again on each wake before you enqueue.
 

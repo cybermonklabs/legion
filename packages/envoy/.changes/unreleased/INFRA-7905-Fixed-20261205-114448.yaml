@@ -10,12 +10,15 @@ body: |-
   patches, as before, then merge groups, then the verdicts of the highest delivery rank, so a burst
   delays lower-ranked new runs only. Every GitHub call of the window made with an installation
   token, the reads that confirm the conflict worker's token mints included, is counted in the
-  GitHub rate reading under the caller `merge_window`. When the window has read nothing of a
-  repository for 15 minutes (for a repository never read, 15 minutes from the first evaluator
-  pass of it, which migration `20261205120502` stores in `merge_window_passes.watched_at` for
-  every replica), it gives way rather than fail every approved head: each head it would hold gets
-  a success titled `Could not judge, holds nothing: <why>`, and no hold applies until a complete
-  read comes back. Migration `20261205120502` is additive: the release before ignores the column,
+  GitHub rate reading under the caller `merge_window`. The window gives way when the last completed
+  repository read's start time, stored as `read_at`, is more than 15 minutes old.
+  Partial reads do not renew it. Before any complete read, the window uses persistent
+  `merge_window_passes.watched_at`, set by the first evaluator pass for every replica.
+  Each head it would hold gets a success titled `Could not judge, holds nothing: <why>`.
+  Posting it requires a running evaluator with database and GitHub access.
+  Existing checks stay while all Dispatch processes are down.
+  Holds can apply again after a complete read stores a `read_at` within the 15-minute bound.
+  Migration `20261205120502` is additive: the release before ignores the column,
   and an existing row gets the migration's time, which only delays a give-way.
 time: 2026-12-05T11:44:48Z
 custom:

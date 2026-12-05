@@ -51,9 +51,10 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
-	// GivesWay: the window has read nothing of the repository's queue and approvals for
-	// GitHubReadBound (Snapshot.GiveWay), so it could not judge, and it holds nothing until it
-	// reads them again: a success, so an outage of Dispatch or of its GitHub reads stops no merge.
+	// GivesWay: the last completed repository read's start time is older than GitHubReadBound.
+	// Before any complete read, the same bound applies to persistent watched_at (Snapshot.GiveWay).
+	// Partial reads do not renew either time. The verdict is a success that holds no head.
+	// Posting it requires a running evaluator with database and GitHub access.
 	GivesWay
 )
 

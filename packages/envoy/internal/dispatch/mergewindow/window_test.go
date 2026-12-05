@@ -695,18 +695,19 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 // enter on (prompts/roles/merger.md, step 1), so the test holds it to its spelling.
 const gaveWayPrefix = "Could not judge, holds nothing: "
 
-// When the window has read nothing of a repository's queue and approvals for 15 minutes
-// (GitHubReadBound), or has never read it in the 15 minutes since it began reading it, it gives
-// way rather than fail every head: each head it would
-// hold gets a success whose title and line say it could not judge and why, and no hold applies
-// meanwhile, a queued pull request's included. A queued pull request stays queued and a merge
-// group lands. When the reads come back, every head is judged again: the head the higher pull
-// request holds is held again, and the queued one is still queued. A single pull request whose
-// rank cannot be read while the rest of the repository is read still gets no new success.
+// The window gives way when the last completed repository read's start time is over 15 minutes
+// old (GitHubReadBound). Before any complete read, it uses persistent merge_window_passes.watched_at,
+// set by the first evaluator pass (pre-existing rows use the migration's time).
+// Partial reads do not renew the time. Each head it would hold gets a success whose title and
+// line say it could not judge and why. No hold applies meanwhile, a queued pull request's included.
+// A queued pull request stays queued and a merge group lands. After a fresh complete read,
+// every head is judged again: the head the higher pull request holds is held again, and the
+// queued one is still queued. A single pull request whose rank cannot be read while the rest
+// of the repository is read still gets no new success.
 //
-// Negative controls: failing the heads after 15 minutes with no read; keeping the hold during the
-// read gap; and judging as in the gap after the reads come back, which frees the entry the higher
-// one holds. Each fails a row.
+// Negative controls each fail a row. One fails the heads after the bound.
+// Another keeps the hold during the read gap.
+// The third still gives way after a fresh complete read, freeing the head the higher pull request holds.
 func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
