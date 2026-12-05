@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -145,12 +146,12 @@ type messagePlan struct {
 }
 
 // componentPlan is one component of a project's architecture snapshot, with its parent and the
-// component it depends on.
+// edge to the component it depends on, with the edge's kind; an edge with no ID is none.
 type componentPlan struct {
 	Project int
 	ID      string
 	Parent  string
-	Depends string
+	Depends notes.Dependency
 }
 
 // chainLength is how many documents one mention chain holds. main's closure statement
@@ -351,6 +352,7 @@ func (p *seedPlan) planComponents() {
 	// three arms of graph_edges; a scale that rounded the components down would empty them.
 	perProject := max(3, p.sizes.Components/len(p.projects))
 	p.components = make([]componentPlan, 0, perProject*len(p.projects))
+	edges := 0
 	for projectIndex := range p.projects {
 		for number := range perProject {
 			component := componentPlan{Project: projectIndex, ID: fmt.Sprintf("component-%d", number+1)}
@@ -358,7 +360,13 @@ func (p *seedPlan) planComponents() {
 				component.Parent = fmt.Sprintf("component-%d", number/3+1)
 			}
 			if number > 1 {
-				component.Depends = fmt.Sprintf("component-%d", number)
+				// Every other edge of the plan is runtime, so a scale that gives each project one
+				// edge still stores both kinds.
+				component.Depends = notes.Dependency{ID: fmt.Sprintf("component-%d", number), Kind: notes.Build}
+				if edges%2 == 1 {
+					component.Depends.Kind = notes.Runtime
+				}
+				edges++
 			}
 			p.components = append(p.components, component)
 		}

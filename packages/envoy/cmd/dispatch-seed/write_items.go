@@ -330,7 +330,8 @@ func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAns
 // server wrote does. seedActor's display name is a key no model.Actor carries, so a row holding
 // seedActor would disagree with its own node.
 func (r *seedRun) writeComments(ctx context.Context) error {
-	hasAnswers, err := r.commentsCarryAnswers(ctx)
+	// comments.answers is migration 20261105014808's (hasColumn).
+	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
 	if err != nil {
 		return err
 	}
@@ -450,20 +451,6 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		}
 		return mentions.write(ctx, tx)
 	})
-}
-
-// commentsCarryAnswers reads whether the schema's comments table has the answers column
-// (migration 20261105014808). A database migrated from a release before that column has none,
-// and the seed fills it with --no-migrate, so every writer and reader of a comment row asks first.
-func (r *seedRun) commentsCarryAnswers(ctx context.Context) (bool, error) {
-	var hasAnswers bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = 'comments' and column_name = 'answers'
-	)`).Scan(&hasAnswers); err != nil {
-		return false, fmt.Errorf("read whether comments carries answers: %w", err)
-	}
-	return hasAnswers, nil
 }
 
 // commentStoreWrite is what the comments from..to are in the node and tuple store: each

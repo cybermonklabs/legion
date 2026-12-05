@@ -721,18 +721,32 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 	return recorder.statements[0]
 }
 
-// edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
-func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []edgeKey {
+// edgeStatementRows runs an in statement and answers its rows, in the order it gave them, each as
+// the key of main's six fields, and, where the statement answers dependency_kind as a seventh
+// column, as the head's does, each row's dependency kind beside it (nil for a row with none);
+// kinds is nil for a statement that answers six columns, as main's does.
+func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) (keys []edgeKey, kinds []*string) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement.sql, statement.args...)
 	if err != nil {
 		t.Fatalf("run the in statement: %v\n%s", err, statement.sql)
 	}
 	defer rows.Close()
-	var keys []edgeKey
+	fields := rows.FieldDescriptions()
+	switch {
+	case len(fields) == 7 && fields[6].Name == "dependency_kind":
+		kinds = []*string{}
+	case len(fields) != 6:
+		t.Fatalf("the in statement answers %d columns, want main's six, and dependency_kind seventh on the head's", len(fields))
+	}
 	for rows.Next() {
 		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+		var kind *string
+		targets := []any{&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock}
+		if kinds != nil {
+			targets = append(targets, &kind)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan a row of the in statement: %v", err)
 		}
 		key := edgeKey{kind: row.kind, otherKind: row.otherKind, otherID: row.otherID, createdAt: row.createdAt.UnixMicro(), sourceSeq: -1}
@@ -743,18 +757,23 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []e
 			key.sourceSeq = *row.sourceSeq
 		}
 		keys = append(keys, key)
+		if kinds != nil {
+			kinds = append(kinds, kind)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the rows of the in statement: %v", err)
 	}
-	return keys
+	return keys, kinds
 }
 
 // requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
-// and none of read.hidden, and the head's rows are main's, in order.
+// and none of read.hidden, and the head's rows are main's, in order, compared by main's six
+// fields. The head's statement answers dependency_kind besides, which only a depends_on edge
+// carries: a row of any other kind that carries one fails.
 func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
 	t.Helper()
-	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
 	answered := map[edgeKey]bool{}
 	for _, key := range want {
 		answered[key] = true
@@ -769,8 +788,17 @@ func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
 			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
-	if got := edgeStatementRows(t, q, read.statement); !slices.Equal(got, want) {
+	got, kinds := edgeStatementRows(t, q, read.statement)
+	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
+	}
+	if kinds == nil {
+		t.Errorf("the in statement answers no dependency_kind beside main's six columns")
+	}
+	for index, kind := range kinds {
+		if kind != nil && got[index].kind != "depends_on" {
+			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
+		}
 	}
 }
 

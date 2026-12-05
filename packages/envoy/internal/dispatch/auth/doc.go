@@ -1,0 +1,12 @@
+// Package auth holds the browser session cookies of Dispatch and the keys that sign them
+// (session.go), the parsing of the sign-in callback (callback.go) and the interface of the people
+// store (people.go). It also holds the shared agent tokens and the address of a caller
+// (agent_token.go), and the credentials of the GitHub App (app.go).
+//
+// A deployment reads the credentials of the GitHub App from the DISPATCH_APP_* variables of its
+// environment (LoadAppFromEnv). On a developer's machine they come from
+// ~/.local/share/dispatch/app.json (ReadApp), which a person writes by hand with the client ID and
+// the private key (PEM) of the App. The variables take precedence over the file
+// (packages/envoy/cmd/dispatch/README.md, "Required configuration"). Dispatch only reads that
+// file, and never creates or changes it.
+package auth

@@ -106,6 +106,9 @@ type referencesV2Query struct {
 	From string `query:"from"`
 	// Kind keeps only these edge kinds.
 	Kind []string `query:"kind,comma"`
+	// DependencyKind keeps the depends_on edges of this kind alone, build or runtime, and no
+	// edge of another kind.
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
 	// After keeps the mentions above this source_seq, up to the event log's safe horizon, and
 	// Before those below it.
 	After  *string `query:"after"`
@@ -473,7 +476,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor.Recorded(), edgeQuery, ref, unknownKinds, human)
 	if !ok {
 		return

@@ -17,8 +17,8 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
+  ArchitectureComponentRead,
   ArchitectureTree,
-  ArchitectureTreeComponent,
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
@@ -33,9 +33,10 @@ beforeAll(async () => {
 });
 
 function component(
-  overrides: Partial<ArchitectureTreeComponent> & { id: string }
-): ArchitectureTreeComponent {
+  overrides: Partial<ArchitectureComponentRead> & { id: string }
+): ArchitectureComponentRead {
   return {
+    dependencies: [],
     depends_on: [],
     done: 0,
     external: false,
@@ -104,6 +105,7 @@ function fixture(overrides: Partial<ArchitectureTree> = {}): ArchitectureTree {
         total: 3,
       }),
       component({
+        dependencies: [{ id: "server", kind: "runtime" }],
         depends_on: ["server"],
         done: 1,
         id: "web",
@@ -412,6 +414,83 @@ test("the details list open work first by status then activity, fold the done is
       expect(screen.getByRole("heading", { level: 2, name: "Legion" })).toBeTruthy()
     );
     expect(within(screen.getByTestId("component-details")).getAllByText("in web")).toHaveLength(2);
+  } finally {
+    pane.restore();
+  }
+});
+
+/** A model in neutral values for the rows on a component's dependencies: App holds Web, Contracts,
+ *  Docs and Server, and Web depends on Contracts at build, on Server at runtime, and on Docs by an
+ *  edge Dispatch stored before the kinds, which has none. */
+function dependencyFixture(): ArchitectureTree {
+  const part = (id: string, title: string, overrides: Partial<ArchitectureComponentRead> = {}) =>
+    component({ id, parent: "app", title, ...overrides });
+  return fixture({
+    components: [
+      component({ id: "app", title: "App" }),
+      part("web", "Web", {
+        dependencies: [
+          { id: "contracts", kind: "build" },
+          { id: "docs", kind: null },
+          { id: "server", kind: "runtime" },
+        ],
+        depends_on: ["contracts", "docs", "server"],
+      }),
+      part("contracts", "Contracts"),
+      part("docs", "Docs"),
+      part("server", "Server"),
+    ],
+  });
+}
+
+/** Each component Web's details list under Depends on links to that component's own details. */
+function expectDependencyLinks(list: HTMLElement): void {
+  for (const [name, id] of [
+    ["Contracts", "contracts"],
+    ["Docs", "docs"],
+    ["Server", "server"],
+  ]) {
+    expect(within(list).getByRole("link", { name })).toHaveAttribute(
+      "href",
+      `/projects/CORE/architecture?component=${id}`
+    );
+  }
+}
+
+test("a component's details show each dependency with its kind, build or runtime, each a link to its component", async () => {
+  const tree = dependencyFixture();
+  const pane = renderPane(tree, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
+    expect(
+      within(dependsOn)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Contracts build", "Docs", "Server runtime"]);
+    expectDependencyLinks(dependsOn);
+  } finally {
+    pane.restore();
+  }
+});
+
+// A Dispatch from before the kinds answers `depends_on` alone; the details list it as they did.
+test("an answer with no dependencies, from a Dispatch before the kinds, still links each component depended on", async () => {
+  const before: ArchitectureTree = JSON.parse(
+    JSON.stringify(dependencyFixture(), (key, value) =>
+      key === "dependencies" ? undefined : value
+    )
+  );
+  const pane = renderPane(before, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const dependsOn = within(details).getByRole("list", { name: "Web depends on" });
+    expect(
+      within(dependsOn)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["Contracts", "Docs", "Server"]);
+    expectDependencyLinks(dependsOn);
   } finally {
     pane.restore();
   }

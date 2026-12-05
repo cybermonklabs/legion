@@ -540,6 +540,36 @@ describe("DispatchClient", () => {
       actor,
     });
   });
+
+  // The references read keeps the depends_on edges of one kind when asked (`dependency_kind`), and
+  // a request that names no kind sends the URL it sent before the parameter existed, so a
+  // Dispatch from before it answers that request as it always did.
+  test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
+    const { fetchImpl, requests } = fakeFetch(
+      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+    );
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.getReferences({
+      from: "dispatch://ACME/component/web",
+      kind: ["depends_on"],
+      dependencyKind: "runtime",
+    });
+    await client.getReferences({ to: "dispatch://ACME/component/server", dependencyKind: "build" });
+    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["depends_on"] });
+
+    expect(
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
+    ).toEqual([
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
+      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+    ]);
+  });
   // This client reads each ask's state and answer from the live text's `asks` member
   // (`liveTextAsks`), so every live read of a text route says so with `Dispatch-Asks: 1` and is
   // served markdown with none of an ask block's server-owned attributes; a version's read, which
