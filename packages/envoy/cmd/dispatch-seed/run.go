@@ -35,6 +35,17 @@ type seedRun struct {
 	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
 
+	// searchItems and excerptFreshness are whether the schema carries search_items_queue
+	// (20261201082432) and reference_excerpt_freshness (20261204150510), read once from the
+	// catalogue before the run writes anything (schemaCarriesTable): the measurement protocol
+	// seeds with --no-migrate a database another commit migrated, which can predate either. A
+	// schema with no search_items_queue has neither the queue nor the search table it feeds, so
+	// nothing is owed there (settleOwedWork, checkNoOwedWork). One with no
+	// reference_excerpt_freshness records each document's excerpts with that release's statement
+	// (writeDocument, recordExcerptsBeforeFreshness) and counts its stale mentions by that
+	// release's rule (checkNoOwedWork, staleExcerptCountsBeforeFreshness).
+	searchItems, excerptFreshness bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -75,6 +86,14 @@ func (r *seedRun) startDraw() {
 // project — and are written after the issues because the relations they take are stated on
 // issue keys.
 func (r *seedRun) do(ctx context.Context) error {
+	var err error
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+
 	planned := time.Now()
 	r.startDraw()
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",

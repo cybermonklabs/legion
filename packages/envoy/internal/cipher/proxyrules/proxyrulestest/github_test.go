@@ -7,6 +7,11 @@ package proxyrulestest
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"maps"
@@ -19,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -693,5 +699,171 @@ func TestTheGitHubStandsRoutesAnswerByWhatATokenHolds(t *testing.T) {
 				t.Errorf("%s %s answered %d %s; want %d", tc.method, tc.path, status, body, tc.want)
 			}
 		})
+	}
+}
+
+// appJWT is an App's JSON Web Token as GitHub reads one, signed with key: RS256, issued at iat by
+// the App 123456, ending at exp. githubappjwt.Sign writes one signed for ten minutes, the most
+// GitHub takes; this writes any span, so a row can sign one for longer.
+func appJWT(t *testing.T, key *rsa.PrivateKey, iat, exp time.Time) string {
+	t.Helper()
+	claims, err := json.Marshal(map[string]any{"iat": iat.Unix(), "exp": exp.Unix(), "iss": "123456"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(signing))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
+// TestTheGitHubStandAnswersTheAppOnlyToItsKey: GET and HEAD /app are what a caller acting as the
+// App itself calls, with the App's JSON Web Token as its bearer, so the stand answers 200 to a
+// token the App's key (GitHubOptions.AppKey) verifies and that is signed for at most ten minutes,
+// as GitHub takes one, and 401 to every other credential: a token of another key, one signed for
+// eleven minutes, an installation token the stand minted, none at all, and any token at a stand
+// given no key. It records every call either way, so a check reads what reached it.
+func TestTheGitHubStandAnswersTheAppOnlyToItsKey(t *testing.T) {
+	appKey, _ := githubapptest.Key(t)
+	otherKey, _ := githubapptest.Key(t)
+	keyed := newService(t, ServiceOptions{Plain: true})
+	keyed.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, AppKey: &appKey.PublicKey}).Answer)
+	keyless := newService(t, ServiceOptions{Plain: true})
+	keyless.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}}).Answer)
+
+	now := time.Now()
+	signed, err := githubappjwt.Sign("123456", appKey, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSigned, err := githubappjwt.Sign("123456", otherKey, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body := answerOf(t, clientOf(keyed), func() *http.Request {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, keyed.URL()+"/app/installations/7/access_tokens", strings.NewReader(`{"permissions":{"metadata":"read"}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request
+	}())
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
+		t.Fatalf("the token request answered %d %s; want 201 and a token", status, body)
+	}
+
+	for _, row := range []struct {
+		name       string
+		service    *Service
+		method     string
+		credential string
+		want       int
+	}{
+		{"GET with a token of the App's key", keyed, http.MethodGet, "Bearer " + signed, http.StatusOK},
+		{"HEAD with that token", keyed, http.MethodHead, "Bearer " + signed, http.StatusOK},
+		{"a token of another key", keyed, http.MethodGet, "Bearer " + otherSigned, http.StatusUnauthorized},
+		{"a token of the App's key signed for eleven minutes", keyed, http.MethodGet, "Bearer " + appJWT(t, appKey, now.Add(-time.Minute), now.Add(10*time.Minute)), http.StatusUnauthorized},
+		{"an installation token the stand minted", keyed, http.MethodGet, "Bearer " + minted.Token, http.StatusUnauthorized},
+		{"no credential", keyed, http.MethodGet, "", http.StatusUnauthorized},
+		{"a token of the App's key at a stand given no key", keyless, http.MethodGet, "Bearer " + signed, http.StatusUnauthorized},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(t.Context(), row.method, row.service.URL()+"/app", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.credential != "" {
+				request.Header.Set("Authorization", row.credential)
+			}
+			before := len(row.service.Requests())
+			if status, body := answerOf(t, clientOf(row.service), request); status != row.want {
+				t.Errorf("%s /app answered %d %s; want %d", row.method, status, body, row.want)
+			}
+			seen := row.service.Requests()[before:]
+			if len(seen) != 1 || seen[0].Method != row.method || seen[0].Path != "/app" {
+				t.Errorf("the stand recorded %+v; want the one %s /app", seen, row.method)
+			}
+		})
+	}
+}
+
+// TestTheGitHubStandListsATokensRepositories: GET /installation/repositories answers what a token
+// reaches in the shape GitHub answers it, a total_count and each repository's full_name, name and
+// owner's login: a token minted for named repositories lists those alone, and a token of every
+// repository lists the repositories GitHubOptions.Repositories gives its account, sorted by name.
+// A credential the stand never minted is refused 401.
+func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
+	service := newService(t, ServiceOptions{Plain: true})
+	service.AnswerWith(NewGitHubStand(GitHubOptions{
+		Installations: map[string]int64{"acme-org": 7},
+		Repositories:  map[string][]string{"acme-org": {"widgets", "gadgets"}},
+	}).Answer)
+	client := clientOf(service)
+	call := func(t *testing.T, method, path, token, body string) (int, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), method, service.URL()+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		return answerOf(t, client, request)
+	}
+	mint := func(asked string) string {
+		t.Helper()
+		status, body := call(t, http.MethodPost, "/app/installations/7/access_tokens", "", asked)
+		var answer struct {
+			Token string `json:"token"`
+		}
+		if status != http.StatusCreated || json.Unmarshal([]byte(body), &answer) != nil || answer.Token == "" {
+			t.Fatalf("the token request %s answered %d %s; want 201 and a token", asked, status, body)
+		}
+		return answer.Token
+	}
+	named := mint(`{"repositories":["widgets"],"permissions":{"metadata":"read"}}`)
+	wide := mint(`{"permissions":{"metadata":"read"}}`)
+
+	for _, row := range []struct {
+		name, token string
+		want        []string
+	}{
+		{"a token of one named repository", named, []string{"widgets"}},
+		{"a token of every repository", wide, []string{"gadgets", "widgets"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			status, body := call(t, http.MethodGet, "/installation/repositories?per_page=100", row.token, "")
+			var listed struct {
+				TotalCount   int `json:"total_count"`
+				Repositories []struct {
+					FullName string `json:"full_name"`
+					Name     string `json:"name"`
+					Owner    struct {
+						Login string `json:"login"`
+					} `json:"owner"`
+				} `json:"repositories"`
+			}
+			if status != http.StatusOK || json.Unmarshal([]byte(body), &listed) != nil {
+				t.Fatalf("GET /installation/repositories answered %d %s; want 200 and a listing", status, body)
+			}
+			var names []string
+			for _, repository := range listed.Repositories {
+				if repository.FullName != "acme-org/"+repository.Name || repository.Owner.Login != "acme-org" {
+					t.Errorf("the listing names %+v; want a repository of acme-org, its full_name acme-org/<name>", repository)
+				}
+				names = append(names, repository.Name)
+			}
+			if listed.TotalCount != len(row.want) || !slices.Equal(names, row.want) {
+				t.Errorf("the listing is %d repositories, %v; want %d, %v", listed.TotalCount, names, len(row.want), row.want)
+			}
+		})
+	}
+	if status, body := call(t, http.MethodGet, "/installation/repositories", "ghs_minted_by_nobody", ""); status != http.StatusUnauthorized {
+		t.Errorf("a credential the stand never minted read the listing: %d %s; want 401", status, body)
 	}
 }

@@ -52,11 +52,12 @@ GATE = gate("test", "test", runs=[
      "measures, comparisons and item exclusions; quality_judge_test.py checks judge prompts, gateway calls "
      "and judgments versions; quality_outcome_test.py checks the production command, baseline comparisons "
      "and date exclusions; quality_gate_test.py checks both modes, verdict thresholds, rank losses and record "
-     "history; copy_frames_test.py checks log frame round trips and refusals; copy_run_test.py checks command "
-     "refusals, Job manifests and scoring; copy_run_job_test.py checks Job probes, build order, scripts and "
-     "restore; copy_rates_test.py checks rate records and admission estimates; copy_token_test.py checks "
-     "token refresh and failure; copy_cache_test.py checks query cache keys and call counts; "
-     "copy_coverage_test.py checks coverage polling and its deadline"),
+     "history; quality_candidates_test.py runs quality_candidates.py against a stand-in Dispatch and a "
+     "stand-in dispatch command; copy_frames_test.py checks log frame round trips and refusals; "
+     "copy_run_test.py checks command refusals, Job manifests and scoring; copy_run_job_test.py checks Job "
+     "probes, build order, scripts and restore; copy_rates_test.py checks rate records and admission "
+     "estimates; copy_token_test.py checks token refresh and failure; copy_cache_test.py checks query cache "
+     "keys and call counts; copy_coverage_test.py checks coverage polling and its deadline"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', 'Test the search-measure helpers')}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
     ("skills/approval-review/references/never-decide.md",
      f"{at('test', 'Test the approval-eval statistics')}: `scripts/approval-eval/never-decide.ts#neverDecideDefinition` reads "
