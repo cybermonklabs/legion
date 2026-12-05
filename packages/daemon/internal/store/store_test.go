@@ -60,6 +60,18 @@ func testDSN(t *testing.T) string {
 // test means one, and tests never see each other's rows.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
+	dsn := emptyDatabase(t)
+	store, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+// emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
+func emptyDatabase(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
 
 	base, err := url.Parse(testDSN(t))
@@ -93,12 +105,7 @@ func emptyStore(t *testing.T) *Store {
 
 	testURL := *base
 	testURL.Path = "/" + name
-	store, err := Open(ctx, testURL.String())
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(store.Close)
-	return store
+	return testURL.String()
 }
 
 // migratedStore is an empty database with the schema applied.
