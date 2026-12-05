@@ -30,9 +30,12 @@ import (
 // that holds it, rather than reading one step of several by chance.
 var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{"TestControllerTickNamesTheSilentIssues"}},
-	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
-	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:     {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
-	{file: "internal/api/handoff_position.go", fn: "completingTask"}:  {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
+	// The role of each running step of a member, of every task and not only of the task at the phase
+	// the member stands in, that the stalled-tree notice gives the turn to.
+	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}: {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall",
+		"TestTheAdmissionReadsTheRunningDeploymentRole", "TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep"}},
+	{file: "internal/api/architect.go", fn: "server.taskOfAgent"}:    {calls: 1, tests: []string{"TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask"}},
+	{file: "internal/api/handoff_position.go", fn: "completingTask"}: {calls: 1, tests: []string{"TestACompletionsKeyNamesItsTasksPhase"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
@@ -61,8 +64,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
+	// The roles of the running steps at one phase, which the roles that work it read
+	// (record.WorkingRoles).
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
-		"TestAWaitByDesignIsNeverToldAsAStall", "TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+		"TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice", "TestASettlementTellsTheRoleOfTheStepAStopEnded"}},
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
@@ -78,7 +83,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape"}},
 	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
-	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
+	// The role of the moved task's own running step in the phase its copy stands in, which a move
+	// back is sent by, and not the role of another task's step in that phase.
+	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted",
+		"TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack", "TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep"}},
 	// The start whose step waited for its agent and starts now, which reads the issue's running steps
 	// again so its copy holds that step: every running step of the issue, read from the store.
 	{file: "internal/workflow/effects.go", fn: "Engine.waitForAgent"}: {calls: 1, tests: []string{
@@ -145,6 +153,22 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
 		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+	// The role of the deployment of each running step of a member a promotion brings back, of every
+	// task of the member and not only of the task at the phase the member stands in.
+	{file: "internal/admit/admit.go", fn: "promotedRoles"}: {calls: 1, tests: []string{
+		"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole",
+		"TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother"}},
+	{file: "internal/api/handoff.go", fn: "heldTaskNotCurrent"}: {calls: 1, tests: []string{"TestAHeldStepTaskBacksOnlyTheRunningStepsRole"}},
+	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{
+		"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
+	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}: {calls: 1, tests: []string{
+		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
+	{file: "internal/daemon/outbox.go", fn: "outbox.supervise"}: {calls: 1, tests: []string{"TestAStartOfAnotherStepsRoleFinishesWithoutActing"}},
+	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
+		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
+	{file: "internal/workflow/catch_up.go", fn: "TreeCatchUp"}: {calls: 1, tests: []string{"TestTheCatchUpNamesTheRunningDeploymentRole"}},
+	{file: "internal/workflow/conflict_notice.go", fn: "conflictNoticeRole"}: {calls: 1, tests: []string{
+		"TestConfirmedConflictTellsTheCurrentRoleOncePerHead", "TestAConflictNoticeAtStepFollowsTheRunningStepsRole"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

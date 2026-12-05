@@ -253,13 +253,11 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 // restart whose settings no longer define that role, ends undelivered at the restarted daemon's
 // attempt, its released claim not woken: the boot stopped that role's task (the workflow's
 // stopLostRoles), so the message is no work of the issue's, and its wake would resume a claim
-// whose launch then fails for want of the role (specs' rolePromptPaths). The outbox judges the row
-// by the deployment its daemon's running engine holds (attach, workflow.Engine.Deployment), which
-// this release does not yet take from the settings (workflow.Config.Deployment), so the test sets
-// the outbox's deployment by hand to the one the settings after the restart define
-// (config.Config.Deployment); the row is in the store from before the restart. The control is the
-// same row under the deployment the settings before the restart define, which holds the role: its
-// attempt wakes the released claim, as every held message does.
+// whose launch then fails for want of the role (specs' rolePromptPaths). The restarted daemon's
+// outbox is built with the deployment its settings read (attach), which is what the restart
+// changes here; the row is in the store from before it. The control is the same row under the
+// deployment of the daemon before the restart, which defines the role: its attempt wakes the
+// released claim, as every held message does.
 func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)

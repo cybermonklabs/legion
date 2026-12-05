@@ -116,31 +116,48 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 // A pause's stop arms the backstop of the worker of the issue's open phase, and at step that
 // worker is the role of the running step, read with the issue (workflow.OpenWorkers), which the
 // phase alone does not name. With the task of `implementer checker` at the checker's step 2, the
-// stopped checker gets the backstop and the stopped implementer gets none.
+// stopped checker gets the backstop and the stopped implementer gets none. With the task of
+// `implementer checker linter` at the linter's step 3 (e-step 5a's plan, seedStepStartPlan), the
+// linter gets it, and neither the implementer nor the checker does.
 func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
-	r := newPauseRig(t)
-	records := record.NewStore()
-	issue := podIssueRecord()
-	issue.Phase, issue.Generation = phase.Step, 2
-	putOutboxIssue(t, r.pool, records, issue)
-	seedCheckerStep(t, r.pool, records, pauseIssue, 2)
-	roles := []claim.Role{claim.RoleImplementer, stepChecker}
-	stopped := make([]supervise.Claim, 0, len(roles))
-	for _, role := range roles {
-		c := r.claim(role, supervise.StateIdle)
-		c.Generation, c.ServingGeneration = 2, 2
-		if err := r.st.PutClaim(r.ctx, c); err != nil {
-			t.Fatalf("seed the %s's claim: %v", role, err)
-		}
-		c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		stopped = append(stopped, c)
-	}
-	held := r.pauseLegion()
-	for _, c := range stopped {
-		r.mustStop(c, supervise.PauseStop{Pause: held.ID})
-	}
-	if armed, want := openBackstops(t, r.pool, pauseIssue), []string{string(stepChecker)}; !slices.Equal(armed, want) {
-		t.Fatalf("the pause's stops of %s at step 2 armed the backstops of %v, want %v, the role of the running step", pauseIssue, armed, want)
+	for _, tc := range []struct {
+		name  string
+		seed  func(t *testing.T, pool *store.Pool, records record.Store)
+		roles []claim.Role
+		want  claim.Role
+	}{
+		{"the task of implementer checker at the checker's step 2", func(t *testing.T, pool *store.Pool, records record.Store) {
+			seedCheckerStep(t, pool, records, pauseIssue, 2)
+		}, []claim.Role{claim.RoleImplementer, stepChecker}, stepChecker},
+		{"the task of implementer checker linter at the linter's step 3", func(t *testing.T, pool *store.Pool, records record.Store) {
+			seedStepStartPlan(t, pool, records, 3)
+		}, []claim.Role{claim.RoleImplementer, stepChecker, stepStartLinter}, stepStartLinter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPauseRig(t)
+			records := record.NewStore()
+			issue := podIssueRecord()
+			issue.Phase, issue.Generation = phase.Step, 2
+			putOutboxIssue(t, r.pool, records, issue)
+			tc.seed(t, r.pool, records)
+			stopped := make([]supervise.Claim, 0, len(tc.roles))
+			for _, role := range tc.roles {
+				c := r.claim(role, supervise.StateIdle)
+				c.Generation, c.ServingGeneration = 2, 2
+				if err := r.st.PutClaim(r.ctx, c); err != nil {
+					t.Fatalf("seed the %s's claim: %v", role, err)
+				}
+				c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+				stopped = append(stopped, c)
+			}
+			held := r.pauseLegion()
+			for _, c := range stopped {
+				r.mustStop(c, supervise.PauseStop{Pause: held.ID})
+			}
+			if armed, want := openBackstops(t, r.pool, pauseIssue), []string{string(tc.want)}; !slices.Equal(armed, want) {
+				t.Fatalf("the pause's stops of %s (%s) armed the backstops of %v, want %v, the role of the running step", pauseIssue, tc.name, armed, want)
+			}
+		})
 	}
 }

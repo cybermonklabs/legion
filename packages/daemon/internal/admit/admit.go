@@ -3989,7 +3989,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The roles are enumerated as every other sweep of them does, over claim.Roles (the engine's
-// everyClaim).
+// everyClaim), and then the role of the deployment of each running step of the member
+// (promotedRoles).
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -4107,7 +4108,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 			standing.scopes = append(standing.scopes, scope)
 		}
-		for _, role := range claim.Roles {
+		for _, role := range promotedRoles(member) {
 			// The tree's architect is promotion's own start, with the task that hands it its
 			// tree; a member's own architect, which the daemon started with that member's first
 			// phase, is no phase worker and comes back with the rest.
@@ -4210,6 +4211,26 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 	}
 	return nil
+}
+
+// promotedRoles is the roles of member a promotion brings back (startMidPhaseMembers): Legion's
+// six (claim.Roles) and, after them, the role of the deployment of each running step of member
+// (record.Issue.Running), in task id order, each once. So the checker of a member at step, or of
+// one task of a member whose other task stands in another phase, is started with its step's work,
+// and the checker of a member held from step comes back with no task, as a role of Legion's that
+// has run on a held member does. A role that no step of the member's runs at the moment is not
+// among them.
+func promotedRoles(member record.Issue) []claim.Role {
+	var running []claim.Role
+	for _, step := range member.Running {
+		if !claim.IsBuiltin(step.Role) && !slices.Contains(running, step.Role) {
+			running = append(running, step.Role)
+		}
+	}
+	if len(running) == 0 {
+		return claim.Roles
+	}
+	return append(slices.Clone(claim.Roles), running...)
 }
 
 // owedEntryRole is one role the entry work is owed to: the issue whose current phase it is the
@@ -4840,13 +4861,14 @@ func (a *Admission) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 
 // finishFencedStarts is the repair of a held start row that has outlived the fences the outbox
 // would have run it under: its issue has left the workflow, its tree lingers or has left, or the
-// issue has moved past the phase or the generation the row names. The outbox applies those
-// fences when it runs a row, but a row waiting for a slot may never be run at all, and one that
-// could never act would keep its issue in the waiting line for ever and take a slot from work
-// that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same phase and generation fence where a waiting start silences a
-// backstop (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no
-// worker back: a change to this fence changes that one too.
+// issue has moved past the generation the row names, or past its phase or, at the phase step, its
+// step (record.Issue.HoldsQueued, the outbox's own rule). The outbox applies those fences when it
+// runs a row, but a row waiting for a slot may never be run at all, and one that could never act
+// would keep its issue in the waiting line for ever and take a slot from work that could use it.
+// Finishing the row deletes it, exactly as the outbox's own fence would. The workflow asks the same
+// question of the same rows where a waiting start silences a backstop (workflow's podBackstopDue,
+// over the starts store.PodRecords.SlotWaitingStarts reads), since a row this repair will finish
+// brings no worker back; HoldsQueued is the one statement of it both read.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -4890,7 +4912,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Phase == issue.Phase {
+			owed.Generation == issue.Generation && issue.HoldsQueued(owed.Role, owed.Phase) {
 			// The fences keep this row, so it stands for the stop rule below.
 			kept = append(kept, owedRow{owed: owed})
 			continue

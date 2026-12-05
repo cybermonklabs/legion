@@ -161,14 +161,13 @@ type outbox struct {
 	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
 	mergeStateWait        func() time.Duration
 	queueMergeStateFollow func(issue string, follow *record.PullRequest)
-	// deployment is the roles a step can name as the running workflow engine holds them
-	// (workflow.Engine.Deployment), which attach takes from the runtime's engine. It is read when
-	// judging merge-forward messages (workflow.MergeForwardAt): a row queued for a role of the
-	// deployment, by this daemon or by one before a restart, that the running engine's deployment
-	// does not define ends undelivered. The zero value, in an outbox a test builds by hand or
-	// attaches with no engine, defines no role of the deployment, so a row to a role of the
-	// deployment ends undelivered while a row to one of Legion's own roles is judged the same
-	// either way.
+	// deployment is the roles a step can name under the settings this daemon booted with
+	// (config.Config.Deployment), the deployment its workflow engine reads, set by attach after
+	// newOutbox. A merge forward's message reads it (mergeForwardMessage, workflow.MergeForwardAt):
+	// a row queued for a role of the deployment by a daemon before a restart whose settings no
+	// longer define that role ends undelivered. A test that builds the outbox by hand and leaves
+	// it zero defines no role of the deployment, and such a row to a role of the deployment ends
+	// undelivered there; a row to one of Legion's own roles is judged the same either way.
 	deployment stepplan.Deployment
 	// podEnded is what the end of an issue's pod runs, for the issues whose pod ended: the drop of
 	// a repository kept for each (workflowRuntime.dropLaunchedRepository) and this release's
@@ -3573,12 +3572,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
 		// A start names the phase it was queued for, and one of a phase the issue has left is not
-		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
-		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
-		// the run as well (supervise.StartWork, the machine's own judge below).
+		// its work (record.Issue.HoldsStart, which is record.DeliveryHolds's choice with the run
+		// left to the fence above). At the phase step, which every role the deployment defines runs
+		// as, the role names which step: a start of one step's role that waited on its row's backoff
+		// while the task went back to another step of the phase reads the same phase, generation and
+		// entry, and is not the work of the step that runs (record.Issue.HoldsQueued, the rule the
+		// admission pass asks too). A start that brings a role back and hands it nothing
+		// (record.SuperviseRequest.BringsBack, the promotion's start of a mid-phase member's other
+		// roles) is held to the phase alone, as at every other phase: it comes back and is told
+		// nothing wherever the member's task stands. The supervisor asks record.DeliveryHolds again
+		// under the machine's lock, with the run as well (supervise.StartWork, the machine's own
+		// judge below).
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
-			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
-				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+			r.log.Info("outbox start serves a phase or a step the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
+				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role, "running", issue.Running)
 			return nil
 		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
@@ -3717,10 +3724,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start whose claim's slot or step's role the issue's live pod was built before waits on
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
-		// The slot the claim runs in is read by the record's one rule (record.StartSlot): the slot
-		// of the claim's agent (claim.Token.Slot), which need not be its step's role, since the
+		// The slot the claim runs in is read by the one rule of a start's slot (pods.StartSlot): the
+		// slot of the claim's agent (claim.Token.Slot), which need not be its step's role, since the
 		// slot of a second agent of one role (`implementer-2`) is a name no role has.
-		slot, err := record.StartSlot(payload.Role, payload.Claim)
+		slot, err := pods.StartSlot(payload.Role, payload.Claim)
 		if err != nil {
 			return err
 		}
@@ -3944,12 +3951,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// same rule again under its own lock before it starts a process, and a start the issue has
 		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
 		// does the agent of the start's step (startAgent): the decision that brings the claim back
-		// leaves the claim's session behind where it is another agent's, and records this one.
+		// leaves the claim's session behind where it is another agent's, and records this one. A
+		// start that brings a role back and hands it nothing names its phase and run with that mark
+		// (supervise.StartWork.BringsBack): the machine holds it to the phase and run alone
+		// (record.BroughtBackHolds), as the fence above does (record.Issue.HoldsStart), so at the
+		// phase step the role it brings back, which ran another step, is judged too.
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
 		if err != nil {
 			return err
 		}
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, BringsBack: payload.BringsBack(), Agent: agent}
 		var brought error
 		switch state {
 		case supervise.StateQueued:
@@ -4319,6 +4330,24 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
 }
 
+// claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
+// (one of Legion's six or a role the deployment defines), in token order, read from each claim's
+// view, which waits on no decision a claim has in flight and reads no store. A claim that can
+// still run a process is a supervised one, so this is every claim a start or a removal of the
+// issue's workspace waits on.
+func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
+	var machines []*supervise.Machine
+	for _, machine := range r.supervisor.supervised() {
+		if machine.View().Claim.Issue == issue {
+			machines = append(machines, machine)
+		}
+	}
+	slices.SortFunc(machines, func(a, b *supervise.Machine) int {
+		return strings.Compare(string(a.View().Claim.Token), string(b.View().Claim.Token))
+	})
+	return machines
+}
+
 // startAgent is the agent a start of the claim token of issue is a run of, the one value of it the
 // start hands the decision that brings the claim back (supervise.StartWork.Agent): the agent the
 // start names (record.SuperviseRequest.Agent), and, where it names none, the agent the steps give
@@ -4395,15 +4424,7 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 	var running []string
 	var left []string
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, issue.Key, role)
-		if err != nil {
-			return fmt.Errorf("derive the %s claim of %s: %w", role, issue.Key, err)
-		}
-		machine, found := r.supervisor.Machine(token)
-		if !found {
-			continue
-		}
+	for _, machine := range r.claimsOfIssue(issue.Key) {
 		tree := machine.View().Claim.Tree
 		if tree == issue.Tree {
 			continue
@@ -6046,8 +6067,10 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // with no pods answers nothing, and the start goes on as before. The pod's other roles keep
 // working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains.
 //
-// Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
-// the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
+// Whether the walk owns the issue's pod is one answer, walkOwnsPod, which the walk switches on
+// (reconcileIssuePodUpdate). Where the walk owns the pod, the walk decides what becomes of the
+// wait, by its own clock and rules, and tells the controller what holds its round back where
+// anything is told, so the fence tells nothing: no wait is told twice, and no notice of the fence
 // can say what the walk does not do. A later try that finds the walk no longer owns the pod tells
 // what holds the wait then.
 //
@@ -6917,14 +6940,12 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	}
 	// The workspace goes only once the close has retired every claim of the issue: a claim whose
 	// release the runtime refused still runs there, and one that is re-admitted before its close
-	// lands goes on in it. A retired claim's relaunch provisions the workspace again.
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, row.Issue, role)
-		if err != nil {
-			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-		}
-		if machine, found := r.supervisor.Machine(token); found && machine.Claim().State != supervise.StateRetired {
-			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, token, machine.Claim().State)
+	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
+	// every claim of the issue the daemon supervises (claimsOfIssue), a role of the deployment's
+	// among them.
+	for _, machine := range r.claimsOfIssue(row.Issue) {
+		if held := machine.Claim(); held.State != supervise.StateRetired {
+			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
 		}
 	}
 	repo, err := issue.Repository()

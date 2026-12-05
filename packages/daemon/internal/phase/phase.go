@@ -26,9 +26,9 @@ const (
 	// open: it keeps none of the cap's slots while it waits (record.PhaseKeepsSlot leaves it out),
 	// shows in_progress in Dispatch (workflow's phaseStatus), and no worker of it is woken for its
 	// work. When no open child is left it comes back as the step its return takes (record's
-	// ReturnStep): the start it held, or for a held testing, reviewing or accepting the first step
-	// of its walk after the implementer's. It stands outside Order, so no move into or out of it is
-	// a move back, and outside RoleFor, since no role works it.
+	// ReturnStep): the start it held, or for a held testing, reviewing or accepting, or a held step
+	// after the implementer's, the first step of its walk after the implementer's. It stands outside
+	// Order, so no move into or out of it is a move back, and outside RoleFor, since no role works it.
 	AwaitingChildren Phase = "awaiting_children"
 	Planning         Phase = "planning"
 	Implementing     Phase = "implementing"
@@ -68,8 +68,8 @@ var All = []Phase{
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
 // pair of MovePairs (all 42 ordered pairs of the seven, the 14 pairs of step with one of them, and
-// step-step) that some task's line makes as a move back (plan.CanMoveBack, 28 of them), since it
-// reads the file with no plan, and refuses the other 29, which would never fire. plan.CanMoveBack's
+// step-step) that some task's line makes as a move back (plan.CanMoveBack, 41 of them), since it
+// reads the file with no plan, and refuses the other 16, which would never fire. plan.CanMoveBack's
 // doc says why. The engine counts the pair of each move back the task's own line reads
 // (Walk.MovesBack), and a pass. It lives here, not in internal/workflow, because internal/config
 // cannot import internal/workflow.
@@ -90,7 +90,8 @@ func MovesBack(from, to Phase) bool {
 }
 
 // MovesBackOn says whether to stands before from on line. Both must stand on it: a phase the line
-// does not hold is no part of it, so nothing moves back into or out of it.
+// does not hold is no part of it, so nothing moves back into or out of it. A phase the line holds
+// at two places, as step where a task names two roles the deployment defines, is read at its first.
 func MovesBackOn(line []Phase, from, to Phase) bool {
 	toIndex := slices.Index(line, to)
 	return toIndex >= 0 && toIndex < slices.Index(line, from)

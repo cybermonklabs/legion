@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// Nine cases of the operator guides each hold a few sentences that say what the code does, and
+// Twelve cases of the operator guides each hold a few sentences that say what the code does, and
 // the sentences they replaced gone from their text. Each text is read as prose (onOneLine, every
 // marker), so a line break or a comment's `#` decides nothing. Each case names the code its
 // sentences state:
+//   - a role's model: a role of `roles` that names a `model` is launched on it, and any other role
+//     on `@default` (daemon's workerSpawnSpec sets SpawnSpec.Model, sandbox's agentArgv);
 //   - the daemon's controller: `controller: daemon` launches a pane of its own window under tmux
 //     too (runtime/tmux's controllerWindow);
 //   - a review bot's red: a CI settlement moves no phase and tells the worker of the issue's
@@ -17,6 +19,12 @@ import (
 //     bot threads the reviewer names, or with no reviewer each it fixed or declined
 //     (roles/core/implementer.md), and the reviewer answers each bot thread
 //     (roles/core/reviewer.md);
+//   - a role's gh leases: every directory of a role's bundle holds the role's own App lease, and
+//     only a controller's bundle holds read leases (appauth's GitHubCredential, mintBundle);
+//   - a renamed repository's leases: a rename's old owner's directory holds the serving owner's
+//     lease only where the App is not installed on that old owner, and the bundle's pairs route
+//     the moved repository to the serving owner's directory (appauth's bundleDirs, cmd/legion's
+//     ghConfigDirFor);
 //   - a merged issue's wait: the merge moves it to verifying, whose Dispatch status is testing, and
 //     it closes when its checks pass and nothing beneath it is in the workflow (workflow's
 //     closeMerged, phaseStatus);
@@ -41,6 +49,7 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 		usingLegion   = "docs/site/src/content/docs/legion/using-legion.md"
 		kubernetes    = "docs/kubernetes.md"
 		routeReadme   = "deploy/kubernetes/operator-route/README.md"
+		daemonDesign  = ".dispatch/architecture/daemon.md"
 	)
 	type text struct {
 		path       string
@@ -50,6 +59,27 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 		name  string
 		texts []text
 	}{
+		{
+			name: "a role of roles that names a model runs on it",
+			texts: []text{
+				{path: runningLegion, want: []string{
+					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
+				}},
+				{path: routeReadme, want: []string{
+					"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line (`docs/deployment.md`, \"Roles the deployment defines\").",
+				}},
+				{
+					path: kubernetes,
+					want: []string{
+						"A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.",
+					},
+					gone: []string{
+						"A role of `roles` that names a `model` runs on it, and its line under `modelRoles` does not apply to it.",
+						"and no line under `modelRoles` applies to it.",
+					},
+				},
+			},
+		},
 		{
 			name: "the daemon launches the controller under tmux too",
 			texts: []text{
@@ -99,6 +129,32 @@ func TestTheOperatorGuidesSayWhatTheCodeDoes(t *testing.T) {
 					"which answers and resolves the bot's threads and pushes",
 					"the reviewer adjudicates nothing of it and re-runs nothing",
 				},
+			}},
+		},
+		{
+			name: "every directory of a role's bundle holds the role's own lease",
+			texts: []text{{
+				path: daemonDesign,
+				want: []string{
+					"Each directory of a role's bundle holds the lease of the role's App on the owner it is named for, with the role's permissions.",
+					"A controller's bundle holds the read lease of the same owners.",
+				},
+				gone: []string{
+					"every other owner the role's App is installed on keeps one read lease on its own installation",
+					"the write lease for the role's own repository stands in two directories and no others",
+				},
+			}},
+		},
+		{
+			name: "a resolving rename routes the moved repository and leaves each installed owner its own lease",
+			texts: []text{{
+				path: daemonDesign,
+				want: []string{
+					"A resolving pair changes where the moved repository is answered from.",
+					"Where the role's App is not installed on the recorded owner, that owner's directory holds the lease of the owner serving the repository.",
+					"Where the App is installed on both owners, each directory holds its own owner's lease.",
+				},
+				gone: []string{"the directory named for the recorded owner and the directory of the owner that serves that repository now hold one lease"},
 			}},
 		},
 		{
