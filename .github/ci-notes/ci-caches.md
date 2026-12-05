@@ -931,12 +931,22 @@ What `main` holds against it:
 - The families that are not Bazel's come to about 18.6 GB in 114 entries (`gh cache list --ref refs/heads/main --limit 1000`).
   The largest are `buildkit-blob` (`worker-image.yaml`, about 4.7 GB), `go-envoy-infra`, `go-notices`, `go-envoy-test` and `go-daemon` (`ci-caches.yaml`, 1.8 to 2.9 GB each).
 
-- Bazel's families come to about 15 GB: one disk cache for each job and architecture (48 entries, about 14.5 GB) and one repository cache for each OS and architecture (2 entries, about 0.5 GB).
-  That is an estimate: `actions/cache` compresses with `zstdmt`, level 3 and no long-distance matching, which keeps about 0.26 of a Bazel disk cache's `du` and about 0.84 of a repository cache's.
-  The disk caches' `du` moves with what each job builds, so the figure can move either way until each fill leg's saved size is read from `gh cache list`.
-
-- So the steady total is about 33.5 GB, which leaves about 16.5 GB for pull-request entries and for a refill that runs while the entry it replaces is still held.
+- Bazel's families come to about 11.6 GB: one disk cache for each job and architecture and one repository cache for each OS and architecture, the 50 entries a cold fill of `ci-caches.yaml` saves, read from `gh cache list`.
+  `actions/cache` compresses with `zstdmt`, level 3 and no long-distance matching, which keeps about 0.26 of a Bazel disk cache's `du` and about 0.84 of a repository cache's; an estimate from each job's `du` at those ratios gave 15 GB.
   One repository cache for each job, in place of one for each OS and architecture, would add about 7 GB.
+
+- So `main` holds about 31.3 GB that runs read.
+
+That leaves no steady 18.7 GB of free room:
+
+- A push to `main` saves its new entries before the old ones go: the Go jobs save about 8.9 GB and the Bazel legs about 11.6 GB, and `refill-superseded` and `bazel-superseded` delete the entries they replace only after every job of their fill has ended.
+  When the two refills overlap, the total peaks at about 51.8 GB, and at about 57.4 GB with the 15 GB estimate for Bazel.
+
+- The families that save a new key on each build, with no job that deletes the old one, grow until GitHub evicts them: `buildkit-blob` (`worker-image.yaml` writes its `cache-to` on main), `codeql-trap` and `index-worker-image`.
+  `buildkit-blob` grows about 5.5 GB a day, so `main`'s caches reach the limit within about 3.4 days, and stay there.
+
+- At the limit, GitHub evicts the entries read least recently first.
+  The entries that runs read every day are read most recently, so they go last, and the per-build blobs that no run reads again go first: a refill past the limit evicts those blobs, not the entries the next runs restore.
 
 Who can raise the limit, and what it costs:
 

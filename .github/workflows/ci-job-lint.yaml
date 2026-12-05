@@ -165,8 +165,10 @@ jobs:
       # with, and on a dispatch that selects as a pull request, whose base the changes job found
       # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
       # the bypass check's dispatched run at main's tip, where the change has already merged. The
-      # condition reads the event and the changes job's pull_request output alone, never its
-      # selection: the step runs on every such run of this job, whatever the first job answered.
+      # condition reads the event and the changes job's pull_request output, never its selection.
+      # On a pull request whose changes job failed before it wrote that output, the output is
+      # empty, so this step and the ShellCheck step below, which reads it too, skip there; a
+      # merge group reads the event alone and runs both.
       # The check fetches its base from origin with git, one commit deep and
       # without blobs; the checkout keeps no credentials, so that fetch is anonymous, and the
       # step needs no token.

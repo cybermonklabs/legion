@@ -92,10 +92,10 @@ Each job's `timeout-minutes` stays where it stood before those steps: no change 
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
 The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache (no push to main had saved one), so it built cold.
 A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
-The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run main passes:
+The browser step's bound is then what the job's ceiling leaves, in whole minutes, but never less than the step's own longest run plus 15 per cent, which would cancel a run main passes, and never more than main gave the step:
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
-  shard            4 s        59 s    793 s (this run)        16 min     17   2,349 s, 39 min 9 s         40
+  shard            4 s        59 s  1,048 s (main's runs)      21 min     18   2,409 s, 40 min 9 s         40, 9 s short
   alone            5 s        62 s    141 s (earlier run)      3 min      3   1,135 s, 18 min 55 s        18, 55 s short
   multiprocess     2 s        43 s     73 s (this run)         2 min      6   1,306 s, 21 min 46 s        22
   embedder         3 s        47 s     94 s (main's runs)      2 min      3   1,086 s, 18 min 6 s         19
@@ -104,15 +104,16 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most of this run, of main's 40 green merge-group runs before it (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and of the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The multiprocess job's bound is its two old steps' 4 + 2 minutes, which its ceiling still leaves.
-The alone and visual jobs do not fit: every other bound in them is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-Their ceilings stay 18 and 15, 55 s and 44 s below their sums, until a person approves the raise to 19 and 16.
+The shard, alone and visual jobs do not fit.
+The shard job's browser step keeps main's 18 minutes, the least that its legs' longest runs allow: a 17-minute bound cut a leg at 1,020 s while main's legs ran up to 1,048 s under 18, and 21 minutes (the longest plus 15 per cent) is more than main gave the step.
+Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
+So their ceilings stay 40, 18 and 15 minutes, 9 s, 55 s and 44 s below their sums, until a person approves the raises to 41, 19 and 16.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
-What the shard job gives up: its browser step's 18-minute hang guard, now 17.
-That run's shard legs took 541 to 793 s, longer than the 529 s p90 that guard was read from, so the next derivation reads the legs of runs under Bazel.
-The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own in place of the 17, which only the full lane's longer rows need.
+The shard job's step keeps its 18-minute hang guard; under it the legs run 670 to 1,048 s, so the next derivation reads the legs of runs under Bazel and on main side by side.
+The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, which the job's 40 leave beside that step's 3; only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
-Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 40; the full lane's sum stays 2,349 s, and no job's ceiling rose.
+Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 40; the full lane's sum is 2,409 s, and no job's ceiling rose.
 A step cut at its bound fails by its name, which is this file's signal to derive it again, and a ceiling that must then rise is a person's to approve.
 Once a push to main has saved the Bazel caches (.github/workflows/ci-caches.yaml), the set-up step restores them and takes longer, and the data build reads them and takes less: the next derivation reads both.
 
@@ -808,7 +809,7 @@ $RUNNER_TEMP beside the stacks' own run directory: a file this step wrote into t
 checkout would leave it dirty afterwards. The blob report goes beside the list
 reporter's output, so a green run reports what it ran too.
 
-The step's budget was `timeout-minutes: 18`, a hang guard, until the Bazel steps took a minute of it: [their section](#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step) gives the 17 minutes it has under Bazel. The 18 were not the maximum plus 15 per
+The step's budget is `timeout-minutes: 18`, a hang guard, as on main: [the Bazel steps' section](#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step) says why it stays 18 beside the Bazel steps. The 18 were not the maximum plus 15 per
 cent of this file's head, because on this step that rule made the limit a verdict on the
 runner: the 11 minutes it gave cut shard (4) of run 44985914477 (job 137096923636) with 401 rows
 passed and none failed, on a machine that ran them slower than another of the same minute.
