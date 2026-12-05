@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -134,6 +135,45 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 		}
 	}()
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
+}
+
+func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
+	t.Parallel()
+	const name = "DISPATCH_CLOSE_PULL_REQUESTS"
+	for _, row := range []struct {
+		label string
+		env   map[string]string
+	}{
+		{label: "unset"},
+		{label: "on", env: map[string]string{name: "on"}},
+		{label: "empty but set", env: map[string]string{name: ""}},
+		{label: "off", env: map[string]string{name: "off"}},
+		{label: "true", env: map[string]string{name: "true"}},
+		{label: "1", env: map[string]string{name: "1"}},
+		{label: "uppercase", env: map[string]string{name: "ON"}},
+		{label: "padded", env: map[string]string{name: " on "}},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(row.env))
+			if value, set := row.env[name]; set && value != "on" {
+				if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "unset") || !strings.Contains(err.Error(), `"on"`) {
+					t.Fatalf("resolveBootConfig with %s=%q: got %v, want a refusal naming the setting and both allowed states", name, value, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			closer := boot.pullRequestCloser(nil, nil, nil, nil, nil)
+			if _, on := row.env[name]; on {
+				if concrete, ok := closer.(*prclose.Closer); !ok || concrete == nil {
+					t.Fatalf("%s=on wired %T (%v), want a non-nil *prclose.Closer", name, closer, closer)
+				}
+			} else if closer != nil {
+				t.Fatalf("%s unset wired %T, want no closer", name, closer)
+			}
+		})
+	}
 }
 
 // bootEnvironment is an environment resolveBootConfig accepts, with overrides applied; an override
@@ -495,7 +535,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
-		"DISPATCH_MERGE_WINDOW_REPOS": TestMergeWindowRepositoriesSetting,
+		"DISPATCH_MERGE_WINDOW_REPOS":      TestMergeWindowRepositoriesSetting,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": TestMergeWindowWorkerURLSetting,
+		"DISPATCH_CLOSE_PULL_REQUESTS":     TestTheCloseSettingIsOffUnlessOn,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 				t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -1310,7 +1352,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no App's suites out", boot.VerdictAppID)
+				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no verdict App's suites out by name", boot.VerdictAppID)
 			}
 			if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 				t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
@@ -2378,8 +2420,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": invalid},
 					fmt.Sprintf("DISPATCH_TEST_HTTP_DRAIN=%q (expected a positive Go duration)", invalid))
 			}
-			// The ceiling: a deployment's drain is taken, and anything longer would end the
-			// document service's budget past the outbox's wait (outboxStopBudget).
+			// The ceiling: a deployment's drain is allowed, but a longer drain would let the
+			// document service's budget run past the serving exit deadline.
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": "11s"}); boot.HTTPDrain != 11*time.Second {
 				t.Errorf("DISPATCH_TEST_HTTP_DRAIN=11s: HTTPDrain = %v, want 11s", boot.HTTPDrain)
 			}
@@ -2646,15 +2688,19 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a document that puts
-// a decision block, and a plan that puts plan_role, both of which its manifest stages for the next
-// version, into a document that holds none, unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
-// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart so
-// that it runs beside the other tests: it reads no process environment and no log.
+// a decision block, a plan that puts plan_role and a document that puts a check block carrying
+// ci_repo, each of which its manifest stages for the next version, into a document that holds none,
+// unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads
+// but cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting
+// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: decision and plan_role, since a
-// reading sits in a decision or an ask and shaped is an attribute of an ask. It moves to the next
-// staged element at each version that makes decision or plan_role creatable. The hook on a made-up
+// manifest stages now that stand in a document by themselves: decision, plan_role and check's
+// ci_repo, since a reading sits in a decision or an ask and shaped is an attribute of an ask. The
+// check keeps the rules of a check CI proves (ci_check set, no run, no when but the default
+// before_merge, and a negative control), so the setting alone decides the answer. It moves to the
+// next staged element at each version that makes one of them creatable. The hook on a made-up
 // element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest creates
 // plan_task's merges, so each process, with the setting or without it, takes a plan that puts
 // merges into a document that holds none.
@@ -2662,8 +2708,9 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	staged := []struct{ element, name, content string }{
-		{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
-		{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+		{`typed block "decision"`, "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+		{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
 	}
 	merges, err := json.Marshal(map[string]string{
 		"name":    "merges.md",
@@ -2696,10 +2743,10 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 			}
 			refusal := ""
 			if run.refuses {
-				refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
+				refusal = "this Dispatch build reads " + document.element + " but cannot write it yet"
 			}
 			if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
-				t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
 		planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))

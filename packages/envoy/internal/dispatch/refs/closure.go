@@ -476,7 +476,6 @@ func nodeIDRange(prefix string) string {
 // (api's setStatementBudget), starts them with it too.
 const ClosureTag = "/* refs.Closure */\n"
 
-// taggedQueryer passes every statement on to the Queryer it wraps with ClosureTag before it.
 type taggedQueryer struct{ Queryer }
 
 func (q taggedQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

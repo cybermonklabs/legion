@@ -318,9 +318,9 @@ func TestTheGitWrapperMarksAPushThatCanNameItsReceivePack(t *testing.T) {
 	const program = "git-receive-pack /another/path.git #"
 	for _, tc := range []struct {
 		name string
-		env  []string // the caller's own, after the isolated environment
+		env  []string
 		args []string
-		mark string // the value of PushNamesReceivePackVar the tool that ran saw, or unset
+		mark string
 	}{
 		{name: "--receive-pack=<program>", args: []string{"push", "--receive-pack=" + program, "origin", "main"}, mark: "1"},
 		{name: "--receive-pack <program>", args: []string{"push", "--receive-pack", program, "origin", "main"}, mark: "1"},

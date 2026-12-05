@@ -785,6 +785,124 @@ func TestTheResumeEndsNoPodHoldForAClaimWithNoProcessYet(t *testing.T) {
 	}
 }
 
+// After a resume where no role of the pod is live, the hold stays standing even when the pause
+// owes a launch only to roles the pod may lack: EndLivePausePodHold ends a hold only for a live
+// role so a later release or round still reads every head of the disk. Instead, all three store
+// readers (PausePodHoldsSince, PausePodHoldOf and readIdleView) name the roles that still need the
+// pod from the latest pause's end (RolesOnly, RolesOnlySince, PauseRolesOnly) whenever nothing
+// else needs it: no standing pause, no held outbox row and no claim that records a process.
+func TestTheResumeKeepsAPodHoldAndNamesTheRolesThatStillNeedIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const checker = claim.Role("checker")
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	pause, _ := pauseLegion(t, st, pausedAt)
+	if _, err := holdPod(st, pause, rootIssue, pausedAt); err != nil {
+		t.Fatalf("hold the pod: %v", err)
+	}
+	ended := pausedAt.Add(time.Minute)
+	endPause(t, st, pause.ID, ended)
+
+	owe := func(role claim.Role, pauseID int64) int64 {
+		t.Helper()
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $3, $4, $4, $5) returning id`, rootIssue, string(role), pods.WakePause, ended, pauseID).Scan(&id); err != nil {
+			t.Fatalf("owe %s a launch: %v", role, err)
+		}
+		return id
+	}
+	checkerResume := owe(checker, pause.ID)
+	if endedHold, err := st.EndLivePausePodHold(ctx, "legion", rootIssue, PausePodHoldResumed, pausedAt.Add(time.Hour)); err != nil || endedHold {
+		t.Fatalf("EndLivePausePodHold with only an owed launch = %t, %v; want the hold left standing", endedHold, err)
+	}
+
+	want := func(when string, unused bool, roles []claim.Role, since time.Time) {
+		t.Helper()
+		holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), nil)
+		if err != nil || len(holds) != 1 {
+			t.Fatalf("%s: PausePodHoldsSince = %+v, %v; want the one standing hold", when, holds, err)
+		}
+		h := holds[0]
+		if !h.EndedAt.IsZero() {
+			t.Fatalf("%s: hold ended at %s (%s), want standing", when, h.EndedAt, h.End)
+		}
+		of, stands, err := st.PausePodHoldOf(ctx, "LEGION", rootIssue)
+		if err != nil || !stands || of.ID != h.ID {
+			t.Fatalf("%s: PausePodHoldOf = %+v, %t, %v; want hold %d standing", when, of, stands, err, h.ID)
+		}
+		view := idleViewOf(t, st, rootIssue)
+		wantUnusedSince, wantRolesSince := time.Time{}, time.Time{}
+		if unused {
+			wantUnusedSince = since
+		} else if len(roles) > 0 {
+			wantRolesSince = since
+		}
+		if !h.UnusedSince.Equal(wantUnusedSince) || !of.UnusedSince.Equal(wantUnusedSince) || view.PauseUnused != unused || !view.PauseHeld {
+			t.Errorf("%s: unused = (since=%s, of=%s, view=%t, held=%t), want unused=%t since=%s",
+				when, h.UnusedSince, of.UnusedSince, view.PauseUnused, view.PauseHeld, unused, wantUnusedSince)
+		}
+		if !slices.Equal(h.RolesOnly, roles) || !h.RolesOnlySince.Equal(wantRolesSince) ||
+			!slices.Equal(of.RolesOnly, roles) || !of.RolesOnlySince.Equal(wantRolesSince) ||
+			!slices.Equal(view.PauseRolesOnly, roles) {
+			t.Errorf("%s: rolesOnly = (since=%v@%s, of=%v@%s, view=%v), want %v@%s",
+				when, h.RolesOnly, h.RolesOnlySince, of.RolesOnly, of.RolesOnlySince, view.PauseRolesOnly, roles, wantRolesSince)
+		}
+	}
+
+	want("owed launch to checker alone", false, []claim.Role{checker}, ended)
+
+	const checkerToken = claim.Token("legion-legion-legion-208-checker")
+	if err := st.PutClaim(ctx, supervise.Claim{Token: checkerToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		Role: checker, TreeEpoch: 1, Generation: 1, State: supervise.StateLaunching}); err != nil {
+		t.Fatalf("seed launching checker: %v", err)
+	}
+	want("checker launching without locator and owed", false, []claim.Role{checker}, ended)
+
+	implResume := owe(claim.RoleImplementer, pause.ID)
+	want("implementer also owed a launch", false, []claim.Role{checker, claim.RoleImplementer}, ended)
+	if _, err := st.Pool().Exec(ctx, `delete from pod_resumes where id = $1`, implResume); err != nil {
+		t.Fatal(err)
+	}
+
+	const implToken = claim.Token("legion-legion-legion-208-implementer")
+	loc := &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: implToken, Incarnation: "pod-uid/1",
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-208", PodUID: "pod-uid", Container: "roles", Generation: 1}}
+	if err := st.PutClaim(ctx, supervise.Claim{Token: implToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended,
+		SuspendedBy: supervise.SuspendedByReleased, Locator: loc}); err != nil {
+		t.Fatalf("seed suspended implementer with process: %v", err)
+	}
+	want("claim recording a process keeps the hold used", false, nil, time.Time{})
+	servingReleasedClaim(t, st, claim.RoleImplementer)
+	want("suspended implementer without process leaves only checker", false, []claim.Role{checker}, ended)
+
+	var heldRow int64
+	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
+		values ('role_message', $1, '{"role":"legion-legion-legion-208-checker","body":"held"}'::jsonb, 0, now(), '', '', $2) returning id`,
+		rootIssue, pause.ID).Scan(&heldRow); err != nil {
+		t.Fatal(err)
+	}
+	want("held outbox row keeps the hold used", false, nil, time.Time{})
+	if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, heldRow); err != nil {
+		t.Fatal(err)
+	}
+
+	later, _ := pauseLegion(t, st, pausedAt.Add(2*time.Minute))
+	want("standing later pause keeps the hold used", false, nil, time.Time{})
+	laterEnded := pausedAt.Add(3 * time.Minute)
+	endPause(t, st, later.ID, laterEnded)
+	want("later pause ended moves RolesOnlySince to its end", false, []claim.Role{checker}, laterEnded)
+
+	if _, err := st.Pool().Exec(ctx, `delete from pod_resumes where id = $1`, checkerResume); err != nil {
+		t.Fatal(err)
+	}
+	want("checker launching without locator and no owed launch", false, []claim.Role{checker}, laterEnded)
+	servingReleasedClaim(t, st, checker)
+	want("nothing needs the pod any more", true, nil, laterEnded)
+}
+
 // Decision 12 of dispatch://INFRA-3759, and the let-out of decision 14: the sweep's read of the
 // holds carries with each hold the latest let-out of a launch its own pause held for a role of the
 // pod, the greatest stuck clock of the issue's resumes that pause held, and reads a hold that ended

@@ -50,6 +50,7 @@ import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   issueOrDocumentTitle,
   type ReferencedArtifact,
   referencedArtifact,
@@ -144,6 +145,12 @@ export interface ReferenceTarget {
    *  `#id` reads an ask by. A link that writes a post's address names it by its citation instead
    *  (`useReferenceLabel`). */
   readonly title: string | undefined;
+  /** An issue's status, for a reference to the issue itself - its own address or a tab of its
+   *  page (`issueOfRoute`) - from the same summary read its title comes from
+   *  (`issueSummaryQuery`), which an event moving the title or the status reads again: what its
+   *  status mark draws. Undefined while loading and for every other target, a document of the
+   *  issue among them. */
+  readonly status: string | undefined;
   /** What the read answered of the post the reference cites, a comment, an ask, a part of an
    *  ask, a message or a block of a comment or a message (`citesPost`), which its citation names
    *  it by (`postCitation`): its maker, absent until its read answers. The type of a part of an
@@ -179,10 +186,12 @@ export interface ReferenceTarget {
   readonly known: boolean;
 }
 
-/** What each kind shows of itself, without the marks and status assigned once at the return. */
+/** What a target shows of itself, which each kind reads its own way, without what the read
+ *  answered of a post, the post's marks, `missing`, `known`, `refused` and `status`, which are
+ *  answered once for every kind at the return (`useReferenceTarget`). */
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused"
+  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
 >;
 
 /** How a title reads the references in the text it is cut from: it reads none of them, so a
@@ -1106,6 +1115,7 @@ export function useReferenceTarget(
     };
   }
   // Only a session can exist with no title of its own: every other target's title says it does.
+  // Only the issue itself, by its own address or a tab of its page, has a status of its own.
   return {
     ...shown,
     cited,
@@ -1114,6 +1124,7 @@ export function useReferenceTarget(
     missing,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
+    status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
   };
 }
 

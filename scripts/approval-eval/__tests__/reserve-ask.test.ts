@@ -37,7 +37,6 @@ const VERSIONS = [
   "### The rule",
 ].join("\n\n");
 
-/** Each issue's parent over time: the event that set it, and the parent it set. */
 const HISTORY: Record<string, [number, unknown][]> = {
   "ACME-1": [[10, null]],
   "ACME-2": [[11, null]],
@@ -67,7 +66,6 @@ const HISTORY: Record<string, [number, unknown][]> = {
   "ACME-40": [[28, 5]],
 };
 
-/** An issue's own log, as the route pages it. */
 function logOf(key: string, after: number, limit: number): unknown[] {
   return (HISTORY[key] ?? [])
     .map(([id, parent], index) => ({
@@ -85,9 +83,7 @@ const BEFORE_V2 = "2026-11-15T12:00:00Z";
 const V2 = "2026-11-17T12:00:00Z";
 const V3 = "2026-11-18T06:00:00Z";
 
-/** Each ask the fake serves, by an id of the ask's shape. */
 const ASKS: Record<string, Record<string, unknown>> = {};
-/** An ask on `issue`, first opened at `opened`, with `fields` set over the usual ones or left out. */
 function askFor(
   issue: string | null,
   opened: string,
@@ -126,9 +122,7 @@ const V3_IN_CYCLE = askFor("ACME-20", V3);
 const V3_UNDER_MISSING = askFor("ACME-30", V3);
 const V3_UNDER_BAD_PARENT = askFor("ACME-40", V3);
 
-/** The registration's text the fake serves, which a test may change. */
 let markdown = VERSIONS;
-/** Each path the fake served, in order. */
 const seen: string[] = [];
 
 let server: { stop(closeActiveConnections?: boolean): void | Promise<void> } | undefined;
@@ -166,7 +160,6 @@ beforeAll(async () => {
       }
       const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(path)?.[1];
       if (issue !== undefined && Object.hasOwn(HISTORY, issue)) {
-        // The parent now is the last one the issue's history set.
         return Response.json({ key: issue, parent: HISTORY[issue]?.at(-1)?.[1] });
       }
       return Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });

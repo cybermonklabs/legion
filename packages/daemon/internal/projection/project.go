@@ -162,6 +162,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	// The roles whose start waits for their issue's pod, built before the deployment defined them
+	// or, for a start on a task's own branch, by a daemon whose shim cannot adopt that branch, by
+	// issue: a start waiting on its backoff, which the pod runs no process of.
+	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
 	giveUps, err := in.Store.OpenIntakeGiveUps(ctx, in.Tx, in.Project, stateNewestGiveUps)
 	if err != nil {
 		return api.State{}, err
@@ -285,6 +292,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
+		for _, role := range waitingForPod[issue.Key] {
+			view.StartWaitsForPod = append(view.StartWaitsForPod, string(role))
+		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the
 		// issue's own or none (api.Issue.PriorityFrom): an issue Dispatch resolved no priority
@@ -354,10 +364,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		// The reviewer's row now (record.PhaseRowOf), the role's one row while the phases table keys
-		// a row by issue and role: the round's decision is read from it, and so is what the round
-		// waits on from GitHub (mergeWaitView). The zero row is an issue whose reviewer has never
-		// had one.
+		// The reviewer's row now (record.PhaseRowOf), the row of the step the reviewer works now or
+		// worked last: the round's decision is read from it, and so is what the round waits on from
+		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has

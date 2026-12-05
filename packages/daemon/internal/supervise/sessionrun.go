@@ -54,7 +54,7 @@ const (
 //
 // A finished turn starts the run again (turnEnded), and ready alone does not: a session killed
 // seconds after its agent came up would never reach two ends if its ready reset them. A forgotten
-// session takes its run with it (forgetSession), so the session after it starts with no end and no
+// session takes its run with it (forgetStored), so the session after it starts with no end and no
 // finished turn. The run is persisted with the claim, so a daemon restart between two ends reads
 // the count the daemon before it kept.
 //
@@ -135,7 +135,7 @@ func diedEnding(beforeReady bool, cause string) string {
 // let the old process go (launchNow, letGo), so the launch the second end raised — the death's
 // relaunch, the relaunch of a turn ended past its bound, or the keeper's retry of a claim that end
 // failed — spawns a fresh agent, and what the old process ended is recorded before the forget, which
-// tells the fresh agent none of it (forgetSession). The fresh agent is told in its first prompt
+// tells the fresh agent none of it (forgetStored). The fresh agent is told in its first prompt
 // which session it replaces and why (abandonedTask), and one Warn line names the old session, the
 // reason and how each of the two launches ended (dispatch://INFRA-2045 R4). The old session's
 // transcript stays in its store.

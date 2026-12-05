@@ -8,7 +8,7 @@ import {
 
 import { readAgentReplay } from "./agent-replay";
 
-// readAgentReplay runs in the page in dispatch-user-turns.sh's `count`, where Playwright's
+// readAgentReplay runs in the page in session-settings-browser.ts, where Playwright's
 // `page.evaluate` sends the page its source alone (`toString()`) and the page evaluates that. These
 // rows run it the same way: its source evaluated in Bun's global scope, where nothing of this
 // module or agent-replay.ts is reachable, so a helper it names from outside the function fails a
@@ -19,7 +19,7 @@ import { readAgentReplay } from "./agent-replay";
 // delivery does not run on.
 
 const SESSION = "01a0e0c1-0000-7000-8000-00000000beef";
-const SUB = "dispatch-user-turns";
+const SUB = "agent-replay";
 const servers: FakeDispatchServer<unknown>[] = [];
 
 afterEach(() => {
