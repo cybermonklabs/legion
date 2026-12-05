@@ -350,9 +350,9 @@ and does not register.
   messages if Codex stops that MCP process. The trusted startup hook also starts an owner if
   a first prompt arrives with no MCP process. The standby exits when the last thread unloads
   or Codex stops the app server.
-  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it.
   This also applies when an ephemeral first thread started the MCP process: unloading that
   thread leaves every recorded, loaded thread registered and receiving messages.
+  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it.
   Failed standby starts retry after one second, doubling the delay up to one minute.
   Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
   During shutdown, one successor attempt bypasses this delay after any current provision operation finishes.
@@ -439,7 +439,7 @@ After A unloads, every observed plugin process, including standbys, must exit wi
 its `SessionEnd` hook, before teardown stops any process.
 The `stopped` case starts B only after A's first turn ends and an owner entry is published, then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
-It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each row left.
+It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each thread had left both rosters.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that run as UNKNOWN and runs once more.
 A second hang leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;

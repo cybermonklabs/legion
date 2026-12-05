@@ -837,10 +837,8 @@ async function runSharedCodexOwner(
   }
 }
 
-/** A successor cleans registrations the previous owner left when a thread was still loaded. A
- *  standby that saw the app server exit cleans every thread's: a stopped app server unloaded
- *  every thread, an owner that stopped while it still ran kept its loaded threads' registrations
- *  for the standby, and only the standby outlives the app server.
+/** A successor cleans registrations the previous owner left when a thread was still loaded, and
+ *  a standby that saw the app server exit cleans every thread's (`runCodexEnvoyStandby`).
  *  Each DELETE names the recorded instance, so a late cleanup cannot remove a resumed thread. */
 export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],

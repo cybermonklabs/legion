@@ -239,7 +239,7 @@ async function modelResponse(request: Request, number: number): Promise<Response
     input,
     whole: JSON.stringify(input),
     // Observe MCP liveness when the request arrives, not after carrying() polls it.
-    ...(activeCase === "single-mcp" ? { liveMcp: liveMcpLaunches() } : {}),
+    ...(activeCase === "single-mcp" ? { liveMcp: livePluginLaunches() } : {}),
   }
   if (ephemeralThreads.has(thread ?? "")) await roster()
   if (await auxiliaryTitleRequest(row)) {
@@ -561,8 +561,8 @@ function processCommand(pid: number) {
   return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ")
 }
 
-function liveMcpLaunches() {
-  return launches().filter(({ pid }) => {
+function livePluginLaunches(standby = false) {
+  return launches(standby).filter(({ pid }) => {
     try {
       return processCommand(pid).includes("envoy-channel.js")
     } catch {
@@ -745,13 +745,12 @@ async function stopAppServer(home: Home, appServer: number) {
   const known = teardownProcess(appServer)
   if (known === undefined) throw new Error(`shared app server ${appServer} is not running`)
   const startedAt = Date.now()
-  // Files, not pipes: an inherited writer cannot keep an output reader waiting after exit.
   const child = Bun.spawn([home.codex, "app-server", "daemon", "stop"], {
     cwd: home.cwd,
     env: home.env,
     stdin: "ignore",
-    stdout: Bun.file(join(home.codexHome, "test-stopped-stop.stdout")),
-    stderr: Bun.file(join(home.codexHome, "test-stopped-stop.stderr")),
+    stdout: "ignore",
+    stderr: "ignore",
   })
   children.add(child)
   void child.exited.then(() => children.delete(child))
@@ -1392,21 +1391,28 @@ scenario("isolated", () =>
   }),
 )
 
+// Thread A's first turn ends and its plugin server publishes an owner entry before B starts, so the
+// owner is A's server on every version; both threads are then listed.
+async function ownerThenSecondThread(home: Home) {
+  const a = await startThread(home)
+  const aTurn = await idle(a)
+  const aServer = await a.server()
+  const directory = codexServersDirectory(home.pluginData, aServer.parent)
+  const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
+    currentOwner(directory),
+  )
+  console.log(
+    `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
+  )
+  const b = await startThread(home)
+  const bTurn = await idle(b)
+  await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
+  return { a, aServer, b, directory }
+}
+
 scenario("ended", () =>
   viaDaemon(async (home) => {
-    const a = await startThread(home)
-    const aTurn = await idle(a)
-    const aServer = await a.server()
-    const directory = codexServersDirectory(home.pluginData, aServer.parent)
-    const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
-      currentOwner(directory),
-    )
-    console.log(
-      `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
-    )
-    const b = await startThread(home)
-    const bTurn = await idle(b)
-    await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
+    const { a, aServer, b, directory } = await ownerThenSecondThread(home)
     expect((await currentOwner(directory))?.pid).toBe(aServer.pid)
     const endedAt = await ended(home, a)
     console.log(`SessionEnd observed for thread ${a.id} at ${endedAt}`)
@@ -1687,26 +1693,8 @@ scenario("ephemeral-first", () =>
 // must leave both rosters, and every plugin process, standbys included, must exit before teardown.
 scenario("stopped", () =>
   viaDaemon(async (home) => {
-    const a = await startThread(home)
-    const aTurn = await idle(a)
-    const aServer = await a.server()
-    const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
-      currentOwner(codexServersDirectory(home.pluginData, aServer.parent)),
-    )
-    console.log(
-      `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
-    )
-    const b = await startThread(home)
-    const bTurn = await idle(b)
-    await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
-    const livePlugins = () =>
-      [...launches(), ...launches(true)].filter(({ pid }) => {
-        try {
-          return processCommand(pid).includes("envoy-channel.js")
-        } catch {
-          return false
-        }
-      })
+    const { a, aServer, b } = await ownerThenSecondThread(home)
+    const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
     console.log(`live plugin processes before daemon stop: ${JSON.stringify(livePlugins())}`)
     const before = hookCalls().length
     const stop = await stopAppServer(home, aServer.parent)
