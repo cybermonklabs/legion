@@ -1,7 +1,7 @@
 /** @stack real A person selects from a formula's edge with the keyboard and makes the selection bold; only a
  *  real editor's selection handling and the server's stored text show what the mark covers. */
 import { createIssue, createProject, getArtifactText } from "./api";
-import { documentEditor, openSpec, placeCaret } from "./editor";
+import { actionBar, documentEditor, openSpec, placeCaret } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -30,6 +30,9 @@ for (const [where, quote, bolded] of [
       const paragraph = editor.locator("p").filter({ hasText: "Bold me" });
       await placeCaret(page, "after", quote, paragraph);
       await page.keyboard.press("Shift+End");
+      // A person presses the bold key once the editor shows the range it took, as its selection
+      // bar does; a key sent in the same instant as Shift+End can reach the editor before it.
+      await actionBar(page).waitFor({ state: "visible" });
       await page.keyboard.press("Control+b");
       await expect
         .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
