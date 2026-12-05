@@ -3003,8 +3003,9 @@ func (c *Client) undeployedOnFreshRead(ctx context.Context, ask SubjectsAsk, top
 // (and ReachesNoSession and PublishTakesJetStream through it) and undeployedOnFreshRead read:
 // UndeployedRefusal, PublishAckOn, PublishStoredAck (and PublishStoredAs through it) and
 // PublishRetained refuse by the latter, and PublishAckWithin (and the five publish functions that
-// go through it) reads both, through PublishTakesJetStream and PublishAckOn. publishJetStream
-// reads it not at all: its one caller, PublishAckOn, has decided the path already. Its answers,
+// go through it) reads both, through PublishTakesJetStream and publishAckOn. publishJetStream
+// reads it not at all: its one caller, publishAckOn (reached from PublishAckOn and
+// PublishAckWithinKeptFor), has decided the path already. Its answers,
 // in order:
 //
 //  1. A subject outside NotificationTopicPrefix takes JetStream.
@@ -3431,8 +3432,8 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // bound; readWithin lists such calls. The listener's wake report publishes this way
 // (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus ends inside the
 // bound the report gave it, but for that wait. The listener's HTTP handlers bound their publishes
-// by their own ctx the same way, through PublishEachWithin (the webhook routes), PublishAckWithin
-// (the send route) and PublishAckOn (the publish route).
+// by their own ctx the same way, through PublishEachWithin (the webhook routes),
+// PublishAckWithinKeptFor (the send route) and PublishAckOn (the publish route).
 func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
 	_, err := c.PublishReportingDuplicateWithin(ctx, item)
 	return err
@@ -3507,7 +3508,7 @@ type StoredAck struct {
 // already held, and which copy that is (cmd/listener/role_keep.go). publishJetStream publishes an
 // envelope on its own topic, under the id it derives, through the same body
 // (publishStoredEnvelope) but not through this function, so without its refusal: its caller,
-// PublishAckOn, has judged that already.
+// publishAckOn (reached from PublishAckOn and PublishAckWithinKeptFor), has judged that already.
 //
 // A duplicate is no error: it comes back Duplicate, with the sequence of the copy the stream
 // holds, and Resent where it answers a resend. A subject this build stores (StreamCaptures) that
@@ -3580,7 +3581,8 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 }
 
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
-// stream's acknowledgement (StoredAck). Its one caller, PublishAckOn, has taken item's path from
+// stream's acknowledgement (StoredAck). Its one caller, publishAckOn (reached from PublishAckOn
+// and PublishAckWithinKeptFor), has taken item's path from
 // its own caller's judgement (PublishTakesJetStream) and refused a topic this build stores that
 // the deployed stream does not capture (undeployedOnFreshRead), so this reads no verdict again: it
 // checks the topic (checkSubject) and publishes through publishStoredEnvelope, the body
@@ -3861,7 +3863,8 @@ func preconditionLost(err error) bool {
 //
 // ctx is the publish's bound, so it is both what the wait for a reconnect ends with and the window
 // publishConfirmed flushes and confirms within. A caller answering inside a deadline of its own
-// (the listener's routes: a publish through PublishAckWithin or PublishEachWithin) is held past it
+// (the listener's routes: a publish through PublishAckWithinKeptFor, PublishAckOn or
+// PublishEachWithin) is held past it
 // only by the publish's and the flush's waits for nats.go's connection lock, which they take
 // before they wait on ctx: a publish made while a reconnect's handshake holds that lock waits for
 // the attempt (readWithin lists such calls).
