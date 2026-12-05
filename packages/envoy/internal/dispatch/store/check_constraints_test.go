@@ -271,7 +271,7 @@ var checkKinds = map[string]checkClass{
 	"session_titles.session_titles_title_check":                                       canonicalText,
 	"session_titles_backfill.session_titles_backfill_singleton_check":                 singleton,
 	"spec_check_run_reads.spec_check_run_reads_attempt_check":                         numericInvariant,
-	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                        onlySQL("specresults.claimRead writes the head commit its caller gives, and neither a refused read nor a recorded read with no rows checks it; its callers RecordRead and RefuseRead have no caller outside tests, so no Go code decides the stored commit"),
+	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                        onlySQL("specresults.claimRead writes the head commit its caller gives, and neither a refused read nor a recorded read with no rows checks it; its caller, delivery's CI-results reader, passes the commit GitHub names for the run, and no Go code checks it against the pattern, so no Go code decides the stored commit"),
 	"spec_check_run_reads.spec_check_run_reads_reason":                                onlySQL("the check pairs the outcome with the code, the reason and the result count, and holds the code to ^[A-Z][A-Z0-9_]*$ and the reason to non-empty text; specresults.RefuseRead writes the code and the words its caller gives, and no Go code applies the code pattern"),
 	"spec_check_run_reads.spec_check_run_reads_repository_check":                      canonicalText,
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
