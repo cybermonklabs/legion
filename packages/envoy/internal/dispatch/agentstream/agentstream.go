@@ -9,10 +9,12 @@
 package agentstream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 
@@ -50,13 +52,94 @@ type Source interface {
 	// History asks for an older page without attaching a viewer. It returns the session's
 	// reply verbatim, ErrNoResponder if nobody is listening, or ctx.Err() if the wait ends.
 	History(ctx context.Context, sessionID, before string) (Frame, error)
+	// Interrupt asks the session to stop exactly turnID. It does not arm a viewer.
+	// send bounds starting publication; reply bounds receiving an answer once published.
+	// The caller must wait separately on send.Done: a transport call can hold the worker
+	// past either deadline.
+	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
 	// Watch tells the session a viewer is attached. A session hears nothing for long enough
 	// stops publishing, so a viewer that stays open keeps calling it.
 	Watch(sessionID string) error
 }
 
-// ErrNoResponder means nobody is listening on the session's control subject.
+// ErrNoResponder means nobody subscribed to the session's control subject.
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
+
+// ErrNoAnswer means the send or reply deadline passed without an answer.
+var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
+
+// ValidTurnID applies the same nonempty code-point limit as the session's wire parser.
+func ValidTurnID(turnID string) bool {
+	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
+}
+
+type StopOutcome string
+
+const (
+	Stopped       StopOutcome = "stopped"
+	NothingToStop StopOutcome = "nothing_to_stop"
+	CannotStop    StopOutcome = "cannot_stop"
+)
+
+type InterruptAnswer struct {
+	Outcome   StopOutcome
+	Withdrawn []string
+	Reason    string
+}
+
+// ParseInterruptAnswer mirrors the variant and field-presence rules of
+// parseAgentStreamInterruptAnswer in packages/contracts/src/agent-stream.ts. In particular a
+// forbidden field may not even be null. Other fields are extensions.
+func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(frame, &fields); err != nil {
+		return InterruptAnswer{}, false
+	}
+	var version float64
+	var answer InterruptAnswer
+	if json.Unmarshal(fields["v"], &version) != nil || version != contracts.AgentStreamProtocol ||
+		json.Unmarshal(fields["outcome"], &answer.Outcome) != nil {
+		return InterruptAnswer{}, false
+	}
+	reason, hasReason := fields["reason"]
+	withdrawn, hasWithdrawn := fields["withdrawn"]
+	switch answer.Outcome {
+	case Stopped:
+		if hasReason {
+			return InterruptAnswer{}, false
+		}
+		decoder := json.NewDecoder(bytes.NewReader(withdrawn))
+		if open, err := decoder.Token(); err != nil || open != json.Delim('[') {
+			return InterruptAnswer{}, false
+		}
+		// The shortest n-element array takes 3*n+1 bytes. Reserve at most the
+		// wire limit in one slice, preserving a non-nil [] for an empty array.
+		answer.Withdrawn = make([]string, 0, min(len(withdrawn)/3, contracts.AgentStreamWithdrawnMessages))
+		for decoder.More() {
+			if len(answer.Withdrawn) == contracts.AgentStreamWithdrawnMessages {
+				return InterruptAnswer{}, false
+			}
+			token, err := decoder.Token()
+			id, ok := token.(string)
+			if err != nil || !ok {
+				return InterruptAnswer{}, false
+			}
+			answer.Withdrawn = append(answer.Withdrawn, id)
+		}
+	case NothingToStop:
+		if hasReason || hasWithdrawn {
+			return InterruptAnswer{}, false
+		}
+	case CannotStop:
+		if hasWithdrawn || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
+			utf8.RuneCountInString(answer.Reason) > contracts.AgentStreamStopReasonChars {
+			return InterruptAnswer{}, false
+		}
+	default:
+		return InterruptAnswer{}, false
+	}
+	return answer, true
+}
 
 // NATS is the production Source: core NATS, never JetStream.
 type NATS struct {
@@ -98,7 +181,7 @@ func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, er
 		Before  string `json:"before"`
 	}{contracts.AgentStreamProtocol, "history", before})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode agent stream history: %w", err)
 	}
 	frame, err := n.controlReply(ctx, sessionID, body, true)
 	if err != nil {
@@ -116,7 +199,7 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 	answers := make(chan result, 1)
 	go func() {
-		frame, err := n.requestControl(ctx, sessionID, body, requireConnected)
+		frame, err := n.requestControl(ctx, ctx, sessionID, body, requireConnected)
 		answers <- result{frame, err}
 	}()
 	select {
@@ -127,39 +210,74 @@ func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, 
 	}
 }
 
-// requestControl uses a unique Core NATS reply subject limited to the requested session.
-// A session on a scoped NATS grant can answer only its own requests.
-func (n *NATS) requestControl(ctx context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
-	if err := ctx.Err(); err != nil {
+func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
+	// These fields mirror AgentStreamInterrupt in packages/contracts/src/agent-stream.ts.
+	body, err := json.Marshal(struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+		TurnID  string `json:"turnId"`
+	}{contracts.AgentStreamProtocol, "interrupt", turnID})
+	if err != nil {
+		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
+	}
+	frame, err := n.requestControl(send, reply, sessionID, body, true)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, ErrNoAnswer
+	}
+	if err != nil {
+		return nil, fmt.Errorf("request agent stream interrupt: %w", err)
+	}
+	return frame, nil
+}
+
+// requestControl uses a unique reply subject that names the session (bus.SessionReplySubject).
+// A session's scoped grant can publish replies under its own ID, not to nats.go's request inbox
+// or another session's reply subject. Shared session and host users can still answer.
+func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
+	if err := send.Err(); err != nil {
 		return nil, err
 	}
-	if requireConnected && !n.conn.IsConnected() {
-		return nil, nats.ErrDisconnected
+	if requireConnected {
+		connected := n.conn.IsConnected()
+		if err := send.Err(); err != nil {
+			return nil, err
+		}
+		if !connected {
+			return nil, nats.ErrDisconnected
+		}
 	}
+	subject := contracts.AgentStreamControlSubject(sessionID)
 	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
 	subscription, err := n.conn.ChanSubscribe(reply, replies)
 	if err != nil {
 		return nil, err
 	}
+	// Unsubscribe takes the connection lock too, even after a reply. Neither the
+	// result nor the end of either wait should depend on that cleanup.
 	defer func() { go func() { _ = subscription.Unsubscribe() }() }()
-	if err := ctx.Err(); err != nil {
+	if err := send.Err(); err != nil {
 		return nil, err
 	}
-	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
+	// No context can recall an in-flight PublishRequest. Production's bus.Dial
+	// does not buffer publishes across reconnects.
+	if err := n.conn.PublishRequest(subject, reply, body); err != nil {
 		return nil, err
 	}
 	select {
 	case answer := <-replies:
-		if err := ctx.Err(); err != nil {
+		if err := receive.Err(); err != nil {
 			return nil, err
 		}
 		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 			return nil, ErrNoResponder
 		}
 		return answer.Data, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-receive.Done():
+		return nil, receive.Err()
 	}
 }
 

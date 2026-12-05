@@ -73,6 +73,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	agentStream := agentstream.NewMemory()
+	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,

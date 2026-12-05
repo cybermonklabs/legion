@@ -455,6 +455,13 @@ If a different row holds focus, it keeps focus.
   session takes it as its mode says ([Send, Aside, and BTW](#send-aside-and-btw)). **Enter** sends
   and **Shift+Enter** starts a new line. With an empty box, Send cannot be pressed, and the line
   under the box says "Type a message first."
+- **Stop**, beside Send, ends the running turn without closing the session. It appears only when
+  the session reports that the turn is running and can be stopped. Send still works while Stop
+  waits for the session. The result stays visible until your next send or Stop press, even if a
+  queued message starts another turn in the meantime.
+- **Not run** means a stop removed a queued message before the session ran it. The message keeps
+  that mark when anyone opens the conversation again. **Send again** sends its text as a new
+  message in the current **Send as** mode.
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored

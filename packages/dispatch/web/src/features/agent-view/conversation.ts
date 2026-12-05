@@ -1,18 +1,20 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
-import {
-  type AgentStreamCommand,
-  type AgentStreamFrame,
-  type AgentStreamMessage,
-  type AgentStreamSettings,
-  type AgentStreamSettingsReported,
-  type AgentStreamToolResult,
-  compareAgentStreamHistoryPosition,
-  isAgentStreamHistoryTie,
+import type {
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamMessage,
+  AgentStreamSettings,
+  AgentStreamSettingsReported,
+  AgentStreamToolResult,
+  AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  compareAgentStreamHistoryPosition,
+  isAgentStreamHistoryTie,
+  isAgentStreamTurnFrame,
   isTypableCommandName,
 } from "@legion/contracts/agent-stream";
 import {
@@ -53,9 +55,10 @@ export interface AgentConversation {
    *  of zero, sends `context-cleared` instead (INFRA-4325), which takes the figures away, and the
    *  view then draws no ring and no figure. */
   readonly context?: AgentStreamContextFrame;
-  /** The highest `seq` already applied per message id, per tool call id, to the command list, to
-   *  the settings and to the context figures, a `context` frame and a `context-cleared` frame
-   *  sharing that one slot. */
+  /** The session's newest report of whether a turn runs and can be stopped. */
+  readonly turn?: AgentStreamTurnFrame;
+  /** The highest `seq` applied per message id, per tool call id, and to each of the command,
+   *  settings and context slots. `context` and `context-cleared` share one slot. */
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -167,6 +170,7 @@ export function isRenderableFrame(
   // Read as the frame it claims to be; every field below is checked before anything trusts it.
   const frame = value as AgentStreamFrame;
   if (frame.v !== AGENT_STREAM_PROTOCOL || typeof frame.seq !== "number") return false;
+  if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -292,6 +296,10 @@ function applyRenderableFrame(
       settings: frame,
     };
   }
+  if (frame.kind === "turn") {
+    if (state.turn !== undefined && state.turn.seq >= frame.seq) return state;
+    return { ...state, turn: frame };
+  }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     // One slot per session, last-writer-wins by `seq` as the settings and the list are: a reading
     // fills it and a clearing frame empties it, whichever of the two carries the higher `seq`.
@@ -360,7 +368,13 @@ export function mergeReplay(
   const context = accept("context") ? replay.context : state.context;
   const commands = accept("commands") ? replay.commands : state.commands;
   const settings = accept("settings") ? replay.settings : state.settings;
-  if (applied === undefined) return state;
+  const turn =
+    replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
+      ? replay.turn
+      : state.turn;
+  if (applied === undefined) {
+    return turn === undefined || turn === state.turn ? state : { ...state, turn };
+  }
   const { context: _context, ...previous } = state;
   return {
     ...previous,
@@ -376,6 +390,7 @@ export function mergeReplay(
         : { ...previous.results, ...Object.fromEntries(incomingResults) },
     ...(context === undefined ? {} : { context }),
     ...(settings === undefined ? {} : { settings }),
+    ...(turn === undefined ? {} : { turn }),
   };
 }
 
@@ -430,7 +445,9 @@ type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
  * because a part type a future publisher adds would otherwise reach the library through a frame
  * this build did not know to refuse.
  */
-export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
+export function toThreadMessages(
+  state: Pick<AgentConversation, "messages" | "results">
+): KeyedMessage[] {
   return state.messages.map((message) => ({
     content: message.parts.flatMap<ThreadPart>((part) => {
       if (part.type === "text") return [{ text: part.text, type: "text" as const }];
@@ -688,7 +705,9 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
  * text alone (`isRenderableFrame`), every one of them: which of its lines the person wrote and
  * which the stream named is for `turnSaysBody` to tell, against the stored body.
  */
-export function dispatchTurns(state: AgentConversation): Map<string, DispatchTurn> {
+export function dispatchTurns(
+  state: Pick<AgentConversation, "messages">
+): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role === "user" && typeof message.dispatchMessageId === "string") {

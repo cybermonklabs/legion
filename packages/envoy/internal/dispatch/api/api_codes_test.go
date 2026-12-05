@@ -25,9 +25,11 @@ import (
 // not hold, with why.
 var v1CodeExceptions = map[string]string{
 	"AGENT_HISTORY_NO_ANSWER 409": bothVersionRowCode,
+	"AGENT_NO_ANSWER 409":         bothVersionRowCode,
 	"API_V1_ENDED 410":            "R3.4's end code, new",
 	"ORIGIN_REFUSED 403":          "R3.2's code for the cookie-origin guard, new",
 	"HOST_MISMATCH 421":           "a routes code of c8a44f97, which answers every path in dev sign-in mode, unchanged",
+	"INTERRUPT_INPUT 400":         bothVersionRowCode,
 	"QUERY_KEY_UNKNOWN 400":       bothVersionRowCode,
 	"STATE_INVALID 400":           bothVersionRowCode,
 	"STEP_NOT_FOUND 404":          bothVersionRowCode,

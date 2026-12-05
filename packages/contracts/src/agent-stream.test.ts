@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import stop from "../fixtures/agent-stream-stop.json";
 import {
   AGENT_STREAM_HISTORY_TIE_PATTERN,
   AGENT_STREAM_LIMITS,
@@ -7,8 +8,11 @@ import {
   capAgentStreamText,
   compareAgentStreamHistoryPosition,
   isAgentStreamHistoryTie,
+  isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
+  parseAgentStreamInterrupt,
+  parseAgentStreamInterruptAnswer,
 } from "./agent-stream";
 
 // The one rule the session's publisher lists a command by and the page accepts one by: a name a
@@ -89,3 +93,22 @@ test("history positions compare the timestamp before the bytewise tie", () => {
   expect(compareAgentStreamHistoryPosition(second, withoutTie)).toBeLessThan(0);
   expect(compareAgentStreamHistoryPosition(withoutTie, { ...first, at: at + 1 })).toBeLessThan(0);
 });
+
+// The Go readers use the same rows, including values at and just past the wire limits.
+for (const { name, valid, value } of stop.turnFrames) {
+  test(`turn frame: ${name}`, () => {
+    expect(isAgentStreamTurnFrame(value)).toBe(valid);
+  });
+}
+
+for (const { name, valid, value } of stop.interrupts) {
+  test(`interrupt: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterrupt(value)).toEqual(valid ? value : null);
+  });
+}
+
+for (const { name, valid, value } of stop.interruptAnswers) {
+  test(`interrupt answer: ${name}`, () => {
+    expect<unknown>(parseAgentStreamInterruptAnswer(value)).toEqual(valid ? value : null);
+  });
+}

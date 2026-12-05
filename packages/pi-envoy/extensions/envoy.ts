@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
+  type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   DELIVERY_CAPABILITIES,
@@ -18,6 +22,7 @@ import {
   type OpenAsk,
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
+  parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
@@ -885,6 +890,24 @@ function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise
   });
 }
 
+const AGENT_STREAM_STOP_REPLY_LIMIT = 16;
+const NO_AGENT_STREAM_ABORT = "This Oh My Pi build gives its extensions no abort.";
+
+type AgentStreamStopReply = {
+  readonly transport: SessionInbound;
+  readonly subject: string;
+};
+
+type AgentStreamTurn = {
+  readonly id: string;
+  readonly session: string;
+  stop?: {
+    readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
+    timer?: NodeJS.Timeout;
+    failure?: string;
+  };
+};
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
   // the secrets this process holds, the backstop under the rules that name no peer's text.
@@ -1221,10 +1244,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const address of addresses) shown.add(address);
   };
 
-  const restoreLocalSessionState = (context: SessionContext): void => {
+  const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
+    // A host event can already have started a turn under the new id before the heartbeat
+    // notices the move. Keep that turn. An explicit session start resets even the same id.
+    const resetTurn =
+      starting || (previousSessionID !== sessionID && agentStreamTurn?.session !== sessionID);
+    if (resetTurn) settleAgentStreamTurn();
     // Only a top-level instance reaches here — a subagent's session_start and switch events
     // return early — so this publishes the session this process registered, whatever moved the
     // id: a start, a switch, or the heartbeat's drift heal. The subagent instances in this
@@ -1235,6 +1263,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       sessionID,
     });
     activeSessionContext = context;
+    if (resetTurn) publishAgentStreamTurn(sessionID);
     const branch = context.sessionManager.getBranch?.() ?? [];
     // Only a genuine session change clears the armed period — a `/fork`, `/handoff`, resume or
     // switch, each of which mints a different id and leaves the period describing a
@@ -1721,7 +1750,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
     };
     if (deliverAs === "inert") {
-      pi.sendMessage(
+      void pi.sendMessage(
         {
           customType: "envoy-message",
           content,
@@ -1736,7 +1765,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       deliverAs === "aside",
       activeSessionContext
     );
-    pi.sendMessage(
+    void pi.sendMessage(
       { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
       options
     );
@@ -1782,7 +1811,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // the frame to whoever takes the session next (`deliverRelayed`).
     cardNotShown,
     handNotice: (content) => {
-      pi.sendMessage(
+      void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
       );
@@ -2170,7 +2199,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // (`DispatchMessageCardDetails`).
         if (handed) {
           try {
-            pi.sendMessage(
+            void pi.sendMessage(
               {
                 content: shellCommandMessage(report),
                 customType: "envoy-message",
@@ -2241,9 +2270,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       sendUserInput(turn.body, {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
         tag: turn.messageId,
-        // The person's own turn, from outside the session: like a line typed at the terminal,
-        // it ends a cyber-policy hold the session is under (`PiApi.sendUserInput`'s `origin`).
-        origin: "outside",
+        // No `origin`: the person's own turn ends no cooldown of the session's. A fallback's
+        // cooldown, the host's cyber-policy hold among them, ends by its time alone
+        // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
       });
     void underWay(replySessionID, () =>
       send()
@@ -3141,8 +3170,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             void Promise.resolve(
               pi.sendUserMessage(delivery.content, {
                 ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-                // The person's own turn, from outside the session, as `runTypedInput` sends it.
-                origin: "outside",
+                // No `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
               })
             ).catch((error: unknown) =>
               logger.warn(
@@ -4119,6 +4147,176 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  let agentStreamTurn: AgentStreamTurn | undefined;
+
+  const publishAgentStreamTurn = (session: string, turnId?: string): void => {
+    if (shuttingDown || session === "" || connection?.liveView === false) return;
+    try {
+      agentStreamOf(session).setTurn(agentStreamFramesSubject(session), {
+        ...(turnId === undefined
+          ? { running: false as const }
+          : { running: true as const, turnId }),
+        ...(typeof activeSessionContext?.abort === "function"
+          ? { stoppable: true as const }
+          : { stoppable: false as const, reason: NO_AGENT_STREAM_ABORT }),
+      });
+    } catch (error) {
+      logger.warn("envoy: could not publish the agent stream's turn frame", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  const encodeAgentStreamInterruptAnswer = (answer: AgentStreamInterruptAnswer): Uint8Array =>
+    codec.encode(JSON.stringify(answer));
+
+  const answerAgentStreamInterrupt = (
+    session: string,
+    { transport, subject }: AgentStreamStopReply,
+    data: Uint8Array
+  ): void => {
+    try {
+      transport.publish(subject, data);
+    } catch (error) {
+      logger.warn("envoy: could not publish the agent stream's stop answer", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  const expireAgentStreamInterrupts = (
+    turn: AgentStreamTurn,
+    stop: NonNullable<AgentStreamTurn["stop"]>
+  ): void => {
+    const now = performance.now();
+    while (stop.replies[0] !== undefined && stop.replies[0].expiresAt <= now) {
+      stop.replies.shift();
+      logger.warn("envoy: an agent stream stop reply expired", { sessionID: turn.session });
+    }
+  };
+
+  const timeAgentStreamInterrupts = (
+    turn: AgentStreamTurn,
+    stop: NonNullable<AgentStreamTurn["stop"]>
+  ): void => {
+    const next = stop.replies[0];
+    if (stop.timer !== undefined || next === undefined) return;
+    stop.timer = setTimeout(
+      () => {
+        stop.timer = undefined;
+        expireAgentStreamInterrupts(turn, stop);
+        timeAgentStreamInterrupts(turn, stop);
+      },
+      Math.max(0, Math.ceil(next.expiresAt - performance.now()))
+    );
+  };
+
+  const settleAgentStreamTurn = (): void => {
+    const turn = agentStreamTurn;
+    if (turn === undefined) return;
+    agentStreamTurn = undefined;
+    if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
+    if (shuttingDown) return;
+    publishAgentStreamTurn(turn.session);
+    if (turn.stop === undefined) return;
+    expireAgentStreamInterrupts(turn, turn.stop);
+    if (turn.stop.replies.length === 0) return;
+    // Oh My Pi owns its input queue. Its abort ends the turn but withdraws no message.
+    const answer = encodeAgentStreamInterruptAnswer({
+      v: AGENT_STREAM_PROTOCOL,
+      outcome: "stopped",
+      withdrawn: [],
+    });
+    for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+  };
+
+  const interruptAgentStreamTurn = (
+    session: string,
+    turnId: string,
+    reply: AgentStreamStopReply
+  ): void => {
+    const context = activeSessionContext;
+    if (agentStreamTurn?.session === session && context?.isIdle?.() === true) {
+      settleAgentStreamTurn();
+    }
+    const turn = agentStreamTurn;
+    if (turn?.session !== session || turn.id !== turnId) {
+      answerAgentStreamInterrupt(
+        session,
+        reply,
+        encodeAgentStreamInterruptAnswer({ v: AGENT_STREAM_PROTOCOL, outcome: "nothing_to_stop" })
+      );
+      return;
+    }
+    const abort = context?.abort;
+    const failure = turn.stop?.failure;
+    if (typeof abort !== "function" || failure !== undefined) {
+      answerAgentStreamInterrupt(
+        session,
+        reply,
+        encodeAgentStreamInterruptAnswer({
+          v: AGENT_STREAM_PROTOCOL,
+          outcome: "cannot_stop",
+          reason: failure ?? NO_AGENT_STREAM_ABORT,
+        })
+      );
+      return;
+    }
+    const abortCalled = turn.stop !== undefined;
+    turn.stop ??= { replies: [] };
+    const stop = turn.stop;
+    expireAgentStreamInterrupts(turn, stop);
+    if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
+      stop.replies.shift();
+      logger.warn("envoy: dropped the oldest agent stream stop reply", { sessionID: session });
+    }
+    stop.replies.push({
+      ...reply,
+      expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
+    });
+    timeAgentStreamInterrupts(turn, stop);
+    if (abortCalled) return;
+    // The abort can emit agent_end before it returns. Hold the reply first, and do not wait:
+    // Oh My Pi's promise resolves only after the turn it aborts has ended.
+    try {
+      const pending = abort.call(context);
+      if (pending !== undefined) {
+        void pending.catch((error: unknown) => {
+          logger.warn("envoy: Oh My Pi's abort rejected", {
+            error: messageFor(error),
+            sessionID: session,
+          });
+        });
+      }
+    } catch (error) {
+      // A synchronous end may already have answered the request.
+      if (agentStreamTurn !== turn) return;
+      clearTimeout(stop.timer);
+      stop.timer = undefined;
+      stop.replies.length = 0;
+      const reason = `Oh My Pi's abort failed: ${messageFor(error)}`;
+      let end = 0;
+      let chars = 0;
+      for (const char of reason) {
+        if (chars === AGENT_STREAM_LIMITS.stopReasonChars) break;
+        end += char.length;
+        chars += 1;
+      }
+      stop.failure = reason.slice(0, end);
+      answerAgentStreamInterrupt(
+        session,
+        reply,
+        encodeAgentStreamInterruptAnswer({
+          v: AGENT_STREAM_PROTOCOL,
+          outcome: "cannot_stop",
+          reason: stop.failure,
+        })
+      );
+    }
+  };
+
   const pumpAgentStreamControl = async (
     subscription: InboundSubscription,
     session: string,
@@ -4140,10 +4338,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         try {
           const parsed: unknown = JSON.parse(codec.decode(message.data));
           if (typeof parsed !== "object" || parsed === null) continue;
+          const interrupt = parseAgentStreamInterrupt(parsed);
+          if (interrupt !== null) {
+            // The host can already be on another session even if this subscription has
+            // not yet closed. Never let its queued request abort the new conversation.
+            if (
+              !shuttingDown &&
+              agentStreamControl === subscription &&
+              sessionOpen(session) &&
+              message.reply !== undefined &&
+              message.reply !== ""
+            ) {
+              interruptAgentStreamTurn(session, interrupt.turnId, {
+                transport,
+                subject: message.reply,
+              });
+            }
+            continue;
+          }
           const history = parseAgentStreamHistoryRequest(parsed);
           if (history !== null) {
             const reply = message.reply;
             if (reply !== undefined && reply !== "") {
+              // Transcript reads may wait for disk; do not hold the control pump while they run.
               void answerAgentStreamHistory(
                 subscription,
                 session,
@@ -4199,7 +4416,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           agentStreamViewerAttached = true;
           if (arming) ring.publishState(agentStreamFramesSubject(session));
           if (answer === undefined || reply === undefined) continue;
-          connection?.publish(reply, codec.encode(answer));
+          transport.publish(reply, codec.encode(answer));
         } catch (error) {
           warn(error);
         }
@@ -4329,9 +4546,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // delivery sends such a picture again. It is the set of the session that compacted, the id its
   // own tool calls carry, which a task subagent's instance knows too.
   pi.on("session_compact", async (_event, context) => {
+    const session = eventSessionID(context);
+    if (agentStreamTurn?.session === session && context.isIdle?.() === true) {
+      settleAgentStreamTurn();
+    }
     cardWake.noteIfIdle(context);
-    refreshAgentStreamContext(eventSessionID(context));
-    const shown = shownPictures(context.sessionManager.getSessionId());
+    refreshAgentStreamContext(session);
+    const shown = shownPictures(session);
     shown.clear();
     markPicturesShown(
       shown,
@@ -5309,7 +5530,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     // A notice to the model, through the tell gate.
     if (shuttingDown) return;
-    pi.sendMessage(
+    void pi.sendMessage(
       {
         customType: "envoy-message",
         content,
@@ -5995,7 +6216,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       exitOnly: true,
     });
     bindDispatchSession(context.sessionManager.getSessionId());
-    restoreLocalSessionState(context);
+    restoreLocalSessionState(context, true);
     lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
@@ -6077,6 +6298,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } else {
       activeSessionContext = context;
       refreshAgentStreamBranch(host, context);
+      if (reason !== undefined) {
+        settleAgentStreamTurn();
+        publishAgentStreamTurn(host);
+      }
     }
     // Ends at once a role the host session's own records rule out, so the new session never
     // takes the old role's notices while an earlier pass finishes; the pass hands the hold back.
@@ -6202,6 +6427,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
     shuttingDown = true;
+    settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
     // stopped refreshing (dispatch://INFRA-392).
@@ -6494,10 +6720,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // starts on the session a switch announced leaving is marked, and its end tells whether that
   // switch went ahead (`runUnderAnnouncement`).
   pi.on("agent_start", async (_event, context) => {
+    const session = eventSessionID(context);
+    if (
+      !shuttingDown &&
+      sessionID !== "" &&
+      session !== "" &&
+      agentStreamTurn?.session !== session
+    ) {
+      settleAgentStreamTurn();
+      agentStreamTurn = { id: crypto.randomUUID(), session };
+      publishAgentStreamTurn(session, agentStreamTurn.id);
+    }
     runSeq += 1;
     cardWake.agentStart();
-    runUnderAnnouncement =
-      announced?.from === context.sessionManager.getSessionId() ? announced : undefined;
+    runUnderAnnouncement = announced?.from === session ? announced : undefined;
   });
 
   // Arms one nudge period. Its callers have already established that the input was authored by a
@@ -6579,8 +6815,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // ACP host, but a client that defers agent-initiated turns gets the steer queued as hidden
   // next-turn context instead of a turn of its own, consumed when the user next prompts.
   pi.on("agent_end", async (event, context) => {
+    const id = eventSessionID(context);
+    if (
+      agentStreamTurn?.session === id &&
+      (event.willContinue !== true || event.awaitingAsyncWork === true)
+    ) {
+      settleAgentStreamTurn();
+    }
     cardWake.agentEnd(context);
-    const id = context.sessionManager.getSessionId();
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     // An interrupted run may have taken back the cards it held (`UnwrittenFrames`): those handed
     // before its end are looked at by the next heartbeat.
@@ -6778,7 +7020,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
     // sent during prompt teardown; on the pin this steer produced exactly one continuation in
     // every interactive and RPC run, so it stays the channel `deliver` already uses.
-    pi.sendMessage(
+    void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
     );

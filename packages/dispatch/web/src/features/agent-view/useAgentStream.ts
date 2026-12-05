@@ -79,6 +79,8 @@ export interface AgentStreamState {
   readonly status: AgentStreamStatus;
   /** Counts each replay that reaches the transcript, so the scroll hook can keep the reader's place. */
   readonly replays: number;
+  /** A valid replay or commands frame arrived, not just a responder signal. */
+  readonly hasReplayOrCommands: boolean;
   /** Whether the session answers the relay on its control subject; `undefined` until it says.
    *  `false` is a session that is not answering the live view - an older plugin, one started
    *  without its plugin, or one no longer running - and reads as `not-answering` in `status`. A
@@ -342,7 +344,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       stopRead();
       update((previous) => {
         const history = pauseHistory(previous, true);
-        return history === previous.history ? previous : { ...previous, history };
+        if (previous.conversation.turn === undefined) {
+          return history === previous.history ? previous : { ...previous, history };
+        }
+        // The next replay may report a restarted host even with a lower turn sequence.
+        // Only the turn state starts over; the transcript still keeps its retained turns.
+        const { turn: _oldTurn, ...conversation } = previous.conversation;
+        return { ...previous, conversation, history };
       });
     });
     return () => {
@@ -473,6 +481,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       : target;
   return {
     conversation: heard.conversation,
+    hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,
       gaps,
