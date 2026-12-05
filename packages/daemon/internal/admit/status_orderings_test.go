@@ -1257,7 +1257,13 @@ func (r *statusOrderRig) drain() {
 
 // checkPass reads every new start before the next event can change its chain.
 // A pending unlink is the one case in which a member can start as a root
-// before Dispatch shows it detached.
+// before Dispatch shows it detached. Invariant 3 is about a member in work
+// (R24: no issue is in work under a parent out of work). The look of a
+// production check is not such a start: workflow.Engine.leaveWith opens the
+// check of a merged issue at its own done (openCheckIfMerged, openCheck,
+// startLook), whatever the issues above it stand at, as R20 retires a closed
+// issue's claims "after any production check the issue owes", and R24 lets a
+// done child stand under a parent that is not started.
 func (r *statusOrderRig) checkPass(event string) {
 	r.t.Helper()
 	r.checkOwners(event)
@@ -1268,6 +1274,9 @@ func (r *statusOrderRig) checkPass(event string) {
 			continue
 		}
 		member := issue(r.t, r.pool, row.issue)
+		if start.CheckLook != 0 && !record.InLegionsWork(member) {
+			continue
+		}
 		parent := r.dispatch[member.Key].parent
 		if parent == "" || issue(r.t, r.pool, parent).StatusUnlink {
 			if record.InLegionsWork(member) {
