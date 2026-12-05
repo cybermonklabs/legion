@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1444,3 +1445,121 @@ func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
 // replacement is due, so the runtime goes on. The parameter is required, since a replacement is
 // the one call that deletes an issue's disk and every caller states what makes it still due.
 func stillDue(context.Context) error { return nil }
+
+// slotsDriftOf is why the pod podUID of issue has drifted from the slots its plan names
+// (PodSlotsDrift), each reason's phrase. A plan that cannot be read fails the test, and so does a
+// reason of another kind than runtime.DriftRoles: the agent of a slot the pod lacks cannot start in
+// it, so a slot drift drains and opens a round at once (runtime.DriftRoles is Drains and StartWaits).
+func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, podUID string) []string {
+	t.Helper()
+	drifted, err := r.PodSlotsDrift(ctx, issue, podUID)
+	if err != nil {
+		t.Fatalf("PodSlotsDrift %s: %v", issue, err)
+	}
+	for _, reason := range drifted {
+		if reason.Kind != runtime.DriftRoles {
+			t.Errorf("PodSlotsDrift %s gives %q of the kind %q, want %q", issue, reason.Text, reason.Kind, runtime.DriftRoles)
+		}
+	}
+	return drifted.Texts()
+}
+
+// A live pod built for a plan whose agents are all roles drifts on its slots once a later version
+// of the plan names an agent no role has, `implementer-2` here, so the update round opens over it and
+// the start of that agent, which waits for a pod with its slot, is not left to wait for ever. A pod
+// that holds a slot the plan no longer names does not drift for it: it runs every agent there is.
+// The drift binds to the pod the round reads: asked of another uid than the live pod's, it answers
+// nothing, so a replacement between the round's read and this one carries no gone pod's slots onto
+// the new one.
+func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
+	t.Parallel()
+	want := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) > 0 {
+		t.Fatalf("PodSlotsDrift of a pod built with every slot of its plan = %q, want nothing", drifted)
+	}
+	g.store.plan(testTree, map[claim.Agent]claim.Role{
+		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
+	})
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); !slices.Equal(drifted, []string{want}) {
+		t.Errorf("PodSlotsDrift once the plan names implementer-2 = %q, want %q", drifted, want)
+	}
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, "another-uid"); len(drifted) > 0 {
+		t.Errorf("PodSlotsDrift of another uid than the live pod's = %q, want nothing: the answer binds to the round's pod", drifted)
+	}
+
+	// A pod built with two agents no role has keeps both slots; a later plan that drops one but
+	// still names the other, which the pod holds, does not drift: the pod runs every agent the plan
+	// names. (A rule that compared the pod's slots with the plan's as equal sets would drift on the
+	// dropped one, so the later plan keeps a slot the pod holds for this case to catch it.)
+	held := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer, "implementer-3": claim.RoleImplementer}))
+	kept := held.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	held.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-3": claim.RoleImplementer})
+	if drifted := slotsDriftOf(t, held.ctx, held.r, testTree, kept.Sandbox.PodUID); len(drifted) > 0 {
+		t.Errorf("PodSlotsDrift of a pod holding a slot its plan no longer names, its plan still naming another the pod holds = %q, want nothing", drifted)
+	}
+}
+
+// A pod under a suspended Sandbox drifts on no slot its issue's plan names, as it drifts on no other
+// reason (PodDrift): the drift reads the live pod (livePod), which a suspended Sandbox has none of —
+// the round's own replacement in flight, whose next launch builds the pod again from the plan in
+// force, or a pod gone — so the plan is not read at all. The fault: the slot of a plan's agent that
+// the ending pod lacks came back as a reason, and a sweep with no round open could open a new round
+// over a pod being deleted.
+func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
+	// The pod of a suspended Sandbox stays terminating, which is the window the reading below is
+	// taken in: the suspension has landed and the pod has not ended.
+	g.suspendDelay.Store(int64(time.Minute))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	name := loc.Sandbox.Name
+	g.store.plan(testTree, map[claim.Agent]claim.Role{
+		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
+	})
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drifted) == 0 {
+		t.Fatal("PodSlotsDrift of the running pod, its plan naming implementer-2, is empty, so this case proves nothing: nothing below could be read as the drift that cleared")
+	}
+
+	if _, err := g.r.suspendAnnotating(g.ctx, g.sandbox(name), displacing(types.UID(loc.Sandbox.PodUID), roundReplacement)); err != nil {
+		t.Fatalf("suspend the sandbox as this round's replacement does: %v", err)
+	}
+	g.eventually("the sandbox store to see it suspended for this round", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeSuspended && s.Annotations[roundDisplacedAnnotation] == loc.Sandbox.PodUID
+	})
+	if pod := g.pod(name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		t.Fatalf("the pod of %s went while its sandbox was suspended, so this case reads a pod that is gone rather than one on its way out", name)
+	}
+	before := g.store.planReadCount()
+	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); err != nil || len(drifted) > 0 {
+		t.Errorf("PodSlotsDrift of a pod under a suspended sandbox = %q, %v; want nothing", drifted, err)
+	}
+	if reads := g.store.planReadCount() - before; reads != 0 {
+		t.Errorf("PodSlotsDrift of a pod under a suspended sandbox read the issue's plan %d times, want none", reads)
+	}
+}
+
+// PodSlotsDrift returns the error of a Sandbox it cannot decode (livePodOf over storedSandbox),
+// so the daemon's sweep reads the pod as unread rather than as no drift, which could end an open
+// plan-slot round or fail to open one. The control is livePodOf swallowing that error and
+// answering no pod, so PodSlotsDrift answers no drift and no error.
+func TestPodSlotsDriftReturnsADecodeErrorOfTheSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
+	name, err := issueSandboxName(g.r.project, testTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": name, "namespace": g.r.namespace},
+		"spec":     "not a sandbox spec",
+	}}
+	if err := g.r.sandboxes.GetStore().Add(bad); err != nil {
+		t.Fatalf("seed a Sandbox that cannot be decoded: %v", err)
+	}
+	if _, err := g.r.PodSlotsDrift(g.ctx, testTree, "any-uid"); err == nil {
+		t.Error("PodSlotsDrift of a Sandbox that cannot be decoded = nil, want the decode error so the caller reads the pod as unread")
+	}
+}

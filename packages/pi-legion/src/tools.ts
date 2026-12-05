@@ -149,8 +149,8 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  retry_or_escalate: ["issue", "decision", "reason"],
-  sign_off: ["issue"],
+  retry_or_escalate: ["issue", "decision", "reason", "task"],
+  sign_off: ["issue", "task"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
   read_build: [],
@@ -603,7 +603,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of, needed only when two or more tasks stand at that act"
       )
       .optional(),
     to: phaseOp.to,
@@ -715,6 +715,19 @@ function giveUpSelection(
     throw new Error(`${operation} requires throughSeq with consumer, a stream sequence from 1`);
   }
   return { consumer, throughSeq };
+}
+
+/** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
+ * `{}` where it names none: the daemon reads the one task at the act the call answers, and
+ * answers TASK_REQUIRED where two or more stand there. One named is passed on as given; a blank
+ * one is refused before any grant. */
+function namedTask(
+  parameters: Record<string, unknown>,
+  operation: string
+): { readonly task?: string } {
+  return parameters.task === undefined
+    ? {}
+    : { task: requiredString(parameters, operation, "task") };
 }
 
 /** Refuses every field `operation` does not take, in the phase ops' wording
@@ -1022,9 +1035,15 @@ export function createLegionTool(deps: {
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
+        "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
+        "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
+        "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
+        "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
+        "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
+        "Do what the refusal's own message says. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
         "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
         "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
@@ -1502,12 +1521,14 @@ export function createLegionTool(deps: {
               parameters.reason === undefined
                 ? {}
                 : { reason: requiredString(parameters, operation, "reason") };
+            const task = namedTask(parameters, operation);
             const grantId = await mintClaimGrant(client, active);
             await client.phaseRetry({
               grantId,
               issue: requiredString(parameters, operation, "issue"),
               decision,
               ...reason,
+              ...task,
             });
             return jsonSuccess({});
           }
@@ -1515,9 +1536,11 @@ export function createLegionTool(deps: {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
             // step or in retro, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
+            const task = namedTask(parameters, operation);
             await retryWhileDaemonRestarts(
               "sign_off",
-              async () => client.signOff({ grantId: await mintClaimGrant(client, active), issue }),
+              async () =>
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
               restart
             );
             return jsonSuccess({});

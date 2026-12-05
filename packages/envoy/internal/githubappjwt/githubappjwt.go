@@ -49,13 +49,19 @@ func ParseKey(text string) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
+// Expires is the exp a JWT Sign makes at now carries: nine minutes on, inside GitHub's ten-minute
+// cap, in whole seconds as the claim holds it.
+func Expires(now time.Time) time.Time {
+	return time.Unix(now.Add(9*time.Minute).Unix(), 0)
+}
+
 // Sign makes the RS256 JWT a GitHub App authenticates with: iss is the App's client ID or numeric
-// App ID (GitHub accepts either), iat is backdated a minute against clock skew, and exp is nine
-// minutes on, inside GitHub's ten-minute cap.
+// App ID (GitHub accepts either), iat is backdated a minute against clock skew, and exp is
+// Expires(now).
 func Sign(iss string, key *rsa.PrivateKey, now time.Time) (string, error) {
 	claims, err := json.Marshal(map[string]any{
 		"iat": now.Add(-time.Minute).Unix(),
-		"exp": now.Add(9 * time.Minute).Unix(),
+		"exp": Expires(now).Unix(),
 		"iss": iss,
 	})
 	if err != nil {

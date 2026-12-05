@@ -78,6 +78,13 @@ type testServer struct {
 	Secrets   *memory.Store
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
+	// keys is podIssuer's key set, which the server's own verifiers read: the listed callers' and
+	// the edge listeners' tokens (Deps.Callers), a service's token (the token login and the
+	// serviceAuth class), a pod's token (the enrollment, its renewal, and the registration at either
+	// audience). The token exchange reads a set of its own (ciphertest.NewOAuthProvider). Nothing
+	// reads it before the server's first check, so a test sets its FailureSpacing before it sends
+	// anything.
+	keys *oidc.Keys
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
 	machine *requests.Machine
 	// uiToken is dispatchAccount's own projected token, the credential the routes Dispatch's
@@ -134,17 +141,19 @@ func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 }
 
 // newProfiledTestServer is newTestServerWith whose deployment's profiles file is file, or that has
-// none for "", as the broker's BROKER_PROFILES_FILE is set or not.
-func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps)) *testServer {
+// none for "", as the broker's BROKER_PROFILES_FILE is set or not. providerOptions configure the
+// OAuth provider it builds (ciphertest.NewOAuthProvider), for a test that needs one wired
+// otherwise, such as one whose token exchange has a Google issuer.
+func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
-	return newTestServerOf(t, file, nil, adjust)
+	return newTestServerOf(t, file, nil, adjust, providerOptions...)
 }
 
 // newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
 // request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
 // (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer).
-func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps)) *testServer {
+// (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
+func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
 
@@ -218,7 +227,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
-	provider := ciphertest.NewOAuthProvider(t, st, issuer)
+	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
@@ -243,7 +252,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, keys: keys, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }
@@ -1096,20 +1105,23 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 
 // TestCreateRequestWithUnknownSecretNameIs400UnknownSecret pins, over real HTTP, that a request
 // naming a secret the policy does not serve is 400 UNKNOWN_SECRET at record time, not folded into
-// an ordinary deny decision.
+// an ordinary deny decision, and that the request route answers a dotted name that breaks the
+// rules of one, by a label that holds an underscore, the same.
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", "NOT_A_REAL_SECRET")
-	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": compact, "session_id": nil})
-	if status != http.StatusBadRequest {
-		t.Fatalf("POST /v1/requests (unknown secret) = %d, want 400: %s", status, body)
-	}
-	werr := decode[wireError](t, body)
-	if werr.Code != "UNKNOWN_SECRET" {
-		t.Fatalf("code = %q, want UNKNOWN_SECRET", werr.Code)
+	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+			map[string]any{"request": compact, "session_id": nil})
+		if status != http.StatusBadRequest {
+			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+		}
+		werr := decode[wireError](t, body)
+		if werr.Code != "UNKNOWN_SECRET" {
+			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+		}
 	}
 }
 
@@ -1126,7 +1138,8 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	), func(*api.Deps) {})
 	ts.Secrets.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	ts.Secrets.Put(policytest.TypeSecret("OTHER_APP", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	for _, name := range []string{"APP_KEY", "OTHER_APP"} {
+	ts.Secrets.Put(policytest.TypeSecret("github.alice", "alice@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	for _, name := range []string{"APP_KEY", "OTHER_APP", "github.alice"} {
 		if status, body := ts.sessionReread(t, name); status != http.StatusOK {
 			t.Fatalf("reread %s = %d %s", name, status, body)
 		}
@@ -1138,7 +1151,8 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	}{
 		{"APP_KEY", "SERVED_ONLY_AS_PROFILES", []string{"APP_KEY", "GITHUB_READ"}},
 		{"GHOST_READ", "PROFILE_REFUSED", []string{"GHOST_READ", policy.ReasonProfileSourceMissing, "NO_SUCH_APP"}},
-		{"OTHER_APP", "PROFILE_REFUSED", []string{"OTHER_APP", policy.ReasonGitHubAppNoProfile, "no profile"}},
+		{"OTHER_APP", "PROFILE_REFUSED", []string{"OTHER_APP", policy.ReasonGitHubAppByName, "no profile"}},
+		{"github.alice", "PROFILE_REFUSED", []string{"github.alice", policy.ReasonGitHubAppByName, "github.alice.read"}},
 	} {
 		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", row.name)
 		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
