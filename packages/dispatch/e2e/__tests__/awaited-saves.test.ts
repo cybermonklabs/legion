@@ -64,7 +64,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       reason: "Uploading an artifact inserts an artifacts row (attached_to) and parses links.",
       rowId: "paste-or-drop-file",
     },
-  "features/artifacts/CreateDocument.tsx#CreateDocument|api.uploadArtifact|POST /api/v1/agents/{session_id}/artifacts | POST /api/v1/issues/{key}/artifacts | POST /api/v1/projects/{key}/artifacts|<none>":
+  "features/artifacts/CreateDocument.tsx#useDocumentCreate|api.uploadArtifact|POST /api/v1/agents/{session_id}/artifacts | POST /api/v1/issues/{key}/artifacts | POST /api/v1/projects/{key}/artifacts|<none>":
     {
       countChanging: true,
       reason: "Creating a new document inserts an artifacts row owned by the issue.",
@@ -472,6 +472,11 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
   "features/conversation/held-sends.ts#<top-level>|api.send|<WriteRequest>|<none>": {
     countChanging: false,
     reason: "Transport wrapper that replays a WriteRequest already classified at its builder site.",
+  },
+  "features/conversation/held-sends.ts#send|request|builder:this.#writes.requestOf|<dynamic>": {
+    countChanging: false,
+    reason:
+      "Inbox Compose's retry resends the WriteRequest an earlier send built, which its builder site classifies.",
   },
   "features/writes/useKeyedWrite.ts#useKeyedWrite|request|builder:request|<dynamic>": {
     countChanging: false,
