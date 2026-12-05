@@ -33,10 +33,10 @@ import {
   requestApprovalCommand,
 } from "./documents";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
+import { issuesCommand } from "./issue-listing";
 import {
   claimCommand,
   issueCommand,
-  issuesCommand,
   issueUpdateCommand,
   relatedCommand,
   resultCommand,

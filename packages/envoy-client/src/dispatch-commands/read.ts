@@ -216,9 +216,10 @@ export async function readCommand(
     // to tell a post that is gone from an issue that was never there (dispatch://INFRA-1523).
     // The read asks for the node the comment's anchor names (`node_anchor=true`), which its
     // anchor line prints: a comment on a lens, a finding, a risk, a constraint or a result
-    // answers `anchor: null` to a read that does not ask.
+    // answers `anchor: null` to a read that does not ask. The cut goes whole, so the read still
+    // learns what the answer left out.
     const comment = await client
-      .getComment(id, { ...cut, nodeAnchors: true })
+      .getComment(id, cut, { nodeAnchors: true })
       .catch(async (error: unknown) => {
         throw await refuseMissingOfRef(
           error,
@@ -451,7 +452,7 @@ export async function readCommand(
     // read of one comment does.
     const [owner, comments] = await Promise.all([
       client.getIssue(issueKey, cut),
-      client.getComments(issueKey, { ...cut, nodeAnchors: true }),
+      client.getComments(issueKey, cut, { nodeAnchors: true }),
     ]);
     const pictures = await picturesOf(datedBodies(comments));
     return {

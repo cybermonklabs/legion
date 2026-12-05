@@ -856,8 +856,11 @@ export interface IssueReadOptions {
   readonly events?: number | "all" | undefined;
 }
 
-/** What a comment read asks of Dispatch beside the comment. */
-export interface CommentReadOptions extends AsOfRead {
+/** What a comment read asks of Dispatch beside the comment. It is a parameter of its own after
+ *  the read's `AsOfRead`, never merged into it: a read command's cut is a `ReadCut`, whose
+ *  `answeredAt` and `absent` are methods a spread leaves behind, and with them the cut the answer
+ *  names and the fields it left out. */
+export interface CommentReadOptions {
   /** Sends `?node_anchor=true`, so each comment whose anchor names a node or a block carries
    *  `node_anchor` (`CommentNodeAnchor`). A Dispatch older than the member ignores the parameter
    *  and answers none. */
@@ -3310,8 +3313,12 @@ export class DispatchClient {
     await this.#json("DELETE", ["api", "v1", "comments", id, "followers", sessionId], { actor });
   }
 
-  async getComment(id: string, options: CommentReadOptions = {}): Promise<CommentRead> {
-    return this.#read(["api", "v1", "comments", id], nodeAnchorQuery(options), options);
+  async getComment(
+    id: string,
+    read: AsOfRead = {},
+    options: CommentReadOptions = {}
+  ): Promise<CommentRead> {
+    return this.#read(["api", "v1", "comments", id], nodeAnchorQuery(options), read);
   }
 
   /** Resolves a comment thread as `actor`; the server takes no reason and any actor may resolve. */
@@ -3353,12 +3360,13 @@ export class DispatchClient {
 
   async getComments(
     issue: string,
+    read: AsOfRead = {},
     options: CommentReadOptions = {}
   ): Promise<CommentWithNodeAnchor[]> {
     return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, options), "comments"],
+      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "comments"],
       nodeAnchorQuery(options),
-      options
+      read
     );
   }
 
