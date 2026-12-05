@@ -39,15 +39,11 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# git_fixture <args>: git with no configuration of the machine or of the user it runs as, the way
-# each case runs the script too, and an identity for the fixture's commits.
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
     -c user.email=ci-test@example.com "$@"
 }
 
-# The fixture's history, written by one git fast-import straight into the origin: each commit
-# holds the same migration file, and a commit's mark is its number in the stream.
 origin="$work/origin.git"
 git_fixture init -q --bare "$origin"
 # GitHub serves any commit reachable from a ref by its sha; a bare repository serves only its
@@ -57,8 +53,6 @@ stream="$work/history.fi"
 printf 'blob\nmark :1\ndata <<EOF\nCREATE TABLE t (id int);\nEOF\n\n' > "$stream"
 mark=1
 
-# commit <message> [<parent mark> [<merged mark>]]: appends a commit to the stream, a root when
-# no parent is given; sets mark to its mark.
 commit() {
   mark=$((mark + 1))
   {
@@ -77,8 +71,6 @@ commit() {
   } >> "$stream"
 }
 
-# line <count> <label> [<parent mark>]: <count> commits in a line on <parent mark>, or on a new
-# root; sets mark to the last one's mark.
 line() {
   local count=$1 label=$2 parent=${3:-} i
   for ((i = 1; i <= count; i++)); do
@@ -104,7 +96,6 @@ line 25 'main, latest' "$newer_mark"
 main_tip_mark=$mark
 line 100 'feature' "$fork_mark"
 feature_mark=$mark
-# A branch forked at main's 50th commit that merged main's 150th, then went on.
 line 3 'merged branch, before the merge' "$early_mark"
 commit 'Merge main into the branch' "$mark" "$later_mark"
 line 2 'merged branch, after the merge' "$mark"
@@ -118,8 +109,6 @@ commit 'two paths, the short one' "$later_mark"
 short_mark=$mark
 commit 'Merge the short path' "$long_mark" "$short_mark"
 two_paths_mark=$mark
-# The same two paths with the merge's parents the other way round: the short branch merged the
-# long one.
 commit 'Merge the long path' "$short_mark" "$long_mark"
 mirror_mark=$mark
 # The same short branch merged into a path of 1100 commits on main's 175th, more than the script's
@@ -193,8 +182,6 @@ pick() {
 # holds <checkout> <sha>: true when the commit is in the checkout, for the check to read.
 holds() { git -C "$1" cat-file -e "$2^{commit}" 2> /dev/null && echo true || echo false; }
 
-# has_lines <text> <lines>: true/false for check; true when each line of <lines> is a whole line
-# of <text>, compared as a fixed string.
 has_lines() {
   local line
   while IFS= read -r line; do
@@ -425,8 +412,6 @@ whole_clone() {
   echo "$dir"
 }
 
-# stays_whole <clone> <commit>: true when the clone is not shallow and the commit's whole history,
-# as the origin counts it, still reads in the clone, for the check to read.
 stays_whole() {
   [ "$(git -C "$1" rev-parse --is-shallow-repository)" = false ] &&
     [ "$(git -C "$1" rev-list --count "$2")" = "$(git_fixture -C "$origin" rev-list --count "$2")" ] &&

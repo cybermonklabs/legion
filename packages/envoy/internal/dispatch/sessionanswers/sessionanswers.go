@@ -148,15 +148,16 @@ func destinationPredicate(since, topic string) string {
 // replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
 // whose actor is the user the answer names, one per answer time (a settlement that restores an
 // answered block writes the same answer again under its editor). answer_events reads the listed
-// asks' ask.answered events by their payload id alone (events_ask_payload_id) and is materialized,
-// so the actor check runs on those few rows: with it inside the scan, the planner ANDs in
-// events_person_words_with_declines, whose predicate the check implies, and reads every entry of
-// that index for each ask. row_answer is the row's own answer beside it, whose act scan lays on the
-// node's answer; it is null on every other arm.
+// asks' ask.answered events by their payload id alone (presentAnswerEvents, through
+// events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
+// those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
+// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
+// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
+// other arm.
 var query = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents) + itemRows + itemOrder
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
 // destination arm, created since $1 with the session's topic $2 in its published_destinations,
@@ -185,14 +186,30 @@ var cutPublicationQuery = `
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it.
+// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
 var cutQuery = `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents) + itemRows + itemOrder
 
-const itemSources = `mentioned as (
+// presentAnswerEvents is the from item and the where clause of answer_events at the present: the
+// ask.answered events of the asks answer_ids lists, read by their type and their payload id
+// through events_ask_payload_id.
+const presentAnswerEvents = `events e
+		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)`
+
+// cutAnswerEvents is the from item and the where clause of answer_events at the cut $4 (cutQuery):
+// the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
+// query keeps presentAnswerEvents, since only a read at a cut may take events_ask_state (migration
+// 20261120004316).
+var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$4::timestamptz`) + `
+		where e.type = 'ask.answered'`
+
+// itemSources lists the items of each source of query and cutQuery, answerEvents being the from
+// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
+func itemSources(answerEvents string) string {
+	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'
@@ -200,8 +217,7 @@ const itemSources = `mentioned as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
-		from events e
-		where e.type = 'ask.answered' and e.payload->>'id' in (select id from answer_ids)
+		from ` + answerEvents + `
 	), decline_ids as (
 		-- A decline carries its own words, so the arm keeps the resolution the event recorded.
 		-- An ask holds at most one decline: a resolved ask is not resolved again (api's
@@ -230,6 +246,7 @@ const itemSources = `mentioned as (
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'
 	)`
+}
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (nodeAnswer). At a cut the asks shadow names no node, so nodeAnswer reads the
