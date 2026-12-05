@@ -90,17 +90,21 @@ var buildNamedHeaders = []struct{ route, name, reason string }{
 
 // conditionalReadHeaders are the headers of a conditional read (RFC 9110 §13.1.2, RFC 9111
 // §5.2): a strong ETag that hashes the bytes an answer sends and the Cache-Control that comes with
-// it (api's tagAnswers). A build tags answers that an earlier build did not, so the comparison
-// leaves such a header out of an answer whose manifest answer carries none: its body, which the
-// comparison holds, is what it validates. Where the manifest's answer carries one, the comparison
-// holds it as any other header.
+// it, which api's tagAnswers puts on every /api/v2 JSON answer and no /api/v1 one. A previous
+// release that has no such layer answers /api/v2 untagged, so on a route under
+// conditionalReadPrefix the comparison leaves such a header out of an answer whose manifest answer
+// carries none: its body, which the comparison holds, is what it validates. Where the manifest's
+// answer carries one, and on every other route, the comparison holds it as any other header.
 var conditionalReadHeaders = []string{"ETag", "Cache-Control"}
 
+// conditionalReadPrefix is the start of every route whose answers tagAnswers tags.
+const conditionalReadPrefix = "GET /api/v2/"
+
 // answerDifference says how got differs from want, two answers of one read of route, and is empty
-// when it does not: the status, every header but unreadHeaders and a conditionalReadHeaders
-// header that want lacks, each of route's buildNamedHeaders by its presence alone, and the body,
-// decoded where want is JSON and compared but for route's unreadMembers, and byte for byte where
-// it is not.
+// when it does not: the status, every header but unreadHeaders and, on a route under
+// conditionalReadPrefix, a conditionalReadHeaders header that want lacks, each of route's
+// buildNamedHeaders by its presence alone, and the body, decoded where want is JSON and compared
+// but for route's unreadMembers, and byte for byte where it is not.
 func answerDifference(route string, want, got versionAnswer) string {
 	if want.status != got.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
@@ -124,9 +128,11 @@ func answerDifference(route string, want, got versionAnswer) string {
 		wantHeader.Del(key)
 		gotHeader.Del(key)
 	}
-	for _, name := range conditionalReadHeaders {
-		if key := http.CanonicalHeaderKey(name); wantHeader[key] == nil {
-			gotHeader.Del(key)
+	if strings.HasPrefix(route, conditionalReadPrefix) {
+		for _, name := range conditionalReadHeaders {
+			if key := http.CanonicalHeaderKey(name); wantHeader[key] == nil {
+				gotHeader.Del(key)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(wantHeader)) {
@@ -339,12 +345,13 @@ func (m versionManifest) withOneByteChanged(t *testing.T, read versionRead) vers
 // The comparison the two-build version tests hold each answer to. A later reading that differs
 // from the manifest only in what the comparison leaves out (the Date and Content-Length headers,
 // the search's took_ms and search_id, the value of the issue references' ETag, which names the
-// build that answered, and an ETag and Cache-Control on an answer whose manifest answer carries
-// none) differs in nothing. Each entry of the manifest changed by one byte (withOneByteChanged), a
-// raw download and three JSON answers, fails the comparison with one line, which names that
-// entry's version and route; so does a header or a member the later answer adds, a status it
-// changes, an issue references answer that drops its ETag, and a download whose ETag, which the
-// manifest's answer carries, changes.
+// build that answered, and an ETag and Cache-Control on an /api/v2 answer whose manifest answer
+// carries none) differs in nothing. Each entry of the manifest changed by one byte
+// (withOneByteChanged), a raw download and four JSON answers, fails the comparison with one line,
+// which names that entry's version and route; so does a header or a member the later answer adds,
+// a status it changes, an ETag and Cache-Control an /api/v1 answer adds, an issue references
+// answer that drops its ETag, and a download whose ETag, which the manifest's answer carries,
+// changes.
 func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute(t *testing.T) {
 	t.Parallel()
 	const versionRoute = "GET /api/v1/artifacts/{id}/versions/{number}"
@@ -353,6 +360,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{subject: "chain.md version 3", route: versionRoute, target: "/api/v1/artifacts/a1/versions/3", trees: true},
 		{subject: "the search for zeppelin", route: "GET /api/v1/search", target: "/api/v1/search?q=zeppelin"},
 		{subject: "the issue's references", route: "GET /api/v1/issues/{key}/references", target: "/api/v1/issues/RBK-1/references"},
+		{subject: "chain.md version 3", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3", trees: true},
 	}
 	header := func(contentType string, length int) http.Header {
 		return http.Header{
@@ -377,6 +385,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			references.header.Set("ETag", `"previous-build"`)
 			return references
 		}(),
+		reads[4].key(): answer("application/json", `{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n"}`),
 	}
 	manifest := readEvery(reads, func(r versionRead) versionAnswer { return recorded[r.key()] })
 	later := readEvery(reads, func(r versionRead) versionAnswer {
@@ -387,7 +396,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			answer.body = []byte(`{"took_ms":12,"search_id":"s2","results":[{"id":"a1","rank":0.5}]}`)
 			answer.header.Set("Content-Length", strconv.Itoa(len(answer.body)))
 		}
-		if r == reads[1] {
+		if r == reads[4] {
 			answer.header.Set("ETag", `"sha256-of-the-answer"`)
 			answer.header.Set("Cache-Control", "private, no-cache")
 		}
@@ -397,7 +406,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		return answer
 	})
 	if differences := manifest.differences(later); len(differences) != 0 {
-		t.Fatalf("a reading that differs only in the Date and Content-Length headers, the search's took_ms and search_id, the issue references' ETag value, and the ETag and Cache-Control a JSON answer adds differs from the manifest:\n%s",
+		t.Fatalf("a reading that differs only in the Date and Content-Length headers, the search's took_ms and search_id, the issue references' ETag value, and the ETag and Cache-Control an /api/v2 answer adds differs from the manifest:\n%s",
 			strings.Join(differences, "\n"))
 	}
 
@@ -414,6 +423,10 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		change func(*versionAnswer)
 	}{
 		{"a header the answer adds", func(a *versionAnswer) { a.header.Set("X-Content-Type-Options", "nosniff") }},
+		{"an ETag and Cache-Control an /api/v1 answer adds", func(a *versionAnswer) {
+			a.header.Set("ETag", `"v3"`)
+			a.header.Set("Cache-Control", "private, no-cache")
+		}},
 		{"a member the answer adds", func(a *versionAnswer) {
 			a.body = []byte(`{"number":3,"markdown":"# Chain\n\nThe lighthouse of version 3.\n","markdown_tree":{"type":"doc"},"text_form":2}`)
 		}},
