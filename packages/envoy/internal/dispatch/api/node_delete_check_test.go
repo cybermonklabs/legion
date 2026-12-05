@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // c-node-delete's own helpers.
@@ -310,7 +311,7 @@ func holdWriteLocks(t *testing.T, database *store.Store, room bool, issues []str
 func waitingIn(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select left(query, 240) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()`)
+		`select left(query, 240) from pg_stat_activity where `+lockwaittest.Waiting+` and datname = current_database()`)
 	if err == nil {
 		var waiting []string
 		if waiting, err = pgx.CollectRows(rows, pgx.RowTo[string]); err == nil {

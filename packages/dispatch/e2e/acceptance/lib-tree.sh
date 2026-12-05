@@ -749,7 +749,7 @@ tree_peer_start() {
 # closes the two descriptors; safe when none runs.
 tree_peer_stop() {
   [[ -n "$peer_pid" ]] || return 0
-  printf 'quit\n' >&"$peer_in" 2>/dev/null || true
+  printf 'quit\n' 1>&"$peer_in" 2>/dev/null || true
   exec {peer_in}>&- {peer_out}<&-
   wait "$peer_pid" 2>/dev/null || true
   peer_pid=""

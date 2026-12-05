@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The values the block index states of every block beside its parent, spelled out here rather
@@ -813,7 +814,7 @@ func requireAPassThatWaitedDatesItsTuplesAfter(t *testing.T, database *store.Sto
 		var waiting int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and state = 'active'
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+` and state = 'active'
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("read whether the request waits at the owner row: %v", err)
 		}

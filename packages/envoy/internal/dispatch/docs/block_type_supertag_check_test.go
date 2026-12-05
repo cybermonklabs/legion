@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // blockTypeSupertagCommit is the commit the test stamps the envoy-dispatch it converts with, and
@@ -263,7 +264,7 @@ func TestEveryTypedBlockNodeCarriesItsTypesSupertag(t *testing.T) {
 	// which puts the plan_role pr1 into a document that holds none. From here on the process creates
 	// what its manifest stages for the next version (pmdoc.CreateStagedForTest), as the release that
 	// creates plan_role does, so the plan holds a block of that type too.
-	t.Cleanup(pmdoc.CreateStagedForTest())
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	plan, _ := blockTypeSupertagDocument(t, database, service, "CORE-1", "CORE", "plan-md", false, model.ArtifactRolePlan, blockTypeSupertagPlan, nil, false)
 	documents := map[string]string{"spec": spec, "verification-md": verification, "plan-md": plan}
 	refKeys := map[string]string{}
