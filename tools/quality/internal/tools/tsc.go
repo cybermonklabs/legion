@@ -512,10 +512,13 @@ func tscReadEach[T any](ctx context.Context, compiler, root string, programs []s
 // tscSteps is what Run does on one side, read from each program's configuration: Build, then
 // Check, between two cleans of Clean.
 type tscSteps struct {
-	// Build is each program that a composite program of Check references, which one `tsc -b`
-	// builds before any check: a check reads a referenced program through the declarations its
-	// build writes, and reports TS6305 for each import of one that is not built. One process
-	// builds them all, so no two compilers write one output.
+	// Build is each program that a composite program of Check references, which one `tsc -b
+	// --noCheck` builds before any check: a check reads a referenced program through the
+	// declarations its build writes, and reports TS6305 for each import of one that is not built.
+	// The build writes those declarations and checks no type, since the referenced program's own
+	// check type-checks it with the report's flags, which `tsc -b` refuses (TS5094): a checked
+	// build would type-check each referenced program a second time. One process builds them all,
+	// so no two compilers write one output.
 	Build []string
 	// Check is each program but the solutions, with the flags of its `tsc -p`.
 	Check []tscCheck
@@ -552,10 +555,11 @@ func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
 	return steps
 }
 
-// tscBuild runs `tsc -b <programs>` in root, or with clean `tsc -b --clean <programs>`, and with
-// no program runs nothing. An exit of 0, 1 or 2 is a build that ran: its diagnostics are each
-// program's own, which that program's check prints. Any other exit (3, a project it could not
-// read; 4, a reference cycle) is a build that could not run, named with its last lines.
+// tscBuild runs `tsc -b --noCheck <programs>` in root, or with clean `tsc -b --clean <programs>`,
+// and with no program runs nothing. An exit of 0, 1 or 2 is a build that ran: the build reports
+// no type error, and each program's diagnostics are its own, which that program's check prints.
+// Any other exit (3, a project it could not read; 4, a reference cycle) is a build that could not
+// run, named with its last lines.
 func tscBuild(ctx context.Context, compiler, root string, clean bool, programs []string) error {
 	if len(programs) == 0 {
 		return nil
@@ -563,6 +567,8 @@ func tscBuild(ctx context.Context, compiler, root string, clean bool, programs [
 	args := []string{compiler, "-b"}
 	if clean {
 		args = append(args, "--clean")
+	} else {
+		args = append(args, "--noCheck")
 	}
 	args = append(args, programs...)
 	out, err := command(ctx, root, nil, "bun", args...)
