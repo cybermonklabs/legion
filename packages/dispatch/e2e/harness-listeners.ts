@@ -82,8 +82,9 @@ function dispatchListeners(): HarnessListener[] {
   }
   const sharedKey = randomBytes(32).toString("base64url");
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
-  // The asset walks use two builds of this tree. An older server may not support the override
-  // with dev sign-in, and the OIDC test uses the production cookie mode, which must refuse it.
+  // Fixture RUM settings only while both servers are this tree's: a release's server named by
+  // DISPATCH_E2E_BINARY_B may not take the intake override with dev sign-in, and the OIDC test
+  // uses the production cookie mode, which must refuse it. B's web dist may still be a release's.
   const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: harnessSignIn === "dev" && !binaryB ? "1" : "0" };
   const heldAhead = {
     keeperEnv: "DISPATCH_E2E_LISTEN_FROM",
