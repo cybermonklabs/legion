@@ -15,6 +15,8 @@ GATE = harness("go_test_test", "Test the Go test runner, its retry and its trace
     ("packages/envoy/scripts/database-skips.sh", "the skip counter two cases run under the runner, copied into the fixture module"),
     ("packages/envoy/scripts/backend-count.sh", "the store counter two cases run under the runner, copied into the fixture module"),
     (f"{SCRIPTS}/race_memory.py", "the sampler go-test.sh --race-memory runs gotestsum under, copied beside it"),
+    (f"{SCRIPTS}/harness-pool.sh", "the pool one case queues its go tests through, run from the repository where it is"),
+    (f"{SCRIPTS}/harness_line_times.py", "the stamper harness-pool.sh starts beside each harness it queues"),
     (f"{SCRIPTS}/testdata/go-test/**", "the fixture module every case runs the real go and gotestsum over"),
     (".github/actions/install-gotestsum/**", "the install of the gotestsum the harness runs"),
     (".github/actions/install-bpftrace/**", "the install of the pinned bpftrace the harness's traced cases run under"),

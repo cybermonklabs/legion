@@ -175,12 +175,13 @@ echo "case: a harness takes the starting step's environment and working director
 fresh environment
 export HARNESS_POOL_SLOTS=2
 mkdir -p "$m/workdir"
-# shellcheck disable=SC2016 # the harness, not this shell, expands $STEP_VALUE and $PWD
-(cd "$m/workdir" && STEP_VALUE=from-the-step "$pool" start env bash -c 'echo "value=$STEP_VALUE dir=$PWD"')
+# shellcheck disable=SC2016 # the harness, not this shell, expands $STEP_VALUE, $PWD and $HARNESS_POOL_NAME
+(cd "$m/workdir" && STEP_VALUE=from-the-step "$pool" start env bash -c 'echo "value=$STEP_VALUE dir=$PWD"; echo "name=$HARNESS_POOL_NAME"')
 run_wait
 check "it passes" "$(is "$status" 0)"
 check "it read the step's env" "$(contains "$out" '^value=from-the-step ')"
 check "in the step's directory" "$(contains "$out" "dir=$m/workdir\$")"
+check "and sees its entry's name as HARNESS_POOL_NAME" "$(contains "$out" '^name=env$')"
 
 echo "case: a harness's CPU seconds are its own: a loop's are many, a sleep's next to none"
 fresh cpu

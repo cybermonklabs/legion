@@ -4773,9 +4773,12 @@ retry (.github/actions/ci-ok-retries, .github/scripts/ci-ok-retries.sh). databas
 backend-count.sh run their go test under the same script and count each test by the last attempt
 that ran it (.github/scripts/go-test.jq's last_attempt_results), so a test that failed once and
 passed on its rerun is counted as passed. packages/envoy/infra/scripts/natslive.sh runs its three
-go tests under it at once, so it names each one's jsonfile itself (GO_TEST_JSONFILE, a file mktemp
-makes in that directory): go-test.sh's own choice, the next free `<job>-<n>.jsonl`, could give two
-runs that start together the same file.
+go tests under it at once and names each one's jsonfile itself (GO_TEST_JSONFILE, a file mktemp
+makes in that directory). go-test.sh's own choice takes the first `<job>-<n>.jsonl` it creates
+itself, so runs that start together get a file each; a run the harness pool started takes the pool
+entry's name instead, `<entry>.jsonl`, or `<entry>-<n>.jsonl` where that file is taken, since the
+job's other records name the run by its entry (postgres-roundtrips.sh's --invocation, and the rows
+of go_cpu_record.py, which names each run by its jsonfile's name).
 
 ## What the ci-filters job holds every filter and every workflow file to
 
