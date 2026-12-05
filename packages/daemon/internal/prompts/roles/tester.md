@@ -13,7 +13,7 @@ Environment or secret-scrub evidence (for example "`LEGION_*`/`DISPATCH_*`/`ENVO
 
 ## A new head
 
-A check that the change since its pass cannot affect is not run again: record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` (*What a result is* in `skill://legion-worker/references/results.md`).
+A check that the change since its pass cannot affect is not run again: record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` and `--negative-control` carrying the earlier pass's `negative_control` from `dispatch results --issue <issue> --json` (*What a result is* in `skill://legion-worker/references/results.md`).
 
 ## Workspace restrictions
 
