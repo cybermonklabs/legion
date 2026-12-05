@@ -177,6 +177,45 @@ func issuesShadow(cut string) string {
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }
 
+// IssueUnchangedAfter is the SQL test that no event of the issue whose present row the alias
+// issue names began after the cut cut (a timestamptz literal), read off that row alone: its
+// updated_at is at or before the cut. It reads no event. Every event the issues shadow reads of
+// an issue - its whole-issue events, its claims and the rest of its activity - names the issue as
+// its owner, and the append of each keeps the row's updated_at at or past the event's created_at
+// in the event's own statement (events.Broker.QueueAppend, greatest(issues.updated_at,
+// appended.created_at)); and no write moves updated_at back (api's issueUpdatedNow and
+// issueClaimedNow take the greatest too). So an issue whose updated_at is at or before the cut
+// has no event after the cut. An issue whose updated_at passed the cut with no event after it, a
+// patch whose clock_timestamp() is later than its event's start, is read from the shadow, which
+// answers it the same. Before release 21.0.0 a claim or a release could move an issue's
+// updated_at back (CHANGELOG.md: those writes "now" keep the later value), so a row written then
+// could hold an updated_at before its newest event.
+//
+// No event after the cut is not an issue at the cut: the shadow holds an issue only where a
+// whole-issue event of it is at or before the cut (issueStateAt), and the test is exact on an
+// issue whose row came with such an event. The create writes each row so: api's createIssueFrom
+// (issue_create.go) inserts the row and appends its issue.created in one transaction, and the
+// row's created_at and updated_at and the event's created_at are each that transaction's now().
+// Two writers leave a row with no whole-issue event: cmd/dispatch-seed, whose writeIssues
+// (write_core.go) records no event of an issue, and a reset of the event log that keeps the issue
+// rows, whose issues textversions' seedIssue reads from their rows. The browser suite's fixtures
+// insert such rows too (e2e/delivery-seed.ts). On such a row the
+// test holds at every cut at or after its updated_at, and the shadow holds no issue at any cut:
+// a reader that takes the present row in place of the shadow's then answers an issue the shadow
+// does not, as api's message arm keeps a message whose issue the shadow's inner join drops, and
+// the other arms give a title, a status and a project where the shadow gives none.
+//
+// Where it holds, the newest whole-issue event at the cut (s) is the issue's newest of all, and
+// it carries the issue as its write read the row back (model.IssueEventPayload), so the shadow's
+// title and status are the row's; its updated_at, the greatest of its events' times and that
+// payload's own, is the row's, which is the greatest of the same writes. The shadow reads one
+// input more, the primary document's version at the cut, for search and title_lexemes alone; a
+// reader that takes columns of the present row in place of the shadow's takes neither of those
+// (api's searchAsOfRowThen).
+func IssueUnchangedAfter(issue, cut string) string {
+	return `(` + issue + `.updated_at <= ` + cut + `)`
+}
+
 // issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a

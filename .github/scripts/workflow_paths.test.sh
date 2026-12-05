@@ -28,8 +28,6 @@ source "$script_dir/test-lib.sh"
 
 ln -s "$script_dir/workflow_paths.py" "$work/workflow_paths.py"
 
-# py <statements> [argument ...]: runs the statements with the model as `wp` and the arguments in
-# sys.argv[1:], and echoes what they print.
 py() {
   local statements=$1
   shift
@@ -38,30 +36,22 @@ import workflow_paths as wp
 $statements" "$@"
 }
 
-# matches <pattern> <path>: true/false for check — whether glob_regex(<pattern>) matches the whole
-# path, which is how Filter and PathsFilter ask it.
 matches() {
   py 'print(str(wp.glob_regex(sys.argv[1]).fullmatch(sys.argv[2]) is not None).lower())' "$1" "$2"
 }
 
-# covers <path> <pattern>...: true/false — whether a GitHub `paths` list of those patterns covers
-# the path. No pattern is the empty list, not the absent filter.
 covers() {
   local path=$1
   shift
   py 'print(str(wp.Filter(sys.argv[2:]).covers(sys.argv[1])).lower())' "$path" "$@"
 }
 
-# ignore_covers <path> <pattern>...: the same for a `paths-ignore` list, where a path no pattern
-# names is the covered one.
 ignore_covers() {
   local path=$1
   shift
   py 'print(str(wp.Filter(sys.argv[2:], ignore=True).covers(sys.argv[1])).lower())' "$path" "$@"
 }
 
-# filter_covers <quantifier> <path> <pattern>...: true/false — whether a dorny/paths-filter filter
-# of those patterns, under that predicate-quantifier, matches the path.
 filter_covers() {
   local quantifier=$1 path=$2
   shift 2
@@ -69,7 +59,6 @@ filter_covers() {
     "$quantifier" "$path" "$@"
 }
 
-# refused_quantifier <name>: what PathsFilter raises for a quantifier it does not model.
 refused_quantifier() {
   py 'try:
     wp.PathsFilter(["mod/**"], sys.argv[1])
@@ -79,19 +68,15 @@ else:
     print("no refusal")' "$1"
 }
 
-# triggers <workflow>: the event names events() reads from that YAML document, space separated.
 triggers() {
   py 'import yaml
 print(" ".join(str(name) for name in wp.events(yaml.safe_load(sys.argv[1]))))' "$1"
 }
 
-# unread <pattern>...: the patterns unread_patterns refuses, space separated.
 unread() { py 'print(" ".join(wp.unread_patterns(sys.argv[1:])))' "$@"; }
 
-# unread_filter <pattern>...: the patterns unread_filter_patterns refuses, space separated.
 unread_filter() { py 'print(" ".join(wp.unread_filter_patterns(sys.argv[1:])))' "$@"; }
 
-# walked: every file walk() finds under the working directory, sorted, space separated.
 walked() { py 'print(" ".join(sorted(wp.walk())))'; }
 
 echo "case: ** spans directories, * and ? stay inside one"
