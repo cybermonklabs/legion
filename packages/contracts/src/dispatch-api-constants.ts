@@ -331,6 +331,9 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
 
+/** A session that runs `!` input as shell commands in Send and Aside. Not a delivery mode. */
+export const SHELL_INPUT_CAPABILITY = "shell-input";
+
 /**
  * The four states one delivery attempt, of a message or of a mention, is in.
  *

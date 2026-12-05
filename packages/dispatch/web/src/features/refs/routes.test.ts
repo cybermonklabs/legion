@@ -3,11 +3,15 @@ import { expect, test } from "bun:test";
 import { artifactVersionPath } from "../../api/client";
 import { agentsAddress } from "../agents/agent-search";
 import {
+  AGENT_WORKSPACE_PATH,
+  buildAgentLivePath,
   buildIssuePath,
   buildProjectPath,
   issueTabForRoute,
+  parseAgentLivePath,
   parseIssuePath,
   parseProjectPath,
+  routeFillsViewport,
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
@@ -46,6 +50,46 @@ function paged(route: DispatchReferenceRoute): PagedReferenceRoute {
   }
   return route;
 }
+
+test("the live workspace address round-trips both sessions and encodes each id", () => {
+  const route = { left: "omp:a+b", right: "claude:b+c" };
+  const path = buildAgentLivePath(route);
+  expect(path).toBe("/agents/omp%3Aa%2Bb/live?beside=claude%3Ab%2Bc");
+  const url = new URL(path, "https://dispatch.test");
+  expect(parseAgentLivePath(url.pathname, url.search)).toEqual(route);
+  expect(parseAgentLivePath(AGENT_WORKSPACE_PATH)).toEqual({ left: null, right: null });
+  expect(routeFillsViewport(AGENT_WORKSPACE_PATH)).toBe(true);
+  expect(routeFillsViewport("/agents")).toBe(false);
+});
+
+test("the live workspace ignores invalid, repeated, and duplicate beside sessions", () => {
+  for (const search of [
+    "?beside=",
+    "?beside=a%2Fb",
+    "?beside=planner",
+    "?beside=a&beside=b",
+    "?beside=a+b",
+  ]) {
+    expect(parseAgentLivePath("/agents/planner/live", search)).toEqual({
+      left: "planner",
+      right: null,
+    });
+  }
+  expect(buildAgentLivePath({ left: "planner", right: "planner" })).toBe("/agents/planner/live");
+  expect(parseAgentLivePath("/agents/planner/artifacts/a", "?beside=reviewer")).toBeUndefined();
+});
+
+test("an invalid left session stays a live address with no valid pane assignment", () => {
+  for (const invalid of ["bad%20id", "bad%2Fid", "bad%00id"]) {
+    const path = `/agents/${invalid}/live`;
+    expect(routeFillsViewport(path)).toBe(true);
+    expect(parseAgentLivePath(path, "?beside=reviewer")).toEqual({
+      invalid: expect.any(String),
+      left: null,
+      right: null,
+    });
+  }
+});
 
 test("artifact references normalize to the plural browser route", () => {
   const route = parseDispatchReference("dispatch://CORE-1/artifact/design@v3");

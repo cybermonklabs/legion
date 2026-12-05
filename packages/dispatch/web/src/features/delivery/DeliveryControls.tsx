@@ -2,10 +2,8 @@ import { type ReactNode, useMemo, useState } from "react";
 
 import type { DeliveryTimelineWithMeasures } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
-import { filterChips } from "../../components/filter-chips";
+import type { FilterChip } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { borderStrong, linkText, surfaceBg } from "../../theme/shell-classes";
@@ -109,9 +107,10 @@ function Facet({
 }
 
 /**
- * The one row the merge timeline's controls sit in: the search box, the one trigger over the
- * facets, and a chip for every value that is on, so every facet can be set and taken off from
- * this row in either view.
+ * The control bar the merge timeline's controls sit in (`ControlRow`), handed each control as its
+ * props: the search box, **Filter** over the facets, and a chip for every value that is on, which
+ * the trigger's panel lists at its top too, so every facet can be set and taken off from this bar
+ * in either view. The timeline has no **Clear filters**: each chip takes its own value off.
  *
  * The panel holds the four facets that are no column of the list. While the List view is chosen
  * (`columnsDrawn`) the other five belong to the headers of the columns they narrow, where
@@ -125,13 +124,12 @@ function Facet({
  * counts here are the answer's, never the page's. A value's count is drawn only while the answer
  * on screen is the one for the window, filters and search the address names (`counted`): while a
  * new read is out the previous answer stays on screen, and its counts would be the last filter's.
- * **Edit groups**, at the foot of this panel, opens the session-groups editor, whose saves refresh
- * `project`'s Evals tab, and which lists the sessions of the answer on screen with how many pull
- * requests of the window each is first on, whatever the facets and the search
- * (`sessionPRCounts` in Dispatch's `api/delivery.go`). It draws each count while the answer on
- * screen is the one for the window the address names (`windowCounted`): where the address names
- * another window, they are the previous window's, and a new facet's or search's read in the same
- * window changes none of them.
+ * **Edit groups**, at the foot of this panel, opens the session-groups editor under the bar,
+ * whose saves refresh `project`'s Evals tab. It lists the sessions of the answer on screen with
+ * how many pull requests of the window each is first on, whatever the facets and the search
+ * (`sessionPRCounts` in Dispatch's `api/delivery.go`). It draws each one's count under its
+ * window's gate (`windowCounted`): where the address names another window, they are the previous
+ * window's, and a new facet's or search's read in the same window changes none of them.
  *
  * The row is drawn from the address alone wherever its caller draws it before the first answer
  * (`data` undefined), so a link's narrowing has its chip, its count and its way off while the
@@ -228,7 +226,7 @@ export function DeliveryControls({
     }
     return value;
   };
-  const chosen = FACETS.flatMap(({ key, label }) =>
+  const chosen: FilterChip[] = FACETS.flatMap(({ key, label }) =>
     filters[key].map((value) => ({
       key: `${key}:${value}`,
       label: `${label}: ${valueLabel(key, value)}`,
@@ -237,29 +235,18 @@ export function DeliveryControls({
   );
   const inPanel = columnsDrawn ? PANEL_FACETS : FACETS;
   return (
-    <ControlRow
-      chips={filterChips(chosen, "compact")}
-      search={
-        <SearchBox
-          className="w-full"
-          label="Search pull requests"
-          onChange={(value) => onFilters({ ...filters, search: value })}
-          placeholder="Title or PR id"
-          size="compact"
-          value={filters.search}
-        />
-      }
-      size="compact"
-      trigger={
-        <PanelTrigger
-          count={chosen.length}
-          label="Filter"
-          onOpenChange={setPanelOpen}
-          open={panelOpen}
-          size="compact"
-          stacked
-        >
-          {() => (
+    <>
+      <ControlRow
+        chips={chosen}
+        search={{
+          label: "Search pull requests",
+          onChange: (value) => onFilters({ ...filters, search: value }),
+          placeholder: "Title or PR id",
+          value: filters.search,
+        }}
+        size="compact"
+        trigger={{
+          children: () => (
             <>
               {inPanel.map(({ key, label }) => (
                 <Facet
@@ -286,10 +273,16 @@ export function DeliveryControls({
                 </button>
               )}
             </>
-          )}
-        </PanelTrigger>
-      }
-    >
+          ),
+          count: chosen.length,
+          label: "Filter",
+          onOpenChange: setPanelOpen,
+          open: panelOpen,
+          stacked: true,
+        }}
+      />
+      {/* What Edit groups opens stands under the bar, outside it: a dialog at the window's
+          right edge, so it takes no room in the tab's column. */}
       {editingGroups && data !== undefined ? (
         <SessionGroupsEditor
           counted={windowCounted}
@@ -300,6 +293,6 @@ export function DeliveryControls({
           titles={data.session_titles ?? {}}
         />
       ) : null}
-    </ControlRow>
+    </>
   );
 }

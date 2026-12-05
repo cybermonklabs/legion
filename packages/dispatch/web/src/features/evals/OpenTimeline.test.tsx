@@ -5,6 +5,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { controlBar } from "../../__tests__/chips-line";
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import {
   evalItem,
@@ -348,9 +349,11 @@ function optionNames(listbox: string): (string | null)[] {
     .map((option) => option.getAttribute("aria-label"));
 }
 
-/** The trigger and every chip of the merge timeline's control row, by the name each is read out as. */
+/** The trigger and every chip of the merge timeline's control bar, by the name each is read out
+ *  as: read in the bar itself, since a chip is drawn there and, while the Filter panel is open,
+ *  again at the panel's top, which is portalled outside the bar. */
 function rowControls(): string[] {
-  return within(region("Merge timeline"))
+  return within(controlBar("the merge timeline", region("Merge timeline")))
     .getAllByRole("button", { name: /^(Filter(?: · \d+)?|Remove .* filter)$/ })
     .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
 }
@@ -643,8 +646,12 @@ test("a facet's trigger names the facet and what is picked", async () => {
     "aria-label",
     "Repository: Any repository"
   );
-  // A picked value is a chip of the row, which takes it off again.
-  await user.click(screen.getByRole("button", { name: "Remove Component: Public API filter" }));
+  // A picked value is a chip of the bar, which takes it off again.
+  await user.click(
+    within(controlBar("the merge timeline", region("Merge timeline"))).getByRole("button", {
+      name: "Remove Component: Public API filter",
+    })
+  );
   await waitFor(() => expect(currentSearch().has("component")).toBe(false));
 });
 
@@ -821,7 +828,8 @@ test("in the List a value picked on a column's header draws its chip in the row,
   await user.click(screen.getByRole("button", { name: "Remove Author: octocat filter" }));
   await waitFor(() => expect(currentSearch().has("author")).toBe(false));
   expect(screen.getByRole("button", { name: "Filter Author" })).toBeDefined();
-  expect(rowControls()).toEqual(["Filter · 0"]);
+  // In the control bar's look the trigger says its count only while a narrowing is on.
+  expect(rowControls()).toEqual(["Filter"]);
   // In the List the five stay on their headers: the panel holds the four that are no column.
   await openFilterPanel(user);
   expect(
