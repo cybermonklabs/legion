@@ -305,8 +305,12 @@ func IsGithubAppID(id string) bool {
 // "check_suite") to the observation the CI store records under owner/repo and pull request
 // number. ok is false when the object carries nothing recordable.
 //
-// The object is the check itself, not the webhook body that carries it. The caller supplies
-// the pull request number. REST reconciliation uses the same normalization rules.
+// The object is the check itself, not the webhook body that carries it, and the caller supplies
+// the pull request number: GithubCIObservations takes it from the object's pull_requests, else
+// from the suite's head branch. The CI reconcile maps the same check, read from GitHub's REST
+// listing, through its typed mappings into NormalizeCIObservation, and takes the number from its
+// caller too, because GET /repos/{owner}/{repo}/commits/{sha}/check-runs returns a short
+// check_suite with no head_branch to attribute the run by.
 func GithubCIObservation(event string, object map[string]any, owner, repo, number string) (CIObservation, bool) {
 	obs := CIObservation{
 		Owner:      owner,
@@ -398,24 +402,16 @@ func TerminalStatusState(state string) bool {
 	return false
 }
 
-// GithubStatusObservation maps one commit status object to the observation the CI store records
-// under owner/repo, pull request number and head sha. ok is false for a status with no context or
-// no head, and for one in a state the record does not keep (TerminalStatusState): a pending status
-// is never recorded, so a newer pending status leaves the recorded one in place.
+// NormalizeStatusObservation lowercases the state, keeps only terminal statuses with a SHA and
+// context, and caps text from a REST read. ok is false for a status with no context or no head,
+// and for one in a state the record does not keep (TerminalStatusState): a pending status is
+// never recorded, so a newer pending status leaves the recorded one in place. Each text is capped
+// as a check run's is, and a context past the cap keeps a digest of the whole context
+// (checkName), because the record is keyed by context.
 //
-// The object is the status itself, with context, state, created_at, target_url and description.
-// The caller supplies the sha and pull request number. REST reconciliation uses the same
-// normalization rules.
-func GithubStatusObservation(object map[string]any, owner, repo, number, sha string) (StatusObservation, bool) {
-	return NormalizeStatusObservation(StatusObservation{
-		Owner: owner, Repo: repo, Number: number, SHA: sha,
-		Context: stringValue(object["context"]), State: stringValue(object["state"]),
-		CreatedAt: stringValue(object["created_at"]), URL: stringValue(object["target_url"]), Description: stringValue(object["description"]),
-	})
-}
-
-// NormalizeStatusObservation lowercases the state, keeps only terminal statuses with a SHA
-// and context, and caps text from a webhook or REST read.
+// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
+// GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
+// carries no pull request, and the listener drops it.
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)

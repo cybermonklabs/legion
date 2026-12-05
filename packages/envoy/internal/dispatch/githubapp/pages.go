@@ -126,7 +126,7 @@ func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, rea
 		if _, err := c.checkPageRelation(response.Header, "first"); err != nil {
 			return err
 		}
-		if firstBody != nil && page == response.FirstPage {
+		if page == response.FirstPage {
 			_, err := visit(firstBody)
 			return err
 		}
@@ -134,9 +134,10 @@ func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, rea
 	return fmt.Errorf("%s exceed the %d-page limit", what, maxPages)
 }
 
-// readListPage returns the last attempt's SDK response along with the bounded body.
-// Retry sees the same raw status and headers as Client.Read; other callers receive
-// a rate limit classified against the client's clock.
+// readListPage returns the last attempt's SDK response along with the bounded body. A raw call
+// (restOptions.raw), as ReadListPages makes, receives GitHub's own status and headers for a rate
+// limit (restCall.result), as Retry does; only other callers receive the limit classified against
+// the client's clock.
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
 	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
@@ -155,12 +156,15 @@ func (c *Client) readListPage(ctx context.Context, token, target string, options
 
 // ReadListPages visits each bounded HTTP 200 body, following GitHub's next-page links.
 // If before is non-nil, it runs before each page request. Returning true from visit
-// stops the listing. If another page follows maxPages, the listing returns capped.
-func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage, maxPages int, capped error, limit int64, before func() error, visit func([]byte) (bool, error)) error {
+// stops the listing. If GitHub names a next page after maxPages pages, the listing returns
+// PageLimitError(maxPages), as scanCommitObjects does. A page GitHub answers with any status but
+// 200, a rate limit included, is a *StatusError (checkStatus): the read is raw, so it receives
+// GitHub's own status, as ReadWithin does.
+func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage, maxPages int, limit int64, before func() error, visit func([]byte) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
-	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, capped: capped}, func(target string, _ int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			if err := before(); err != nil {
 				return nil, false, err

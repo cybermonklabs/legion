@@ -419,7 +419,9 @@ func (r publicationRun) matches(head string, appID int64) bool {
 	return r.ID > 0 && r.Name == CheckRunName && r.Head == head && r.App.ID == appID
 }
 
-var errPublicationHistoryPageBound = errors.New("GitHub's check history exceeds the page bound")
+// errPublicationHistoryIncomplete is a check history whose pages GitHub answered do not hold the
+// number of runs its total_count names.
+var errPublicationHistoryIncomplete = errors.New("GitHub's check history is incomplete")
 
 // GitHub documents filter=latest by completed_at, not create id. Preserve that response and
 // supplement it with bounded history: a later-accepted request can have an older completed_at.
@@ -462,7 +464,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	expected := -1
 	observed.ids = []int64{}
 	err = e.GitHub.ReadListPages(ctx, token, path+"&filter=all", 100, 10,
-		errPublicationHistoryPageBound, githubapp.PollResponseLimit, reads.take, func(body []byte) (bool, error) {
+		githubapp.PollResponseLimit, reads.take, func(body []byte) (bool, error) {
 			total, runs, err := decodePublicationPage(body, head, appID)
 			if err != nil {
 				return false, err
@@ -483,7 +485,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 				return true, nil
 			}
 			if len(runs) == 0 || len(seen) > expected {
-				return false, errors.New("GitHub's check history is incomplete")
+				return false, errPublicationHistoryIncomplete
 			}
 			return false, nil
 		})
@@ -491,7 +493,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 		return observed, err
 	}
 	if len(seen) != expected {
-		return observed, errors.New("GitHub's check history is incomplete")
+		return observed, errPublicationHistoryIncomplete
 	}
 	if observed.latest.id != 0 && !seen[observed.latest.id] {
 		return observed, errors.New("GitHub's latest response is absent from its check history")
