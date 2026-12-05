@@ -33,11 +33,11 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] duplicate_of filed_from id issue key needs.[] parent project project.[]",
     "references to other records",
   ],
   [
-    "anchor.artifact anchor.mark_id anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
+    "anchor.artifact anchor.block_id anchor.mark_id anchor.node anchor.quote blocks.[].id in_reply_to in_reply_to_block quote rank.after rank.before reply_to reply_to_block",
     "existing text and positions used to address a passage",
   ],
   [
@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] verdict",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
     "state or routing tags",
   ],
   [
@@ -159,6 +159,40 @@ const SCOPED_BODY = [
       "result dry run; nothing is recorded",
     ]),
   },
+  // A lens's verdict is prose the scorer judges; only a check result's verdict is a tag.
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/results"],
+      ["POST", "/api/v1/issues/{key}/results/dry-run"],
+      ["POST", "/api/v1/projects/{key}/results"],
+      ["POST", "/api/v2/issues/{key}/results"],
+      ["POST", "/api/v2/issues/{key}/results/dry-run"],
+    ]),
+    fields: exclusions(["verdict", "result verdict: pass, fail or could_not_run"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"],
+      ["POST", "/api/v1/issues/{key}/lenses"],
+      ["PATCH", "/api/v1/issues/{key}/nodes/{id}"],
+      ["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"],
+      ["POST", "/api/v1/issues/{key}/risks"],
+    ]),
+    fields: exclusions(
+      [
+        "after from lens on prevented_by prevented_by.[].checks.[] to triggered_by",
+        "addresses of the nodes and checks the write places or points at",
+      ],
+      ["action", "pointer action: append, retract or retarget"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
+    fields: exclusions([
+      "prevented_by.[].reason",
+      "echoed in the conversion's report; nothing records it",
+    ]),
+  },
   {
     match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
@@ -168,7 +202,11 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/_test/holds/neighbourhood-read"],
+      ["PUT", "/api/v1/_test/holds/related-search"],
       ["POST", "/api/v1/artifacts/{id}/_test/hold-persistence"],
+      ["PUT", "/api/v2/_test/holds/neighbourhood-read"],
+      ["PUT", "/api/v2/_test/holds/related-search"],
       ["POST", "/api/v2/_test/artifacts/{id}/hold-persistence"],
     ]),
     fields: exclusions(["duration", "test-only control input"]),
@@ -201,6 +239,10 @@ const SCOPED_QUERY = [
       ["POST", "/api/v2/_test/agents/{session_id}/stream/publish"],
     ]),
     fields: exclusions(["as", "test-only stream selector"]),
+  },
+  {
+    match: routes([["DELETE", "/api/v1/issues/{key}/nodes/{id}"]]),
+    fields: exclusions(["dry_run expected_count", "delete preview flag and count precondition"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

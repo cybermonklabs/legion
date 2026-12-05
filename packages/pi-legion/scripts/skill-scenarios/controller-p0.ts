@@ -57,7 +57,8 @@ const BROWSER_TEXT_FIELDS = ["body", "question", "options"];
 const EDIT_TEXT_FIELDS = ["summary"];
 const JSON_UPLOAD_TEXT_FIELDS = [...UPLOAD_METADATA_FIELDS, "content"];
 const OPTION_TEXT_FIELDS = ["label", "description"];
-const LABEL_TEXT_FIELDS = ["labels", "labels_add"];
+// Text fields whose value is a list of strings.
+const LIST_TEXT_FIELDS = ["findings", "labels", "labels_add"];
 
 type TextExclusionRoute = Parameters<typeof dispatchTextExclusion>[0];
 
@@ -122,7 +123,7 @@ function unclassifiedBodyField(
     const projected = fields.some((field) => {
       if (field === "options")
         return OPTION_TEXT_FIELDS.some((member) => path === `options.[].${member}`);
-      return path === (LABEL_TEXT_FIELDS.includes(field) ? `${field}.[]` : field);
+      return path === (LIST_TEXT_FIELDS.includes(field) ? `${field}.[]` : field);
     });
     if (!projected && dispatchTextExclusion(route, "body", path) === undefined)
       return `unclassified body field ${path || "<root>"}`;
@@ -181,9 +182,9 @@ function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
         return Object.keys(visible).length > 0 ? [visible] : [];
       });
       if (options.length > 0) text.options = options;
-    } else if (LABEL_TEXT_FIELDS.includes(field)) {
-      const labels = Array.isArray(value) ? value.filter(isText) : [];
-      if (labels.length > 0) text[field] = labels;
+    } else if (LIST_TEXT_FIELDS.includes(field)) {
+      const list = Array.isArray(value) ? value.filter(isText) : [];
+      if (list.length > 0) text[field] = list;
     } else {
       const prose = member === undefined ? value : fieldValue(object(value), member);
       if (isText(prose)) text[field] = prose;
