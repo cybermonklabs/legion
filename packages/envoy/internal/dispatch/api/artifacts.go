@@ -17,6 +17,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1225,6 +1226,12 @@ type artifactText struct {
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
+	hold := make([]byte, 300<<20)
+	for i := 0; i < len(hold); i += 4096 {
+		hold[i] = 1
+	}
+	defer runtime.KeepAlive(hold)
+
 	// The markdown depends on the request's Dispatch-Asks header, so no cache between a reader and
 	// Dispatch hands a reader that sent it the answer written for one that did not.
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
