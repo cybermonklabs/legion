@@ -6,7 +6,18 @@ paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`).
 The proxy reads a repository only for a person who sees it: its gate (the router's `repositoryGate`) asks `dispatch_repo_visible` under the person's viewer, and the proxy answers any other repository as one the App is not installed on, asking GitHub nothing; while a project is private, or for a limited member, a read is held to its repository (`githubapp.HoldToRepository`), follows no redirect off it, and shares kept answers only with other held reads.
-People sign in with Google through the shared sign-in pool: the authorization code flow is `internal/oidc` (`envoy-listener`) and the membership check that names a person by email is `identity` (`dispatch-model`).
+Google sign-in uses `identity.DomainRule`, built by `identity.NewDomainRule` over the system store's `access.Invitations`, and names each person by their lowercase email.
+`identity.WorkspaceRule.Person` admits a Google account whose ID token's `hd` is `DISPATCH_SIGNIN_DOMAIN` and whose email Google verified, never by the email's domain.
+`identity.DomainRule.Person` also admits a Google-verified email outside the Workspace while `access.Invited` finds an invitation: a project's access list names the email directly, a listed group holds it, or an admin's registration stands.
+`access.Invited` treats no project ownership or other membership as an invitation.
+`identity.DomainRule.Person` admits an address on `DISPATCH_SIGNIN_DOMAIN`, on a domain of `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, or on a subdomain of either only by the Workspace rule (`oidc.OnWorkspaceDomain`), invited or not.
+`access.Invitations.SignIn` makes an invited person limited unless an admin registered them as full, and records the Google account's `sub` and the admitting rule through `store.PgPeopleStore.SignInSubjectIn`.
+`identity.Membership` confirms browser sign-ins at least hourly, by the rule the latest sign-in records in `people.invited_sign_in` (`identity.DomainRule.Confirm`).
+`access.Invitations.Confirm` confirms an invited sign-in only while Google's refresh names the same account and an invitation stands, and ends every browser session once no invitation stands.
+`access.Invitations.Confirm` reads the invitation and writes the confirmation or ends the sign-in in one transaction, so the hour starts no later than the invitation read.
+A failed invitation read returns `identity.ErrInvitationsUnreadable` and ends nothing; `identity.Membership.refresh` does not serve that request as the person.
+`identity.IAPIdentity` uses `identity.WorkspaceRule` alone, and `identity.GroupRule` admits only the Cognito pool's group, with no invitation read.
+`oidc.CodeFlow.AuthURL` asks Google for offline access with `prompt=consent` and sends no `hd` hint; the broker's `oidc.CodeFlow.OnlineAuthURL` keeps its hint.
 `githubapp` imports `auth` for the App's credentials, and `githubapi` imports `githubapp`, the API's JSON writer and code list (`api`, `api/apicode`) and the access log (`accesslog`), so the three travel together as one identity concern.
 `githubapp` also calls the architecture notes package (`internal/dispatch/architecture/notes`, `dispatch-architecture`): its `Dir` lists only the entries of a notes directory that `notes.IsNote` keeps, and its `DirFiles` holds each note to the 1 MiB bound with `notes.CheckSize`.
 
@@ -17,6 +28,10 @@ The close token stays out of the ordinary read-token cache.
 
 The member API checks both OAuth scopes (`person` and `approve`) and the acting person's presence in `DISPATCH_ADMINS` (`api/members.go`).
 An unset admin list admits nobody to those routes and does not affect the `member-kind` database command.
+`access.SetMemberKind`, called by `PUT /api/v2/members/{email}` and `envoy-dispatch member-kind`, records the admin's registration even when the person has signed in or already has that kind, and keeps it until removal.
+`DELETE /api/v2/members/{email}` (`api.deleteMember`) calls `access.RemoveRegistration`: an unsigned row is deleted, and a signed-in person keeps their row and authorship.
+`identity.DomainRule.KindWithoutRegistration`, passed through `routes.registrationKind`, leaves a signed-in person limited outside the Workspace under Google sign-in with a domain, full otherwise.
+`api.deleteMember` answers `404 MEMBER_NOT_REGISTERED` for `access.ErrNotRegistered`, or `409 MEMBER_OWNS` if `access.RemoveRegistration` would leave an owner who is no full member, without changing the registration.
 `GET /api/v1/whoami` reports admin status and member kind in the browser response only.
 
 The broker-facing project and person access answers accept only verified service-account bearers whose subject appears in `DISPATCH_ACCESS_ACCOUNTS` (`api/access_answer.go`).
@@ -36,7 +51,8 @@ Each access write that changes what the bucket holds writes it before its transa
 That check, which `SetSlackChannels` makes too for a closing or private project's list, reads every project as the owner (`store.AsOwner`), so a private project the request's viewer does not see counts as well, and the refusal names the other project only to a viewer who sees it.
 `SetVisibility` writes the key on a switch to private, and on a switch to public of a project that was closing or private records the key, which is deleted only after the commit, since a delete before it would widen access before the database did.
 `SetOwner` and `GiveOwnerless`, `AddPrincipal` and `RemovePrincipal`, `PutGroup` and `DeleteGroup`, and `SetSlackChannels` write the key of each closing or private project they change, and the first three pairs write `limited-members` too where a person they move, or a member of a group they move, is a limited member.
-`SetMemberKind` writes `limited-members` whenever a kind changes.
+`SetMemberKind` writes `limited-members` whenever a kind changes or it registers a new limited member.
+`Invitations.SignIn` and `RemoveRegistration` also write `limited-members` through `WriteWithBucket` whenever they change who is limited.
 A write that changes none of these reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket.
 Every write takes `pg_advisory_xact_lock(hashtext('dispatch-envoy-private-bucket'), 0)` after every other lock its access write takes and before `store.RecordReachedProjects`' locks, and computes each value from the tables as its own transaction reads them under that lock, as the owner (`store.AsOwner`), never patched from the bucket, so two writes of one key each read the other's commit and the last one holds both.
 A write that reaches the bucket also replaces a `limited-members` value that is no record, as `privatebucket.Decode` reads it.
@@ -47,7 +63,7 @@ A handle the process kept on a bucket the hub has since deleted fails each call 
 `WriteWithBucket(ctx, begin, bucket, fn)` ends every such transaction: it runs `fn` with the `BucketWrite` that records the keys it wrote, commits or rolls back, and settles the bucket for the transaction's end (`BucketWrite.settling`, `Bucket.settle`).
 Committed, the settle deletes the key of each project the transaction took out of the closing or private state; not committed, it writes each key the transaction may have written as the committed tables hold it, and never deletes a key only because the transaction wrote it.
 Each settle runs on the system pool under the bucket's lock and a context its caller's cancel does not end, and makes one try, each call on the bucket bounded by `privatebucket.WriteTimeout` (5 s); a try that fails hands its keys to the bucket's one retrier (`Bucket.retrySettles`), which waits 250 ms and then settles every key pending at once, doubling its wait after each try that fails up to 10 s, until none is pending or the process stops, so the writes a hub that refuses them fails hold one goroutine and at most one system-pool connection between them; the next start's reconcile repairs what a stopped process left.
-Its callers are the API's access routes and the switch to private (`dispatch-api`), the `project-owner` and `member-kind` commands, and the boot's grant of an ownerless project, on a savepoint of the boot's transaction (`dispatch-server`).
+Its callers are the API's access routes and the switch to private (`dispatch-api`), the invited sign-in (`Invitations.SignIn`), the `project-owner` and `member-kind` commands, and the boot's grant of an ownerless project, on a savepoint of the boot's transaction (`dispatch-server`).
 A write that needs the bucket while the hub refuses it, the client connects by an nkey seed, the hub does not answer within 5 s, or Dispatch has no bus connected fails with `ErrBucketUnavailable` (`503 PRIVATE_BUCKET_UNAVAILABLE`), and a value larger than the connection's max payload with `privatebucket.ErrValueTooLarge` (`422 PRIVATE_BUCKET_VALUE_TOO_LARGE`), whose text names both sizes.
 `ReconcilePrivateBucket` makes the bucket equal to the tables in one transaction under the same lock: it puts each missing or different key, deletes each key no table holds and replaces a `limited-members` value that is no record, and writes nothing to a bucket that already equals the tables.
 It creates a missing bucket with every key the tables hold.
