@@ -867,28 +867,41 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
-// readSession is the one GET /v1/registry/<session_id> both reads make, under the include
-// selector each asks with.
+// SessionPlugin reads plugin telemetry without adding fields to the session roster.
+func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
+	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)
+	return info.Plugin, info.PluginVersion, err
+}
+
 func (c *Client) readSession(ctx context.Context, sessionID, include string) (Session, error) {
+	info, err := c.readSessionInfo(ctx, sessionID, include)
+	if err != nil {
+		return Session{}, err
+	}
+	return sessionOf(info, sessionID), nil
+}
+
+// readSessionInfo reads one GET /v1/registry/<session_id> under the caller's include selector.
+func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string) (listenerwire.SessionInfo, error) {
 	route := "/v1/registry/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, include)
 	if err != nil {
-		return Session{}, err
+		return listenerwire.SessionInfo{}, err
 	}
 	defer response.Body.Close()
 	switch response.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		return Session{}, ErrNotFound
+		return listenerwire.SessionInfo{}, ErrNotFound
 	default:
-		return Session{}, unavailableGetStatus(response, route)
+		return listenerwire.SessionInfo{}, unavailableGetStatus(response, route)
 	}
 
 	var info listenerwire.SessionInfo
 	if err := json.NewDecoder(response.Body).Decode(&info); err != nil {
-		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+		return listenerwire.SessionInfo{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
-	return sessionOf(info, sessionID), nil
+	return info, nil
 }
 
 // Agent returns the Legion agent registry's entry for one session (listenerwire.LegionAgentAnswer,
