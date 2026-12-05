@@ -43,7 +43,8 @@ func walkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
 		}
-		w, err = engine.walk(ctx, tx, *issue)
+		s, err := firstScope(ctx, tx, engine, *issue)
+		w = s.walk
 		return err
 	})
 
@@ -250,7 +251,11 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err := engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
 				return err
 			}
-			_, err = engine.closeMerged(ctx, tx, *stored, pr)
+			s, err := firstScope(ctx, tx, engine, *stored)
+			if err != nil {
+				return err
+			}
+			_, err = engine.closeMerged(ctx, tx, s, pr)
 			return err
 		})
 
@@ -392,7 +397,7 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
 		}
-		w, err := engine.walk(ctx, tx, *issue)
+		s, err := engine.standingScope(ctx, tx, *issue)
 		if err != nil {
 			return err
 		}
@@ -404,17 +409,17 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 			{phase.Reviewing, claim.RoleReviewer},
 			{phase.Retro, claim.RoleImplementer},
 		} {
-			if err := engine.moveTask(ctx, tx, issue, &w, move.to, record.TaskRunning); err != nil {
+			if err := engine.moveTask(ctx, tx, &s, move.to, record.TaskRunning); err != nil {
 				return err
 			}
 			read, err := engine.store.Issue(ctx, tx, root.Key)
 			if err != nil {
 				return err
 			}
-			if len(issue.Running) != 1 || issue.Running[0].Role != move.role || issue.Running[0].Phase != move.to ||
-				!slices.Equal(issue.Running, read.Running) {
+			if len(s.issue.Running) != 1 || s.issue.Running[0].Role != move.role || s.issue.Running[0].Phase != move.to ||
+				!slices.Equal(s.issue.Running, read.Running) {
 				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
-					move.to, issue.Running, read.Running, move.role)
+					move.to, s.issue.Running, read.Running, move.role)
 			}
 		}
 		return nil
