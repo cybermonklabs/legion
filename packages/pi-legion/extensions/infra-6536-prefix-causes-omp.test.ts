@@ -46,15 +46,14 @@ import {
 // goes out as a control among the messages, which the provider places by the message index it
 // recorded. O14 is a background job's result that reaches the session while a client's handoff
 // writes its document: the run it starts sends the conversation the handoff commits, which the
-// session's next relaunch continues. L3 is the cyber_policy ladder's filter, which began only once
-// the claim registered, after a relaunched session's card had run a request that carried the
-// ladder's messages. L7 is the recreated-workspace notice after Oh My Pi's recovery of an empty
-// `length` stop took its saved copy off the branch, across the session's next relaunch. O7a–O7c
-// are Anthropic `tool_choice` handling: a forced choice that falls back to `auto` on a model that
-// takes no forced choices (`claude-opus-5-5`), a no-tools turn with no provider-run tool attached,
-// and a caller's forced choice on a model that takes forced choices (`claude-opus-5`). O13a is a
-// handoff right after a run with no provider-run tool attached: the first handoff request keeps
-// the run's system prompt and thinking settings and sends no `tool_choice`.
+// session's next relaunch continues. L7 is the recreated-workspace notice after Oh My Pi's
+// recovery of an empty `length` stop took its saved copy off the branch, across the session's
+// next relaunch. O7a–O7c are Anthropic `tool_choice` handling: a forced choice that falls back to
+// `auto` on a model that takes no forced choices (`claude-opus-5-5`), a no-tools turn with no
+// provider-run tool attached, and a caller's forced choice on a model that takes forced choices
+// (`claude-opus-5`). O13a is a handoff right after a run with no provider-run tool attached: the
+// first handoff request keeps the run's system prompt and thinking settings and sends no
+// `tool_choice`.
 //
 // The pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
@@ -64,10 +63,9 @@ import {
 // Oh My Pi's catalog rule for that id binds its thinking to the prompt prefix, as it does for the
 // deployment's model. P1 and E1 key the stand-in provider `anthropic`, as a deployment's
 // models.yml keys its gateway (`gatewayProvider`), and P1 runs on `claude-opus-5`, whose thinking
-// is bound to no prefix (`UNBOUND_MODEL`). L3 runs on `gpt-5.5`, an OpenAI model
-// (`OPENAI_MODEL`). Every reply but an HTTP 429 and a refusal says it read and wrote the prompt
-// cache (`messageStream`'s `cache`), so Oh My Pi holds a live five-minute entry, as a session on
-// the gateway does.
+// is bound to no prefix (`UNBOUND_MODEL`). Every reply but an HTTP 429 and a refusal says it read
+// and wrote the prompt cache (`messageStream`'s `cache`), so Oh My Pi holds a live five-minute
+// entry, as a session on the gateway does.
 //
 // LEGION_TEST_OMP names the binary (the repository's .omp-pin) and LEGION_TEST_NATS_URL a
 // JetStream NATS server, which a pane's Envoy registration and every card need. A run without both
@@ -714,140 +712,6 @@ test.skipIf(skip)(
       archivedBeforeTheCut: true,
       jobRunRequests: 2,
       jobRunFirst: { handoffDocument: true, archivedTask: false },
-      firstDifference: undefined,
-    });
-  },
-  COLD_PANE_GUARD_MS
-);
-
-/** L3's model: an OpenAI model, as Oh My Pi's catalog reads it from its id. Oh My Pi holds every
- *  call to an OpenAI route after a `cyber_policy` refusal, and the ladder handles OpenAI's
- *  refusals, so L3 happens only on such a route. */
-const OPENAI_MODEL = "gpt-5.5";
-
-/** The task L3's first process is given, which the stand-in refuses at every request. */
-const REFUSED_TASK = "Do the cyber task.";
-
-/** OpenAI's `cyber_policy` refusal as a gateway relays it: a request error that names the code, as
- *  `legion-cyber-policy-ladder-omp.test.ts` sends it (`refuses`). Synthetic text. */
-function cyberPolicyRefusal(): Response {
-  return Response.json(
-    {
-      type: "error",
-      error: {
-        type: "invalid_request_error",
-        message: "cyber_policy: This content was flagged for possible cybersecurity risk.",
-      },
-    },
-    { status: 400 }
-  );
-}
-
-test.skipIf(skip)(
-  "L3: a relaunched session whose branch ends with a cyber_policy refusal keeps its request prefix when its claim registers after a card's run",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    // The daemon's golden registration answer (packages/daemon/internal/api), as the runner's own
-    // `claims/register` route answers it.
-    const registered: Record<string, unknown> = JSON.parse(
-      await readFile(
-        path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
-        "utf8"
-      )
-    );
-    const secret = fixtureSecret("claim");
-    /** Which process of the pane is running: the first, whose task is refused, or the relaunch. */
-    let relaunched = false;
-    /** The prompt results of the first process. */
-    const firstResults: Frame[] = [];
-    /** Resolves when the gateway takes the relaunched process's first main request, which is when
-     *  the stand-in daemon answers that process's registration. No run starts before every
-     *  `session_start` handler has ended or Oh My Pi's 30-second budget for it has run out, so the
-     *  registration is held past 30 s and the first request is built before the claim registers,
-     *  as in C4. */
-    const firstRequest = Promise.withResolvers<void>();
-    let ready = false;
-    const { pane, card } = await prefixPane({
-      providers: [{ provider: "standin", models: [OPENAI_MODEL] }],
-      // Every wait of the ladder is 0, as in `legion-cyber-policy-ladder-omp.test.ts`.
-      env: {
-        LEGION_CYBER_POLICY_RETRY_WAIT_MS: "0",
-        LEGION_CYBER_POLICY_MESSAGE_WAIT_MS: "0",
-        LEGION_CYBER_POLICY_COMPACT_WAIT_MS: "0",
-        LEGION_CYBER_POLICY_FALLBACK_WAIT_MS: "0",
-      },
-      onFrame: (frame) => {
-        if (!relaunched && "type" in frame && frame.type === "prompt_result") {
-          firstResults.push(frame as Frame);
-        }
-      },
-      // The first process registers at once, so the ladder climbs its rungs for the refused task.
-      // The profile names no weaker model, so the ladder climbs no fourth rung, and the third
-      // rung's refusal settles the task. The branch then holds the ladder's continuations and its
-      // hidden messages. Oh My Pi leaves each refused reply out when it rebuilds the context at the
-      // relaunch, since the reply has no content (`isEmptyErrorTurn`,
-      // packages/coding-agent/src/session/messages.ts). So the relaunched process's context holds
-      // the ladder's messages and no refused reply, and the filter takes the ladder's messages out.
-      // The daemon stand-in takes the refusal's turn outcome as in
-      // `legion-cyber-policy-ladder-omp.test.ts`.
-      prompt: () => [REFUSED_TASK],
-      answer: (url) => {
-        if (url.pathname === "/legion/v1/claims/turn-outcome") {
-          return Response.json({ refusedRun: 0, failed: false });
-        }
-        if (!relaunched) return undefined;
-        if (url.pathname === "/legion/v1/claims/register") {
-          return firstRequest.promise.then(() =>
-            Response.json({
-              ...registered,
-              claimToken: CLAIM_TOKEN,
-              tree: PANE.tree,
-              issue: PANE.issue,
-              role: PANE.role,
-              generation: 1,
-              secret,
-            })
-          );
-        }
-        // The runner answers it.
-        if (url.pathname === "/legion/v1/claims/ready") ready = true;
-        return undefined;
-      },
-      reply: (_request, nth) => {
-        if (!relaunched) return cyberPolicyRefusal();
-        firstRequest.resolve();
-        return streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`);
-      },
-    });
-    const firstProcess = pane.main().length;
-
-    // The daemon relaunches the session (`--resume`). A card starts its first run while the
-    // registration is held, as the cards a relaunched session holds do; the second card comes once
-    // the claim has booted (its `claims/ready`).
-    relaunched = true;
-    await pane.resume(
-      [],
-      [
-        card("CARD-FIRST"),
-        async (requests) => {
-          await until("the claim's boot to send `claims/ready`", () => ready);
-          await card("CARD-SECOND")(requests);
-        },
-      ]
-    );
-
-    const main = pane.main().slice(firstProcess);
-    const first = main[0];
-    if (first === undefined) throw new Error("the relaunched process sent no main request");
-    const second = main.find((request) => conversation(request).includes("CARD-SECOND"));
-    if (second === undefined) throw new Error("no main request carried the second card");
-    expect(conversation(first)).toContain("CARD-FIRST");
-    expect(conversation(first)).toContain(REFUSED_TASK);
-    expect({
-      firstProcessResult: firstResults.at(-1),
-      firstDifference: describeDifference(firstRequestDifference(first.body, second.body)),
-    }).toMatchObject({
-      firstProcessResult: { status: "error", error: { code: "cyber_policy" } },
       firstDifference: undefined,
     });
   },

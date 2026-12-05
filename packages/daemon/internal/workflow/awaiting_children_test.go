@@ -66,7 +66,8 @@ func cwSeedWaiting(t *testing.T, pool *pgxpool.Pool, key string, start phase.Pha
 
 // cwTransition applies one transition of key on trigger toward target, with handoff the row the
 // move carries and reason its words, as the handler that raises it would, inside a fact's own
-// commit scope.
+// commit scope. The move names target by its first place on the issue's walk (Walk.PlaceOf), and
+// names no place where target is "".
 func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, reason string) {
 	t.Helper()
 	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -82,7 +83,14 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 		if err != nil {
 			return err
 		}
-		if err := engine.transition(ctx, tx, s, trigger, target, handoff, pr, reason); err != nil {
+		var place record.TaskPlace
+		if target != "" {
+			var found bool
+			if place, found = s.walk.PlaceOf(target); !found {
+				return fmt.Errorf("the walk of %s holds no place of %s", key, target)
+			}
+		}
+		if err := engine.transition(ctx, tx, s, trigger, place, handoff, pr, reason); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
@@ -887,10 +895,7 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: cwParent, Phase: phase.AwaitingChildren, ChildrenWait: &record.ChildrenWait{Start: tc.start}}
-			walks, err := walksOf(cwParent, tc.stored)
-			if err != nil {
-				t.Fatal(err)
-			}
+			walks := walksOf(cwParent, tc.stored)
 			got, hold := derivedStanding(issue, walks, false)
 			if got != tc.want || (hold != nil) != (tc.want == phase.Held) {
 				t.Fatalf("a wait holding %s stands in %s (hold %+v), want %s", tc.start, got, hold, tc.want)
@@ -932,15 +937,8 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			scopes, err := scopesOn(issue, tc.stored)
-			if err != nil {
-				t.Fatal(err)
-			}
-			walks, err := walksOf(cwParent, tc.stored)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, s := range scopes {
+			walks := walksOf(cwParent, tc.stored)
+			for _, s := range scopesOn(issue, tc.stored) {
 				if s.issue.Phase != tc.want[s.Task()] {
 					t.Errorf("the copy of %s read for task %s stands in %s, want %s", cwParent, s.Task(), s.issue.Phase, tc.want[s.Task()])
 				}
