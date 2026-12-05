@@ -3,11 +3,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { noStores } from "./own-work-search-fixtures";
+import { at, noStores, reader } from "./own-work-search-fixtures";
 import { Sources, sessionStores } from "./own-work-search-sources";
-
-const reader = "00000000-0000-4000-8000-000000000002";
-const at = "2026-01-01T12:00:00.000Z";
 
 it("requires named libpq stores and passes only the intended psql environment", () => {
   expect(() => sessionStores({})).toThrow("OWN_WORK_SESSION_STORES");

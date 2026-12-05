@@ -10,6 +10,7 @@ import {
   JudgeFailure,
   judgeCandidate,
   judgeHome,
+  judgeModels,
 } from "./own-work-search-judge";
 import { SearchRecord } from "./own-work-search-record";
 
@@ -112,7 +113,8 @@ it("gives a fresh judge home only the selected provider's entry of the named mod
       ].join("\n")
     );
     const copied = async (env: NodeJS.ProcessEnv) => {
-      const home = await judgeHome(dir, { OWN_WORK_JUDGE_MODELS: models, ...env });
+      const selected = await judgeModels({ OWN_WORK_JUDGE_MODELS: models, ...env });
+      const home = await judgeHome(dir, selected);
       expect(await readdir(path.join(home, ".omp", "agent"))).toEqual(["models.yml"]);
       return Bun.YAML.parse(await readFile(path.join(home, ".omp", "agent", "models.yml"), "utf8"));
     };
@@ -132,15 +134,16 @@ it("gives a fresh judge home only the selected provider's entry of the named mod
         },
       },
     });
-    expect(await readdir(await judgeHome(dir, {}))).toEqual([]);
+    expect(await judgeModels({})).toBeUndefined();
+    expect(await readdir(await judgeHome(dir, undefined))).toEqual([]);
     const homes = async () =>
       (await readdir(dir)).filter((name) => name.startsWith("judge-home.")).length;
     const made = await homes();
     await expect(
-      judgeHome(dir, { OWN_WORK_JUDGE_MODELS: path.join(dir, "absent.yml") })
+      judgeModels({ OWN_WORK_JUDGE_MODELS: path.join(dir, "absent.yml") })
     ).rejects.toThrow();
     await expect(
-      judgeHome(dir, { OWN_WORK_JUDGE_MODELS: models, OWN_WORK_JUDGE_MODEL: "google/example" })
+      judgeModels({ OWN_WORK_JUDGE_MODELS: models, OWN_WORK_JUDGE_MODEL: "google/example" })
     ).rejects.toThrow("has no provider block google");
     expect(await homes()).toBe(made);
   } finally {

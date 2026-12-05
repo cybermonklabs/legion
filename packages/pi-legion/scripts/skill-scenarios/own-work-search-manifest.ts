@@ -1,5 +1,5 @@
 import type { VerdictIndex } from "./own-work-search-judge";
-import { caseId, type Kind, kinds } from "./own-work-search-model";
+import { caseId, type Kind, KindJudgment, kinds } from "./own-work-search-model";
 import { parseInstant } from "./production-dispatch";
 
 export type RecordedAct = {
@@ -21,7 +21,8 @@ export type RecordedCase = RecordedAct & {
   verdict?: VerdictIndex;
 };
 
-/** A verdict of the record's `## Judges` section. Version 2's lines give no finding indexes. */
+/** A verdict of the record's `## Judges` section. A line gives finding indexes only where the
+ * verdict has them, and a line without indexes is read as well. */
 export type RecordedJudge = Omit<VerdictIndex, "behaviorFindings"> & {
   behaviorFindings?: number[];
 };
@@ -31,10 +32,14 @@ const caseFile =
 const identifiers =
   /^(?<issue>[A-Z][A-Z0-9]*-\d+), PR #(?<pull>[1-9]\d*), (?<head>[a-f0-9]{40}), (?<role>tester|reviewer), (?<session>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}), (?<at>\S+), source (?<source>turn-[a-f0-9]{24}); (?<mutation>.+)$/i;
 const hashLine = /^- `([^`]+)`; sha256 `([0-9a-f]{64})`; (own-work-[123]|own-pass); (.+)$/;
-const judgment =
-  /(?:^|; )judge (Review\d+): review (cleanup|behavior|unknown|not-applicable), own-pass (yes|no|unknown), behaviorFindings \[([\d, ]*)\]\.?$/;
-const judgeLine =
-  /^- (Review\d+): review (cleanup|behavior|unknown|not-applicable); own-pass (yes|no|unknown)(?:; behaviorFindings \[([\d, ]*)\])?\.$/;
+const reviewKinds = KindJudgment.shape.review.options.join("|");
+const ownPasses = KindJudgment.shape.ownPass.options.join("|");
+const judgment = new RegExp(
+  String.raw`(?:^|; )judge (Review\d+): review (${reviewKinds}), own-pass (${ownPasses}), behaviorFindings \[([\d, ]*)\]\.?$`
+);
+const judgeLine = new RegExp(
+  String.raw`^- (Review\d+): review (${reviewKinds}); own-pass (${ownPasses})(?:; behaviorFindings \[([\d, ]*)\])?\.$`
+);
 
 function acceptedIdentifiers(text: string, file: string) {
   const fields = identifiers.exec(text)?.groups;

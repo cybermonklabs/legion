@@ -86,7 +86,7 @@ function caseRecordLine(item: SavedCase) {
   );
 }
 
-/** A `## Judges` line in version 2's form, with the finding indexes where the verdict has them. */
+/** A `## Judges` line, with finding indexes only where the verdict has them. */
 function judgeRecordLine({ id, review, ownPass, behaviorFindings }: RecordedJudge) {
   const indexes = behaviorFindings ? `; behaviorFindings [${behaviorFindings.join(",")}]` : "";
   return `- ${id}: review ${review}; own-pass ${ownPass}${indexes}.`;

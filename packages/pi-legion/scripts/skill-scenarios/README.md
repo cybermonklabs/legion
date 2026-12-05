@@ -135,6 +135,7 @@ The judge runs `omp --print` without tools, with a fresh temporary HOME and only
 Give it a model credential through the provider's environment (such as `OPENAI_API_KEY`), not the caller's OMP profile.
 Where the model is reached through a gateway, set `OWN_WORK_JUDGE_MODELS` to an Oh My Pi `models.yml` that names the provider's base URL and key command: Oh My Pi reads those from that file, not from the environment.
 The search copies the selected provider's entry of that file, and no other provider's, into each judge's fresh HOME.
+A missing file, or one with no entry for the provider, stops the search rather than counting as a `judge` drop.
 `OWN_WORK_JUDGE_MODEL` defaults to `openai/gpt-6.2-sol`.
 An invalid or failed judgment is tried three times, then counted as a `judge` drop.
 A saved judgment for the same input and rubric is reused.
@@ -161,7 +162,7 @@ To write the next version of the record, give the same command `--date YYYY-MM-D
 It rereads the complete UTC day **before** that date.
 An act the record lists, on a case row or in its `## Judges` section, keeps that verdict and is not judged again.
 Only an act that the record lists nowhere is judged.
-Judges lines without finding indexes, as the record's version 2 wrote them, are read as well.
+A `## Judges` line without finding indexes is read as well.
 It writes fresh hashes to `record.md` and names listed cases it could not rebuild.
 Use the next record for later hash checks if the case format changed; a new hash is not a match to the old record.
 

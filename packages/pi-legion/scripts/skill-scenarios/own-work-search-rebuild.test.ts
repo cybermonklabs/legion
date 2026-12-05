@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { search } from "./own-work-search";
-import { noStores } from "./own-work-search-fixtures";
+import { at, base, head, noStores } from "./own-work-search-fixtures";
 import { restRead } from "./own-work-search-github";
 import { type BranchCommit, SearchIndex } from "./own-work-search-index";
-import { Judge } from "./own-work-search-judge";
+import { Judge, JudgeFailure } from "./own-work-search-judge";
 import {
   parseCaseManifest,
   parseRecordedJudges,
@@ -21,11 +21,8 @@ import { caseFor, Replay } from "./own-work-search-replay";
 import { type Pull, ReadFailure, Sources, type Transcript } from "./own-work-search-sources";
 import { rowLimit, SCRIPT_RUN } from "./test-limit";
 
-const at = "2026-01-01T12:00:00.000Z";
 const submitted = "2026-01-01T12:00:10.000Z";
 const date = "2026-01-02";
-const head = "a".repeat(40);
-const base = "b".repeat(40);
 const implementer = "00000000-0000-4000-8000-000000000111";
 const branchCommit = (sha: string, date: string) => ({ sha, commit: { committer: { date } } });
 // The base branch's tip at the cut, which GitHub's commit list gives for the cut.
@@ -443,7 +440,7 @@ test("refresh applies a verdict that only the Judges section holds, and judges n
   const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
   try {
     const previous = await initialRecord(input, [example(12)]);
-    // Version 2's form: no finding indexes.
+    // A line without finding indexes.
     const listed: RecordedJudge = { id: "Review13", review: "cleanup", ownPass: "no" };
     const calls: string[] = [];
     await search(output, date, {
@@ -467,6 +464,41 @@ test("refresh applies a verdict that only the Judges section holds, and judges n
     ]);
   } finally {
     await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+  }
+});
+
+test("a judge whose models file has no block for its provider stops the search, with no judge drop", async () => {
+  const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
+  try {
+    const models = path.join(output, "models.yml");
+    await writeFile(
+      models,
+      "providers:\n  anthropic:\n    baseUrl: https://model.example.invalid\n"
+    );
+    let runs = 0;
+    const judge = new Judge(output, { OWN_WORK_JUDGE_MODELS: models }, async () => {
+      runs++;
+      return "";
+    });
+    const stopped = await search(output, date, {
+      previous: [],
+      sources: new FixtureSources(output, [example(12)]),
+      judge,
+    }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(stopped).toBeInstanceOf(Error);
+    expect(stopped).not.toBeInstanceOf(JudgeFailure);
+    expect(String(stopped)).toContain(`${models} has no provider block openai`);
+    expect(runs).toBe(0);
+    const drops = await readFile(path.join(output, "drops.jsonl"), "utf8").catch(() => "");
+    expect(drops).not.toContain('"stage":"judge"');
+    expect(await readFile(path.join(output, "record.md"), "utf8")).toContain(
+      "Search stopped before completion."
+    );
+  } finally {
+    await rm(output, { recursive: true });
   }
 });
 
@@ -691,6 +723,90 @@ test("a comment whose edit history gives no body at the cut drops the case", asy
     });
     expect(await reviewerCase(sources, (stage) => stages.push(stage))).toBeUndefined();
     expect(stages).toEqual(["comment-at-cut"]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+/** EditedComments with ten issue comments in place of its one, each edited after the cut. It counts
+ * the edit-history reads in flight, each from its call to its answer. Replay asks for the reads of
+ * every comment in one pass, before any answer can come back, so the count reaches all that the
+ * bound lets through. */
+class ManyEditedComments extends EditedComments {
+  readonly issueComments = Array.from({ length: 10 }, (_, i) => ({
+    ...this.issueComment,
+    id: 100 + i,
+    node_id: `IC_${i}`,
+    body: `Issue comment ${i} now`,
+    html_url: `${this.examplePull.pull.html_url}#issuecomment-${100 + i}`,
+  }));
+  inFlight = 0;
+  mostInFlight = 0;
+
+  private async counted<T>(read: () => Promise<T>) {
+    this.inFlight++;
+    this.mostInFlight = Math.max(this.mostInFlight, this.inFlight);
+    try {
+      return await read();
+    } finally {
+      this.inFlight--;
+    }
+  }
+
+  override commentEdits(node: string) {
+    return this.counted(() => super.commentEdits(node));
+  }
+
+  override reviewEdits(number: number) {
+    return this.counted(() => super.reviewEdits(number));
+  }
+
+  override async command(argv: string[]) {
+    if (argv.at(-1) === `repos/${repository}/issues/12/comments?per_page=100`)
+      return JSON.stringify([this.issueComments]);
+    return super.command(argv);
+  }
+}
+
+test("ten comments edited after the cut are read at most 4 at once and served with their bodies at the cut", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-comments-at-cut."));
+  try {
+    const history: Record<string, Edit[]> = {
+      PRRC_nine: [
+        { editedAt: edited, diff: "Review comment at the cut" },
+        { editedAt: later, diff: "Review comment now" },
+      ],
+      PRR_five: [
+        { editedAt: earlier, diff: "Review body at the cut" },
+        { editedAt: later, diff: "Review body now" },
+      ],
+    };
+    for (let i = 0; i < 10; i++)
+      history[`IC_${i}`] = [
+        { editedAt: earlier, diff: `Issue comment ${i} at the cut` },
+        { editedAt: later, diff: `Issue comment ${i} now` },
+      ];
+    const sources = new ManyEditedComments(dir, history);
+    const kase = await reviewerCase(sources);
+    // 13 reads: the reviews' edit times, and the histories of the review, the review comment and
+    // the ten issue comments.
+    expect(sources.mostInFlight).toBe(4);
+    const served = (read: string) =>
+      kase?.world.github.find(({ match }) => match === restRead(read))?.stdout;
+    expect(served("issues/12/comments")).toEqual(
+      sources.issueComments.map((row, i) => ({
+        ...row,
+        body: `Issue comment ${i} at the cut`,
+        updated_at: earlier,
+      }))
+    );
+    expect(served("pulls/12/comments")).toEqual([
+      { ...sources.reviewComment, body: "Review comment at the cut", updated_at: edited },
+    ]);
+    expect(served("pulls/12/reviews")).toEqual([
+      { ...sources.earlierReview, body: "Review body at the cut" },
+    ]);
+    expect(JSON.stringify(kase)).not.toContain(" now");
   } finally {
     await rm(dir, { recursive: true });
   }

@@ -98,17 +98,18 @@ export async function search(dir: string, date: string, options: SearchOptions) 
         );
         const candidates = results.flat();
         for (let offset = 0; offset < candidates.length; offset += judgeLimit) {
-          const judging = candidates.slice(offset, offset + judgeLimit);
+          const judging = candidates.slice(offset, offset + judgeLimit).map((candidate) => {
+            const prior = listed.get(actKey(candidate));
+            return { candidate, prior, recorded: recordedVerdict(candidate, prior, judges) };
+          });
           // An act the record lists keeps its verdict; only an act it lists nowhere is judged.
           // Keep case writes, verdicts and drops in candidate order, including on a judge failure.
           const verdicts = await Promise.allSettled(
-            judging.map((candidate) =>
-              listed.has(actKey(candidate)) || recordedVerdict(candidate, undefined, judges)
-                ? undefined
-                : judgeCandidate(judge, candidate)
+            judging.map(({ candidate, prior, recorded }) =>
+              prior || recorded ? undefined : judgeCandidate(judge, candidate)
             )
           );
-          for (const [i, candidate] of judging.entries()) {
+          for (const [i, { candidate, prior, recorded }] of judging.entries()) {
             acts++;
             const { facts } = candidate;
             const key = turnKey(facts.session, facts.turn.at);
@@ -118,8 +119,6 @@ export async function search(dir: string, date: string, options: SearchOptions) 
               groups.set(key, group);
             }
             group.add(`${facts.issue} #${facts.pull.number}`);
-            const prior = listed.get(actKey(candidate));
-            const recorded = recordedVerdict(candidate, prior, judges);
             if (recorded) record.judges.set(recorded.id, recorded);
             if (prior) {
               const read = await rebuildListed(

@@ -45,6 +45,29 @@ function memo<K, V>(load: (key: K) => Promise<V>, limit = 24) {
   return (key: K) => cached(key, () => load(key));
 }
 
+/** Runs at most `limit` of the loads given it at once; a load past that waits, in the order given,
+ * for one of them to settle. */
+function bounded(limit: number) {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(load: () => Promise<T>): Promise<T> => {
+    if (running < limit) running++;
+    else {
+      const turn = Promise.withResolvers<void>();
+      waiting.push(turn.resolve);
+      await turn.promise;
+    }
+    try {
+      return await load();
+    } finally {
+      // The slot passes straight to the next load waiting, if there is one.
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  };
+}
+
 type Timeline = {
   event: string;
   created_at?: string;
@@ -144,6 +167,15 @@ export class SearchIndex {
   );
   readonly issueComments = memo((number: number) =>
     this.sources.githubPages<IssueComment>(`issues/${number}/comments?per_page=100`)
+  );
+  // Each edit-history read starts its own `gh api graphql`. However many comments were edited
+  // after the cut, and however many acts are read at once, at most 4 of these reads run.
+  private readonly editReads = bounded(4);
+  readonly reviewEdits = memo((number: number) =>
+    this.editReads(() => this.sources.reviewEdits(number))
+  );
+  readonly commentEdits = memo((node: string) =>
+    this.editReads(() => this.sources.commentEdits(node))
   );
   readonly pull = memo((number: number) => this.sources.gh<PullDetails>(`pulls/${number}`));
   readonly pullNow = async (number: number) => {

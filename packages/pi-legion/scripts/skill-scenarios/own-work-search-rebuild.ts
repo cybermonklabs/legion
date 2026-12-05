@@ -16,7 +16,8 @@ import { RecordedVariantCache, rebuildVariant } from "./own-work-search-variants
 type RecordedBuild = { kase: Case; details: CaseDetails };
 
 /** The verdict the record holds for this act: on its case rows, else in its `## Judges` section.
- * An act with one keeps it and is not judged again; the record's cases are not sorted again. */
+ * An act with one keeps it: it is not judged again, and the record's cases keep their
+ * classification. */
 export function recordedVerdict(
   candidate: Candidate,
   prior: readonly RecordedCase[] | undefined,

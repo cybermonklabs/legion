@@ -33,23 +33,27 @@ const providerOf = (model: string) => model.split("/", 1)[0] ?? "";
 
 /** Oh My Pi reads a provider's base URL and key command from `models.yml` in its agent directory,
  * not from the environment, so a gateway-routed model needs its provider's entry in the judge's
- * fresh HOME. No other provider's entry, or key command, goes there. */
-export async function judgeHome(dir: string, env: NodeJS.ProcessEnv) {
+ * fresh HOME. No other provider's entry, or key command, goes there. This is that file's text,
+ * from the selected provider's entry in `OWN_WORK_JUDGE_MODELS`, or undefined where that is unset.
+ * A missing file or provider block is the caller's setup, which no retry mends. */
+export async function judgeModels(env: NodeJS.ProcessEnv) {
   const file = env.OWN_WORK_JUDGE_MODELS;
-  let models: string | undefined;
-  if (file) {
-    const provider = providerOf(judgeModel(env));
-    const parsed: unknown = Bun.YAML.parse(await readFile(file, "utf8"));
-    const providers =
-      parsed && typeof parsed === "object" && "providers" in parsed ? parsed.providers : undefined;
-    const entry =
-      providers && typeof providers === "object"
-        ? Object.entries(providers).find(([name]) => name === provider)?.[1]
-        : undefined;
-    if (!entry || typeof entry !== "object")
-      throw new Error(`${file} has no provider block ${provider}`);
-    models = `${JSON.stringify({ providers: { [provider]: entry } }, null, 2)}\n`;
-  }
+  if (!file) return undefined;
+  const provider = providerOf(judgeModel(env));
+  const parsed: unknown = Bun.YAML.parse(await readFile(file, "utf8"));
+  const providers =
+    parsed && typeof parsed === "object" && "providers" in parsed ? parsed.providers : undefined;
+  const entry =
+    providers && typeof providers === "object" && Object.hasOwn(providers, provider)
+      ? (providers as Record<string, unknown>)[provider]
+      : undefined;
+  if (!entry || typeof entry !== "object")
+    throw new Error(`${file} has no provider block ${provider}`);
+  return `${JSON.stringify({ providers: { [provider]: entry } }, null, 2)}\n`;
+}
+
+/** A fresh judge HOME, with `models` as Oh My Pi's `models.yml` where it is given. */
+export async function judgeHome(dir: string, models: string | undefined) {
   const home = await mkdtemp(path.join(dir, "judge-home."));
   try {
     if (models) {
@@ -94,6 +98,7 @@ function parseVerdict(output: string) {
 
 export class Judge {
   private rubric?: Promise<string>;
+  private models?: Promise<string | undefined>;
 
   constructor(
     private readonly dir: string,
@@ -115,13 +120,16 @@ export class Judge {
     const kept = parseVerdict(await readFile(file, "utf8").catch(() => ""));
     if (kept) return kept;
 
+    // Outside the attempts: a plain Error here is the caller's setup, and it stops the search.
+    this.models ??= judgeModels(this.env);
+    const models = await this.models;
     const model = judgeModel(this.env);
     const failures: string[] = [];
     for (let attempt = 1; attempt <= 3; attempt++) {
       let home: string | undefined;
       let work: string | undefined;
       try {
-        home = await judgeHome(this.dir, this.env);
+        home = await judgeHome(this.dir, models);
         // Keep evidence off argv. The judge starts elsewhere with a fresh HOME.
         work = await mkdtemp(path.join(this.dir, "judge-input."));
         const inputFile = path.join(work, "evidence.md");

@@ -42,7 +42,6 @@ import {
   type Review,
   reviewFooter,
   reviewTurn,
-  type Sources,
   type StepTask,
   type Transcript,
   type Turn,
@@ -76,11 +75,29 @@ type Editable = {
   updated_at: string;
 };
 
+/** What `Promise.all` gives for `reads`, once every one has settled, so that a drop leaves none of
+ * them running. The first rejection in their order is thrown. */
+async function settledAll<T extends readonly unknown[] | []>(
+  reads: T
+): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  const values: unknown[] = [];
+  for (const read of await Promise.allSettled<unknown>(reads)) {
+    if (read.status === "rejected") throw read.reason;
+    values.push(read.value);
+  }
+  // The values are in the order of the reads, as Promise.all gives them.
+  return values as { -readonly [K in keyof T]: Awaited<T[K]> };
+}
+
 /** A comment as it read at the cut. A body edited after the cut comes from GitHub's edit history,
  * with the time of the edit that wrote it as its update time. */
-async function commentAtCut<T extends Editable>(sources: Sources, row: T, at: string): Promise<T> {
+async function commentAtCut<T extends Editable>(
+  index: SearchIndex,
+  row: T,
+  at: string
+): Promise<T> {
   if (Date.parse(row.updated_at) <= Date.parse(at)) return row;
-  const edits = await sources.commentEdits(row.node_id);
+  const edits = await index.commentEdits(row.node_id);
   // A comment never edited keeps its creation body, whatever else moved its update time.
   if (!edits.length) return { ...row, updated_at: row.created_at };
   const revision = commentAt(edits, at);
@@ -91,18 +108,16 @@ async function commentAtCut<T extends Editable>(sources: Sources, row: T, at: st
 
 /** The reviews as they read at the cut. GitHub's REST reviews hold no edit time, so GraphQL gives
  * each review's last edit, and a body edited after the cut comes from its edit history. */
-async function reviewsAtCut(sources: Sources, number: number, rows: Review[], at: string) {
+async function reviewsAtCut(index: SearchIndex, number: number, rows: Review[], at: string) {
   if (!rows.length) return rows;
   const cut = Date.parse(at);
-  const edited = new Map(
-    (await sources.reviewEdits(number)).map((node) => [node.databaseId, node])
-  );
-  return Promise.all(
+  const edited = new Map((await index.reviewEdits(number)).map((node) => [node.databaseId, node]));
+  return settledAll(
     rows.map(async (row) => {
       const node = edited.get(row.id);
       if (!node) throw new Error(`GitHub's GraphQL reviews of PR ${number} omit review ${row.id}`);
       if (!node.lastEditedAt || Date.parse(node.lastEditedAt) <= cut) return row;
-      const revision = commentAt(await sources.commentEdits(node.id), at);
+      const revision = commentAt(await index.commentEdits(node.id), at);
       if (!revision)
         throw new Error(`GitHub's edit history gives no body of review ${row.id} at the cut`);
       return { ...row, body: revision.body };
@@ -364,22 +379,22 @@ export class Replay {
     let commentRows: Comment[];
     let issueRows: IssueComment[];
     try {
-      [reviewRows, commentRows, issueRows] = await Promise.all([
+      [reviewRows, commentRows, issueRows] = await settledAll([
         reviewsAtCut(
-          sources,
+          this.index,
           pull.number,
           allReviews.filter((row) => row.submitted_at && Date.parse(row.submitted_at) <= cut),
           turn.at
         ),
-        Promise.all(
+        settledAll(
           allComments
             .filter((row) => Date.parse(row.created_at) <= cut)
-            .map((row) => commentAtCut(sources, row, turn.at))
+            .map((row) => commentAtCut(this.index, row, turn.at))
         ),
-        Promise.all(
+        settledAll(
           allIssueRows
             .filter((row) => Date.parse(row.created_at) <= cut)
-            .map((row) => commentAtCut(sources, row, turn.at))
+            .map((row) => commentAtCut(this.index, row, turn.at))
         ),
       ]);
     } catch (error) {
