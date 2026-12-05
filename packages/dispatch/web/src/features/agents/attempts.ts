@@ -16,6 +16,8 @@ export function deliveryAttempts(
     // The route table carries `accepted_as` as a plain string; `user_turn` is the one word that
     // says the session took the message as its user's own turn, and no other reads as one.
     acceptedAs: attempt.accepted_as === "user_turn" ? "user_turn" : null,
+    writeReceipt: attempt.write_receipt,
+    writtenAt: attempt.written_at,
     attempt: attempt.attempt,
     answeredWithError: rowAnsweredWithError(attempt),
     createdAt: attempt.created_at,

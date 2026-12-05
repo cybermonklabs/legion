@@ -33,6 +33,7 @@ export interface DispatchMarks {
   readonly deleted?: PostDeletion;
   readonly dispatch?: true;
   readonly edited?: string;
+  readonly deliveryNotice?: string;
   readonly model?: string;
   readonly turn?: string;
 }
@@ -76,6 +77,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     deleted: readDeleted(custom.deleted),
     dispatch: custom.dispatch === true ? true : undefined,
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
+    deliveryNotice: typeof custom.deliveryNotice === "string" ? custom.deliveryNotice : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
   };

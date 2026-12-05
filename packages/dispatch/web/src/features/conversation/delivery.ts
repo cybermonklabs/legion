@@ -170,24 +170,51 @@ export interface DeliveryOutcome {
   /** ISO-8601, as both `MessageDelivery.created_at` and `CommentDelivery.created_at` carry it. */
   readonly createdAt: string;
   readonly duplicate?: boolean;
+  readonly writeReceipt?: string | null;
   /** The session the attempt went to answered it with an error instead of a reply (a BTW whose
    *  side turn failed, a frame the host refused), as `rowAnsweredWithError` reads it off the
    *  attempt. Absent means it did not. */
   readonly answeredWithError?: boolean;
 }
 
-/**
- * Whether an attempt row records its session's error answer. Dispatch writes an envelope id only
- * for a send the listener accepted (`sendResolvedDelivery`), and every failure Dispatch records
- * itself leaves it null, so a failed row that carries one was failed by the session's own error
- * reply after Dispatch recorded the send. A session that refuses the frame before Dispatch
- * records the send leaves a row no different from a failed send, which a row cannot tell apart.
- */
+/** Whether a failed row is a session-authored error, not Dispatch's expired write deadline or
+ *  a listener settlement that arrived after a positive native receipt. Older rows keep their
+ *  envelope-based interpretation. */
 export function rowAnsweredWithError(row: {
   readonly state: string;
   readonly envelope_id: string | null;
+  readonly write_receipt?: string | null;
 }): boolean {
-  return row.state === "failed" && row.envelope_id !== null;
+  return (
+    row.state === "failed" &&
+    row.envelope_id !== null &&
+    row.write_receipt !== "unconfirmed" &&
+    row.write_receipt !== "written"
+  );
+}
+
+/** Acceptance reserves a turn; only a native receipt proves it was written. An absent receipt
+ *  is an older protocol's acceptance, whose historical meaning must not change. */
+export function nativeTurnWritten(attempt: {
+  readonly acceptedAs?: "user_turn" | null;
+  readonly writeReceipt?: DeliveryOutcome["writeReceipt"];
+}): boolean {
+  return (
+    attempt.acceptedAs === "user_turn" &&
+    (attempt.writeReceipt == null || attempt.writeReceipt === "written")
+  );
+}
+
+/** A new Send is a new stored message, not a Retry of the accepted one: Dispatch permits only
+ *  one accepted attempt per stored message. Shared by cards, Inbox and the live transcript. */
+export function nativeWriteNotice(attempt: {
+  readonly writeReceipt?: DeliveryOutcome["writeReceipt"];
+}): string | undefined {
+  if (attempt.writeReceipt === "pending")
+    return "Waiting for the session to confirm a transcript write or store a reply.";
+  if (attempt.writeReceipt === "unconfirmed")
+    return "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
+  return undefined;
 }
 
 /**
@@ -240,6 +267,7 @@ export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()):
     attempt.state === "failed" &&
     attempt.duplicate !== true &&
     attempt.answeredWithError !== true &&
+    attempt.writeReceipt == null &&
     insideDuplicateWindow(attempt.createdAt, now)
   );
 }

@@ -22,6 +22,8 @@ import {
   failureGuidance,
   isSafeRetry,
   MODE_LABELS,
+  nativeTurnWritten,
+  nativeWriteNotice,
   queuedParts,
   resendable,
   withGuidance,
@@ -57,9 +59,11 @@ export function capabilitiesForTarget(
 }
 
 export interface TargetedMessageAttempt {
-  /** The session took this attempt's message as its user's own turn and told Dispatch so: it
-   *  answers in its own conversation, so no Dispatch reply is awaited. */
+  /** The session reserved this attempt as its user's own turn. New-protocol acceptance alone
+   *  does not prove the native host wrote it (`writeReceipt`). */
   readonly acceptedAs?: "user_turn" | null;
+  readonly writeReceipt?: string | null;
+  readonly writtenAt?: string | null;
   readonly attempt: number;
   /** The session answered this attempt with an error (`DeliveryOutcome.answeredWithError`). */
   readonly answeredWithError?: boolean;
@@ -74,11 +78,11 @@ export interface TargetedMessageAttempt {
   readonly targetName?: AgentPart;
 }
 
-/** Whether the session took a targeted message as its user's own turn: its latest attempt says
- *  so, as the session recorded it with Dispatch. Such a message has nothing to retry, and that
- *  outranks a `failed` the send recorded afterwards, since the session already said it took it. */
+/** Only the latest attempt decides the message's outcome. Native write evidence outranks a
+ *  listener settlement, but accepting a new-protocol attempt alone proves no transcript write. */
 export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
-  return deliveries.at(-1)?.acceptedAs === "user_turn";
+  const latest = deliveries.at(-1);
+  return latest !== undefined && nativeTurnWritten(latest);
 }
 
 /** What a failed attempt's line says: that the post's delete ended it, where it carries the
@@ -111,12 +115,15 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.acceptedAs === "user_turn") {
+  if (delivery !== undefined && nativeTurnWritten(delivery)) {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
       asking: false,
     };
   }
+  const notice = delivery === undefined ? undefined : nativeWriteNotice(delivery);
+  if (notice !== undefined && delivery?.answeredWithError !== true)
+    return { parts: [notice], asking: false };
   if (delivery?.state === "failed") {
     const cause = failedText(delivery);
     // Each sentence names a control in the retry row, so it is said only while that row is shown.
@@ -145,6 +152,8 @@ function deliveryHeadline(
  *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
   const reached = attempt.targetName ?? targetName;
+  if (attempt.writeReceipt != null && !attempt.answeredWithError)
+    return deliveryHeadline(undefined, attempt, reached, false).parts;
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.state === "queued") return queuedParts(reached);
   if (attempt.duplicate === true) return [duplicateText];
@@ -223,6 +232,9 @@ export function DeliveryRetry({
   retrying: boolean;
   targetName: AgentPart;
 }): ReactNode {
+  // Another mode cannot bypass the one accepted attempt per stored message. The normal
+  // composer remains available for a new message.
+  if (latest?.acceptedAs === "user_turn") return null;
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
   const supports: Record<MessageDeliveryMode, boolean> = {
@@ -342,7 +354,7 @@ export function TargetedMessageCard({
 }: TargetedMessageCardProps): ReactNode {
   // Narrowed once, so the render below needs no second test of the same condition.
   const retry =
-    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
+    answeredBy === undefined && deliveries.at(-1)?.acceptedAs !== "user_turn" && resendable(deleted)
       ? onRetry
       : undefined;
   return (

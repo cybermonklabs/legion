@@ -9,6 +9,9 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "r
 
 import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { deliveryAttempts } from "../agents/attempts";
+import { nativeWriteNotice } from "../conversation/delivery";
+import { takenAsUserTurn } from "../conversation/TargetedMessageCard";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -150,6 +153,11 @@ export function AgentRuntimeThread({
     const previousKeys = committedKeys.current;
     const nextKeys = { storedUsers: new Set<string>(), borrowed: new Map<string, string>() };
     const messagesOfReads = storedMessages(stored);
+    const answered = new Set(
+      messagesOfReads
+        .filter((message) => message.author.kind === "session" && message.author.id === sessionId)
+        .map((message) => message.in_reply_to)
+    );
     // A person's direct message the session took as its own user turn is in the stream too,
     // normally tagged with its Dispatch id: then it shows once, where the session took it, still
     // naming whoever wrote it. An untagged one is returned unchanged and its stored copy is never
@@ -242,7 +250,20 @@ export function AgentRuntimeThread({
         // A deleted message's body is cleared, and an edited one carries the time of the edit:
         // the turn reads both from the marks and draws the deleted line where the text was.
         const deleted = postDeletion(message);
+        const attempts = deliveryAttempts(message.deliveries ?? [], sessionId);
+        const latest = attempts.at(-1);
+        const deliveryNotice =
+          deleted !== null || answered.has(message.id) || latest === undefined
+            ? undefined
+            : takenAsUserTurn(attempts)
+              ? latest.writeReceipt === "written"
+                ? "Delivered to the session's conversation."
+                : undefined
+              : latest.answeredWithError === true
+                ? undefined
+                : nativeWriteNotice(latest);
         const corrected = {
+          deliveryNotice,
           ...(deleted === null ? {} : { deleted }),
           ...(message.edited_at === null ? {} : { edited: message.edited_at }),
         };

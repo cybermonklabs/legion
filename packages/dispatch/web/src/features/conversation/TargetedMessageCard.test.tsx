@@ -282,3 +282,75 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
     view.unmount();
   }
 });
+
+test("a native Send waits for a write, expires honestly, and updates after a late native receipt", () => {
+  const accepted = attempt({ acceptedAs: "user_turn", state: "sent", writeReceipt: "pending" });
+  const view = render(card({ attempts: [accepted] }));
+  try {
+    expect(screen.getByText(/Waiting for the session to confirm/)).toBeInTheDocument();
+    expect(screen.queryByText(/Delivered to/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+
+    view.rerender(
+      card({ attempts: [{ ...accepted, state: "failed", writeReceipt: "unconfirmed" }] })
+    );
+    expect(screen.getByText(/Not delivered:/)).toHaveTextContent(
+      /may still arrive if the session resumes/
+    );
+    expect(screen.getByText(/Not delivered:/)).toHaveTextContent(/send a new message/);
+    expect(screen.getByText(/Not delivered:/)).toHaveTextContent(/both messages may arrive/);
+    expect(screen.queryByText(/session answered with an error|won't deliver it twice/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+
+    view.rerender(
+      card({
+        attempts: [
+          { ...accepted, state: "failed", error: "listener closed", writeReceipt: "written" },
+        ],
+      })
+    );
+    expect(screen.getByText(/Delivered to/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not delivered:|listener closed/)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a latest unconfirmed attempt is not hidden by an earlier written attempt", () => {
+  const view = render(
+    card({
+      attempts: [
+        attempt({ acceptedAs: "user_turn", state: "sent", writeReceipt: "written" }),
+        attempt({ acceptedAs: "user_turn", attempt: 2, writeReceipt: "unconfirmed" }),
+      ],
+    })
+  );
+  try {
+    expect(screen.getByText(/^Not delivered:/)).toBeInTheDocument();
+    expect(screen.getByText(/Attempt 1:/)).toHaveTextContent(/Delivered to/);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an explicit host refusal is not relabeled by a late written timestamp", () => {
+  const view = render(
+    card({
+      attempts: [
+        attempt({
+          acceptedAs: "user_turn",
+          answeredWithError: true,
+          error: "The host refused this input.",
+          writeReceipt: "pending",
+          writtenAt: new Date().toISOString(),
+        }),
+      ],
+    })
+  );
+  try {
+    expect(screen.getByText(/Failed: The host refused/)).toBeInTheDocument();
+    expect(screen.queryByText(/Waiting for|Not delivered:|Delivered to/)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});

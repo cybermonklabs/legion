@@ -192,6 +192,9 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
   const { deleted, edited } = useCorrection();
+  const deliveryNotice = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).deliveryNotice
+  );
   const turn = useTurnKey();
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
   // subtree, and change only the alignment, bubble style and byline.
@@ -212,6 +215,14 @@ function UserMessage(): ReactNode {
           </p>
         )}
         <CorrectedParts deleted={deleted} />
+        {deleted !== null || deliveryNotice === undefined ? null : (
+          <p
+            className={`mt-2 text-xs ${textSecondaryOnCanvas}`}
+            data-testid="agent-delivery-notice"
+          >
+            {deliveryNotice}
+          </p>
+        )}
       </div>
     </div>
   );

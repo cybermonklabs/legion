@@ -243,3 +243,21 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
 });
+
+test("an expired native write is neither a session refusal nor a safe same-message Retry", () => {
+  expect(
+    rowAnsweredWithError({
+      state: "failed",
+      envelope_id: "published-envelope",
+      write_receipt: "unconfirmed",
+    })
+  ).toBe(false);
+  expect(
+    rowAnsweredWithError({
+      state: "failed",
+      envelope_id: "published-envelope",
+      write_receipt: "written",
+    })
+  ).toBe(false);
+  expect(isSafeRetry(attempt({ writeReceipt: "unconfirmed" }), now)).toBe(false);
+});

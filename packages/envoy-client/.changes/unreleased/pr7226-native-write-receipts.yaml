@@ -1,0 +1,5 @@
+kind: Added
+body: Lets a session request native-write receipts when it accepts a Send and confirm the transcript write later. The response preserves receipt state and its write timestamp.
+time: 2026-12-05T07:43:03Z
+custom:
+    Issue: pr7226

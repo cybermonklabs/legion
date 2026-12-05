@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Send that Claude Code already wrote does not return as a card after a stop and resume. An unwritten Send still arrives once.
+  Claude Code and Codex confirm native transcript writes separately from acceptance and recover replies that Dispatch did not store before process death.
+  Codex uses a durable UserPromptSubmit admission claim to prevent duplicate native turns when an accepted Send is queued again after a resume.
+time: 2026-12-05T07:43:03Z
+custom:
+    Issue: pr7226

@@ -673,6 +673,64 @@ test("a stored message read keeps the same user turn that the replay already dre
   expect(thread.getByText(body)).toBe(text);
 });
 
+test("the live view follows pending, unconfirmed and late written Sends without holding the composer", async () => {
+  const body = "A local receipt transition";
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    async (_session, input) => message("new-receipt-message", input.body)
+  );
+  spies.push(createAgentMessage);
+  const sent = (write_receipt: "pending" | "unconfirmed" | "written"): Message =>
+    message("receipt-message", body, {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:16Z",
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          error: write_receipt === "unconfirmed" ? "not confirmed" : null,
+          message_id: "receipt-message",
+          reply_id: null,
+          session_id: SESSION,
+          state: write_receipt === "unconfirmed" ? "failed" : "sent",
+          write_receipt,
+        },
+      ],
+    });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: sent("pending"), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(/Waiting for the session to confirm/);
+  expect(thread.queryByText(/Delivered to/)).toBeNull();
+  await view.storeThread([{ message: sent("unconfirmed"), replies: [] }]);
+  expect(await thread.findByText(/Not delivered:/)).toHaveTextContent(
+    /may still arrive if the session resumes/
+  );
+  const composer = screen.getByTestId("agent-composer");
+  expect(within(composer).getByRole("button", { name: "Send" })).not.toHaveAttribute("disabled");
+  await sendFromLiveView(userEvent.setup(), "A new Send after the expired attempt");
+  await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
+  expect(createAgentMessage.mock.calls[0]?.[1].body).toBe("A new Send after the expired attempt");
+  const answered = message("receipt-answer", "The stored answer.", {
+    author: { kind: "session", id: SESSION },
+    in_reply_to: "receipt-message",
+  });
+  await view.storeThread([{ message: sent("unconfirmed"), replies: [answered] }]);
+  await thread.findByText("The stored answer.");
+  expect(thread.queryByText(/Not delivered:/)).toBeNull();
+  await view.storeThread([{ message: sent("written"), replies: [] }]);
+  await thread.findByText(/Delivered to the session's conversation/);
+  expect(thread.queryByText(/Not delivered:/)).toBeNull();
+  view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, "receipt-message"));
+  await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
+  expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
+});
+
 test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {
   const body = "Where is the dashboard?";
   const at = Date.parse("2026-09-27T21:16:16Z");

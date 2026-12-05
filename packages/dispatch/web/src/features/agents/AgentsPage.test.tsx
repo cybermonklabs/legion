@@ -2153,6 +2153,43 @@ for (const [name, session, read, headline, retries] of [
     0,
   ],
   [
+    "a direct Send accepted but not yet written",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [sentAttempt("message-1", "steer", { ...accepted, write_receipt: "pending" })],
+      }),
+      replies: [],
+    },
+    "Waiting for the session to confirm a transcript write or store a reply.",
+    0,
+  ],
+  [
+    "a reply with a positive native receipt and a late listener failure",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [sentAttempt("message-1", "aside", accepted)],
+      }),
+      replies: [
+        message("And the logs?", {
+          deliveries: [
+            sentAttempt("message-2", "steer", {
+              ...accepted,
+              error: "listener closed",
+              state: "failed",
+              write_receipt: "written",
+            }),
+          ],
+          id: "message-2",
+          in_reply_to: "message-1",
+        }),
+      ],
+    },
+    "Delivered to Planner's conversation (Send)",
+    0,
+  ],
+  [
     "a person's direct Aside the session did not accept",
     "Planner",
     {

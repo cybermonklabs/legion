@@ -13,12 +13,7 @@ import { Avatar } from "./Avatar";
 import { resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
-import {
-  DeliveryRetry,
-  DeliveryStatus,
-  type TargetedMessageAttempt,
-  takenAsUserTurn,
-} from "./TargetedMessageCard";
+import { DeliveryRetry, DeliveryStatus, type TargetedMessageAttempt } from "./TargetedMessageCard";
 
 /** A turn's action icons - copy-reference, Reply, Pin - beside its body: a row on desktop, a
  *  column on the phone so three 44 px targets do not squeeze the text to a sliver. The column
@@ -118,7 +113,7 @@ export function ReplyTurn({
   const retry =
     delivery !== undefined &&
     delivery.answeredBy === undefined &&
-    !takenAsUserTurn(delivery.attempts) &&
+    delivery.attempts.at(-1)?.acceptedAs !== "user_turn" &&
     resendable(deleted)
       ? delivery.retry
       : undefined;
