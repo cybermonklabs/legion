@@ -66,11 +66,13 @@ function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
   }
   function documentDependencies(address: string): string[] {
     return (
-      documents.get(address)?.pointers.flatMap((pointer) =>
-        pointer.checkedAtWrite && pointer.document !== address
-          ? [writer.get(pointer.document) ?? pointer.document]
-          : []
-      ) ?? []
+      documents
+        .get(address)
+        ?.pointers.flatMap((pointer) =>
+          pointer.checkedAtWrite && pointer.document !== address
+            ? [writer.get(pointer.document) ?? pointer.document]
+            : []
+        ) ?? []
     );
   }
 
@@ -106,8 +108,8 @@ function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
       break;
     }
     if (pending.size === count) {
-      const waiting = [...pending].map(([key, { after }]) =>
-        `${key} waits for ${after.filter((id) => pending.has(id)).join(", ")}`
+      const waiting = [...pending].map(
+        ([key, { after }]) => `${key} waits for ${after.filter((id) => pending.has(id)).join(", ")}`
       );
       throw new Error(`captured issue/document dependency cycle: ${waiting.join("; ")}`);
     }

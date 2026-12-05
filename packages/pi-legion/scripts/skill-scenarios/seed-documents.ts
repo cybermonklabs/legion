@@ -18,7 +18,12 @@ const pointerAttributes = new Map(
 
 /** Dispatch's ArtifactSlug spelling. The primary document is always `spec`, not `spec-md`. */
 function artifactSlug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "artifact";
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "artifact"
+  );
 }
 
 type Pointer = { ref: string; document: string; checkedAtWrite: boolean };
@@ -47,7 +52,9 @@ function* blockPointers(markdown: string): Iterable<Pointer> {
     const [, type = "", attributes = ""] = /^:{3,}([\w-]+)\{(.*)\}[ \t]*$/.exec(content) ?? [];
     const declared = pointerAttributes.get(type);
     if (declared === undefined || declared.size === 0) continue;
-    for (const [, name = "", value = ""] of attributes.matchAll(/(?:^|[ \t]+)([\w-]+)="([^"]*)"/g)) {
+    for (const [, name = "", value = ""] of attributes.matchAll(
+      /(?:^|[ \t]+)([\w-]+)="([^"]*)"/g
+    )) {
       const attribute = declared.get(name);
       if (attribute === undefined) continue;
       for (const ref of value.split(/\s+/)) {
@@ -75,11 +82,18 @@ export type SeedDocument = {
 
 /** The documents the run will write, keyed by the same issue and slug as a block reference.
  * Check only document presence here; Dispatch checks the target block, type and scope on write. */
-export function capturedSeedDocuments({ issues }: z.infer<typeof CaseDispatch>): Map<string, SeedDocument> {
+export function capturedSeedDocuments({
+  issues,
+}: z.infer<typeof CaseDispatch>): Map<string, SeedDocument> {
   const documents = new Map<string, SeedDocument>();
   function add(issue: string, markdown: string, name?: string): void {
     const slug = name === undefined ? "spec" : artifactSlug(name);
-    documents.set(`${issue}/${slug}`, { issue, name, markdown, pointers: [...blockPointers(markdown)] });
+    documents.set(`${issue}/${slug}`, {
+      issue,
+      name,
+      markdown,
+      pointers: [...blockPointers(markdown)],
+    });
   }
   for (const issue of issues) {
     if (issue.spec !== undefined) add(issue.key, issue.spec);
