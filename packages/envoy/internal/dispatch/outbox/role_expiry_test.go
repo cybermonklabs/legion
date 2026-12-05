@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -254,8 +255,10 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 	if at := publishedAt(t, rig.database, records[0].ID); at == nil {
 		t.Fatal("the outbox did not publish the role.undelivered event to the issue's topic")
 	}
-	if _, _, destinations := eventState(t, rig.database, records[0].ID); len(destinations) != 1 || destinations[0] != "notifications.dispatch.issue.T-1."+model.RoleUndeliveredEventType {
-		t.Fatalf("the record reached %v, want the issue's topic alone", destinations)
+	want := []string{contracts.LegacyDispatchIssueSubject("T-1", model.RoleUndeliveredEventType),
+		contracts.DispatchIssueSubject("TT", "T-1", model.RoleUndeliveredEventType)}
+	if _, _, destinations := eventState(t, rig.database, records[0].ID); !slices.Equal(destinations, want) {
+		t.Fatalf("the record reached %v, want only %v", destinations, want)
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != maxRoleKeeps {
 		t.Fatalf("role %s's kept lane holds %d copies after the record was published, want %d", role, len(lane), maxRoleKeeps)

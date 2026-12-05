@@ -8,6 +8,7 @@
     "measure": false,
     "operator": false,
     "probe": false,
+    "proof-frontier": false,
     "stepdown": false,
     "webhook-listener": true
   },

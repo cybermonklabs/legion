@@ -630,7 +630,7 @@ func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T)
 	}
 }
 
-// The event's first batch, with no role reader, reaches the issue's topic and leaves the role
+// The event's first batch, with no role reader, reaches both issue subjects and leaves the role
 // route pending; once the event is due again, the role, which nobody claims, is its only
 // unreached destination, and the batch that publishes it keeps the copy for the role's next
 // holder, the one send it makes. A role route reached with nothing to send at all is no send of
@@ -649,9 +649,13 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	if err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); first.sent != 1 || publishedAt(t, rig.database, event.ID) != nil ||
-		len(destinations) == 0 || strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
-		t.Fatalf("the first batch %+v recorded %v, want its topic reached and the role route pending", first, destinations)
+	want := []string{
+		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
+	}
+	if _, _, destinations := eventState(t, rig.database, event.ID); first.sent != 1 ||
+		publishedAt(t, rig.database, event.ID) != nil || !slices.Equal(destinations, want) {
+		t.Fatalf("the first batch %+v recorded %v, want one event sent to %v and the role route pending", first, destinations, want)
 	}
 	dueNow(t, rig.database, event.ID)
 
