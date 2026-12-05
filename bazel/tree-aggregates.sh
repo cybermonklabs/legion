@@ -48,6 +48,7 @@ TREES=(
   scripts
   skills
   tests/models
+  tools
 )
 
 scratch=$(mktemp -d)

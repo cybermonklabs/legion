@@ -33,3 +33,48 @@ exports_files(
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//tools/models/cmd/models:all_files",
+        "//tools/models/internal/buildjob:all_files",
+        "//tools/models/internal/checker:all_files",
+        "//tools/models/internal/manifest:all_files",
+        "//tools/models/internal/modeltools:all_files",
+        "//tools/models/internal/report:all_files",
+        "//tools/models/internal/runner:all_files",
+        "//tools/models/internal/selection:all_files",
+        "//tools/models/internal/verdict:all_files",
+        "//tools/moves/cmd/legion-carry:all_files",
+        "//tools/moves/internal/carry:all_files",
+        "//tools/moves/internal/check:all_files",
+        "//tools/moves/internal/gitx:all_files",
+        "//tools/moves/internal/manifest:all_files",
+        "//tools/moves/internal/refuse:all_files",
+        "//tools/moves/internal/splittest:all_files",
+        "//tools/moves/internal/testrepo:all_files",
+        "//tools/moves/internal/transform:all_files",
+        "//tools/moves/internal/vcs:all_files",
+        "//tools/moves/registry:all_files",
+        "//tools/quality/cmd/quality:all_files",
+        "//tools/quality/internal/busy:all_files",
+        "//tools/quality/internal/census:all_files",
+        "//tools/quality/internal/diag:all_files",
+        "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/plant:all_files",
+        "//tools/quality/internal/replay:all_files",
+        "//tools/quality/internal/report:all_files",
+        "//tools/quality/internal/run:all_files",
+        "//tools/quality/internal/runs:all_files",
+        "//tools/quality/internal/testgit:all_files",
+        "//tools/quality/internal/textout:all_files",
+        "//tools/quality/internal/tools:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
