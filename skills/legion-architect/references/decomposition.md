@@ -24,7 +24,7 @@ A release refused with a code in the list below writes nothing: release the rest
   Release the rest without it.
 
 - `CHILD_UNDER_ACCEPTED_PARENT`: the daemon has already accepted an ancestor's head, the head its task's last step passed.
-  The refusal names what undoes it, as the ancestor's own record allows: do what it names.
+  Release again once it has closed, unless it is the tree's root.
 
 A release refused with `ISSUE_CHANGED` names the child that changed in Dispatch after the daemon read it, and the children it wrote before that child.
 Those writes stand.

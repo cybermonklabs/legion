@@ -1070,9 +1070,8 @@ export function createLegionTool(deps: {
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
         "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
-        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor and the remedy its record allows), since the head that ancestor's last step " +
-        "passed cannot carry work released under it now: do what the refusal names, such as asking the implementer or the merger " +
-        "that works the ancestor's retro or merge to move it back with request_backward_move. " +
+        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
+        "under it now: wait for the ancestor to close, then release it, where that ancestor is not the tree's root. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +

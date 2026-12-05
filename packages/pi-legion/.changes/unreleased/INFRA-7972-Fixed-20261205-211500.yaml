@@ -1,11 +1,8 @@
 kind: Fixed
 body: |-
-  The `legion` tool's description of `CHILD_UNDER_ACCEPTED_PARENT` no longer says to wait for the
-  ancestor to close. That was no remedy where the ancestor is the tree's root. The description now
-  says to do what the refusal names: the daemon's refusal names the remedy the ancestor's record
-  allows, such as asking the implementer or the merger that works its retro or merge to move it
-  back with `request_backward_move`. Its description of `ready_for_update` no longer says that every
-  reviewer creates no commit: a reviewer pushes only the commits its role text lets it push.
+  Under `role_profile: rebuilt`, the `legion` tool's description of `ready_for_update` says that the
+  reviewer pushes only the commits its role text lets it push, since a rebuilt reviewer may push a
+  fix that changes no behaviour. A launch with no setting reads the description as before.
 time: 2026-12-05T21:15:00Z
 custom:
   Issue: INFRA-7972
