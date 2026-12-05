@@ -47,11 +47,12 @@ const stopPressTimeQuery = `select clock_timestamp()`
 
 // pressTime is the moment a person pressed Stop. Delivery attempts are stamped by the database,
 // not this host's clock, so the press is read from the database too. The read runs beside the Stop
-// (readPressTime): the Stop does not wait for it, so a slow or failed press-time read never holds
-// the Stop back from the session, and only a withdrawal waits for the press time. The press time
-// is the database's clock when it runs the read, which a healthy database does within milliseconds
-// of the Stop; a slow one can run it after the session got the Stop, and an attempt made in that
-// gap then counts as the attempt at the press.
+// (readPressTime): the route adds no database wait to the Stop's path, so a slow or failed
+// press-time read never holds the Stop back from the session; a keyed Stop, which is every Stop the
+// live view sends, still waits for its key's claim before this route runs. Only a withdrawal waits
+// for the press time. The press time is the database's clock when it runs the read, which a
+// healthy database does within milliseconds of the Stop; a slow one can run it after the session
+// got the Stop, and an attempt made in that gap then counts as the attempt at the press.
 type pressTime struct {
 	done chan struct{}
 	at   time.Time
