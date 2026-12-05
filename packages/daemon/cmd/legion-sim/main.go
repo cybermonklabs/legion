@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
@@ -28,6 +29,28 @@ import (
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, sim.Rules))
+}
+
+// heapLimit is the heap at which legion-sim's garbage collector runs, where the caller set no
+// pace or limit of its own.
+const heapLimit = 1536 << 20
+
+// collectAtLimit turns off the garbage collector's own pace and has it collect only when the
+// heap reaches heapLimit, unless the caller named a pace or a limit in GOGC or GOMEMLIMIT. A
+// run reads a window of some 300 MB that it keeps to its end and makes about 1 GB more in all,
+// so each collection at Go's pace marks the whole window again for little it frees: 0.4 to
+// 0.5 s of a run of one seed of a four-day window on one core. Under the limit such a run
+// collects once at most, and its process holds about 1.0 to 1.4 GB, under a fifth of the 8 GiB
+// of the build Job that times it; a run of many seeds, or of a larger window, collects at the
+// limit as often as its heap needs. Only `run` sets it: a collection or a build holds more than
+// the limit live, where a collector held to it would run without end, and `forecast` runs many
+// seeds at once.
+func collectAtLimit() {
+	if os.Getenv("GOGC") != "" || os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	debug.SetGCPercent(-1)
+	debug.SetMemoryLimit(heapLimit)
 }
 
 // run is `legion-sim` on args, the words after its name, listing rules: its exit status what the

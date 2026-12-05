@@ -176,14 +176,15 @@ type reading struct {
 	waitHeads map[string]bool
 	// held is each waiting pull request's hold, which stands while it waits and nothing it
 	// reads moves (read), since a pair of unchanged heads gives the same conflict answer, and
-	// asked each conflict answer by the pair it was asked of (adds). due is the moment of each
-	// place's next fact, the earliest first.
+	// asked each conflict answer by the pair of numbers it was asked of, the first in the high
+	// half of the key (adds). due is the moment of each place's next fact, the earliest first.
 	held  map[int]bool
-	asked map[[2]int]keptAnswer
+	asked map[uint64]keptAnswer
 	due   dueMoments
 	// These are the scratch of one step.
 	again []int
 	seen  map[int]bool
+	alone []int
 	// watch is the numbers of the watched places, which stand while watchRead says no place
 	// was watched or let go since they were read.
 	watch     []int
@@ -486,10 +487,9 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 		// stay of either is the record's own.
 		return false
 	}
-	pull := r.pulls[own]
-	share := r.atHead(pull)
+	share := r.atHead(own)
 	for _, member := range share {
-		for _, predecessor := range member.Predecessors {
+		for _, predecessor := range r.pulls[member].Predecessors {
 			if place, read := r.last[predecessor]; !read || !r.pulls[place].Merged {
 				// R16: an unread predecessor gives no new success either.
 				return true
@@ -498,13 +498,13 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 	}
 	place := r.rankOf(number)
 	for _, member := range share {
-		if r.readyOf[member.Number] && r.rankOf(member.Number) < place {
-			place = r.rankOf(member.Number)
+		if each := r.pulls[member].Number; r.readyOf[each] && r.rankOf(each) < place {
+			place = r.rankOf(each)
 		}
 	}
 	for ready := range r.ready.each {
 		other := r.pulls[ready]
-		shared := slices.ContainsFunc(share, func(each sim.QueuePull) bool { return each.Number == other.Number })
+		shared := slices.ContainsFunc(share, func(each int) bool { return r.pulls[each].Number == other.Number })
 		if shared {
 			continue
 		}
@@ -516,7 +516,12 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 		if rank >= place {
 			continue
 		}
-		if r.adds(q, number, other.Number, at) {
+		// Where no number has two places, the ready place is its number's last.
+		last := ready
+		if !r.unique {
+			last = r.last[other.Number]
+		}
+		if r.adds(q, number, own, other.Number, last, at) {
 			return true
 		}
 	}
@@ -525,22 +530,24 @@ func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
 
 // adds is q.Conflicts.Adds(number, other, at), kept by the heads both stand on: the run answers
 // whether one merge adds a conflict to the other by those heads (sim.Conflicts), so a pair
-// standing on the heads it stood on gives the answer it gave. A number with two places reads
-// its heads the way the run does not, so its answer is not kept.
-func (r *reading) adds(q sim.Queue, number, other int, at time.Time) bool {
+// standing on the heads it stood on gives the answer it gave. own and last are the last places
+// of number and of other. A number with two places reads its heads the way the run does not, so
+// its answer is not kept, and neither is one of a number no pair key holds.
+func (r *reading) adds(q sim.Queue, number, own, other, last int, at time.Time) bool {
 	if q.Conflicts == nil {
 		return false
 	}
-	head, otherHead := r.pulls[r.last[number]].Head, r.pulls[r.last[other]].Head
-	keep := r.unique || (len(r.places[number]) == 1 && len(r.places[other]) == 1)
-	pair := [2]int{number, other}
+	head, otherHead := r.pulls[own].Head, r.pulls[last].Head
+	keep := (r.unique || (len(r.places[number]) == 1 && len(r.places[other]) == 1)) &&
+		int(int32(number)) == number && int(int32(other)) == other
+	pair := uint64(uint32(number))<<32 | uint64(uint32(other))
 	if kept, held := r.asked[pair]; keep && held && kept.head == head && kept.otherHead == otherHead {
 		return kept.adds
 	}
 	adds := q.Conflicts.Adds(number, other, at)
 	if keep {
 		if r.asked == nil {
-			r.asked = map[[2]int]keptAnswer{}
+			r.asked = map[uint64]keptAnswer{}
 		}
 		r.asked[pair] = keptAnswer{head: head, otherHead: otherHead, adds: adds}
 	}
@@ -554,17 +561,15 @@ type keptAnswer struct {
 	adds            bool
 }
 
-// atHead is every pull request that stands on the same head as this one, itself included:
-// GitHub keeps one verdict for a commit, so one check judges them together.
-func (r *reading) atHead(pull sim.QueuePull) []sim.QueuePull {
-	if pull.Head == "" {
-		return []sim.QueuePull{pull}
+// atHead is the place of every pull request that stands on the same head as the one at place,
+// itself included: GitHub keeps one verdict for a commit, so one check judges them together.
+// The places of a head are the reading's own, which no hold changes.
+func (r *reading) atHead(place int) []int {
+	if r.pulls[place].Head == "" {
+		r.alone = append(r.alone[:0], place)
+		return r.alone
 	}
-	share := make([]sim.QueuePull, 0, len(r.heads[pull.Head]))
-	for _, place := range r.heads[pull.Head] {
-		share = append(share, r.pulls[place])
-	}
-	return share
+	return r.heads[r.pulls[place].Head]
 }
 
 // approved says whether an approving review stands on the pull request's head and no check the

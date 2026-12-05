@@ -37,6 +37,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			"A rule's name may carry its parameters, as main+cap=150+p0bound=20.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
+			collectAtLimit()
 			if windowPath == "" {
 				return usageError{errors.New("--window is required")}
 			}

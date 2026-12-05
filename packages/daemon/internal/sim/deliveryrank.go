@@ -3,6 +3,7 @@ package sim
 import (
 	"cmp"
 	"maps"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,51 +144,99 @@ func bandOf(setting rankSetting, effective []rankBase) int {
 	return best
 }
 
-// rankCandidate is one new start a band orders: the issue, its own base rank and its effective
-// ranks.
+// rankCandidate is one new start a band orders: the issue, in the line the rule orders, its own
+// base rank, its effective ranks, and its key as two keys order (keyOrder).
 type rankCandidate struct {
-	state     IssueState
+	state     *IssueState
 	base      rankBase
 	effective []rankBase
+	key       keyOrder
 }
 
-// startOrder is the order a band's new starts take a slot in: next is a candidate that no
-// candidate left stands above, and where more than one can go next, the one with the highest
-// own base rank goes first and then the one with the lower issue key.
-func startOrder(candidates []rankCandidate) []IssueState {
-	if order, comparable := singleProjectStarts(candidates); comparable {
+// startOrder appends to out the order a band's new starts take a slot in: next is a candidate
+// that no candidate left stands above, and where more than one can go next, the one with the
+// highest own base rank goes first and then the one with the lower issue key.
+func startOrder(out []IssueState, candidates []rankCandidate) []IssueState {
+	if order, comparable := singleProjectStarts(out, candidates); comparable {
 		return order
 	}
-	order := make([]IssueState, 0, len(candidates))
-	above := make([][]int, len(candidates))
+	// above holds, from words places on for each candidate, the set of the candidates it
+	// stands above, and count how many candidates left stand above each.
+	words := (len(candidates) + 63) / 64
+	above := make([]uint64, len(candidates)*words)
 	count := make([]int, len(candidates))
-	for i, candidate := range candidates {
+	for i := range candidates {
 		for j := i + 1; j < len(candidates); j++ {
-			switch other := candidates[j]; {
-			case ranksAbove(candidate.effective, other.effective):
-				above[i] = append(above[i], j)
-				count[j]++
-			case ranksAbove(other.effective, candidate.effective):
-				above[j] = append(above[j], i)
+			switch candidates[j].stands(&candidates[i]) {
+			case ranksHigher:
+				above[j*words+i>>6] |= 1 << (i & 63)
 				count[i]++
+			case ranksBelow:
+				above[i*words+j>>6] |= 1 << (j & 63)
+				count[j]++
 			}
 		}
 	}
-	// Taken stands at -1 for a candidate the order already holds.
+	// free is each candidate no candidate left stands above, in the order of candidates: a
+	// candidate with none above it goes before one with some (goesFirst), so the walk that
+	// picks the next one reads these alone, and reads every candidate left only where none is
+	// free. Taken stands at -1 for a candidate the order already holds.
+	free := make([]int, 0, len(candidates))
+	for i, left := range count {
+		if left == 0 {
+			free = append(free, i)
+		}
+	}
 	for range candidates {
-		next := -1
-		for i, left := range count {
-			if left >= 0 && (next < 0 || goesFirst(candidates, count, i, next)) {
-				next = i
+		next, at := -1, -1
+		if len(free) > 0 {
+			for place, i := range free {
+				if next < 0 || goesFirst(candidates, count, i, next) {
+					next, at = i, place
+				}
+			}
+			free = slices.Delete(free, at, at+1)
+		} else {
+			for i, left := range count {
+				if left >= 0 && (next < 0 || goesFirst(candidates, count, i, next)) {
+					next = i
+				}
 			}
 		}
-		order = append(order, candidates[next].state)
+		out = append(out, *candidates[next].state)
 		count[next] = -1
-		for _, lower := range above[next] {
-			count[lower]--
+		for word, lowers := range above[next*words : (next+1)*words] {
+			for ; lowers != 0; lowers &= lowers - 1 {
+				lower := word<<6 | bits.TrailingZeros64(lowers)
+				if count[lower]--; count[lower] == 0 {
+					place, _ := slices.BinarySearch(free, lower)
+					free = slices.Insert(free, place, lower)
+				}
+			}
 		}
 	}
-	return order
+	return out
+}
+
+// stands is how the candidate's effective ranks stand against other's, of a pair whose ranks
+// read one way at most: ranksHigher where one of its ranks stands above every rank of other's,
+// ranksBelow where one of other's stands above every one of its own, and noOrder where neither
+// does (ranksAbove). Two single ranks compare once, since compareRanks reads a pair one way
+// round as it reads it the other way round, reversed.
+func (c *rankCandidate) stands(other *rankCandidate) rankOrder {
+	if len(c.effective) == 1 && len(other.effective) == 1 {
+		if order := compareRanks(c.effective[0], other.effective[0]); order == ranksHigher || order == ranksBelow {
+			return order
+		}
+		return noOrder
+	}
+	switch {
+	case ranksAbove(other.effective, c.effective):
+		return ranksBelow
+	case ranksAbove(c.effective, other.effective):
+		return ranksHigher
+	}
+	return noOrder
 }
 
 // singleProjectStarts orders a band whose effective ranks and own ranks all belong to one
@@ -196,9 +245,9 @@ func startOrder(candidates []rankCandidate) []IssueState {
 // own rank and issue key. Sorting that order gives the same choices as startOrder's graph walk
 // without comparing every pair. Mixed projects keep the graph walk because their ranks can
 // have no order against one another.
-func singleProjectStarts(candidates []rankCandidate) ([]IssueState, bool) {
+func singleProjectStarts(out []IssueState, candidates []rankCandidate) ([]IssueState, bool) {
 	if len(candidates) == 0 {
-		return []IssueState{}, true
+		return out, true
 	}
 	first := candidates[0].base
 	for _, candidate := range candidates {
@@ -220,19 +269,18 @@ func singleProjectStarts(candidates []rankCandidate) ([]IssueState, bool) {
 		if order := compareRanks(a.base, b.base); order != ranksSame {
 			return int(order)
 		}
-		if issueKeyBefore(a.base.issue, b.base.issue) {
+		if a.key.before(b.key) {
 			return -1
 		}
-		if issueKeyBefore(b.base.issue, a.base.issue) {
+		if b.key.before(a.key) {
 			return 1
 		}
 		return 0
 	})
-	order := make([]IssueState, len(candidates))
-	for i, position := range positions {
-		order[i] = candidates[position].state
+	for _, position := range positions {
+		out = append(out, *candidates[position].state)
 	}
-	return order, true
+	return out, true
 }
 
 // goesFirst says whether the candidate at i takes a slot before the one at next: one that no
@@ -249,22 +297,36 @@ func goesFirst(candidates []rankCandidate, count []int, i, next int) bool {
 	case ranksBelow:
 		return false
 	}
-	return issueKeyBefore(candidates[i].base.issue, candidates[next].base.issue)
+	return candidates[i].key.before(candidates[next].key)
 }
 
-// issueKeyBefore orders two issue keys: by the number after the last "-" where both keys carry
-// one name before it, and by the whole key in byte order otherwise.
-func issueKeyBefore(a, b string) bool {
-	left := strings.LastIndexByte(a, '-')
-	right := strings.LastIndexByte(b, '-')
-	if left >= 0 && right >= 0 && a[:left] == b[:right] {
-		first, firstErr := strconv.Atoi(a[left+1:])
-		second, secondErr := strconv.Atoi(b[right+1:])
-		if firstErr == nil && secondErr == nil && first != second {
-			return first < second
-		}
+// keyOrder is an issue key as two keys order, read once: the place of its last "-", and the
+// number after it where that reads as one.
+type keyOrder struct {
+	key      string
+	dash     int
+	number   int
+	numbered bool
+}
+
+// readKey is the key as two keys order (keyOrder.before).
+func readKey(key string) keyOrder {
+	order := keyOrder{key: key, dash: strings.LastIndexByte(key, '-')}
+	if order.dash >= 0 {
+		number, err := strconv.Atoi(key[order.dash+1:])
+		order.number, order.numbered = number, err == nil
 	}
-	return a < b
+	return order
+}
+
+// before orders two issue keys: by the number after the last "-" where both keys carry one
+// name before it, and by the whole key in byte order otherwise.
+func (k keyOrder) before(other keyOrder) bool {
+	if k.dash >= 0 && other.dash >= 0 && k.key[:k.dash] == other.key[:other.dash] &&
+		k.numbered && other.numbered && k.number != other.number {
+		return k.number < other.number
+	}
+	return k.key < other.key
 }
 
 // deliveryRankRule is the order the delivery rank decision puts the line in, under the setting
@@ -277,36 +339,45 @@ func (r deliveryRankRule) Order(line []IssueState) []IssueState {
 	// The work that came back stands by the moment it came back, which is no delivery rank;
 	// the new starts stand by their ranks below, whatever order they are read in.
 	ordered := recordedOrder(line)
-	returned := make([][]IssueState, bandCount)
+	returned := make([][]*IssueState, bandCount)
 	starting := make([][]rankCandidate, bandCount)
-	for _, state := range ordered {
-		candidate := r.candidate(state)
+	// own holds each issue's own rank, which is the whole effective rank of an issue whose
+	// start nothing waits on.
+	own := make([]rankBase, len(ordered))
+	for i := range ordered {
+		state := &ordered[i]
+		candidate := r.candidate(state, own[i:i+1:i+1])
 		place := bandOf(r.setting, candidate.effective)
 		if state.Returned {
 			returned[place] = append(returned[place], state)
 			continue
 		}
+		candidate.key = readKey(state.Key)
 		starting[place] = append(starting[place], candidate)
 	}
 	out := make([]IssueState, 0, len(ordered))
 	for place := range bandCount {
-		out = append(out, returned[place]...)
-		out = append(out, startOrder(starting[place])...)
+		for _, state := range returned[place] {
+			out = append(out, *state)
+		}
+		out = startOrder(out, starting[place])
 	}
 	return out
 }
 
-// candidate is the issue's own base rank and its effective ranks.
-func (r deliveryRankRule) candidate(state IssueState) rankCandidate {
-	base := r.base(state, state.Project)
+// candidate is the issue's own base rank and its effective ranks, the base rank written in own,
+// a slice of one rank, which is the effective rank of an issue whose start nothing waits on.
+func (r deliveryRankRule) candidate(state *IssueState, own []rankBase) rankCandidate {
+	base := r.base(*state, state.Project)
 	if len(state.Blocking) == 0 {
 		// An issue whose start nothing waits on stands by its own rank alone.
-		return rankCandidate{state: state, base: base, effective: []rankBase{base}}
+		own[0] = base
+		return rankCandidate{state: state, base: base, effective: own}
 	}
 	return rankCandidate{
 		state:     state,
 		base:      base,
-		effective: r.effective(state, state.Project, map[string]bool{state.Key: true}),
+		effective: r.effective(*state, state.Project, map[string]bool{state.Key: true}),
 	}
 }
 

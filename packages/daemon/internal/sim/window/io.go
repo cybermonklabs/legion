@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -15,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+
+	inflate "github.com/klauspost/compress/gzip"
 )
 
 // WriteFile writes what write puts into the file to path, through a temporary file in path's
@@ -219,70 +222,103 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // its sha256 against expectedSHA256 when expectedSHA256 is non-empty, and refuses any format
 // number other than Format (2) or any unknown JSON field. It returns the decoded Window, whose
 // path sets hold the plain increasing indices again, and the file's lower-case hex sha256 digest.
+//
+// The file and its JSON text are each read whole into memory, so that the text is read by the
+// fast reading of decode.go, and by json/v2 where that reading leaves it (decodeJSON).
 func Read(path, expectedSHA256 string) (Window, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Window{}, "", fmt.Errorf("window: open %s: %w", path, err)
 	}
 	defer f.Close()
-
-	hasher := sha256.New()
-	tee := io.TeeReader(f, hasher)
-	br := bufio.NewReader(tee)
-
-	magic, err := br.Peek(2)
-	if err != nil && !errors.Is(err, io.EOF) {
+	size := 0
+	if info, err := f.Stat(); err == nil && info.Size() < 1<<31 {
+		size = int(info.Size())
+	}
+	raw, err := readAll(f, size)
+	if err != nil {
 		return Window{}, "", fmt.Errorf("window: read %s: %w", path, err)
 	}
+	sum := sha256.Sum256(raw)
+	gotSHA := hex.EncodeToString(sum[:])
 
-	var reader io.Reader = br
-	var gz *gzip.Reader
-	if len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err = gzip.NewReader(br)
+	// The text is inflated by klauspost's reader, which reads a window's stream in about
+	// three quarters of the time compress/gzip takes; the writer stays compress/gzip's, whose
+	// bytes the file's sha256 is of.
+	text, inflateErr := raw, error(nil)
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		gz, err := inflate.NewReader(bytes.NewReader(raw))
 		if err != nil {
 			return Window{}, "", fmt.Errorf("window: gunzip %s: %w", path, err)
 		}
-		defer gz.Close()
-		reader = gz
+		text, inflateErr = readAll(gz, inflatedSize(raw))
 	}
-
-	// The window is decoded as the file streams in, in one pass, under the options a
-	// json.Decoder that disallows unknown fields decodes with, but for its errors: that
-	// Decoder, and its legacy errors, read and check the whole value in memory before they
-	// decode it. A file that is not a window is refused all the same, with the first fault
-	// the decoding meets.
-	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true),
-		json.ReportErrorsWithLegacySemantics(false))
-	dec := jsontext.NewDecoder(reader, options)
-	var file fileWindow
-	decodeErr := jsonv2.UnmarshalDecode(dec, &file, options)
-	if decodeErr == nil {
-		// Ensure no trailing non-whitespace JSON token.
-		if _, err := dec.ReadValue(); err != io.EOF {
-			decodeErr = errors.New("trailing data after window object")
-		}
-	}
-	if gz != nil {
-		// Drain gzip trailer and any remaining bytes so hasher hashes the entire file.
-		_, _ = io.Copy(io.Discard, gz)
-	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
-		return Window{}, "", fmt.Errorf("window: hash %s: %w", path, err)
-	}
-
-	gotSHA := hex.EncodeToString(hasher.Sum(nil))
 	if expectedSHA256 != "" && gotSHA != expectedSHA256 {
 		return Window{}, "", fmt.Errorf("window: %s has sha256 %s, want %s", path, gotSHA, expectedSHA256)
 	}
-	if decodeErr != nil {
-		return Window{}, "", fmt.Errorf("window: decode %s: %w", path, decodeErr)
+	if inflateErr != nil {
+		return Window{}, "", fmt.Errorf("window: decode %s: %w", path, inflateErr)
 	}
-	if file.Format != Format {
-		return Window{}, "", fmt.Errorf("window: %s has format %d, want %d; build the window again", path, file.Format, Format)
+	w, err := decodeJSON(text)
+	if err != nil {
+		return Window{}, "", fmt.Errorf("window: decode %s: %w", path, err)
+	}
+	if w.Format != Format {
+		return Window{}, "", fmt.Errorf("window: %s has format %d, want %d; build the window again", path, w.Format, Format)
+	}
+	return w, gotSHA, nil
+}
+
+// decodeJSON decodes the JSON text of a window file: by the fast reading where it reads the
+// whole text, and otherwise under the options a json.Decoder that disallows unknown fields
+// decodes with, but for its errors, which name the first fault the decoding meets.
+func decodeJSON(text []byte) (Window, error) {
+	if w, ok := decodeWindow(text); ok {
+		return w, nil
+	}
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true),
+		json.ReportErrorsWithLegacySemantics(false))
+	dec := jsontext.NewDecoder(bytes.NewReader(text), options)
+	var file fileWindow
+	if err := jsonv2.UnmarshalDecode(dec, &file, options); err != nil {
+		return Window{}, err
+	}
+	// Ensure no trailing non-whitespace JSON token.
+	if _, err := dec.ReadValue(); err != io.EOF {
+		return Window{}, errors.New("trailing data after window object")
 	}
 	w := file.Window
 	w.PathSets = plainSets(file.PathSets)
-	return w, gotSHA, nil
+	return w, nil
+}
+
+// readAll reads r to its end into one slice, made to hold size bytes and the read that finds
+// the end, and grown only where r holds more.
+func readAll(r io.Reader, size int) ([]byte, error) {
+	buf := make([]byte, 0, size+512)
+	for {
+		if len(buf) == cap(buf) {
+			buf = append(buf, 0)[:len(buf)]
+		}
+		n, err := r.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// inflatedSize is the length of the text a gzip stream holds, as its trailer gives it (the
+// length of the last member, modulo 2³²), bounded by a gibibyte, which a trailer read wrong
+// asks no more than.
+func inflatedSize(raw []byte) int {
+	if len(raw) < 4 {
+		return 0
+	}
+	return int(min(binary.LittleEndian.Uint32(raw[len(raw)-4:]), 1<<30))
 }
 
 // SHA256 computes the lower-case hex sha256 digest and byte size of the file at path.
