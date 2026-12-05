@@ -85,7 +85,7 @@ run-name: >-
 on:
   pull_request:
     types: [edited]
-    branches-ignore: [main]
+    branches-ignore: [main, scratch/infra-7988/main, scratch/infra-7988/cut]
 
 # `cancel-in-progress: false`: no run of this workflow cancels a run of it that is in progress,
 # because this job's own check run is named `pr-title`, the name main's ruleset requires, and a
@@ -156,3 +156,19 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+      # INFRA-7988 scratch fixture only (E-late): hold the job after its check while the pull
+      # request's live body holds INFRA-7988-LEGACY-HOLD, so an old attempt ends after a later edit.
+      - name: Hold the job while the pull request's body holds the legacy marker
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""'); then
+            case $body in
+              *INFRA-7988-LEGACY-HOLD*) echo "the body holds the legacy marker: holding 420 seconds"; sleep 420 ;;
+            esac
+          else
+            echo "::warning::the pull request's body could not be read, so this run does not hold"
+          fi

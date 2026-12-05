@@ -33,9 +33,9 @@ jobs:
     name: ${{ startsWith(github.head_ref, 'scratch/infra-7988/') && github.base_ref == 'scratch/infra-7988/main' && (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: startsWith(github.head_ref, 'scratch/infra-7988/') && github.base_ref == 'scratch/infra-7988/main' && (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       actions: write
       contents: read
@@ -53,7 +53,7 @@ jobs:
         run: |
           if body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""'); then
             case $body in
-              *INFRA-7988-TRIAL-HOLD*) echo "the body holds the marker: holding 150 seconds"; sleep 150 ;;
+              *INFRA-7988-TRIAL-HOLD*) echo "the body holds the marker: holding 900 seconds"; sleep 900 ;;
             esac
           else
             echo "::warning::the pull request's body could not be read, so this run does not hold"
