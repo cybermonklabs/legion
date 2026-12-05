@@ -1164,27 +1164,49 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	return edges, err
 }
 
-// documentMentionExcerpts replaces the excerpt of every mention written by a document with the
-// excerpt stored when the mention was indexed (refs.RecordExcerpts), read through q: the block
-// holding the mention, its id a #b-<id> jump target, and its markdown. The route reads no
-// document: a mention whose excerpt the reconciliation has not stored yet, is owed a fresh one, or
-// lies in no block keeps the document's name. The reconciliation serves the next stored block
-// only after it records a non-null excerpt_version. During the deploy that ships migration 0092, a
-// stale excerpt whose version is still set is served until the reconciliation marks it owed
-// (refs.StoredExcerpts). The excerpts are read for who, so one whose document or block who may
-// not see is none.
+// documentMentionExcerpts replaces a document mention's excerpt with its recorded excerpt
+// (refs.StoredExcerpts). A mention owed an excerpt, or lying in no block, keeps the document's
+// name. A document block whose index is current keeps its own indexed excerpt. While its document
+// or room owes a block index, that text may be from an older version: the edge uses the recorded
+// mention excerpt only if it names the same block, and the document's name otherwise
+// (refs.OwedBlockExcerpts). A stored excerpt from a different block citing the target is never
+// substituted. Both reads enforce excerpt visibility and read no stored or live document text.
 func documentMentionExcerpts(ctx context.Context, q refs.Queryer, who model.Actor, query refs.Query, edges []model.GraphEdge) error {
 	stored, err := refs.StoredExcerpts(ctx, q, who, query.Kind, query.ID)
 	if err != nil {
 		return err
 	}
+	var blocks []string
 	for index := range edges {
 		edge := &edges[index]
-		if edge.Kind != "mentions" || edge.Node.Kind != "artifact" {
+		if edge.Kind != "mentions" {
 			continue
 		}
-		if excerpt, found := stored[edge.Node.ID]; found {
-			edge.Excerpt = &excerpt
+		switch {
+		case edge.Node.Kind == "artifact":
+			if excerpt, found := stored[edge.Node.ID]; found {
+				edge.Excerpt = &excerpt
+			}
+		case edge.Node.Kind == "block" && edge.Node.Parent != nil && edge.Node.Parent.Kind == "artifact":
+			if blocks == nil {
+				blocks = make([]string, 0, len(edges)-index)
+			}
+			blocks = append(blocks, edge.Node.ID)
+		}
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	owed, err := refs.OwedBlockExcerpts(ctx, q, who, blocks, query.Kind, query.ID)
+	if err != nil {
+		return err
+	}
+	for index := range edges {
+		edge := &edges[index]
+		if edge.Kind == "mentions" {
+			if excerpt, found := owed[edge.Node.ID]; found {
+				edge.Excerpt = &excerpt
+			}
 		}
 	}
 	return nil

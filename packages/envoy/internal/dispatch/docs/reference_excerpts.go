@@ -110,7 +110,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	if len(layout) > 0 {
-		changes, stated, err := s.indexDocumentInRoom(ctx, tx, room, layout, artifactID, rendered, nil, true)
+		changes, stated, err := s.indexDocumentInRoom(ctx, tx, room, layout, artifactID, rendered, nil, deferOwingExcerpts)
 		if err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
@@ -124,18 +124,19 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 		rendered = renderedTree{tree: &pmdoc.Node{Type: "doc"}}
 	}
 	// Above the service's bound (blockIndexBound, deferBlockIndexBlocks unless a test names
-	// another) the write indexes this version's references alone: migration 0122's trigger marked
-	// the document owed a block index (document_block_versions.version null) when the version's
-	// row was inserted, indexDeferredVersion adds this build's own mark (queueDocumentIndexOwed),
-	// and nothing here settles either, so the block-index reconciliation
-	// (RunBlockIndexReconciliation) indexes the blocks and the mentions they hold out of the
-	// request. The typed passes still run here, so a decision is a node, with its ties and their
-	// rows, and so is each requirement, check and plan task, with its text value, its part_of, its
-	// row and its serves, in the transaction that accepts it, whatever the size of its document,
-	// and a typed block the version removes is gone in it (indexDeferredVersion).
+	// another) the write indexes this version's references alone, each mention owed its excerpt
+	// (deferOwingExcerpts): migration 0122's trigger marked the document owed a block index
+	// (document_block_versions.version null) when the version's row was inserted,
+	// indexDeferredVersion adds this build's own mark (queueDocumentIndexOwed), and nothing here
+	// settles either, so the block-index reconciliation (RunBlockIndexReconciliation) indexes the
+	// blocks and the mentions they hold out of the request. The typed passes still run here, so a
+	// decision is a node, with its ties and their rows, and so is each requirement, check and plan
+	// task, with its text value, its part_of, its row and its serves, in the transaction that
+	// accepts it, whatever the size of its document, and a typed block the version removes is gone
+	// in it (indexDeferredVersion).
 	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
 		s.logDeferredVersion(artifactID, version, held)
-		return s.indexDeferredVersion(ctx, tx, artifactID, refs.OneVersion(artifactID, version, versionAt), markdown, rendered)
+		return s.indexDeferredVersion(ctx, tx, artifactID, refs.OneVersion(artifactID, version, versionAt), markdown, rendered, deferOwingExcerpts)
 	}
 	return s.indexDocument(ctx, tx, artifactID, refs.OneVersion(artifactID, version, versionAt), markdown, rendered, nil)
 }
@@ -146,6 +147,29 @@ func (s *Service) logDeferredVersion(artifactID string, version, held int) {
 	s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
 		"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
 }
+
+// blockDeferral is what a write does with a version holding more blocks than it indexes in its
+// own request (blockIndexBound): index them there whatever their number, or leave them to the
+// block-index reconciliation (indexDeferredVersion), its mentions' excerpts either owed to the
+// excerpt reconciliation or recorded in the write.
+type blockDeferral int
+
+const (
+	// indexInRequest indexes the blocks in the write's own transaction: a settlement's version and
+	// the decisions step's, which no route marks (WithDeferredBlockIndex).
+	indexInRequest blockDeferral = iota
+	// deferOwingExcerpts leaves the blocks to the block-index reconciliation and owes every mention
+	// its excerpt (refs.ClearExcerpts), which the excerpt reconciliation then cuts: an upload's or
+	// an issue create's write (IndexDocumentReferences).
+	deferOwingExcerpts
+	// deferRecordingExcerpts leaves the blocks to the block-index reconciliation and records each
+	// mention's excerpt from the rendering the write holds, by the record rule: a version write its
+	// route marked (WithDeferredBlockIndex, indexVersion) - an edit, a pin, an accept, a named
+	// version, a rebuild - which renders the version whatever its size, so its references and
+	// their excerpts stand at the version when the write commits, as a version's under the bound
+	// do, and only its blocks wait for the reconciliation.
+	deferRecordingExcerpts
+)
 
 // indexDeferredVersion indexes one document version whose blocks its write leaves to the
 // block-index reconciliation (deferBlockIndexBlocks), or an issue room under its tree artifact at
@@ -159,11 +183,15 @@ func (s *Service) logDeferredVersion(artifactID string, version, held int) {
 // (removalsOfVersions), is answered for the caller's event, as the block index's is, with what the
 // references' reconcile stated of the edges it moved (replaceVersionRefs). The references take
 // artifactID's own version, as indexRenderedVersion dates them, read from the one reading of
-// markdown the passes read their authored nodes' sources from. Each document of versions takes
-// this build's own index mark first, of the Service's marking rule (oweVersionsIndex), as
+// markdown the passes read their authored nodes' sources from. deferral says what becomes of their
+// excerpts: an upload's owes them all (deferOwingExcerpts, refs.ClearExcerpts), and a version write
+// its route marked records them by the record rule (deferRecordingExcerpts), each the block of
+// rendered holding the mention's first occurrence in markdown (refs.MentionExcerpts), so a mention
+// whose excerpt the version leaves as it was is written by no column. Each document of versions
+// takes this build's own index mark first, of the Service's marking rule (oweVersionsIndex), as
 // indexDocument's unrendered one does, so a version the release before indexes first during a
 // roll is drained by this build once the roll ends.
-func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, versions refs.Versions, markdown string, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, versions refs.Versions, markdown string, rendered renderedTree, deferral blockDeferral) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if err := oweVersionsIndex(ctx, tx, versions, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -175,7 +203,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := settleRoomDocumentsOwed(ctx, tx, artifactID, versions, false); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, mentions, err := replaceVersionRefs(ctx, tx, artifactID, passes.record, own.Number, own.At, passes.located, passes.plan.Moved(), nil, false)
+	var excerpts map[refs.Target]model.GraphExcerpt
+	if deferral == deferRecordingExcerpts {
+		excerpts = refs.MentionExcerpts(markdown, offsetBlocks(rendered.offsets, rendered.documents), passes.located, s.origins)
+	}
+	changes, mentions, err := replaceVersionRefs(ctx, tx, artifactID, passes.record, own.Number, own.At, passes.located, passes.plan.Moved(), excerpts, roomPass(artifactID, versions), false)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -332,6 +364,20 @@ func ownVersion(artifactID string, versions refs.Versions) refs.Version {
 	return own
 }
 
+// roomPass reports whether versions, the versions a pass over artifactID covers, hold a document
+// other than artifactID: an issue room's pass under its tree artifact, over the fragments of the
+// room's documents. Its references are dated at the tree's own version (ownVersion), which a
+// version of one of those documents leaves where it stands, so that version does not name the text
+// their excerpts are cut from (refs.QueueRecordRoomExcerpts).
+func roomPass(artifactID string, versions refs.Versions) bool {
+	for document := range versions {
+		if document != artifactID {
+			return true
+		}
+	}
+	return false
+}
+
 // removalsOfVersions is removalsOf for every document a pass covers (versions), in id order,
 // joined: the one document's for a pass over one, each fragment's document's for an issue room,
 // whose removals are held under the document holding each ask's block (answerDroppedAnsweredAsks).
@@ -391,17 +437,22 @@ func retiredBlockIndex(ctx context.Context) bool {
 // room's settlement (writeVersionTx): the document's own pass where it is a room of its own with
 // no other fragment, and otherwise its room's one pass over every fragment (indexDocumentInRoom),
 // which marks the issue's queries owed where it states anything (markRoomQueries). Where
-// deferLarge is set (versionWrite.deferLarge), a version of a document that is its own room
-// holding more blocks than a write indexes in its own request leaves them to the block-index
-// reconciliation, its references and typed nodes indexed here (indexDeferredVersion), as
-// IndexDocumentReferences leaves an upload's, and the room's pass defers as it does for an upload.
+// deferLarge is set (versionWrite.deferLarge, the route's mark), a version of a document that is
+// its own room holding more blocks than a write indexes in its own request leaves them to the
+// block-index reconciliation, its references, their excerpts and its typed nodes indexed here
+// (indexDeferredVersion, deferRecordingExcerpts), and the room's pass defers as it does for an
+// upload, recording its excerpts as well.
 func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string, versions refs.Versions, markdown string, rendered renderedTree, settled *askBlockSources, deferLarge bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	room, layout, err := indexedRoom(ctx, tx, artifactID)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	deferral := indexInRequest
+	if deferLarge {
+		deferral = deferRecordingExcerpts
+	}
 	if len(layout) > 0 {
-		changes, stated, err := s.indexDocumentInRoom(ctx, tx, room, layout, artifactID, rendered, settled, deferLarge)
+		changes, stated, err := s.indexDocumentInRoom(ctx, tx, room, layout, artifactID, rendered, settled, deferral)
 		if err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
@@ -409,7 +460,7 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 	}
 	if held := len(rendered.offsets); deferLarge && rendered.tree != nil && held > s.blockIndexBound {
 		s.logDeferredVersion(artifactID, versions[artifactID].Number, held)
-		return s.indexDeferredVersion(ctx, tx, artifactID, versions, markdown, rendered)
+		return s.indexDeferredVersion(ctx, tx, artifactID, versions, markdown, rendered, deferral)
 	}
 	return s.indexDocument(ctx, tx, artifactID, versions, markdown, rendered, settled)
 }
@@ -436,15 +487,15 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 // the settlement that versions that edit, indexes the room. Only document's typed blocks are
 // written then, where its writer's tree renders as its version (indexRoomLeftOwed). What the pass
 // stated of every document is answered together, for the event the writer appends. Where
-// deferLarge is set - an upload's or a create's write (IndexDocumentReferences), or a version write
-// its route marked (WithDeferredBlockIndex, indexVersion) - and the room holds
-// more blocks than a write indexes in its own request (deferBlockIndexBlocks), the blocks are left
-// to the block-index reconciliation, which indexes the room whole (indexOwedRoom), and the room's
-// references and typed nodes are indexed here, as one document's deferred version's are
-// (indexDeferredVersion). document's latest version is the one its writer just wrote, whose node
-// that writer writes after the index, so it is the version a pass that drains this build's mark
-// leaves out (indexRenderedVersion's written).
-func (s *Service) indexDocumentInRoom(ctx context.Context, tx pgx.Tx, room string, layout roomLayout, document string, rendered renderedTree, settled *askBlockSources, deferLarge bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
+// deferral permits it - an upload's or a create's write (IndexDocumentReferences), or a version
+// write its route marked (WithDeferredBlockIndex, indexVersion) - and the room holds more blocks
+// than a write indexes in its own request (deferBlockIndexBlocks), the blocks are left to the
+// block-index reconciliation, which indexes the room whole (indexOwedRoom). The room's references
+// and typed nodes are indexed here; deferral also decides whether their excerpts are owed or
+// recorded, as one document's deferred version's are (indexDeferredVersion). document's latest
+// version is the one its writer just wrote, whose node that writer writes after the index, so it
+// is the version a pass that drains this build's mark leaves out (indexRenderedVersion's written).
+func (s *Service) indexDocumentInRoom(ctx context.Context, tx pgx.Tx, room string, layout roomLayout, document string, rendered renderedTree, settled *askBlockSources, deferral blockDeferral) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	documents := layout.documents(room)
 	latest, err := latestRoomVersions(ctx, tx, documents)
 	if err != nil {
@@ -492,11 +543,11 @@ func (s *Service) indexDocumentInRoom(ctx context.Context, tx pgx.Tx, room strin
 	markdown, laid := fragmentsText(markdowns, offsets)
 	documentsOf := layout.blockDocuments(room, joined, counts)
 	blocks := offsetBlocks(laid, documentsOf)
-	if deferLarge && len(blocks) > s.blockIndexBound {
+	if deferral != indexInRequest && len(blocks) > s.blockIndexBound {
 		s.log().Info("dispatch: a version of a document of an issue room left the room's blocks to the block-index reconciliation: the room holds more blocks than a write indexes in its own request",
 			"room", room, "document", document, "blocks", len(blocks), "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, room, versions, markdown,
-			renderedTree{tree: joined, markdown: markdown, offsets: laid, documents: documentsOf})
+			renderedTree{tree: joined, markdown: markdown, offsets: laid, documents: documentsOf}, deferral)
 	}
 	index, err := s.indexRoom(ctx, tx, room, versions, refs.Versions{document: versions[document]}, false, markdown, blocks, joined, settled)
 	if err != nil {
@@ -626,7 +677,10 @@ func offsetBlocks(offsets []pmdoc.BlockOffset, documents map[string]string) []mo
 // document's own references - artifactID's, an issue room's tree artifact's, which belong to no
 // one document of the room - take artifactID's own version and its time (ownVersion). Their write
 // settles artifactID's re-index queue row, and for an issue room each document's the pass read is
-// settled beside it (settleRoomDocumentsOwed).
+// settled beside it (settleRoomDocumentsOwed). A version of a document of the room leaves the
+// tree's own version where it stands, so a room's pass records its references' excerpts by the
+// room's rule, which compares the cut of every row stamped at or below that version, whatever the
+// room's freshness (roomPass, replaceVersionRefs' room).
 //
 // Whether the block pass won the revision fence (refs.BlockIndexing.Won) decides what its
 // reconciliation settles: only a pass that won writes the version's blocks, so only its
@@ -734,7 +788,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := settleRoomDocumentsOwed(ctx, tx, artifactID, versions, indexing.Won()); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, mentions, err := replaceVersionRefs(ctx, tx, artifactID, record, own.Number, own.At, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), indexing.Won())
+	changes, mentions, err := replaceVersionRefs(ctx, tx, artifactID, record, own.Number, own.At, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), roomPass(artifactID, versions), indexing.Won())
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -783,7 +837,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 		return model.ReferenceChanges{}, nil, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, record, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	return replaceVersionRefs(ctx, tx, artifactID, record, version, versionAt, reader.Mentions(markdown), nil, nil, false, false)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -800,11 +854,15 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // whether excerpts is nil decides only whether the excerpts are recorded or marked owed. For an
 // issue room's pass, artifactID is the room's tree artifact and version the tree's own
 // (ownVersion), so the references, the excerpts the record writes and the freshness it raises are
-// the room's, not one document's. It answers beside the counts the tuple of each edge the
-// reconcile inserts and the retraction of each it deletes (refs.Replacement.ArtifactMentions,
-// signed by record's writer), which its caller appends with the rest of the version's index under
-// the version's event.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, record refs.IndexedVersion, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, []graphstore.UncausedTuple, error) {
+// the room's, not one document's. room says the pass covers the fragments of the room's documents
+// (roomPass), whose versions leave the tree's own where it stands, so version does not name the
+// text excerpts were cut from: the record then rewrites every row stamped at or below version
+// whose cut differs, whatever the room's freshness, and writes no row whose cut is unchanged
+// (refs.QueueRecordRoomExcerpts, refs.RoomExcerptsMoved). It answers beside the counts the tuple
+// of each edge the reconcile inserts and the retraction of each it deletes
+// (refs.Replacement.ArtifactMentions, signed by record's writer), which its caller appends with
+// the rest of the version's index under the version's event.
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, record refs.IndexedVersion, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, room, blocksIndexed bool) (model.ReferenceChanges, []graphstore.UncausedTuple, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
@@ -819,12 +877,16 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, recor
 	counted := slices.Concat(replacement.Changed(), moved)
 	writeExcerpts := func(b *store.WriteBatch) { refs.ClearExcerpts(b, artifactID) }
 	if excerpts != nil {
-		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
+		excerptsMoved, recordExcerpts := refs.ExcerptsMoved, refs.QueueRecordExcerpts
+		if room {
+			excerptsMoved, recordExcerpts = refs.RoomExcerptsMoved, refs.QueueRecordRoomExcerpts
+		}
+		recorded, err := excerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
 		counted = append(counted, recorded...)
-		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
+		writeExcerpts = func(b *store.WriteBatch) { recordExcerpts(b, artifactID, version, excerpts) }
 	}
 	changes, err := refs.CountedChanges(ctx, tx, counted)
 	if err != nil {

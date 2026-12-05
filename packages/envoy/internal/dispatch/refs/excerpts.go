@@ -139,13 +139,28 @@ func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerp
 	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
 
+// QueueRecordRoomExcerpts is QueueRecordExcerpts for the references of an issue room, room being
+// its tree artifact, which the room's pass over every fragment records at the tree's own version:
+// a version of one of the room's documents moves the room's text and leaves that version where it
+// stands, so a row stamped at version holds the cut of whichever pass stamped it, not of the text
+// this pass cut. Rule 3 therefore reads every row stamped at or below version, whatever the room's
+// freshness: each one whose block and text differ from excerpts' is written, stamped version. Rules
+// 2, 4 and 5 are QueueRecordExcerpts': each owed row is written, a row whose cut is unchanged is
+// written by no column, and the freshness moves to version where it is missing or below it. A row
+// stamped above version is left as it is; no pass of the room writes one, the tree's versions only
+// rising. Its caller works out the targets it moves in its read phase (RoomExcerptsMoved).
+func QueueRecordRoomExcerpts(b *store.WriteBatch, room string, version int, excerpts map[Target]model.GraphExcerpt) {
+	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
+	b.Queue("record reference excerpts of "+room, queueRecordRoomExcerptsStatement, room, version, kinds, ids, blockIDs, texts)
+}
+
 // unnestedExcerpts is e, the excerpts $3 to $6 hold as the four parallel arrays ExcerptColumns
-// makes of them, one row a target: the opening of both recorders' statements.
+// makes of them, one row a target: the opening of every recorder's statement.
 const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))`
 
 // freshnessBelowVersion is rule 3's test (RecordExcerpts): whether the freshness of the document
-// $1 is missing or below the version $2, read through reference_excerpt_freshness's key. Both
-// recorders' statements and ExcerptsMoved read it.
+// $1 is missing or below the version $2, read through reference_excerpt_freshness's key. Every
+// recorder's statement and ExcerptsMoved read it.
 const freshnessBelowVersion = `not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2)`
 
 // raiseFreshness ends an insert into reference_excerpt_freshness, aliased f, of a document's
@@ -163,7 +178,16 @@ const raiseFreshness = `on conflict (artifact_id) do update set version = exclud
 // stands once its lock is granted; every other part of the statement reads the one snapshot, so
 // the freshness rule 3 reads is the one before rule 5's write. The statement answers the targets
 // whose served answer the write moved.
-const recordRuleWrites = `
+const recordRuleWrites = recordRuleWritesBeforeRule3 + `r.excerpt_version < $2 and (select unchecked from document)` + recordRuleWritesAfterRule3
+
+// roomRecordRuleWrites is recordRuleWrites with an issue room's rule 3 (QueueRecordRoomExcerpts):
+// every row stamped at or below $2 whose cut differs is written, whatever the room's freshness.
+const roomRecordRuleWrites = recordRuleWritesBeforeRule3 + `r.excerpt_version <= $2` + recordRuleWritesAfterRule3
+
+// recordRuleWritesBeforeRule3 and recordRuleWritesAfterRule3 are the record rule's writes on
+// either side of rule 3's test of a stamped row, which the part after holds to a cut that differs
+// from e's (recordRuleWrites, roomRecordRuleWrites).
+const recordRuleWritesBeforeRule3 = `
 	cut as (
 		select r.to_kind, r.to_id, e.block_id, e.text,
 		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
@@ -177,7 +201,9 @@ const recordRuleWrites = `
 		from cut c
 		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
 		  and (r.excerpt_version is null
-		       or (r.excerpt_version < $2 and (select unchecked from document)
+		       or (`
+
+const recordRuleWritesAfterRule3 = `
 		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
 		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
@@ -209,6 +235,15 @@ const queueRecordExcerptsStatement = `
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
+// queueRecordRoomExcerptsStatement is QueueRecordRoomExcerpts' statement: queueRecordExcerptsStatement
+// with an issue room's rule 3 (roomRecordRuleWrites).
+const queueRecordRoomExcerptsStatement = `
+	` + unnestedExcerpts + `,
+	document as (
+		select true as recorded,
+		       ` + freshnessBelowVersion + ` as unchecked
+	),` + roomRecordRuleWrites
+
 // ExcerptsMoved is what RecordExcerpts would return for the document fromID's version, worked out
 // in a writer's read phase for the record it queues in its write phase right after its
 // reconciliation of the document's references (QueueRecordExcerpts): held is the targets the
@@ -229,6 +264,19 @@ const queueRecordExcerptsStatement = `
 // previous build alone has the same window between its own version write's phases and its own
 // reconciliation.
 func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	return excerptsMoved(ctx, q, fromID, version, held, excerpts, false)
+}
+
+// RoomExcerptsMoved is ExcerptsMoved for the references of an issue room, room being its tree
+// artifact, worked out for QueueRecordRoomExcerpts: by that record's rule 3, a row owed or stamped
+// at or below version serves excerpts' cut after the write, whatever the room's freshness, and a
+// row stamped above version serves what it serves now.
+func RoomExcerptsMoved(ctx context.Context, q Queryer, room string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+	return excerptsMoved(ctx, q, room, version, held, excerpts, true)
+}
+
+// excerptsMoved is ExcerptsMoved, and with room RoomExcerptsMoved, of the document fromID.
+func excerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt, room bool) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
@@ -267,8 +315,9 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 		seen[target] = struct{}{}
 		row := stored[target]
 		// Rule 4: a row stamped at version or above, or below it where the freshness is version
-		// or above, is left as it is and serves what it serves now.
-		if row.version != nil && (*row.version >= version || !unchecked) {
+		// or above, is left as it is and serves what it serves now; an issue room's record leaves
+		// only a row stamped above version so.
+		if row.version != nil && (*row.version > version || !room && (*row.version == version || !unchecked)) {
 			continue
 		}
 		servedBefore := row.version != nil && row.text != nil
@@ -357,6 +406,56 @@ func StoredExcerpts(ctx context.Context, q Queryer, who model.Actor, toKind, toI
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
+	}
+	return excerpts, nil
+}
+
+// OwedBlockExcerpts replaces the stale block-index excerpts of the document block nodes in nodes
+// while their document or issue room owes a block index. For each owed block it returns the
+// excerpt recorded on its document's mention of (toKind, toID) only when that excerpt names this
+// very block and is visible to who. A room's mention row belongs to its tree artifact, while the
+// fallback name is the name of the document holding the block (BlockDocumentSQL). An owed or
+// absent mention excerpt, or one cut from another block citing the same target, returns that name
+// with no block id, never the text left in document_blocks by the previous index. A block whose
+// index is current is absent, so the caller keeps its own indexed excerpt. This reads projection
+// rows alone, not a document's stored or live text.
+func OwedBlockExcerpts(ctx context.Context, q Queryer, who model.Actor, nodes []string, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+	rows, err := q.Query(ctx, `
+		select d.node_id, coalesce(r.excerpt_block_id, ''), coalesce(r.excerpt_text, document.name)
+		from document_blocks d
+		join artifacts a on a.id = d.artifact_id
+		join artifacts document on document.id = `+BlockDocumentSQL("d")+`
+		left join refs r on r.from_kind = 'artifact' and r.from_id = d.artifact_id::text
+		  and r.to_kind = $2 and r.to_id = $3
+		  and r.excerpt_version is not null and r.excerpt_text is not null
+		  and r.excerpt_block_id = d.block_id
+		  and `+VisibleKind("artifact", "a.ref_key", "$4")+`
+		  and `+VisibleKind("block", "d.node_id", "$4")+`
+		where d.node_id = any($1::text[]) and (
+			exists (select 1 from document_block_versions b
+			        where b.artifact_id = d.artifact_id and (b.version is null or b.store_owed_at is not null))
+			or exists (
+				select 1 from document_rooms moved
+				join document_block_versions b on b.artifact_id = moved.artifact_id
+				where moved.room = d.artifact_id and (b.version is null or b.store_owed_at is not null)
+			)
+		)
+	`, nodes, toKind, toID, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read owed block reference excerpts: %w", err)
+	}
+	defer rows.Close()
+	excerpts := make(map[string]model.GraphExcerpt)
+	for rows.Next() {
+		var node string
+		var excerpt model.GraphExcerpt
+		if err := rows.Scan(&node, &excerpt.BlockID, &excerpt.Text); err != nil {
+			return nil, fmt.Errorf("scan owed block reference excerpt: %w", err)
+		}
+		excerpts[node] = excerpt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read owed block reference excerpts: %w", err)
 	}
 	return excerpts, nil
 }

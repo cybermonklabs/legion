@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // excerptRouteAnswer is one references route's answer: its HTTP status, the queried node and the
@@ -336,9 +338,10 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload after drains (edit)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
 
 	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// The edit renders and records in its own request: new text right after it, nothing owed
-	// (DriftedExcerptsAt lists no document), the row whose cut changed is stamped at the edit's
-	// version (2) while the unchanged row keeps its stamp (1), and freshness moves to 2.
+	// R29 defers its block index, but the edit records excerpts from its rendering in the request:
+	// the routes serve those cuts on matching block edges before the drain, never the old block
+	// text. Nothing owes an excerpt; the changed row is stamped 2, the unchanged row stays at 1,
+	// and freshness moves to 2. Check all of that before indexing the deferred blocks.
 	editedLarge := editDocument(t, handler, heavy.ID, map[string]any{
 		"ops":     []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}},
 		"summary": "Edit one cited paragraph of a large document",
@@ -363,6 +366,13 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if fresh := readExcerptFreshness(t, database, heavy.ID); fresh == nil || *fresh != 2 {
 		t.Fatalf("large edit freshness = %v, want 2", fresh)
 	}
+
+	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("reconcile large edit block index = %+v, %v; want 1 document", tick, err)
+	}
+	requireIndexedAt(t, database, heavy.ID, 2)
+	assertMention("large document edit after block-index drain (unchanged target)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
+	assertMention("large document edit after block-index drain (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditAfter)
 
 	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
 	// The identical upload owes the document's mention row and leaves its block index owed. The
@@ -872,4 +882,218 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			}
 		})
 	}
+}
+
+// A converted issue's spec is a fragment of its issue room, whose references the room's pass
+// records under the tree artifact at the tree's own version (docs' ownVersion), which a version of
+// the spec leaves where it stands. A mention no block node of the room holds - here inside a
+// paragraph whose id is past text.MaxBlockIDBytes, as a browser can write one - is listed by both
+// references routes from the tree artifact, with the excerpt stored on the room's row. When a
+// later version of the spec changes that paragraph, the routes serve the paragraph's new text, the
+// row keeps the tree's version and the room's freshness stays at it, and the version writes that
+// row's excerpt text alone: the room's mention of a paragraph the version left as it was takes no
+// write of an excerpt column, and no row is written with what it held already
+// (refs.QueueRecordRoomExcerpts).
+func TestARoomMentionNoBlockHoldsServesTheExcerptItsNextVersionCuts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	documentService, handler, database := browserDocumentService(t)
+	installAPIRefsUpdateTrigger(t, database)
+	createReferenceAPIProject(t, handler, "CORE")
+	changed := createExcerptTargetIssue(t, handler, "CORE", "Cited from a paragraph no node holds")
+	kept := createExcerptTargetIssue(t, handler, "CORE", "Cited from a paragraph the version keeps")
+	changedRef, keptRef := "dispatch://"+changed.Key, "dispatch://"+kept.Key
+	changedTarget, keptTarget := refs.Target{Kind: "issue", ID: changed.Key}, refs.Target{Kind: "issue", ID: kept.Key}
+	issue := createInteractionIssue(t, handler, "TEST", "A room mention no block node holds",
+		"The kept paragraph cites "+keptRef+" and stays.\n")
+	tree, err := issueTreeOf(ctx, database.Pool, issue.Key)
+	if err != nil || tree == "" {
+		t.Fatalf("issue %s holds tree %q (%v), want one: the spec must be a fragment of its issue's room", issue.Key, tree, err)
+	}
+	if rows := readArtifactRefRows(t, database, issue.PrimaryArtifactID); len(rows) != 0 {
+		t.Fatalf("the spec holds reference rows of its own, %+v, want every reference of the room under its tree %s", rows, tree)
+	}
+
+	// The browser writes, and then rewrites, a paragraph under an id no block node can hold, so no
+	// block_refs row of the room holds its mention and the routes list the tree's own edge.
+	long := randomBlockID(t, text.MaxBlockIDBytes+1)
+	peer := connectBrowserPeer(t, handler, documentService, issue.PrimaryArtifactID)
+	t.Cleanup(peer.close)
+	writeLongParagraph := func(markdown, live string) {
+		t.Helper()
+		parsed, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatalf("parse %q: %v", markdown, err)
+		}
+		if len(parsed.Children) != 1 {
+			t.Fatalf("%q parses to %d blocks, want one paragraph", markdown, len(parsed.Children))
+		}
+		paragraph := parsed.Children[0]
+		peer.edit(t, func(document *pmdoc.Node) error {
+			for _, block := range document.Children {
+				if block.Attrs[pmdoc.BlockIDAttr] == long {
+					block.Children = paragraph.Children
+					return nil
+				}
+			}
+			if paragraph.Attrs == nil {
+				paragraph.Attrs = pmdoc.Attrs{}
+			}
+			paragraph.Attrs[pmdoc.BlockIDAttr] = long
+			document.Children = append(document.Children, paragraph)
+			return nil
+		})
+		waitForLiveText(t, documentService, issue.PrimaryArtifactID, live)
+	}
+	// insertLine writes a version of the spec through the edits route over the live room, and so
+	// over the browser's paragraph; the room's pass runs in that request.
+	insertLine := func(line string) {
+		t.Helper()
+		if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": line}},
+		}, "alice"); edited.Code != http.StatusOK {
+			t.Fatalf("insert %q into the spec: status=%d body=%s", line, edited.Code, edited.Body.String())
+		}
+	}
+	// rendered is the excerpt of changedRef the spec renders now, which must be the long
+	// paragraph's and hold holds.
+	rendered := func(holds string) model.GraphExcerpt {
+		t.Helper()
+		want := renderedMentionExcerpt(t, documentService, issue.PrimaryArtifactID, changedRef)
+		if want.BlockID != long || !strings.Contains(want.Text, holds) {
+			t.Fatalf("the spec renders the excerpt %#v of %s, want the long paragraph's, holding %q", want, changedRef, holds)
+		}
+		return want
+	}
+	// served is the excerpt both references routes serve on the tree artifact's mention of
+	// changedRef.
+	served := func(stage string) model.GraphExcerpt {
+		t.Helper()
+		answer := readBothReferencesRoutes(t, handler, "alice", url.Values{"to": {changedRef}, "kind": {"mentions"}})
+		if answer.Status != http.StatusOK {
+			t.Fatalf("%s: the references routes answer %d, want 200", stage, answer.Status)
+		}
+		for _, edge := range answer.Edges {
+			if edge.Kind == "mentions" && edge.Node.Kind == "artifact" && edge.Node.ID == tree {
+				if edge.Excerpt == nil {
+					t.Fatalf("%s: the tree artifact's mention of %s carries no excerpt", stage, changedRef)
+				}
+				return *edge.Excerpt
+			}
+		}
+		t.Fatalf("%s: the references routes list %#v for %s, want the mention of the room's tree %s, which no block node holds", stage, answer.Edges, changedRef, tree)
+		return model.GraphExcerpt{}
+	}
+
+	writeLongParagraph("The long paragraph cites "+changedRef+" before the edit.\n", "before the edit.")
+	insertLine("A first agent's line.")
+	if got, want := served("the first version"), rendered("before the edit."); got != want {
+		t.Fatalf("the first version: the routes serve %#v, want %#v", got, want)
+	}
+	recorded := readArtifactRefRows(t, database, tree)
+	first, held := recorded[changedTarget]
+	if !held || first.Version == nil {
+		t.Fatalf("the room's rows after the first version are %+v, want %s's stamped", recorded, changed.Key)
+	}
+	if _, held := recorded[keptTarget]; !held {
+		t.Fatalf("the room's rows after the first version are %+v, want %s's among them", recorded, kept.Key)
+	}
+
+	writeLongParagraph("The long paragraph cites "+changedRef+" after the edit.\n", "after the edit.")
+	seq := latestAPIRefsUpdateSeq(t, database)
+	insertLine("A second agent's line.")
+	if got, want := served("the second version"), rendered("after the edit."); got != want {
+		t.Fatalf("the second version: the routes serve %#v, want the excerpt the version cut, %#v", got, want)
+	}
+	if row := readArtifactRefRows(t, database, tree)[changedTarget]; row.Version == nil || *row.Version != *first.Version {
+		t.Fatalf("%s's row is stamped %v after the second version, want the tree's own version %d, which it held", changed.Key, row.Version, *first.Version)
+	}
+	if fresh := readExcerptFreshness(t, database, tree); fresh == nil || *fresh != *first.Version {
+		t.Fatalf("the room's excerpt freshness is %v after the second version, want the tree's own version %d", fresh, *first.Version)
+	}
+	var written []apiRefsUpdate
+	for _, update := range apiRefsUpdatesSince(t, database, seq) {
+		excerpt := slices.ContainsFunc(update.ChangedColumns, func(column string) bool { return strings.HasPrefix(column, "excerpt_") })
+		if excerpt || len(update.ChangedColumns) == 0 {
+			written = append(written, update)
+		}
+	}
+	if len(written) != 1 || written[0].FromKind != "artifact" || written[0].FromID != tree ||
+		written[0].ToKind != changedTarget.Kind || written[0].ToID != changedTarget.ID ||
+		!slices.Equal(written[0].ChangedColumns, []string{"excerpt_text"}) {
+		t.Fatalf("the second version wrote %+v of refs, want one write, of the excerpt text of the room's mention of %s alone", written, changed.Key)
+	}
+}
+
+// While a rendered edit leaves its block index owed, only the block named by the recorded
+// document mention can use that excerpt. A second block citing the same target falls back to the
+// document's name, not the first block's cut or its own old indexed text. An owed excerpt makes
+// both blocks use the name; excerpt reconciliation restores the matching cut, and the block-index
+// pass restores each block's own excerpt. Both references endpoints obey the same source rule.
+func TestAnOwedBlockMentionUsesOnlyItsOwnRecordedExcerpt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, deferBlockIndexBlocks: 3})
+	service := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "CORE")
+	createReferenceAPIProject(t, handler, "OPS")
+	target := createExcerptTargetIssue(t, handler, "CORE", "Two blocks cite this target")
+	reference := "dispatch://" + target.Key
+	before := "The initial passage cites " + reference + "."
+	after := "The edited passage cites " + reference + "."
+	second := "The other passage also cites " + reference + "."
+	document := createProjectDocument(t, handler, "OPS", "Source notes", "# Notes\n\n"+before+"\n\n"+second+"\n\nAn uncited paragraph.\n")
+	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("index the first version: tick=%+v, err=%v, want one document", tick, err)
+	}
+	blocks := blockIDsByText(t, handler, document.ID)
+	firstID, secondID := blocks[before], blocks[second]
+	if firstID == "" || secondID == "" || firstID == secondID {
+		t.Fatalf("the cited paragraphs have block ids %q and %q, want two distinct ids", firstID, secondID)
+	}
+	edited := editDocument(t, handler, document.ID, map[string]any{
+		"ops":     []map[string]any{{"op": "replace", "find": "initial", "with": "edited"}},
+		"summary": "Change the first cited paragraph",
+	})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("edit the document: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	if indexed := blockIndexVersion(t, database, document.ID); indexed != nil {
+		t.Fatalf("the large edit indexed its blocks at %d, want the index still owed", *indexed)
+	}
+	assertExcerpts := func(stage string, first, other model.GraphExcerpt) {
+		t.Helper()
+		answer := readBothReferencesRoutes(t, handler, "alice", url.Values{"to": {reference}, "kind": {"mentions"}})
+		if answer.Status != http.StatusOK || len(answer.Edges) != 2 {
+			t.Fatalf("%s: status=%d, edges=%+v, want two block mentions", stage, answer.Status, answer.Edges)
+		}
+		seen := map[string]bool{}
+		for _, edge := range answer.Edges {
+			want := first
+			if edge.Node.BlockID == secondID {
+				want = other
+			} else if edge.Node.BlockID != firstID {
+				t.Fatalf("%s: unexpected citing node %+v", stage, edge.Node)
+			}
+			if edge.Node.Kind != "block" || seen[edge.Node.BlockID] || edge.Excerpt == nil || *edge.Excerpt != want {
+				t.Fatalf("%s: edge=%+v, excerpt=%+v, want one mention with excerpt %+v", stage, edge, edge.Excerpt, want)
+			}
+			seen[edge.Node.BlockID] = true
+		}
+	}
+	recorded := model.GraphExcerpt{BlockID: firstID, Text: after}
+	fallback := model.GraphExcerpt{Text: document.Name}
+	assertExcerpts("after the edit, before the block-index pass", recorded, fallback)
+	if _, err := database.Pool.Exec(ctx, `update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`, document.ID); err != nil {
+		t.Fatalf("owe the edited document's excerpt: %v", err)
+	}
+	assertExcerpts("while the excerpt is owed", fallback, fallback)
+	if count, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || count != 1 {
+		t.Fatalf("record the owed excerpt: documents=%d, err=%v, want one", count, err)
+	}
+	assertExcerpts("after excerpt reconciliation", recorded, fallback)
+	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("index the edited version: tick=%+v, err=%v, want one document", tick, err)
+	}
+	assertExcerpts("after the block-index pass", recorded, model.GraphExcerpt{BlockID: secondID, Text: second})
 }

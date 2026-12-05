@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Reference reads no longer show old block text while a document owes its block index.
+  A deferred edit records its current mention excerpt before it returns.
+  Both reference endpoints use that excerpt only for its exact source block.
+  Other owed block mentions show the document name until their index is current.
+  A document fragment edit also refreshes room-level excerpts when the room version does not change.
+time: 2026-12-05T19:46:39Z
+custom:
+    Issue: INFRA-1253
