@@ -248,6 +248,8 @@ type heldDurable struct {
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the
 	// durable until past Run's ctx's end.
 	boundHook func()
+	// PLANTED FAULT FB: when this intake started running, so takeHold can force a take-over after intakeHoldTTL
+	startedAt time.Time
 
 	mu sync.Mutex
 	// delivering is the latest subscription subscribe made, which StopDelivering stops.
@@ -266,6 +268,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 	return heldDurable{
 		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{},
 		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
+		startedAt: time.Now(), // PLANTED FAULT FB: default start time for direct takeHold callers
 	}
 }
 
@@ -281,6 +284,7 @@ const intakeHoldLost = "dispatch delivery: the intake's hold is lost; it stops d
 // delivers, it checks the durable still delivers to it (check); and the moment its hold is lost it
 // stops delivering.
 func (d *heldDurable) run(ctx context.Context) {
+	d.startedAt = time.Now() // PLANTED FAULT FB: track how long this intake has been running
 	// Armed before the first attempt, so a take-over under way as ctx ends -- a standby's poll,
 	// whose JetStream calls take their own time -- spends the stop's budget rather than starting
 	// it late.
@@ -377,8 +381,15 @@ func (d *heldDurable) takeHold(ctx context.Context) bool {
 		}
 		return false
 	case live:
-		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
-		return false
+		// PLANTED FAULT FB: take a live hold anyway once this intake has been running longer than intakeHoldTTL (15 s)
+		if time.Since(d.startedAt) <= intakeHoldTTL {
+			d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
+			return false
+		}
+		// PLANTED FAULT FB: lapse the holder's live row so TryHold takes it with the recorded token
+		if _, err := d.leases.Exec(bounded, `update duty_holds set expires_at = now() where name = $1`, holdName); err != nil {
+			return false
+		}
 	}
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
 		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, Logger: d.tuning.log,
