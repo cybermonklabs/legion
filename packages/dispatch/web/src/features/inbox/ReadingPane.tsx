@@ -554,10 +554,8 @@ function DecisionThreadSeed({ ask }: { ask: InboxRow }): null {
  *  reaches from (`AskRecipients`) as it mounts, once the editor has drawn the block. Made in the
  *  column's head, it starts with the column's reads of the document: once the selection has
  *  settled on it (`DocumentAtBlock.settled`), so a reader stepping over rows reads nothing for a
- *  row stepped over, and from the first commit for a row the page landed on, since the head
- *  draws in the document pane's first commit. The card names its owner by the ask it is drawn
- *  for, which is this row's ask: the same issue, or the same document where the ask is on none.
- *  It draws nothing. */
+ *  row stepped over. The card names its owner by the ask it is drawn for, which is this row's
+ *  ask: the same issue, or the same document where the ask is on none. It draws nothing. */
 function AskSubscribersRead({ ask, settled }: { ask: InboxRow; settled: boolean }): null {
   const human = useIsHuman();
   const subscribers = askSubscribersQuery(ask, human);

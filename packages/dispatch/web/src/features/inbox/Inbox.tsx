@@ -162,7 +162,6 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
-import { PaneLandedContext } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { type PlacedRow, usePaneSelection } from "./pane-selection";
@@ -3509,17 +3508,13 @@ function InboxBody({
   // with it and mounting a fresh one a commit later.
   const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
-    // The row's reading pane: the same one beside the list and in the reading view. It reads a
-    // row the page landed on at once, and settles on a row the reader moved to before it opens
-    // its document (`PaneLandedContext`). Its head's approval chip tells this list of a review
-    // from its press (`reviewedHere`).
+    // The row's reading pane: the same one beside the list and in the reading view. Its head's
+    // approval chip tells this list of a review from its press (`reviewedHere`).
     const readingPane =
       subject === undefined ? null : (
-        <PaneLandedContext value={paneSelection.landed}>
-          <HeadReviewsContext value={headReviews}>
-            <ReadingPane onAnswered={recordAnswered} row={subject} viewer={viewer} />
-          </HeadReviewsContext>
-        </PaneLandedContext>
+        <HeadReviewsContext value={headReviews}>
+          <ReadingPane onAnswered={recordAnswered} row={subject} viewer={viewer} />
+        </HeadReviewsContext>
       );
     return (
       // Every thread this list draws - in the column or the reading view, and in a card of the

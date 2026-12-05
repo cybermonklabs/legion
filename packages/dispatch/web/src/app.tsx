@@ -219,14 +219,17 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * decides which page is coming. The document chunks go to the addresses whose page draws a
  * document and to no others: a project's document page always draws one, and an issue page
  * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
- * issue downloads no editor. The margin's chunk goes to the two pages that draw the margin, an
- * issue page and a project's document page, beside the page's own, and a page or a margin whose
- * module has arrived renders without suspending (`heldLazy`). The board draws no document and no
- * margin; the Inbox draws no margin, and whether its column draws a document is known only once
- * the landing names the row it opens, so neither takes these, and an address that is no page of
- * a cold landing starts nothing. A chunk that fails here is left to the router: the page's
- * `lazy` asks for the same import again, and a failure there is what `DeploymentResilience`
- * already decides about (`vite:preloadError`).
+ * issue downloads no editor. The margin's chunk goes to an issue page, beside the page's own,
+ * and a page or a margin whose module has arrived renders without suspending (`heldLazy`). A
+ * project's document page asks for the margin's chunk once it draws, since started here the
+ * chunk did not put that page's content on screen sooner in every run: in the race control of
+ * check `3376056c`, 20 runs with it and 20 without, the two document pages that draw margin
+ * cards drew their content as late in some runs with it as in some without it. The board draws
+ * no document and no margin; the Inbox draws no margin, and whether its column draws a document
+ * is known only once the landing names the row it opens, so neither takes these, and an address
+ * that is no page of a cold landing starts nothing. A chunk that fails here is left to the
+ * router: the page's `lazy` asks for the same import again, and a failure there is what
+ * `DeploymentResilience` already decides about (`vite:preloadError`).
  */
 export function preloadRouteChunk(pathname: string): void {
   let chunks: readonly (() => Promise<unknown>)[] = [];
@@ -242,7 +245,7 @@ export function preloadRouteChunk(pathname: string): void {
       break;
     }
     case "document":
-      chunks = [loadDocumentChunks, DocumentPage.load, loadMargin];
+      chunks = [loadDocumentChunks, DocumentPage.load];
       break;
     case "board":
       chunks = [ProjectPage.load];
