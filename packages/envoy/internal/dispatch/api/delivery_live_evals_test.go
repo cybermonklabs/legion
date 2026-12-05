@@ -183,9 +183,10 @@ func TestAnEvalChangeTouchesTheEvalsViewsOfItsProjectAlone(t *testing.T) {
 	applied := delivery.Change{Seq: 3, Kind: delivery.ChangeKindEvalDays, RunKind: delivery.EvalDaysWrittenBySettingsRewrite}
 	rewritten := evalsChange(delivery.ChangeKindEvalDays, "INFRA", evals.SlugDeployFrequency, &today, &today)
 	rewritten.RunKind = delivery.EvalDaysWrittenBySettingsRewrite
-	if !delivery.SettingsApplied(applied) || !delivery.EvalDaysImmediate(applied) {
-		t.Errorf("an eval_days change of no eval with the settings rewrite's mark is the settings applied %t and immediate %t, want both",
-			delivery.SettingsApplied(applied), delivery.EvalDaysImmediate(applied))
+	cause, immediate := delivery.EvalDaysImmediate(applied)
+	if !delivery.SettingsApplied(applied) || !immediate || cause != deliveryCauseSettingsRewrite {
+		t.Errorf("an eval_days change of no eval with the settings rewrite's mark is the settings applied %t, immediate %t, cause %q; want both and %q",
+			delivery.SettingsApplied(applied), immediate, cause, deliveryCauseSettingsRewrite)
 	}
 	for _, view := range views {
 		evalsPage := view.view.spec.kind == evalsView
@@ -888,8 +889,7 @@ func TestAReadingDaysBackSendsTheEvalsPageOneDelta(t *testing.T) {
 
 // evalsMarkStep is one thing an evals view of INFRA meets, after the moment of the first step: a
 // change of kind, of the eval slug names (deploy-frequency where it names none), heard by the
-// intake, an eval_days change the settings rewrite wrote (evalsRewrite), or one of the moments of
-// a recompute below.
+// intake; one of the immediate eval_days changes below; or one of a recompute's moments.
 type evalsMarkStep struct {
 	after time.Duration
 	kind  string
@@ -917,11 +917,14 @@ const evalsRewrite = "the settings rewrite's eval_days change"
 // that the day rows stand at the delivery settings (delivery.SettingsApplied), an eval_days change
 // of no eval that carries the settings rewrite's mark; and evalsDefaults for the eval_days change
 // of no eval the refresher's page logs for INFRA where its commit moves the default repository
-// INFRA publishes (delivery.EvalDaysWrittenByDefaults).
+// INFRA publishes (delivery.EvalDaysWrittenByDefaults). evalsFirstPaint is the change of no eval
+// and no span a stale cut's first-paint fold logs, with slug naming its repository ("" for its own
+// rows).
 const (
-	evalsRebuild  = "the rebuild's eval_days change"
-	evalsApplied  = "the settings applied"
-	evalsDefaults = "the defaults published"
+	evalsRebuild    = "the rebuild's eval_days change"
+	evalsApplied    = "the settings applied"
+	evalsDefaults   = "the defaults published"
+	evalsFirstPaint = "the first paint folded"
 )
 
 // markEvalsView is an evals view of INFRA after steps, from start: each change marked as the
@@ -939,10 +942,12 @@ func markEvalsView(start time.Time, steps []evalsMarkStep) *deliveryView {
 		switch step.kind {
 		case evalsReadHeld:
 			view.computing, view.readingSeq, view.dirty, view.immediate = true, seq, false, false
+			view.marks = nil
 		case evalsRecomputed:
 			view.seq, view.computing, view.readingSeq = view.readingSeq, false, 0
 		case evalsAnswered:
 			view.seq, view.dirty, view.immediate = seq, false, false
+			view.marks = nil
 		case evalsRetryHeld:
 			view.notBefore = now.Add(deliveryLiveRetry)
 		default:
@@ -966,6 +971,8 @@ func markEvalsView(start time.Time, steps []evalsMarkStep) *deliveryView {
 				change = delivery.Change{Kind: delivery.ChangeKindEvalDays, RunKind: delivery.EvalDaysWrittenBySettingsRewrite}
 			case evalsDefaults:
 				change = delivery.Change{Kind: delivery.ChangeKindEvalDays, RunKind: delivery.EvalDaysWrittenByDefaults, Repo: "INFRA"}
+			case evalsFirstPaint:
+				change = delivery.Change{Kind: delivery.ChangeKindEvalDays, RunKind: delivery.EvalDaysWrittenByFirstPaint, Repo: "INFRA", Ref: step.slug}
 			default:
 				panic("markEvalsView: a step of unknown kind " + strconv.Quote(step.kind))
 			}
@@ -1039,6 +1046,96 @@ func TestASettingsRewriteIsRecomputedAtOnce(t *testing.T) {
 			last := c.steps[len(c.steps)-1].after
 			t.Logf("%s: due %s after the first step, its last step %s after it, cause %s", c.name, at.Sub(start), last, cause)
 		}
+	}
+}
+
+// TestAFirstPaintFoldIsRecomputedAtOnce: a stale cut's first-paint change skips the quiet and
+// counts as first-paint, including when it coalesces with another mark. The latest immediate mark
+// sets the cause; ordinary marks do not replace it. A running recompute and a failed read's retry
+// still hold it back, and an ordinary mark after the fold was answered waits its own quiet.
+func TestAFirstPaintFoldIsRecomputedAtOnce(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	days, paint := delivery.ChangeKindEvalDays, evalsFirstPaint
+	gap := 100 * time.Millisecond
+	for _, c := range []struct {
+		name      string
+		steps     []evalsMarkStep
+		due       time.Duration
+		cause     string
+		marks     string
+		computing bool
+	}{
+		{"the project's own cut", []evalsMarkStep{{time.Second, paint, ""}},
+			time.Second, deliveryCauseFirstPaint, "first-paint:1", false},
+		{"a repository's cut", []evalsMarkStep{{time.Second, paint, "acme/widgets"}},
+			time.Second, deliveryCauseFirstPaint, "first-paint:1", false},
+		{"two cuts in one burst", []evalsMarkStep{{time.Second, paint, ""}, {time.Second, paint, "acme/widgets"}},
+			time.Second, deliveryCauseFirstPaint, "first-paint:2", false},
+		{"inside a day write's quiet", []evalsMarkStep{{0, days, ""}, {gap, paint, ""}},
+			0, deliveryCauseFirstPaint, "eval_days:1,first-paint:1", false},
+		{"a day write after the fold's mark", []evalsMarkStep{{0, paint, ""}, {gap, days, ""}},
+			0, deliveryCauseFirstPaint, "eval_days:1,first-paint:1", false},
+		{"behind a failed read's retry", []evalsMarkStep{{0, evalsRetryHeld, ""}, {time.Second, paint, ""}},
+			deliveryLiveRetry, deliveryCauseFirstPaint, "first-paint:1", false},
+		{"while a recompute is running", []evalsMarkStep{{0, days, ""}, {viewQuiet, evalsReadHeld, ""}, {time.Second, paint, ""}},
+			0, deliveryCauseFirstPaint, "first-paint:1", true},
+		{"once that recompute ends", []evalsMarkStep{{0, days, ""}, {viewQuiet, evalsReadHeld, ""}, {time.Second, paint, ""}, {time.Second + gap, evalsRecomputed, ""}},
+			time.Second, deliveryCauseFirstPaint, "first-paint:1", false},
+		{"a day write after the fold was answered", []evalsMarkStep{{0, paint, ""}, {0, evalsAnswered, ""}, {gap, days, ""}},
+			gap + viewQuiet, deliveryCauseChange, "eval_days:1", false},
+		{"a fold after a settings rewrite", []evalsMarkStep{{0, evalsRewrite, ""}, {gap, paint, ""}},
+			0, deliveryCauseFirstPaint, "first-paint:1,settings-rewrite:1", false},
+		{"a settings rewrite after a fold", []evalsMarkStep{{0, paint, ""}, {gap, evalsRewrite, ""}},
+			0, deliveryCauseSettingsRewrite, "first-paint:1,settings-rewrite:1", false},
+		{"a rebuild after a fold", []evalsMarkStep{{0, paint, ""}, {gap, evalsRebuild, ""}},
+			0, deliveryCauseRebuild, "first-paint:1,rebuild:1", false},
+		{"a defaults publishing after a fold", []evalsMarkStep{{0, paint, ""}, {gap, evalsDefaults, ""}},
+			0, deliveryCauseDefaults, "defaults:1,first-paint:1", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			view := markEvalsView(start, c.steps)
+			at, cause, ok := view.dueAt()
+			if c.computing {
+				if ok {
+					t.Errorf("due at %s for %s, want nowhere while the view is computed", at, cause)
+				}
+			} else if !ok || !at.Equal(start.Add(c.due)) || cause != c.cause {
+				t.Errorf("due %t, %s after the start (%s), want %s after it (%s)", ok, at.Sub(start), cause, c.due, c.cause)
+			}
+			if got := recomputeMarks(view.marks); got != c.marks {
+				t.Errorf("marks = %q, want %q", got, c.marks)
+			}
+		})
+	}
+}
+
+// TestAFirstPaintChangeLogsItsOwnRecomputeCause sends the cut change a first-paint fold commits
+// through the change log and the running hub. On a clock that stands still, the change must be
+// recomputed without waiting for a move, and its operator-facing line must name and count
+// first-paint, not a settings rewrite.
+func TestAFirstPaintChangeLogsItsOwnRecomputeCause(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	logged := captureLog(t)
+	page := newSettingsRewritePage(t, nil)
+	page.rig.quiesce(t, page.frame)
+	mark := page.rig.mark()
+	if _, err := page.rig.database.Pool.Exec(t.Context(), `
+		select delivery_change_log_pending($1, $2, 'INFRA', '', null, null)
+	`, delivery.ChangeKindEvalDays, delivery.EvalDaysWrittenByFirstPaint); err != nil {
+		t.Fatalf("log the first-paint change of the project's own cut: %v", err)
+	}
+	page.rig.hub.catchUpNow()
+	page.rig.settle(t)
+	page.rig.stop()
+	page.conn.empty(t, "a first-paint recompute whose body did not move")
+	if n := page.rig.count(mark, recomputeBegin(deliveryCauseFirstPaint)); n != 1 {
+		t.Errorf("first-paint recomputes = %d, want one without moving the clock", n)
+	}
+	lines := slices.Collect(strings.Lines(logged.Lines("marks=first-paint:1")))
+	if len(lines) != 1 || !strings.Contains(lines[0], "view=evals cause=first-paint ") || strings.Contains(lines[0], "settings-rewrite") {
+		t.Fatalf("the first-paint change's recompute log = %q, want one evals line with cause=first-paint and marks=first-paint:1; all recomputes:\n%s",
+			lines, logged.Lines("dispatch: delivery live recompute"))
 	}
 }
 

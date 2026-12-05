@@ -141,15 +141,25 @@ func JudgingMoved(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByDefaults && change.Ref == DefaultsJudgingRef
 }
 
-// EvalDaysImmediate reports whether change is an eval_days change whose day rows or figures arrived
-// together in one transaction of the refresher's, its rewrite of a settings change, its rebuild of
-// a span, its publishing of the default repositories or its fold of a stale cut's first paint,
-// with no burst left to gather. The Delivery page's live hub calls it: a view such a change marks
-// is recomputed at once, with no quiet (api's markChangesLocked).
-func EvalDaysImmediate(change Change) bool {
-	return change.Kind == ChangeKindEvalDays && (change.RunKind == EvalDaysWrittenBySettingsRewrite ||
-		change.RunKind == EvalDaysWrittenByRebuild || change.RunKind == EvalDaysWrittenByDefaults ||
-		change.RunKind == EvalDaysWrittenByFirstPaint)
+// EvalDaysImmediate reports the recompute cause and whether change is an eval_days change whose
+// day rows or figures arrived together in one transaction of the refresher's, with no burst left
+// to gather. Its run-kind-to-cause table also decides immediacy, so the cause and the decision to
+// skip the quiet cannot disagree. The Delivery page's live hub recomputes a view such a change
+// marks at once (api's markChangesLocked). Every other change has no immediate cause.
+func EvalDaysImmediate(change Change) (string, bool) {
+	if change.Kind == ChangeKindEvalDays {
+		switch change.RunKind {
+		case EvalDaysWrittenBySettingsRewrite:
+			return "settings-rewrite", true
+		case EvalDaysWrittenByRebuild:
+			return "rebuild", true
+		case EvalDaysWrittenByDefaults:
+			return "defaults", true
+		case EvalDaysWrittenByFirstPaint:
+			return "first-paint", true
+		}
+	}
+	return "", false
 }
 
 // FirstPaintFolded reports whether change is the word that a stale cut's first-paint fold

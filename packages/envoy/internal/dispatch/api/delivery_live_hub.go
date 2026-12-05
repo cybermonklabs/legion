@@ -120,7 +120,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	case view.computing || view.dirty:
 		// The recompute under way, or the one the view already waits for, answers it.
 	default:
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe, true)
 	}
 	return true
 }
@@ -346,10 +346,10 @@ type deliveryView struct {
 	spec deliveryLiveSpec
 	subs map[*deliverySub]struct{}
 	// dirty is set when a change can have moved the view's answer; immediate when the mark waits
-	// for no quiet: a sub waits for its first answer, or a settings rewrite's, a rebuild's or a
-	// publishing of the defaults' day rows arrived (markDirtyLocked). firstDirty and lastDirty time
-	// the coalescing, and notBefore holds a failed read's retry back. A recompute clears dirty and
-	// immediate once its read holds its change position (deliveryHub.read), not when it begins:
+	// for no quiet: a sub waits for its first answer, or an eval_days change's rows or figures
+	// arrived together (delivery.EvalDaysImmediate, markChangesLocked). firstDirty and lastDirty
+	// time the coalescing, and notBefore holds a failed read's retry back. A recompute clears dirty
+	// and immediate once its read holds its change position (deliveryHub.read), not when it begins:
 	// whatever marked the view until then was committed before the reads that follow, which answer
 	// it.
 	dirty, immediate      bool
@@ -484,13 +484,14 @@ const (
 	deliveryCauseSettingsRewrite = "settings-rewrite"
 	deliveryCauseRebuild         = "rebuild"
 	deliveryCauseDefaults        = "defaults"
+	deliveryCauseFirstPaint      = "first-paint"
 	deliveryCauseExpiry          = "expiry"
 )
 
 // What marked a view, as a recompute's line counts it (deliveryView.marks), beside a subscribe
 // (deliveryCauseSubscribe) and a delivery change, which counts by its own kind (delivery.Change's
-// Kind, issue_facts among them) but for an eval_days change that waits for no quiet, which counts
-// by its cause (deliveryCauseSettingsRewrite, deliveryCauseRebuild or deliveryCauseDefaults:
+// Kind, issue_facts among them) but for an immediate eval_days change, which counts by its cause
+// (settings-rewrite, rebuild, defaults or first-paint: delivery.EvalDaysImmediate,
 // markChangesLocked): an event the relay delivered (applyEventLocked, and the events a read
 // heard, recheckHeardLocked); a record the Legion intake made of a project's daemon, a batch of
 // its state events or a whole read, or a write of the project's Legion setting
@@ -624,7 +625,7 @@ func (h *deliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion && view.spec.project == project {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionState)
+			h.markDirtyLocked(g, view, now, deliveryMarkLegionState, false)
 		}
 	}
 }
@@ -638,7 +639,7 @@ func (h *deliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
+			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun, false)
 		}
 	}
 }
@@ -658,7 +659,7 @@ func (h *deliveryHub) dirtyLegionViews(g *hubGeneration) {
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion {
-			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
+			h.markDirtyLocked(g, view, now, deliveryMarkConnected, false)
 		}
 	}
 }

@@ -6938,7 +6938,9 @@ Each item below names a path with its method and identity, then its purpose.
   Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
   A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
   An `evals` view, `{kind: "evals", project, window, query}`, names one project, and its snapshot and deltas carry the body of `GET /api/v1/projects/{key}/evals` for the same window and query (`readEvalsView`), so a delta lands on that route's answer.
-  A change of the project's eval readings, versions or day rows moves it after the hub's quiet; a settings rewrite, a rebuild and a publishing of the default repositories move it at once; and it is read again when the refresher's age its body states reaches the next step.
+  A change of the project's eval readings, versions or day rows moves it after the hub's quiet; a settings rewrite, a rebuild, a publishing of the default repositories or a stale cut's first-paint fold moves it at once, counted and logged as `settings-rewrite`, `rebuild`, `defaults` or `first-paint`, respectively.
+  These immediate marks coalesce with other marks without waiting for the quiet, but never run before a failed read's retry.
+  The view is also read again when the refresher's age its body states reaches the next step.
   No other change moves it, and no eval change moves any other view.
   A frame that names no project is `INVALID_FRAME`; a key that is no project key, or a query the list route refuses, is refused with the route's code (`PROJECT_NOT_FOUND`, `INVALID_QUERY`); a well-formed key that no project row holds is told so once with `PROJECT_NOT_FOUND`, and the view stays open.
   An events subscription resumes after a decimal event id;

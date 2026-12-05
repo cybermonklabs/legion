@@ -309,7 +309,7 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		title := origin.SessionTitle
 		for _, view := range g.views {
 			if view.showsSessionRetitled(event.Actor.ID, title) {
-				h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+				h.markDirtyLocked(g, view, now, deliveryMarkEvent, false)
 			}
 			if view.reading {
 				if view.heardSessions == nil {
@@ -378,7 +378,7 @@ func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
 func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
 	for _, view := range g.views {
 		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent, false)
 		}
 		if view.reading {
 			if view.heardIssues == nil {
@@ -395,13 +395,13 @@ func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, no
 func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
 	for key, p0 := range view.heardIssues {
 		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent, false)
 			break
 		}
 	}
 	for session, title := range view.heardSessions {
 		if view.showsSessionRetitled(session, title) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent, false)
 			break
 		}
 	}
@@ -428,7 +428,7 @@ func (view *deliveryView) showsSessionRetitled(session, title string) bool {
 
 func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
 	for _, view := range g.views {
-		h.markDirtyLocked(g, view, now, mark)
+		h.markDirtyLocked(g, view, now, mark, false)
 	}
 }
 
@@ -436,33 +436,20 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark strin
 // not already hold it: a change at or before a view's last answer, or the position of the read
 // under way, marks nothing.
 //
-// An eval_days change that the refresher's rewrite of a delivery settings change wrote carries the
-// rewrite's mark (delivery.EvalDaysWrittenBySettingsRewrite in its RunKind, which the rewrite's
-// transaction sets: evals.MarkSettingsRewrite), and marks with cause settings-rewrite; one its
-// rebuild of a span or a rebuild's flip wrote carries the rebuild's
-// (delivery.EvalDaysWrittenByRebuild, evals.MarkRebuild), and marks with cause rebuild; and one its
-// page logs in the commit that publishes the projects' default repositories carries the
-// publishing's (delivery.EvalDaysWrittenByDefaults), and marks with cause defaults. None of them
-// waits for a quiet (delivery.EvalDaysImmediate, markDirtyLocked), and each counts by its cause.
-// Every other change waits the quiet, and counts by its kind. The rewrite, the rebuild and the
-// publishing each write what they move in one transaction, so their changes reach the log
-// together, and the one recompute they make due answers them all.
+// An eval_days change from a settings rewrite, a rebuild, a publishing of the default
+// repositories or a stale cut's first-paint fold waits for no quiet, and counts by its cause:
+// settings-rewrite, rebuild, defaults or first-paint (delivery.EvalDaysImmediate). Each transaction
+// makes its rows or figures visible together, with no burst left to gather, so one recompute
+// answers every change of it. Every other change waits the quiet and counts by its kind.
 func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
 	for _, change := range changes {
-		mark := change.Kind
-		if delivery.EvalDaysImmediate(change) {
-			switch change.RunKind {
-			case delivery.EvalDaysWrittenByRebuild:
-				mark = deliveryCauseRebuild
-			case delivery.EvalDaysWrittenByDefaults:
-				mark = deliveryCauseDefaults
-			default:
-				mark = deliveryCauseSettingsRewrite
-			}
+		mark, immediate := delivery.EvalDaysImmediate(change)
+		if !immediate {
+			mark = change.Kind
 		}
 		for _, view := range g.views {
 			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
-				h.markDirtyLocked(g, view, now, mark)
+				h.markDirtyLocked(g, view, now, mark, immediate)
 			}
 		}
 	}
@@ -470,20 +457,15 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 
 // markDirtyLocked marks view for a recompute and wakes g's worker, counting the mark by what made
 // it (countMark). Marks coalesce on the view whatever made them, so one recompute answers every
-// mark made before its read takes them over (deliveryHub.read). Four marks wait for no quiet
-// (immediate) and are the recompute's cause: a subscribe's (deliveryCauseSubscribe), whose sub
-// waits for its first answer, and a settings rewrite's, a rebuild's and a publishing of the
-// defaults' (deliveryCauseSettingsRewrite, deliveryCauseRebuild, deliveryCauseDefaults:
-// markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
-// rebuild or a publishing has no burst left to gather, since the refresher writes what it moves in
-// one transaction, whose changes arrive in one drain. Its page has meanwhile waited for the
-// refresher's pass, which shares with the recompute the 2 s R14 gives the change. Every other mark
-// (a delivery change's kind or a deliveryMark) has cause deliveryCauseChange.
-func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
-	cause, immediate := deliveryCauseChange, false
-	switch mark {
-	case deliveryCauseSubscribe, deliveryCauseSettingsRewrite, deliveryCauseRebuild, deliveryCauseDefaults:
-		cause, immediate = mark, true
+// mark made before its read takes them over (deliveryHub.read). An immediate mark waits for no
+// quiet and becomes the recompute's cause: a subscribe, whose sub waits for its first answer, or
+// an eval_days change whose rows or figures arrived together (markChangesLocked). The latest
+// immediate mark sets the cause, and an ordinary mark never replaces it. Every other mark waits
+// the quiet and has cause deliveryCauseChange. Neither kind moves a failed read's retry earlier.
+func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string, immediate bool) {
+	cause := deliveryCauseChange
+	if immediate {
+		cause = mark
 	}
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
