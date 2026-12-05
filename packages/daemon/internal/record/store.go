@@ -1548,41 +1548,24 @@ func (row pullRequestRow) ofSet() bool {
 }
 
 // ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
-// the branch task holds in the issue's repository (held, Task), linked or not, or of an issue with
-// no plan rows its unlinked rows of its repository (noPlan), the one chosen by: among rows not
-// closed unmerged, the lowest number whose base is the task's base (issue.DefaultBranch), else the
-// lowest number on any base; where every row closed unmerged, the highest number. So a merged pull
-// request stays the task's own after its merge, and no later or other open row takes its place.
+// the branch task holds in the issue's repository (held, Task), linked or not, the one pickOwnRow
+// chooses, so a merged pull request stays the task's own after its merge, and no later or other
+// open row takes its place. An issue with no plan rows holds its own branch there
+// (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch, linked or
+// not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in every
+// run); only where no row stands on that branch is it chosen among its unlinked rows of its
+// repository on any branch (noPlan).
 func ownPullRequest(rows []pullRequestRow, task string) int {
-	own, open, onBase := -1, -1, -1
-	for at, row := range rows {
-		if row.Task != task || !(row.held || row.noPlan && row.ownRepo && !row.Linked) {
-			continue
-		}
-		if row.State == PullRequestClosed {
-			if own < 0 || row.Number > rows[own].Number {
-				own = at
-			}
-			continue
-		}
-		if open < 0 || row.Number < rows[open].Number {
-			open = at
-		}
-		if row.taskBase != "" && row.Base == row.taskBase && (onBase < 0 || row.Number < rows[onBase].Number) {
-			onBase = at
-		}
+	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
+		return at
 	}
-	switch {
-	case onBase >= 0:
-		return onBase
-	case open >= 0:
-		return open
-	}
-	return own
+	return pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.noPlan && row.ownRepo && !row.Linked })
 }
 
-// pickOwnRow picks one row from rows by the ownPullRequest ranking: among rows not closed unmerged,
-// lowest number onto taskBase, else lowest number; if all closed unmerged, highest number.
+// pickOwnRow picks one row from the rows that match by the ranking of a task's own pull request
+// (ownPullRequest): among rows not closed unmerged, the lowest number whose base is the task's base
+// (taskBase, the issue's default branch), else the lowest number on any base; where every row
+// closed unmerged, the highest number.
 func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 	own, open, onBase := -1, -1, -1
 	for at, row := range rows {
@@ -3467,10 +3450,8 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		stored = &StoredPlan{Tasks: tasks}
 		pr.Task, _ = stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
 		scanned.mergeTask, scanned.hasMerge = stored.MergingTask()
-		pr.merges = scanned.hasMerge && pr.Task == scanned.mergeTask
 	} else {
 		scanned.hasMerge = true
-		pr.merges = inIssueRepository(issue, pr.Repo) && !pr.Linked
 	}
 	scanned.held = stored.HoldsBranch(issue, pr.Repo, pr.Branch)
 	scanned.ownRepo = inIssueRepository(issue, pr.Repo)

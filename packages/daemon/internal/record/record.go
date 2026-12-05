@@ -1801,11 +1801,6 @@ type PullRequest struct {
 	// one task; the task's own is the one the reads of a task's pull request choose
 	// (Store.PullRequestOfTask), and each other is another pull request of the task.
 	Task string
-	// merges says whether the pull request is a row of the issue's merge, read and never stored as
-	// Task is: a row of the task of the plan at the issue's generation that merges
-	// (StoredPlan.MergingTask), or any row of an issue with no plan rows there, whose rows are of
-	// the task "". A plan that holds no task that merges has no such row.
-	merges bool
 	// Linked is whether Issue links the pull request in Dispatch, a link the daemon took
 	// (pull_request_links, PullRequestLink.Refused empty). It is read at each read, as Task is, and
 	// stored on no pull_requests row, so a link removed is no longer read as one.

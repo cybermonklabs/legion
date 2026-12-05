@@ -562,8 +562,8 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // In either case, a merge advances production checks waiting for its branch:
 // they open when a later merge reaches the default branch or a base that is not another issue's branch.
 // No merge opens a production check while its issue is in the workflow (dispatch://INFRA-5910 D6):
-// a close the merge makes happens at it, and the leave of that close opens the check of that merge
-// (checkMergeAtLeave).
+// a close the merge makes happens at it, and the leave of that close opens the check of the merge
+// of the issue's set that GitHub made last, by its merge time (checkMergeAtLeave).
 // A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
@@ -981,19 +981,19 @@ func (e *Engine) closeWaitOf(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // that waits opens no production check, since no look runs while the issue is in the workflow
 // (dispatch://INFRA-5910 D6). The close happens at applied, the merge the fact applies (the issue's
 // own, pr, or a merge of its set that held the close; nil for a close at no merge), and the check
-// it opens is that of the newest merge of the issue's set (checkMergeAtLeave), which is applied
-// where one is given. In a running tree the close is the table's row to done (transition), which
-// leaves and reads applied from the transition's context (withAppliedMerge): a child's close
-// retires five of its claims and opens its production check in the live session of the role the
-// project's `production_check` names, and retires all six and opens no check where that setting is
-// off; a root's close lingers its tree and opens its check behind the linger's rows (leave). A
-// merge is the one fact GitHub never sends again, so one that lands while the tree lingers, where
-// no transition runs, still closes the issue: it writes what leave would that a lingering tree
-// allows — the phase done, the status done, the pull request disarmed, the architect above a child
-// told child-closed — and opens the check, whose first look is a wake, since the linger suspended
-// that role. It retires nobody and suspends nothing: the linger's own rows already did, and the
-// tree's close retires every member's claims. The boot's sweep closes a migrated issue the same way
-// (booted).
+// it opens is that of the merge of the issue's set GitHub made last (checkMergeAtLeave), applied
+// breaking a tie of merge times. In a running tree the close is the table's row to done
+// (transition), which leaves and reads applied from the transition's context (withAppliedMerge): a
+// child's close retires five of its claims and opens its production check in the live session of
+// the role the project's `production_check` names, and retires all six and opens no check where
+// that setting is off; a root's close lingers its tree and opens its check behind the linger's
+// rows (leave). A merge is the one fact GitHub never sends again, so one that lands while the tree
+// lingers, where no transition runs, still closes the issue: it writes what leave would that a
+// lingering tree allows — the phase done, the status done, the pull request disarmed, the architect
+// above a child told child-closed — and opens the check, whose first look is a wake, since the
+// linger suspended that role. It retires nobody and suspends nothing: the linger's own rows already
+// did, and the tree's close retires every member's claims. The boot's sweep closes a migrated issue
+// the same way (booted).
 //
 // A merged issue's close waits for the issues beneath it, on the one set both acceptance rules
 // read (OpenBeneath): for a tree root that is every other member of the tree still in the

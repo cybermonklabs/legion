@@ -12,9 +12,11 @@ body: |-
     that holds the close (`pr-holds-close`), with the way out, remove its link or have it merged.
     No merge opens a production check while the issue is in the workflow: the issue's leave, at its
     close or at a person's `done`, opens the check of the newest merge of its pull requests, a
-    linked one's included, and starts its first look. The merge of a linked pull request, into the
-    default branch or into another issue's branch, judges the close again; the task's own pull
-    request, linked or not, is the task's own, and its merge into another issue's branch is a
+    linked one's included, newest by GitHub's merge time (a read of a link records it as a merge
+    event does), among the issue's own merge and the merges GitHub made after the run began, and
+    starts its first look. The merge of a linked pull request, into the default branch or into
+    another issue's branch, judges the close again; the task's own pull request, linked or not, is
+    the task's own, in a run with no plan rows too, and its merge into another issue's branch is a
     stacked merge. A pull request closed without a merge while another that holds the close is
     open (one the issue links, or the task's own) is told as `pr-closed-others-open` and moves
     nothing; the close of the last one that holds the close first reads the task's branch on GitHub

@@ -314,11 +314,12 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 
 // The merge that closes the issue opens the production check of that merge, the newest merge of
 // the set, a linked one included, naming its repository, its number and its merge commit
-// (dispatch://INFRA-5910 D6, spec v15 / Verification v20). Keeping two checks side by side is
-// INFRA-4116 part 2 (#6136). A merge that leaves the issue in merging opens no check, since no look
-// runs while the issue is in the workflow (record.WhyLookDoesNotHold), and the merge that closes
-// the issue queues the first look of its check, one the outbox runs (dispatch://INFRA-5910, the
-// architect's decision of round 4).
+// (dispatch://INFRA-5910 D6, spec v15 / Verification v20). Each merge here is made by GitHub at the
+// moment the daemon hears it, so the merge that closes the issue is the one GitHub made last (D6,
+// v16: newest by merged_at). Keeping two checks side by side is INFRA-4116 part 2 (#6136). A merge
+// that leaves the issue in merging opens no check, since no look runs while the issue is in the
+// workflow (record.WhyLookDoesNotHold), and the merge that closes the issue queues the first look
+// of its check, one the outbox runs (dispatch://INFRA-5910, the architect's decision of round 4).
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
@@ -355,7 +356,9 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				if i > 0 {
 					clock.now = clock.now.Add(time.Minute)
 				}
-				mustSpend(t, s.id, apply(s.id, s.fact))
+				fact := s.fact
+				fact.MergedAt = clock.now
+				mustSpend(t, s.id, apply(s.id, fact))
 				check := productionCheck(t, pool, root.Key)
 				all := lookStarts(t, pool, root.Key)
 				if i < len(steps)-1 {
