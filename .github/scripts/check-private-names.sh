@@ -145,8 +145,9 @@
 # docs-site.yaml's private-names job, which ci.yaml's docs job and docs-pages.yaml's build job
 # call; over the packed plugin in ci-job-claude-envoy.yaml's private-names job; and over a pull
 # request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
-# that is not a draft, when a draft is marked ready and on the merge queue's group, and
-# pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
+# that is not a draft, when a draft is marked ready and on the merge queue's group, pr-title.yaml
+# at a title or body edit of a stacked pull request, and private-names.yaml's edit job at one of a
+# fork's pull request into main); and in its tests, in ci.yaml's test job and its
 # private-names-port job, which run with placeholder terms of their own and no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms

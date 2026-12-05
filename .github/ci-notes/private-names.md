@@ -104,10 +104,11 @@ workflow writes each in full.
 
 So the list's verdict at an edit of the title or the body of a pull request of this repository
 into main is reported under `pr-title`, which main's ruleset requires, and no longer under
-`private-names`: a private name in an edited title or body holds the pull request out of the
-queue, where under `private-names` it blocks nothing until the ruleset requires that name. That
-is a stronger check, and main's ruleset is unchanged. The edit job scans the head's files with
-the current list too, as each edit's run did before, so no older scan stands in for it.
+`private-names`. The edit job scans the head's files with the current list too, as each edit's
+run did before, so no older scan stands in for it. A private name in the edited title or body,
+or in a file of the head, then fails `pr-title` and holds the pull request out of the queue,
+where under `private-names` it blocks nothing until the ruleset requires that name. That is a
+stronger check, and main's ruleset is unchanged.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
@@ -210,6 +211,44 @@ A re-run needs `actions: write`, which only the repair step uses; the scan job s
 That is a bounded exception to skill://developing-ci's rule against re-runs: one short
 `pr-title` job, only for a head whose newest pr-title.yaml row failed or was cancelled before a
 newer text edit.
+
+## The completion handler, pr-title-repair.yaml
+
+The repair step re-runs only a completed attempt: an old pr-title.yaml attempt that is still
+pending or running when the edit job ends cannot be re-run then, and the helper records it as
+deferred. .github/workflows/pr-title-repair.yaml handles such an attempt when it completes. Its
+trigger is `workflow_run` of `PR Title`, pr-title.yaml's name, with `types: [completed]`. Its one
+job runs only where that run's conclusion is `failure` or `cancelled`, so a run that passed or
+skipped takes no runner. The job holds `actions: write` for the re-run, beside the
+`contents: read` and `pull-requests: read` its helper reads with, and the workflow's default is
+no scope at all.
+
+The job checks out main's commit, the event's `GITHUB_SHA`, at trusted/ with no credential left
+behind, and runs main's helper, `go run ./ci/cmd/pr-title-repair completion repair` in
+trusted/tools, with the completed run's id alone, which reaches the command through `env:`. The
+helper reads the run, its pull request and head, and the live title and body history, and
+selects as the repair step does: it re-runs the head's newest pr-title.yaml run only where its
+newest attempt failed or was cancelled and a title or body edit came after that attempt's job
+started. It refuses a changed head, and a run that maps to no open pull request or to more than
+one. The job checks out no file of a head, reads no stored secret and posts no `pr-title`. The
+handler's runs are no text-check runs: the re-run it requests is the old run's own attempt, which
+clears that row, and the edit's own run is the one that counts. The handler is the same bounded
+exception to skill://developing-ci's rule against re-runs as the repair step, and
+.github/scripts/check-workflow-secrets.py holds its file to its trigger, condition, permissions
+and steps.
+
+## The merge-time cutover
+
+At the merge that gives this workflow its edit job, an open pull request can already hold a
+failed or cancelled newest pr-title.yaml row that no edit job will repair until its next text
+edit. Once every pr-title.yaml run that started before the merge has completed, the merger runs
+the helper's `cutover run` twice, from main's tools module. The first run, with `--merged-at`,
+lists every open pull request whatever its base, freezes the selection into a file and re-runs
+nothing. It exits 1 while that selection is incomplete, and the second run refuses such a file.
+The second run, with `--inventory` and `--apply`, re-runs only the frozen list, and reads each
+pull request again first, so a second apply makes no second request for a row. It re-runs a
+cancelled newest row once even with no newer text edit, since a cancelled run gave no verdict on
+the text, and a failed one only after a newer text edit, as every other repair does.
 
 ## What is checked when
 

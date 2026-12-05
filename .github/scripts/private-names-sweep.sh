@@ -18,7 +18,7 @@
 # once more, and one that fails again is named and its temporary base kept, since deleting a pull
 # request's base closes it.
 #
-# The change away runs pr-title.yaml (`branches-ignore: [main]`) on the merge into the temporary
+# The change away runs pr-title.yaml, which ignores only main, on the merge into the temporary
 # base, and its row stays on the head after the return. So after each return the sweep runs the
 # repair helper of tools/ci/cmd/pr-title-repair, `edit repair --repo --pull-request --head
 # --keep-calls <floor> --apply` with no --edited-at (the helper reads the newest title or body edit

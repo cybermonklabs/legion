@@ -40,7 +40,7 @@
 # out a spent API budget (REST's or GraphQL's) within the JOB_TIMEOUT_MINUTES both jobs that run
 # this script set, and fails by name past it. The title, body and branch name are the pull request's
 # as it has them now, not the payload's: `.github/workflows/ci.yaml#pr-title` job checks at a push and can finish
-# long after a later edit's pr-title.yaml run, and both carry pr-title on the head, so a check of
+# long after a later edit's run, and both carry pr-title on the head, so a check of
 # the push's own text would report a pass over the edit's refusal. The commits are those from the
 # base branch to the event's head, and the issue comments, reviews and review comments every one
 # the pull request holds. GitHub reports a total for each list, and its count and its items can
@@ -59,17 +59,18 @@
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job at every push to a pull request that is not a draft, when
 # a draft is marked ready, and on the merge queue's group, where that job finds the queued pull
 # request with find-pr-payload.sh; that job's own check run carries the verdict as pr-title on
-# each. It runs in pr-title.yaml when a pull request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
-# other); its tests are in check-private-names.test.sh, those of the term list in
-# check-private-names-terms.test.sh, and those of the issue-key rule in
+# each. It runs in pr-title.yaml when a stacked pull request's title or body is edited, the event
+# ci.yaml does not run on (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
+# says why it runs on no other); its tests are in check-private-names.test.sh, those of the term
+# list in check-private-names-terms.test.sh, and those of the issue-key rule in
 # check-private-names-keys.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
 # PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
 # a pull request's own workflow files, so they map no list and set PRIVATE_NAME_PUBLIC_ONLY=yes.
 # .github/workflows/private-names.yaml runs main's copy of this script with the list, on each
-# pull request's events, under the check name private-names; without the list there, a
-# pull_request_target run, the script exits 2.
+# pull request's events, under the check name private-names, or pr-title at an edit of the title
+# or the body, and public-only at a fork's edit; with neither the list nor
+# PRIVATE_NAME_PUBLIC_ONLY=yes there, a pull_request_target run, the script exits 2.
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -490,8 +491,8 @@ if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/repo
   echo "    edit history, which anyone who can read the repository can open; a submitted review"
   echo "    cannot be deleted, so edit its body and delete the old revision from that history."
   echo "    Then re-run the newest failed run of each check that reported it on the current head:"
-  echo "    lint, which also posts the push's pr-title, and pr-title.yaml's run once for each other"
-  echo "    event that is red (\`gh run rerun <run-id> --failed\`)."
+  echo "    lint, which also posts the push's pr-title, and private-names.yaml's or pr-title.yaml's"
+  echo "    run once for each other event that is red (\`gh run rerun <run-id> --failed\`)."
   echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
   echo "    its check lands on that head, not the current one."
 fi

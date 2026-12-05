@@ -1312,9 +1312,10 @@ verdict stands at the end of every attempt. pr-title, another check that ruleset
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
 check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
-so it posts nothing. pr-title.yaml carries that same check when the pull request is edited, the
-event this workflow does not run on, as its own job's check run too; its header says why it runs
-on nothing else.
+so it posts nothing. An edit of the title or the body, the event this workflow does not run on,
+gets that same check as a job's own check run too: from private-names.yaml's edit job for a pull
+request into main, and from pr-title.yaml, whose header says why it runs on nothing else, for a
+stacked one.
 The docs site's build on a push to main, and its GitHub Pages
 deploy, are docs-pages.yaml's, a workflow of its own whose header says why. Its paths are the
 docs filter the changes job computes, which `check-ci-filters.sh write` writes and rule 8 holds.
@@ -1503,8 +1504,8 @@ says, so a job moved from one runner to the other reads a cold entry until
 
 No `paths:`: every change starts this workflow, and `changes` selects what runs. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
-no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft skipped. No
-`closed`: tests-closed.yaml cancels a closed pull request's run
+no run (private-names.yaml and pr-title.yaml check those). `ready_for_review` starts the run a
+draft skipped. No `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
 by what the queued change touches against the queue base (the group's base_sha..head_sha), and
@@ -4412,9 +4413,9 @@ that script, and the job holds no `checks: write`.
 
 A merge group carries no pull request, only the queue branch it runs on, so
 find-pr-payload.sh reads the pull request that branch names and writes it in the shape
-check-pr-text.sh wants. pr-title.yaml runs on an edit alone, whose payload carries the pull
-request, so a pull request that is opened, reopened or pushed to gets its
-pr-title from this job, and a fork's head gets one too: a job's check run costs no token
+check-pr-text.sh wants. pr-title.yaml and private-names.yaml's edit job run on an edit alone,
+whose payload carries the pull request, so a pull request that is opened, reopened or pushed to
+gets its pr-title from this job, and a fork's head gets one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
 not carry. A dispatched run and a scheduled run carry
 neither a pull request nor a group and have no text to check, so there the checkout and the check
@@ -4466,7 +4467,8 @@ workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-p
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
 header). The deployment's own list is checked on each pull request's head and text by
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
-`private-names` (.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
+`private-names`, or `pr-title` at an edit of the title or the body
+(.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
 check-pr-text.sh runs check-private-names.sh from its own directory.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
@@ -4740,8 +4742,8 @@ concluded failure (read 2026-11-21). A dispatch skipped it too until #5231 (chec
 and a check run named by an expression's literal text reads as a defect on the head, so the job's
 `if:` admits workflow_dispatch and its steps check nothing there. Either way it is not named
 pr-title, so a draft's head carries no pr-title from this file, and
-marking the pull request ready starts the run that checks it. (pr-title.yaml, which runs on an
-edit of a pull request, draft or not, still posts its own.) pr-title needs no job, so its name
+marking the pull request ready starts the run that checks it. (A title or body edit, draft or
+not, still gets a pr-title from private-names.yaml or pr-title.yaml.) pr-title needs no job, so its name
 can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
 pr-title is that its name is an expression at all. check-ci-filters.sh holds the job to that one
 `if:` (ci_filter_coverage.py's PR_TITLE_IF).
