@@ -170,7 +170,6 @@ owner func server.answerCommentDelivery sites=3 writes=comment_deliveries,commen
 owner func server.answerMessageDelivery sites=2 writes=message_deliveries
 owner func server.appendGoingEvent sites=1 writes=going_events
 owner func server.awaitMentionRoleHolder sites=1 writes=comment_deliveries
-owner func server.awaitRoleHolder sites=1 writes=message_deliveries
 owner func server.claimRequestKey sites=4 writes=request_keys
 owner func server.clearDeletedPostBody sites=3 writes=comments,messages
 owner func server.commentActionAs sites=3 writes=artifact_versions,comments
@@ -213,6 +212,7 @@ owner func server.recordGoingRequest sites=1 writes=going_requests
 owner func server.recordHandoff sites=1 writes=handoffs
 owner func server.recordPendingMessageDelivery sites=3 writes=message_deliveries
 owner func server.releaseMentionClaims sites=1 writes=comment_deliveries
+owner func server.releaseMessageDeliveryClaim sites=1 writes=message_deliveries
 owner func server.releaseRequestKey sites=1 writes=request_keys
 owner func server.removeArtifact sites=1 writes=artifacts
 owner func server.renameArtifactTo sites=1 writes=artifacts
@@ -540,7 +540,6 @@ place func server.askV2Rows sites=2 writes=
 place func server.attachAskDocumentArtifacts sites=1 writes=
 place func server.attachAskStates sites=1 writes=
 place func server.awaitMentionRoleHolder sites=1 writes=comment_deliveries
-place func server.awaitRoleHolder sites=1 writes=message_deliveries
 place func server.beginSearchScan sites=2 writes=
 place func server.blockReferenceNode sites=1 writes=
 place func server.blockReferences sites=1 writes=
@@ -557,7 +556,7 @@ place func server.commentAnchorRefreshEvent sites=1 writes=
 place func server.commentArtifactName sites=1 writes=
 place func server.commentEventPayload sites=1 writes=
 place func server.completeCommentDelivery sites=2 writes=comment_deliveries
-place func server.completeMessageDelivery sites=2 writes=message_deliveries
+place func server.completeMessageDelivery sites=1 writes=message_deliveries
 place func server.completeSubscriptionRemoval sites=1 writes=
 place func server.computeWriteAdvice sites=2 writes=
 place func server.createAgentTokenFrom sites=3 writes=agent_read_tokens,agent_tokens
@@ -750,6 +749,7 @@ place func server.relatedChecksReportOf sites=2 writes=
 place func server.relatedOtherProjects sites=1 writes=
 place func server.relatedSearch sites=1 writes=
 place func server.releaseMentionClaims sites=1 writes=comment_deliveries
+place func server.releaseMessageDeliveryClaim sites=1 writes=message_deliveries
 place func server.releaseRequestKey sites=1 writes=request_keys
 place func server.removeArtifact sites=3 writes=artifacts
 place func server.renameArtifactTo sites=1 writes=artifacts
@@ -796,6 +796,7 @@ place func server.searchRarestWords sites=1 writes=
 place func server.searchRecordsReach sites=1 writes=
 place func server.serveArtifactVersion sites=1 writes=
 place func server.setProjectProvenSessions sites=1 writes=
+place func server.settleMessageDelivery sites=1 writes=
 place func server.settleRequestKey sites=1 writes=request_keys
 place func server.settleSupersededMentions sites=1 writes=
 place func server.settleUndeliverableMention sites=1 writes=

@@ -451,6 +451,9 @@ linters:
       - path: ^internal/dispatch/api/message_delivery\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/api/message_queue_publish\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/held_durable\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
