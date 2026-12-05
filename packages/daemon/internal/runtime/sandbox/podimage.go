@@ -53,16 +53,33 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
+// PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
+// (IssuePodContract, the reading the reviewer's floor rule takes) whose record of its maker is below
+// the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
+// pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
+// pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
+// stores and the runtime's clock alone, and makes no API call, as PodLacks does.
+func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
+	pod, live := r.IssuePodContract(issue)
+	if !live || !r.contracts.BelowTaskBranch(pod) {
+		return "", false
+	}
+	return pod.Pod, true
+}
+
+var _ runtime.IssuePodTaskBranches = (*Runtime)(nil)
+
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
 // (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, and
 // whether a live pod is there to read: the daemon reads it before it hands a reviewer a task, and
 // at each sweep, against its own floor (Contracts.Below), since a reviewer works only in a pod at
-// or above the floor (internal/daemon's reviewerPods). live is false where the Sandbox holds no
-// pod a launch would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a
-// suspended one, no pod of its own, a pod that ended, whose init container failed, or that its
-// node has not started past its start bound, the longer one of a Sandbox that owns a kept volume
-// (startBoundFor). A launch then makes a fresh pod, which records this daemon's contract. It is the
-// informer's store and no decode (storedObject), as IssuePod is.
+// or above the floor (internal/daemon's reviewerPods), and PodLacksTaskBranch reads it against
+// the first contract whose shim adopts a task's own branch (Contracts.BelowTaskBranch). live is
+// false where the Sandbox holds no pod a launch would keep, by the one reading relaunch keeps a pod
+// by (podLiveness): no Sandbox, a suspended one, no pod of its own, a pod that ended, whose init
+// container failed, or that its node has not started past its start bound, the longer one of a
+// Sandbox that owns a kept volume (startBoundFor). A launch then makes a fresh pod, which records
+// this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
